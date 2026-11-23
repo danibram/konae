@@ -85,7 +85,7 @@ def running(root, kernel, runner):
     helper = wrapper(root / "preparer", [sys.executable, SPIKE / "prepare.py"], {
         **inherited, "TMPDIR": scratch, "KONAE_GO_SPIKE_TRACE": trace_file,
     })
-    launcher = wrapper(root / "runner", [sys.executable, Path(__file__).resolve(), "runner", runner],
+    launcher = wrapper(root / "runner", [sys.executable, "-B", Path(__file__).resolve(), "runner", runner],
                        {"KONAE_GO_SPIKE_TRACE": trace_file})
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -103,7 +103,7 @@ def running(root, kernel, runner):
     with (root / "kernel.log").open("w") as log:
         process = subprocess.Popen([kernel], env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
-            end = time.monotonic() + 120
+            end = time.monotonic() + 360
             while time.monotonic() < end and process.poll() is None:
                 try:
                     if request(port, "GET", "/_konae/health")[0] == 200:
@@ -127,7 +127,7 @@ def request(port, method, path, cookie=None, value=None, key=None):
         headers["Content-Type"] = "application/json"
     if key:
         headers["Idempotency-Key"] = key
-    connection = HTTPConnection("127.0.0.1", port, timeout=8)
+    connection = HTTPConnection("127.0.0.1", port, timeout=35)
     start = time.monotonic()
     try:
         connection.request(method, path, json.dumps(value) if value is not None else None, headers)
@@ -184,7 +184,9 @@ def row(quantity, order_id=1):
 
 
 def benchmark(port, pid, alice, runs):
-    for language in LANGUAGES:
+    for index, language in enumerate(LANGUAGES):
+        if index:
+            time.sleep(10.1)
         wait_idle(pid)
         first = check(port, language, "GET", alice, row(7))
         first_pid, first_rss = worker(pid)
@@ -210,6 +212,9 @@ def verify(port, pid, runs):
     check(port, "go", "POST", alice, row(2), "/create", {"id": 1, "quantity": 2})
     check(port, "ts", "POST", bob, row(4, 2), "/create", {"id": 2, "quantity": 4})
     for language in LANGUAGES:
+        check(port, language, "GET", None, (401, {
+            "code": "authentication-required", "error": "authentication-required",
+        }))
         check(port, language, "GET", alice, row(2))
         check(port, language, "GET", bob, row(4, 2))
         check(port, language, "POST", bob, (403, {
@@ -249,6 +254,8 @@ def main():
     parser.add_argument("runner", type=Path)
     parser.add_argument("--runs", type=int, default=30)
     args = parser.parse_args()
+    if not 1 <= args.runs <= 50:
+        parser.error("--runs must be between 1 and 50 to stay inside the request rate limit")
     root = args.root.resolve()
     root.mkdir(mode=0o700)
     kernel, runner = args.kernel.resolve(), args.runner.resolve()

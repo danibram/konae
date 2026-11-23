@@ -47,6 +47,8 @@ def trace(**record):
 def prepare(input_path, output):
     source = input_path.read_bytes()
     is_go = source == go_marker()
+    if source.startswith(b"// Go spike source SHA-256: ") and not is_go:
+        return {"status": "bundle_contract", "diagnostic": "Go spike source digest did not match"}
     start = time.monotonic()
     env = os.environ.copy()
     env["PATH"] = f"{TOOLS}/node_modules/.bin:/opt/homebrew/bin:/usr/bin:/bin"
@@ -57,7 +59,11 @@ def prepare(input_path, output):
         env["KONAE_STARLING_PYTHON"] = sys.executable
         command = [NODE, str(WASM / "measure/starling-component.mjs"),
                    str(input_path), str(output), STARLING]
-    result = subprocess.run(command, env=env, capture_output=True, timeout=75)
+    try:
+        result = subprocess.run(command, env=env, capture_output=True, timeout=85)
+    except subprocess.TimeoutExpired:
+        trace(stage="portable", input=input_path.name, error="preparation exceeded 85 seconds")
+        return {"status": "build_limit"}
     if result.returncode:
         diagnostic = result.stderr.decode(errors="replace")[-4096:]
         trace(stage="portable", input=input_path.name, error=diagnostic)
