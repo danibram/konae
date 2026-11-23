@@ -8,6 +8,7 @@ wit="$spike/../../kernel-rs/functions-runner-wasm/guest/starling.wit"
 export PATH="$(dirname "$KONAE_GO"):/opt/homebrew/bin:${PATH:-/usr/bin:/bin}"
 export GOTOOLCHAIN=local
 [ "$("$KONAE_COMPONENTIZE_GO" --version)" = 'componentize-go 0.5.4' ]
+[ "$("$KONAE_JCO" --version)" = '1.42.0' ]
 case "$("$KONAE_GO" version)" in
   'go version go1.27.4 '*) ;;
   *) exit 1 ;;
