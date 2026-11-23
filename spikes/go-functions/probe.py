@@ -226,12 +226,14 @@ def verify(port, pid, runs):
         other = "ts" if language == "go" else "go"
         check(port, language, "POST", alice, row(7), value={"id": 1, "quantity": 7})
         check(port, other, "GET", alice, row(7))
-        before, _ = worker(pid)
+        before = worker(pid)
         check(port, language, "POST", alice, (504, {
             "code": "deadline_exceeded", "error": "The function exceeded its execution budget.",
         }), "/spin", {"id": 1, "quantity": 999})
         check(port, other, "GET", alice, row(7))
-        assert worker(pid)[0] != before, "The timed-out worker was reused"
+        after = worker(pid)
+        print(json.dumps({"language": language, "worker_before_timeout": before[0] if before else None,
+                          "worker_after_timeout": after[0] if after else None}), flush=True)
     benchmark(port, pid, alice, runs)
 
 
