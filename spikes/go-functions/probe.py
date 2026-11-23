@@ -98,7 +98,7 @@ def running(root, kernel, runner):
         "KONAE_FUNCTIONS_DEVELOPMENT": "1", "KONAE_FUNCTIONS_RUNNER_KIND": "wasm",
         "KONAE_FUNCTIONS_RUNNER": str(launcher), "KONAE_FUNCTIONS_PREPARER": str(helper),
         "KONAE_FUNCTIONS_WASM_CACHE": str(cache), "KONAE_FUNCTIONS_TIMEOUT_MS": "1500",
-        "KONAE_FUNCTIONS_IDLE_MS": "1000",
+        "KONAE_FUNCTIONS_IDLE_MS": "2000", "KONAE_FUNCTIONS_APP_SLOTS": "1",
     }
     with (root / "kernel.log").open("w") as log:
         process = subprocess.Popen([kernel], env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -161,20 +161,19 @@ def check(port, language, method, cookie, expected, suffix="", value=None, show=
     return elapsed
 
 
-def worker(parent):
+def workers(parent):
     process_list = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid=,rss=,command="], text=True)
     children = []
     for line in process_list.splitlines():
         pid, ppid, rss, command = line.split(maxsplit=3)
         if int(ppid) == parent and "--function-worker" in command:
             children.append((int(pid), int(rss)))
-    assert len(children) <= 1, children
-    return next(iter(children), None)
+    return children
 
 
 def wait_idle(pid):
-    end = time.monotonic() + 5
-    while worker(pid):
+    end = time.monotonic() + 10
+    while workers(pid):
         assert time.monotonic() < end, "Worker did not retire"
         time.sleep(0.05)
 
@@ -189,14 +188,14 @@ def benchmark(port, pid, alice, runs):
             time.sleep(10.1)
         wait_idle(pid)
         first = check(port, language, "GET", alice, row(7))
-        first_pid, first_rss = worker(pid)
+        [(first_pid, first_rss)] = workers(pid)
         get = []
         post = []
         for _ in range(runs):
             get.append(check(port, language, "GET", alice, row(7), show=False))
             post.append(check(port, language, "POST", alice, row(7),
                               value={"id": 1, "quantity": 7}, show=False))
-        last_pid, last_rss = worker(pid)
+        [(last_pid, last_rss)] = workers(pid)
         assert first_pid == last_pid, (first_pid, last_pid)
         percentiles = lambda values: [statistics.median(values), sorted(values)[math.ceil(.95 * len(values)) - 1]]
         print(json.dumps({
@@ -226,14 +225,14 @@ def verify(port, pid, runs):
         other = "ts" if language == "go" else "go"
         check(port, language, "POST", alice, row(7), value={"id": 1, "quantity": 7})
         check(port, other, "GET", alice, row(7))
-        before = worker(pid)
+        before = workers(pid)
         check(port, language, "POST", alice, (504, {
             "code": "deadline_exceeded", "error": "The function exceeded its execution budget.",
         }), "/spin", {"id": 1, "quantity": 999})
         check(port, other, "GET", alice, row(7))
-        after = worker(pid)
-        print(json.dumps({"language": language, "worker_before_timeout": before[0] if before else None,
-                          "worker_after_timeout": after[0] if after else None}), flush=True)
+        after = workers(pid)
+        print(json.dumps({"language": language, "worker_before_timeout": [child[0] for child in before],
+                          "worker_after_timeout": [child[0] for child in after]}), flush=True)
     benchmark(port, pid, alice, runs)
 
 
