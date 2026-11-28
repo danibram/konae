@@ -1196,7 +1196,10 @@ mod tests {
         assert_eq!(inspect(&fixture.state, &app, &token).await.unwrap()["status"], "existing-account");
         assert_eq!(fixture.answer(APP_HOST, &token, PASSWORD).await.status(), StatusCode::CONFLICT);
         let listed = fixture.call("app_invitations_list", json!({})).await.unwrap();
-        assert_eq!(listed["invitations"][0]["status"], "already-member", "not needs-resend for someone who already entered");
+        let invitation = listed["invitations"].as_array().unwrap().iter()
+            .find(|invitation| invitation["email"] == "bo@example.test")
+            .expect("The list contains Bo's invitation.");
+        assert_eq!(invitation["status"], "already-member");
         let hash: String = fixture.db().await
             .query_row("SELECT password_hash FROM app_users WHERE email = 'bo@example.test'", [], |row| row.get(0))
             .unwrap();
