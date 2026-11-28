@@ -1,0 +1,468 @@
+#![cfg(feature = "s3")]
+
+use anyhow::{Context, Result, ensure};
+use aws_sdk_s3::{
+    Client,
+    config::{
+        BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents,
+        interceptors::{
+            BeforeDeserializationInterceptorContextRef, BeforeTransmitInterceptorContextRef,
+        },
+        timeout::TimeoutConfig,
+    },
+    error::BoxError,
+};
+use konae_backup::{
+    CopyKey,
+    database_log::{Database, Repository, Writer},
+};
+use rusqlite::Connection;
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicI64, Ordering},
+    },
+    time::Duration,
+};
+use uuid::Uuid;
+
+const LEASE: Duration = Duration::from_secs(2);
+static HALT_ID: AtomicI64 = AtomicI64::new(0);
+static UPLOADING_SEGMENT: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug)]
+struct StopBeforePublishing;
+
+impl Intercept for StopBeforePublishing {
+    fn name(&self) -> &'static str {
+        "durable SQLite test interruption"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let id = HALT_ID.load(Ordering::Relaxed);
+        let request = context.request();
+        let path = request.uri().split('?').next().unwrap_or_default();
+        if id != 0 && request.method() == "PUT" {
+            if path.contains("/segments/") {
+                UPLOADING_SEGMENT.store(true, Ordering::Relaxed);
+            } else if path.ends_with("/head") && UPLOADING_SEGMENT.load(Ordering::Relaxed) {
+                say(format!("IN_FLIGHT {id}")).map_err(anyhow::Error::into_boxed_dyn_error)?;
+                std::thread::sleep(Duration::from_secs(30));
+                return Err(std::io::Error::other("Expected the test to stop this writer.").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+struct LoseHeadResponse {
+    arm: AtomicBool,
+    pending: AtomicBool,
+    lost: AtomicBool,
+}
+
+#[derive(Debug)]
+struct AfterPublish(Arc<LoseHeadResponse>);
+
+impl Intercept for AfterPublish {
+    fn name(&self) -> &'static str {
+        "durable SQLite lost response"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let request = context.request();
+        let path = request.uri().split('?').next().unwrap_or_default();
+        if request.method() == "PUT"
+            && path.ends_with("/head")
+            && self.0.arm.swap(false, Ordering::Relaxed)
+        {
+            self.0.pending.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn read_before_deserialization(
+        &self,
+        context: &BeforeDeserializationInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        if self.0.pending.swap(false, Ordering::Relaxed) && context.response().status().is_success()
+        {
+            self.0.lost.store(true, Ordering::Relaxed);
+            return Err(std::io::Error::other("Lost the successful head response.").into());
+        }
+        Ok(())
+    }
+}
+
+fn store() -> Result<(Client, String)> {
+    let (config, bucket) = s3_config()?;
+    Ok((Client::from_conf(config.build()), bucket))
+}
+
+fn s3_config() -> Result<(aws_sdk_s3::config::Builder, String)> {
+    let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
+    ensure!(
+        endpoint.starts_with("http://127.0.0.1:"),
+        "The test needs a loopback S3 endpoint."
+    );
+    let config = aws_sdk_s3::Config::builder()
+        .behavior_version(BehaviorVersion::latest())
+        .region(Region::new("us-east-1"))
+        .credentials_provider(Credentials::new(
+            std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
+            std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
+            None,
+            None,
+            "durable-sqlite-test",
+        ))
+        .endpoint_url(endpoint)
+        .force_path_style(true)
+        .interceptor(StopBeforePublishing)
+        .timeout_config(
+            TimeoutConfig::builder()
+                .operation_timeout(Duration::from_secs(10))
+                .build(),
+        );
+    Ok((config, std::env::var("KONAE_TEST_S3_BUCKET")?))
+}
+
+fn repository(name: &str) -> Result<Repository> {
+    let (client, bucket) = store()?;
+    Repository::new(
+        client,
+        bucket,
+        name,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        LEASE,
+    )
+}
+
+fn seed(path: &Path) -> Result<()> {
+    Connection::open(path)?.execute_batch("CREATE TABLE writes(id INTEGER PRIMARY KEY);")?;
+    Ok(())
+}
+
+fn rows(writer: &Writer) -> Result<Vec<i64>> {
+    writer.read(|connection| {
+        let mut query = connection.prepare("SELECT id FROM writes ORDER BY id")?;
+        Ok(query
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+}
+
+fn say(text: impl std::fmt::Display) -> Result<()> {
+    println!("KONAE_TEST {text}");
+    std::io::stdout().flush()?;
+    Ok(())
+}
+
+#[test]
+fn sqlite_writer_child() -> Result<()> {
+    let Some(mode) = std::env::var_os("KONAE_WAL_CHILD") else {
+        return Ok(());
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let repository = repository(&std::env::var("KONAE_WAL_REPOSITORY")?)?;
+        let path =
+            PathBuf::from(std::env::var_os("KONAE_WAL_CHILD_DB").context("Child path missing.")?);
+        let writer = if mode == "create" {
+            let seed =
+                PathBuf::from(std::env::var_os("KONAE_WAL_SEED").context("Seed image missing.")?);
+            Database::create(repository, seed, path).await?
+        } else {
+            Database::recover(repository, path).await?
+        };
+        say(format!("READY {}", writer.sequence().await?))?;
+        for request in std::io::stdin().lock().lines() {
+            let request = request?;
+            let (command, input) = request.split_once(' ').unwrap_or((&request, ""));
+            match command {
+                "WRITE" => {
+                    let value: i64 = input.parse()?;
+                    writer
+                        .write(move |tx| {
+                            tx.execute("INSERT INTO writes VALUES (?1)", [value])?;
+                            Ok(())
+                        })
+                        .await?;
+                    say(format!("ACK {value}"))?;
+                }
+                "SNAPSHOT" => {
+                    writer.snapshot().await?;
+                    say("SNAPSHOT")?;
+                }
+                "HALT" => {
+                    let value: i64 = input.parse()?;
+                    HALT_ID.store(value, Ordering::Relaxed);
+                    writer
+                        .write(move |tx| {
+                            tx.execute("INSERT INTO writes VALUES (?1)", [value])?;
+                            Ok(())
+                        })
+                        .await?;
+                    anyhow::bail!("Expected the test to stop this writer.");
+                }
+                "READ" => {
+                    let values = writer
+                        .read(|connection| {
+                            let mut query =
+                                connection.prepare("SELECT id FROM writes ORDER BY id")?;
+                            Ok(query
+                                .query_map([], |row| row.get::<_, i64>(0))?
+                                .collect::<rusqlite::Result<Vec<_>>>()?)
+                        })
+                        .await?;
+                    say(format!("ROWS {}", serde_json::to_string(&values)?))?;
+                }
+                _ => anyhow::bail!("Unknown test worker command."),
+            }
+        }
+        Ok(())
+    })
+}
+
+struct Worker {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Worker {
+    fn start(mode: &str, repository: &str, seed: &Path, path: &Path) -> Result<Self> {
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "sqlite_writer_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("KONAE_WAL_CHILD", mode)
+            .env("KONAE_WAL_REPOSITORY", repository)
+            .env("KONAE_WAL_SEED", seed)
+            .env("KONAE_WAL_CHILD_DB", path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let input = child.stdin.take().context("Missing child stdin.")?;
+        let output = BufReader::new(child.stdout.take().context("Missing child stdout.")?);
+        Ok(Self {
+            child,
+            input,
+            output,
+        })
+    }
+
+    fn send(&mut self, command: &str) -> Result<()> {
+        writeln!(self.input, "{command}")?;
+        self.input.flush()?;
+        Ok(())
+    }
+
+    fn marker(&mut self) -> Result<String> {
+        let mut line = String::new();
+        loop {
+            ensure!(
+                self.output.read_line(&mut line)? != 0,
+                "SQLite writer exited before the next marker."
+            );
+            if let Some(status) = line.split("KONAE_TEST ").nth(1) {
+                return Ok(status.trim_end().to_owned());
+            }
+            line.clear();
+        }
+    }
+
+    fn kill(&mut self) -> Result<()> {
+        self.child.kill()?;
+        self.child.wait()?;
+        Ok(())
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.kill();
+    }
+}
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Result<Self> {
+        let path = std::env::temp_dir().join(format!("konae-wal-test-{}", Uuid::new_v4()));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+fn a_clean_writer_recovers_all_confirmed_writes_after_sigkill() -> Result<()> {
+    let root = Scratch::new()?;
+    let id = Uuid::new_v4().simple().to_string();
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    Connection::open(&seed_path)?.execute_batch(
+        "CREATE TABLE asset(payload BLOB); INSERT INTO asset VALUES (zeroblob(9437184));",
+    )?;
+
+    let mut first = Worker::start("create", &id, &seed_path, &root.0.join("first/db.sqlite"))?;
+    assert_eq!(first.marker()?, "READY 0");
+    std::thread::sleep(LEASE + Duration::from_millis(100));
+    let mut acknowledged = Vec::new();
+    for value in 1..=5 {
+        first.send(&format!("WRITE {value}"))?;
+        assert_eq!(first.marker()?, format!("ACK {value}"));
+        acknowledged.push(value);
+        if value == 3 {
+            first.send("SNAPSHOT")?;
+            assert_eq!(first.marker()?, "SNAPSHOT");
+        }
+    }
+    first.send("HALT 6")?;
+    assert_eq!(first.marker()?, "IN_FLIGHT 6");
+    first.kill()?;
+    std::fs::remove_dir_all(root.0.join("first"))?;
+    let fresh = root.0.join("receiver/db.sqlite");
+    assert!(!fresh.parent().unwrap().exists());
+    let mut replacement = Worker::start("recover", &id, &seed_path, &fresh)?;
+    assert_eq!(replacement.marker()?, "READY 5");
+    let size: i64 =
+        Connection::open_with_flags(&fresh, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?
+            .query_row("SELECT length(payload) FROM asset", [], |row| row.get(0))?;
+    assert_eq!(size, 9437184);
+    replacement.send("READ")?;
+    assert_eq!(
+        replacement.marker()?,
+        format!("ROWS {}", serde_json::to_string(&acknowledged)?)
+    );
+    replacement.send("WRITE 7")?;
+    assert_eq!(replacement.marker()?, "ACK 7");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn an_expired_writer_is_fenced_and_a_missing_segment_prevents_startup() -> Result<()> {
+    let root = Scratch::new()?;
+    let id = Uuid::new_v4().simple().to_string();
+    let (client, bucket) = store()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let mut old =
+        Writer::create(repository(&id)?, &seed_path, &root.0.join("old/db.sqlite")).await?;
+    old.write(|tx| {
+        tx.execute("INSERT INTO writes VALUES (1)", [])?;
+        Ok(())
+    })
+    .await?;
+    let head_key = format!("sqlite-wal/v1/{id}/head");
+    let stale_etag = client
+        .head_object()
+        .bucket(&bucket)
+        .key(&head_key)
+        .send()
+        .await?
+        .e_tag()
+        .context("Head had no ETag.")?
+        .to_owned();
+    assert!(
+        Writer::recover(repository(&id)?, &root.0.join("concurrent/db.sqlite"))
+            .await
+            .is_err()
+    );
+    tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
+    let new = Writer::recover(repository(&id)?, &root.0.join("new/db.sqlite")).await?;
+    assert_eq!(rows(&new)?, [1]);
+    let stale = client
+        .put_object()
+        .bucket(&bucket)
+        .key(&head_key)
+        .if_match(stale_etag)
+        .body(b"stale publication attempt".to_vec().into())
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(stale.raw_response().unwrap().status().as_u16(), 412);
+    assert!(old.write(|_| Ok(())).await.is_err());
+
+    let listed = client
+        .list_objects_v2()
+        .bucket(&bucket)
+        .prefix(format!("sqlite-wal/v1/{id}/segments/"))
+        .send()
+        .await?;
+    let segment = listed
+        .contents()
+        .first()
+        .and_then(|object| object.key())
+        .context("No durable segment found.")?;
+    client
+        .delete_object()
+        .bucket(&bucket)
+        .key(segment)
+        .send()
+        .await?;
+    tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
+    let destination = root.0.join("missing/db.sqlite");
+    assert!(
+        Writer::recover(repository(&id)?, &destination)
+            .await
+            .is_err()
+    );
+    assert!(!destination.exists());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_successful_head_with_a_lost_response_is_confirmed_by_readback() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let fault = Arc::new(LoseHeadResponse::default());
+    let (config, bucket) = s3_config()?;
+    let repository = Repository::new(
+        Client::from_conf(config.interceptor(AfterPublish(fault.clone())).build()),
+        bucket,
+        &Uuid::new_v4().simple().to_string(),
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        LEASE,
+    )?;
+    let mut writer = Writer::create(repository, &seed_path, &root.0.join("db.sqlite")).await?;
+    fault.arm.store(true, Ordering::Relaxed);
+    writer
+        .write(|tx| {
+            tx.execute("INSERT INTO writes VALUES (8)", [])?;
+            Ok(())
+        })
+        .await?;
+    assert!(fault.lost.load(Ordering::Relaxed));
+    assert_eq!(writer.sequence(), 1);
+    assert_eq!(rows(&writer)?, [8]);
+    Ok(())
+}
