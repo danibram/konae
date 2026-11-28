@@ -19,6 +19,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Apps can publish selected authenticated query Actions to external MCP clients with app-scoped OAuth grants. [App MCP tools](./docs/mcp-app-tools.md)
 - File intake stores immutable versions from declared sources and resumes their pending consumers after a restart or import. [File intake](./docs/file-intake.md)
 - Apps can publish upload-only FTPS destinations in `app/ftps.json`. Members can request a one-use credential to upload a file only they can read. Project owners can issue, rotate, or revoke credentials for devices that upload regularly. [FTPS](./docs/ftps.md)
+- Operators can send installation copies to a dedicated S3 bucket with separate credentials while keeping active files on disk. [File storage and copies](./docs/operate.md#file-bytes-in-a-bucket)
 
 ### Changed
 
@@ -26,6 +27,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Server Actions and HTTP routes check app sessions on worker threads with read-only SQLite connections. HTTP routes use the same approach for API keys. Requests without a session token skip the session lookup.
 - Usage groups counters for up to 2 ms before writing them in the background. A mutation that declares a Signal still waits for confirmation that the Signal was written.
 - Mutations commit notice intentions with their row changes. Operators moving legacy Calls can rehearse the offline migration and rollback before upgrading the installation. [Queue migration](./docs/architecture.md#migrating-the-legacy-queues)
+- Browser uploads to a disk-backed Kernel use a temporary PUT URL. The Kernel verifies the bytes while streaming them to disk and confirms the upload after saving its index entry. [File uploads](./docs/sdk.md#file-storage-files)
 
 ### Fixed
 
