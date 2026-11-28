@@ -18,6 +18,7 @@ use konae_backup::{
 };
 use rusqlite::Connection;
 use std::{
+    cell::Cell,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -464,5 +465,101 @@ async fn a_successful_head_with_a_lost_response_is_confirmed_by_readback() -> Re
     assert!(fault.lost.load(Ordering::Relaxed));
     assert_eq!(writer.sequence(), 1);
     assert_eq!(rows(&writer)?, [8]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let app_files = root.0.join("app-files");
+    std::fs::create_dir(&app_files)?;
+    let file_path = app_files.join("attachment.txt");
+    let repository = repository(&Uuid::new_v4().simple().to_string())?;
+    let prepare_cut = |revision: u64| {
+        let permissions = format!("{revision:064x}");
+        let metadata = serde_json::json!({
+            "publishedRevision": revision,
+            "permissionsSha256": permissions,
+        });
+        let repository = repository.clone();
+        let app_files = app_files.clone();
+        async move {
+            repository
+                .prepare_app_cut(&app_files, metadata, revision, &permissions)
+                .await
+        }
+    };
+
+    std::fs::write(&file_path, b"seed")?;
+    let path = root.0.join("working.sqlite");
+    let database = Database::create_with_app_cut(
+        repository.clone(),
+        seed_path,
+        path.clone(),
+        prepare_cut(1).await?,
+    )
+    .await?;
+
+    let guard = database.begin_external_commit().await?;
+    thread_local! {
+        static FRAMES: Cell<u32> = const { Cell::new(0) };
+    }
+    let connection = Connection::open(&path)?;
+    connection.wal_hook(Some(|_, count| {
+        FRAMES.set(count as u32);
+        Ok(())
+    }));
+    connection.execute("INSERT INTO writes VALUES (1)", [])?;
+    let committed_frames = FRAMES.replace(0);
+    assert!(database.snapshot().await.is_err());
+    assert!(database.read(|_| Ok(())).await.is_err());
+    std::fs::write(&file_path, b"confirmed")?;
+    let confirmed = prepare_cut(2).await?;
+    assert!(committed_frames > 0);
+    assert_eq!(
+        database
+            .confirm_external_commit(committed_frames, Some(confirmed))
+            .await?,
+        1
+    );
+    drop(connection);
+    guard.finish();
+
+    let abandoned = database.begin_external_commit().await?;
+    let connection = Connection::open(&path)?;
+    connection.execute("INSERT INTO writes VALUES (2)", [])?;
+    std::fs::write(&file_path, b"unconfirmed")?;
+    prepare_cut(3).await?;
+    drop(connection);
+    drop(abandoned);
+    assert!(database.verify_reader().await.is_err());
+    drop(database);
+    tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
+
+    let mut recovered = repository
+        .begin_recovery(&root.0.join("recovered.sqlite"))
+        .await?;
+    let reference = recovered.app_cut_ref().context("Missing app cut.")?;
+    assert_eq!((reference.sequence, reference.published_revision), (1, 2));
+    let recovered_files = root.0.join("recovered-files");
+    recovered.materialize_app_cut(&recovered_files).await?;
+    assert_eq!(
+        std::fs::read(recovered_files.join("attachment.txt"))?,
+        b"confirmed"
+    );
+    let reopened = Database::open_recovered(recovered).await?;
+    let rows: (i64, i64) = reopened
+        .read(|connection| {
+            Ok(
+                connection.query_row("SELECT COUNT(*), MAX(id) FROM writes", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?,
+            )
+        })
+        .await?;
+    assert_eq!(rows, (1, 1));
     Ok(())
 }
