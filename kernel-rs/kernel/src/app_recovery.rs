@@ -447,10 +447,6 @@ pub(crate) fn enroll(root: &std::path::Path, app_id: &str) -> Result<()> {
     config::enroll(root, app_id)
 }
 
-pub(crate) fn enrolled_app(root: &std::path::Path) -> Result<Option<String>> {
-    config::enrolled_app(root)
-}
-
 pub(crate) fn configuration() -> Result<Option<config::Config>> {
     config::Config::from_env()
 }

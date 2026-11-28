@@ -403,8 +403,47 @@ def expect_fenced(label, operation):
     raise AssertionError(f"The paused old writer accepted a {label} after takeover.")
 
 
+def check_protected_admission(port, host, owner):
+    try:
+        app_account(port, host, "blocked@example.test")
+    except HTTPError as error:
+        detail = error.read().decode(errors="replace")
+        assert error.code == 409 and "publish the matching app cut" in detail, detail
+    else:
+        raise AssertionError("The protected app accepted a new account outside the app cut.")
+
+    if owner is None:
+        return
+    scope = {"projectId": APP_ID}
+    before = call(port, "localhost", "secrets_list", scope, owner, owner=True)
+    try:
+        call(port, "localhost", "secret_set", {
+            **scope, "name": "blocked-secret", "value": "synthetic-secret-for-admission",
+        }, owner, owner=True)
+    except AssertionError as error:
+        assert "publish the matching app cut" in str(error), error
+    else:
+        raise AssertionError("The owner changed a signing secret outside the app cut.")
+    after = call(port, "localhost", "secrets_list", scope, owner, owner=True)
+    assert before == after, after
+
+
+def check_installation_copy(port, copy_root):
+    def copy_has_confirmed_row():
+        reports = cut["complete"](port)
+        if not reports:
+            return False
+        copy = copy_root / reports[0]["lastCopyId"]
+        database = copy / "apps" / APP_ID / "data" / "database.sqlite"
+        return database.is_file() and cut["number"](
+            database, "SELECT COUNT(*) FROM entries WHERE idempotency_key='confirmed-before-cut'",
+        ) == 1
+
+    cut["wait"](copy_has_confirmed_row, "Installation copy did not include the confirmed app row")
+
+
 def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_revision,
-                   function_writes):
+                   function_writes, owner):
     if "KONAE_TEST_S3_ENDPOINT" not in env:
         raise AssertionError("The recovery drill needs tests/smoke/with-minio.py.")
     gate = S3Gate(env["KONAE_TEST_S3_ENDPOINT"]).start()
@@ -413,7 +452,10 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     lab_root.mkdir()
     initial = dict(durable, KONAE_DATA_DIR=str(source_root), KONAE_DURABILITY_BOOTSTRAP="1")
     files = [(file_id, SEED_ATTACHMENT)]
-    with server(binary, initial) as (port, first_process):
+    with tempfile.TemporaryDirectory(prefix="konae-protected-copy-") as copy_root, server(
+        binary, dict(initial, KONAE_COPY_DIR=copy_root, KONAE_COPY_INTERVAL_SECONDS="2"),
+    ) as (port, first_process):
+        check_protected_admission(port, host, owner if binary.name == "konae" else None)
         first_cookie, _ = check_app_state(port, host, files, {"entry-once"})
         active_file = upload_private(port, host, first_cookie, "active.txt", ACTIVE_ATTACHMENT)
         files.append((active_file, ACTIVE_ATTACHMENT))
@@ -423,6 +465,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         })
         confirmed = ["entry-once", "confirmed-before-cut"]
         pointer = last_confirmed_pointer(gate.observe()[initial_event:])
+        check_installation_copy(port, Path(copy_root))
 
         before_start = len(gate.observe())
         gate.arm(pointer, "before", require_other_put=True)
@@ -553,9 +596,10 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     print(json.dumps({
         "phase": "app-recovery", "confirmed": len(confirmed),
         "writePath": "function" if function_writes else "action",
-        "publishedRevision": published_revision, "artifactVersion": RELEASE_MARKER,
+        "publishedRevision": published_revision, "publishedMarker": RELEASE_MARKER,
         "unconfirmedBeforePointerExcluded": True, "commitAfterPointerRecovered": True,
         "retryIdempotent": True, "privateFileBytesAndPermissionsRecovered": True,
+        "confirmedRowInInstallationCopy": True, "outsideCutWritesRefused": True,
         "fileStore": "s3" if env.get("KONAE_S3_BUCKET") else "local",
         "staleDiskRefused": True, "pausedWriterReadFenced": True,
         "pausedWriterWriteFenced": True, "missingReferenceRefused": True,
@@ -637,14 +681,14 @@ def main():
             print(json.dumps({
                 "phase": "http-prevalidation", "appId": APP_ID,
                 "writePath": "function" if function_writes else "action",
-                "publishedRevision": inspected["sourcesRevision"],
+                "publishedRevision": inspected["revision"],
                 "accounts": len(ACCOUNTS), "idempotentRows": len(first_rows),
                 "secondAccountRows": len(second_rows), "privateReadDenied": True,
                 "publishedCodeServed": True,
             }), flush=True)
         if args.recovery:
             recovery_drill(args.binary, env, Path(root) / "lab", Path(root), host, file_id,
-                           inspected["sourcesRevision"], function_writes)
+                           inspected["revision"], function_writes, owner)
 
 
 if __name__ == "__main__":

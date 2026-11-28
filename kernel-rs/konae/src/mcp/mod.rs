@@ -1606,8 +1606,10 @@ async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a:
         a["projectId"].as_str().unwrap_or_default().to_owned()
     };
     let deployment = find_project_deployment(&*state.deployments.read().await, &project);
-    if let Some(deployment) = deployment {
-        let (_, _) = owned_project(state, owner, &project, &scope)?;
+    if let Some(deployment) = deployment
+        && state.kernel.app_recovery.protects(&deployment.id)
+    {
+        owned_project(state, owner, &project, &scope)?;
         state.kernel.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
     }
     Ok(())
