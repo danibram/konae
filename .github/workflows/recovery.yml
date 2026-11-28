@@ -58,6 +58,8 @@ jobs:
           python3 tests/smoke/with-minio.py cargo test --release --locked
           --manifest-path kernel-rs/Cargo.toml -p konae-backup --features s3 --test durable_sqlite
           -- --ignored --test-threads=1
+      - name: Prevalidate HTTP publication, account and private file rules
+        run: python3 tests/smoke/app-recovery.py --binary "$CARGO_TARGET_DIR/release/konae"
       - name: Restore each profile from directory and MinIO
         shell: bash
         run: |

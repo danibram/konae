@@ -74,9 +74,12 @@ class S3Gate:
                         gate.release.wait()
                     self.send_response(response.status, response.reason)
                     for name, value in response.getheaders():
-                        if name.lower() not in {"connection", "transfer-encoding", "keep-alive"}:
+                        if name.lower() not in {"connection", "transfer-encoding", "keep-alive"} and not (
+                            name.lower() == "content-length" and self.command != "HEAD"
+                        ):
                             self.send_header(name, value)
-                    self.send_header("Content-Length", str(len(payload)))
+                    if self.command != "HEAD":
+                        self.send_header("Content-Length", str(len(payload)))
                     self.end_headers()
                     if self.command != "HEAD":
                         self.wfile.write(payload)
