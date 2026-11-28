@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{AppCutPackage, PreparedAppCut, Repository};
+use konae_backup::database_log::{AppCutFile, AppCutPackage, PreparedAppCut, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -864,4 +864,166 @@ async fn digest_async(
         digest.update(&buffer[..read]);
     }
     Ok(hex::encode(digest.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn validates_and_installs_a_synthetic_restored_cut() -> Result<()> {
+        let scratch = Scratch::new(&std::env::temp_dir())?;
+        let root = &scratch.0;
+        let app_id = "synthetic_recovery";
+        let app_folder = layout::folder(root, app_id);
+        let source_dir = layout::sources(root, app_id);
+        let dist_dir = layout::dist(root, app_id);
+        let data_files = layout::files(root, app_id);
+        fs::create_dir_all(&source_dir)?;
+        fs::create_dir_all(&dist_dir)?;
+        fs::create_dir_all(&data_files)?;
+        fs::create_dir_all(layout::private(root, app_id))?;
+        fs::write(source_dir.join("index.html"), "synthetic source")?;
+        fs::write(dist_dir.join("index.html"), "synthetic release")?;
+        fs::write(data_files.join("index.json"), b"[]")?;
+
+        let schema = "CREATE TABLE IF NOT EXISTS entries (id INTEGER PRIMARY KEY);";
+        let sources_digest = source_digest_sync(&source_dir)?;
+        let dist_files = crate::folder::read_dist(&dist_dir)?;
+        let artifact_digest = crate::folder::version_of(&dist_files);
+        let artifact_revision = crate::functions::revision_digest(&artifact_digest, None);
+        let artifact_version = format!("v{}", &artifact_revision[..32]);
+        let mut settings = Settings::new(
+            app_id,
+            "Synthetic recovery",
+            "synthetic-recovery",
+            &json!({"visibility":"private"}),
+        );
+        settings
+            .modules
+            .get_mut("auth")
+            .context("Auth module is missing.")?["on"] = Value::Bool(false);
+        let released = ReleasedSettings {
+            name: settings.name.clone(),
+            slug: settings.slug.clone(),
+            visibility: settings.visibility.clone(),
+            signup_policy: settings.signup_policy.clone(),
+            sign_in_methods: settings.sign_in_methods.clone(),
+            contact_email: None,
+            manifest: settings.manifest.clone(),
+            actions: "{}".to_owned(),
+            schema_sql: schema.to_owned(),
+            schema_transforms: None,
+            server: None,
+            source_digest: Some(sources_digest.clone()),
+            artifact_digest: Some(artifact_digest),
+            released_at: Some(17),
+        };
+        settings.released = Some(released.clone());
+        fs::write(
+            layout::settings(root, app_id),
+            serde_json::to_vec_pretty(&settings)?,
+        )?;
+        let installed = Installed {
+            hostname: "synthetic-recovery.localhost".to_owned(),
+            created_at: 10,
+            released_at: Some(17),
+            source_digest: Some(sources_digest.clone()),
+            actions: "{}".to_owned(),
+            artifact_version,
+            released: Some(released.clone()),
+        };
+        fs::write(
+            layout::record(root, app_id),
+            serde_json::to_vec(&installed)?,
+        )?;
+        let persisted_settings = Settings::read(root, app_id)?;
+
+        let replayed_database = root.join("replayed.sqlite");
+        Connection::open(&replayed_database)?.execute_batch(schema)?;
+        let artifacts = artifact_digests(&app_folder, &installed, &released)?;
+        let package_files = app_files(&app_folder)?
+            .into_iter()
+            .map(|relative| {
+                let (size, sha256) = copies::checksum_file(&app_folder.join(&relative))?;
+                Ok(AppCutFile {
+                    path: format!("apps/{app_id}/{relative}"),
+                    size,
+                    sha256,
+                    blocks: Vec::new(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let package = AppCutPackage {
+            version: 1,
+            metadata: json!({
+                "appId": app_id,
+                "artifactVersion": installed.artifact_version,
+                "artifactSha256": artifacts.static_sha256,
+                "serverArtifactSha256": artifacts.server_sha256,
+                "serverArtifactDigests": artifacts.server_hashes,
+                "publishedRevision": 17,
+                "releasedAt": 17,
+                "sourcesDigest": sources_digest,
+                "permissionsSha256": permissions_digest(&persisted_settings, &installed, &released)?,
+                "publishedSchemaSha256": crate::digest(schema.as_bytes()),
+                "fileStoreVersions": HashMap::<String, Option<String>>::new(),
+            }),
+            files: package_files,
+        };
+
+        validate_restored(root, app_id, &package, &replayed_database)?;
+        let mut incompatible = package.clone();
+        incompatible.metadata["artifactVersion"] = json!("v-wrong-release");
+        assert!(validate_restored(root, app_id, &incompatible, &replayed_database).is_err());
+
+        let installed_folder = root.join("installed/apps").join(app_id);
+        fs::create_dir_all(&installed_folder)?;
+        install(&app_folder, &installed_folder)?;
+        ensure!(installed_folder.join("dist/index.html").is_file());
+        ensure!(!app_folder.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn identity_snapshot_clears_login_state_and_preserves_app_authority() -> Result<()> {
+        let scratch = Scratch::new(&std::env::temp_dir())?;
+        let identity = scratch.0.join("identity.sqlite");
+        let db = Connection::open(&identity)?;
+        db.execute_batch(
+            "CREATE TABLE app_users(id TEXT PRIMARY KEY);
+             CREATE TABLE app_memberships(id TEXT PRIMARY KEY);
+             CREATE TABLE access_rules(id TEXT PRIMARY KEY);
+             CREATE TABLE api_keys(id TEXT PRIMARY KEY);
+             CREATE TABLE app_sessions(id TEXT PRIMARY KEY);
+             CREATE TABLE account_challenges(id TEXT PRIMARY KEY);
+             CREATE TABLE entry_links(id TEXT PRIMARY KEY);
+             INSERT INTO app_users VALUES ('synthetic-user');
+             INSERT INTO app_memberships VALUES ('synthetic-membership');
+             INSERT INTO access_rules VALUES ('synthetic-rule');
+             INSERT INTO api_keys VALUES ('synthetic-key');
+             INSERT INTO app_sessions VALUES ('synthetic-session');
+             INSERT INTO account_challenges VALUES ('synthetic-challenge');
+             INSERT INTO entry_links VALUES ('synthetic-entry-link');",
+        )?;
+        drop(db);
+
+        invalidate_sessions_and_links(&identity)?;
+
+        let db = Connection::open(&identity)?;
+        for table in ["app_users", "app_memberships", "access_rules", "api_keys"] {
+            let count: u64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })?;
+            assert_eq!(count, 1, "App authority table {table} was changed.");
+        }
+        for table in ["app_sessions", "account_challenges", "entry_links"] {
+            let count: u64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })?;
+            assert_eq!(count, 0, "Login state table {table} was retained.");
+        }
+        Ok(())
+    }
 }
