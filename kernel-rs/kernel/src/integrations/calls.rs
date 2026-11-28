@@ -1555,6 +1555,10 @@ pub fn spawn_worker(state: AppState) {
             };
             let app = turn.app().to_owned();
             timers.cancel(&app);
+            if state.app_recovery.protects(&app) {
+                timers.remove(&app);
+                continue;
+            }
             if !state.deployments.read().await.values().any(|deployment| deployment.id == app) {
                 timers.remove(&app);
                 continue;
@@ -1609,6 +1613,7 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
 }
 
 async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
+    state.app_recovery.reject_cut_change(app_id, "deliver app calls")?;
     let Some(deployment) = state.deployments.read().await.values().find(|deployment| deployment.id == app_id).cloned() else { return Ok(0) };
     let claim_lock = crate::database_lock(state, app_id).await;
     if !crate::layout::database(&state.data_root, app_id).is_file()

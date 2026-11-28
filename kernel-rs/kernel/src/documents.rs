@@ -645,6 +645,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
             .map(|deployment| deployment.id.clone())
             .collect::<Vec<_>>();
         for app in apps {
+            if state.app_recovery.protects(&app) { continue; }
             let database = crate::layout::database(&state.data_root, &app);
             if database.is_file()
                 && (pending(&database).unwrap_or(false) || has_failed(&database).unwrap_or(false))
@@ -693,6 +694,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
 }
 
 async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
+    state.app_recovery.reject_cut_change(app, "process document work")?;
     let database = crate::layout::database(&state.data_root, app);
     let job = {
         let _operation = state.copies.operations.read().await;

@@ -167,6 +167,7 @@ pub async fn record_intent(state: &AppState, deployment: &Deployment, _id: &str)
 }
 
 pub(crate) async fn handle_intent(state: &AppState, deployment: &Deployment, id: &str) {
+    if state.app_recovery.protects(&deployment.id) { return; }
     let _data = crate::database_lock(state, &deployment.id).await;
     if crate::maintenance::pause(&state.data_root, &deployment.id).is_some() { return; }
     let path = crate::layout::data(&state.data_root, &deployment.id).join("database.sqlite");
@@ -277,6 +278,10 @@ pub fn spawn_worker(state: AppState) {
             };
             let app = turn.app().to_owned();
             timers.cancel(&app);
+            if state.app_recovery.protects(&app) {
+                timers.remove(&app);
+                continue;
+            }
             let Some(deployment) = state.deployments.read().await.values().find(|item| item.id == app).cloned() else {
                 timers.remove(&app);
                 continue;
@@ -359,6 +364,7 @@ pub fn spawn_worker(state: AppState) {
 pub(crate) async fn wake_pending(state: &AppState) {
     let deployments: Vec<Deployment> = state.deployments.read().await.values().cloned().collect();
     for deployment in deployments {
+        if state.app_recovery.protects(&deployment.id) { continue; }
         let root = state.data_root.clone();
         let app = deployment.id.clone();
         let pending = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {

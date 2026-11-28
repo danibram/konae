@@ -9,6 +9,7 @@ const LEASE_MS: i64 = 60_000;
 pub(crate) fn spawn_worker(state: AppState) {
     tokio::spawn(async move {
         for deployment in state.deployments.read().await.values() {
+            if state.app_recovery.protects(&deployment.id) { continue; }
             let root = state.data_root.clone();
             let id = deployment.id.clone();
             let _ = tokio::task::spawn_blocking(move || -> Result<()> {
@@ -48,6 +49,7 @@ pub(crate) fn spawn_worker(state: AppState) {
             let Some(deployment) = deployment else {
                 continue;
             };
+            if state.app_recovery.protects(&app) { continue; }
             match run_one(&state, &deployment).await {
                 Ok(true) => {
                     state
@@ -66,6 +68,7 @@ pub(crate) fn spawn_worker(state: AppState) {
 }
 
 pub(super) async fn run_one(state: &AppState, deployment: &Deployment) -> Result<bool> {
+    state.app_recovery.reject_cut_change(&deployment.id, "process file-intake work")?;
     let _operation = state.copies.operations.read().await;
     let _write = crate::database_lock(state, &deployment.id).await;
     if crate::maintenance::pause(&state.data_root, &deployment.id).is_some() {
