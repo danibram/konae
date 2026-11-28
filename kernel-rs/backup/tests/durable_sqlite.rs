@@ -495,13 +495,17 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
 
     std::fs::write(&file_path, b"seed")?;
     let path = root.0.join("working.sqlite");
-    let database = Database::create_with_app_cut(
-        repository.clone(),
-        seed_path,
-        path.clone(),
-        prepare_cut(1).await?,
-    )
-    .await?;
+    let mut initial = repository
+        .seed_recovery(&seed_path, prepare_cut(1).await?, &path)
+        .await?;
+    let initial_files = root.0.join("initial-files");
+    initial.materialize_app_cut(&initial_files).await?;
+    assert_eq!(
+        std::fs::read(initial_files.join("attachment.txt"))?,
+        b"seed"
+    );
+    initial.mark_app_cut_ready().await?;
+    let database = Database::open_recovered(initial).await?;
 
     let guard = database.begin_external_commit().await?;
     thread_local! {

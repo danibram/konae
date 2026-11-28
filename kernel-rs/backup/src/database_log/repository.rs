@@ -726,7 +726,22 @@ impl Repository {
 
     /// Claims and replays one repository without opening the recovered database.
     pub async fn begin_recovery(&self, destination: &Path) -> Result<Recovery> {
-        let mut lease = self.claim().await?;
+        let lease = self.claim().await?;
+        self.recover_lease(lease, destination).await
+    }
+
+    /// Creates an app head and hands its lease to the normal recovery path.
+    pub async fn seed_recovery(
+        &self,
+        image: &Path,
+        app_cut: PreparedAppCut,
+        destination: &Path,
+    ) -> Result<Recovery> {
+        let lease = self.create_with_app_cut(image, app_cut).await?;
+        self.recover_lease(lease, destination).await
+    }
+
+    async fn recover_lease(&self, mut lease: Lease, destination: &Path) -> Result<Recovery> {
         self.recover(&mut lease, destination).await?;
         let app_cut_manifest = match lease.app_cut_ref() {
             Some(reference) => Some(self.read_app_cut(reference).await?),
