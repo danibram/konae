@@ -29,6 +29,8 @@ PASSWORD = "synthetic-app-password"
 APP_ID = "recovery_drill"
 SETUP_KEY = "synthetic-recovery-setup-key"
 RELEASE_MARKER = "recovery-http-r1"
+SEED_ATTACHMENT = b"synthetic private attachment for recovery"
+ACTIVE_ATTACHMENT = b"private attachment uploaded after S3 enrollment"
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS entries (
     idempotency_key TEXT PRIMARY KEY,
@@ -210,21 +212,31 @@ def add_entry(port, host, cookie, arguments, *, function_writes, replay=False):
         assert not replay, "A Function replay ran again after its receipt was committed."
 
 
-def check_app_state(port, host, file_id, expected_keys):
+def upload_private(port, host, cookie, name, contents):
+    transfer = upload(port, host, cookie, contents)
+    file = runtime_call(port, host, cookie, "files_upload", {
+        "transferId": transfer, "name": name, "type": "text/plain",
+        "visibility": "private",
+    })
+    return file["id"]
+
+
+def check_app_state(port, host, files, expected_keys):
     _, first_cookie = app_login(port, host, ACCOUNTS[0])
     _, second_cookie = app_login(port, host, ACCOUNTS[1])
     rows = runtime_call(port, host, first_cookie, "entries.mine", {})
     second_rows = runtime_call(port, host, second_cookie, "entries.mine", {})
     assert {row["idempotency_key"] for row in rows} == set(expected_keys), rows
     assert second_rows == [], second_rows
-    own_file, _ = app_request(port, host, f"/_konae/files/{file_id}", cookie=first_cookie)
-    assert own_file == b"synthetic private attachment for recovery"
-    try:
-        app_request(port, host, f"/_konae/files/{file_id}", cookie=second_cookie)
-    except HTTPError as error:
-        assert error.code == 404, error.code
-    else:
-        raise AssertionError("A different app account read a private file.")
+    for file_id, contents in files:
+        own_file, _ = app_request(port, host, f"/_konae/files/{file_id}", cookie=first_cookie)
+        assert own_file == contents
+        try:
+            app_request(port, host, f"/_konae/files/{file_id}", cookie=second_cookie)
+        except HTTPError as error:
+            assert error.code == 404, error.code
+        else:
+            raise AssertionError("A different app account read a private file.")
     page, _ = app_request(port, host, "/")
     assert RELEASE_MARKER.encode() in page, "The published app revision did not recover."
     return first_cookie, second_cookie
@@ -376,11 +388,14 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     durable = durability_settings(env, endpoint=gate.endpoint)
     lab_root.mkdir()
     initial = dict(durable, KONAE_DATA_DIR=str(source_root), KONAE_DURABILITY_BOOTSTRAP="1")
+    files = [(file_id, SEED_ATTACHMENT)]
     with server(binary, initial) as (port, first_process):
-        first_cookie, _ = check_app_state(port, host, file_id, {"entry-once"})
+        first_cookie, _ = check_app_state(port, host, files, {"entry-once"})
+        active_file = upload_private(port, host, first_cookie, "active.txt", ACTIVE_ATTACHMENT)
+        files.append((active_file, ACTIVE_ATTACHMENT))
         initial_event = len(gate.observe())
         write(port, host, first_cookie, {
-            "key": "confirmed-before-cut", "fileId": file_id, "body": "confirmed before crash",
+            "key": "confirmed-before-cut", "fileId": active_file, "body": "confirmed before crash",
         })
         confirmed = ["entry-once", "confirmed-before-cut"]
         pointer = last_confirmed_pointer(gate.observe()[initial_event:])
@@ -414,7 +429,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
 
     recovered_root = lab_root / "recovered-before-pointer"
     with start_after_takeover(binary, durable, recovered_root) as (port, replacement):
-        cookie, _ = check_app_state(port, host, file_id, set(confirmed))
+        cookie, _ = check_app_state(port, host, files, set(confirmed))
         rows = runtime_call(port, host, cookie, "entries.mine", {})
         assert "not-confirmed-before-pointer" not in {row["idempotency_key"] for row in rows}
         assert_app_refuses(binary, dict(durable), source_root, host,
@@ -445,7 +460,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     final_root = lab_root / "recovered-after-pointer"
     final_start = len(gate.observe())
     with start_after_takeover(binary, durable, final_root) as (port, final_process):
-        old_cookie, _ = check_app_state(port, host, file_id, set(confirmed) | {"published-response-lost"})
+        old_cookie, _ = check_app_state(port, host, files, set(confirmed) | {"published-response-lost"})
         write(port, host, old_cookie, {
             "key": "published-response-lost", "fileId": file_id, "body": "retry is idempotent",
         }, replay=True)
@@ -456,7 +471,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
             takeover_root = lab_root / "paused-writer-takeover"
             with start_after_takeover(binary, durable, takeover_root) as (takeover_port, _takeover):
                 takeover_cookie, _ = check_app_state(
-                    takeover_port, host, file_id, set(confirmed) | {"published-response-lost"}
+                    takeover_port, host, files, set(confirmed) | {"published-response-lost"}
                 )
                 write(takeover_port, host, takeover_cookie, {
                     "key": "takeover-writer", "fileId": file_id, "body": "new lease owner",
@@ -542,13 +557,7 @@ def main():
             host, inspected = publish(port, owner, function_writes)
             _, first_cookie = app_account(port, host, ACCOUNTS[0])
             _, second_cookie = app_account(port, host, ACCOUNTS[1])
-            contents = b"synthetic private attachment for recovery"
-            transfer = upload(port, host, first_cookie, contents)
-            file = runtime_call(port, host, first_cookie, "files_upload", {
-                "transferId": transfer, "name": "private.txt", "type": "text/plain",
-                "visibility": "private",
-            })
-            file_id = file["id"]
+            file_id = upload_private(port, host, first_cookie, "private.txt", SEED_ATTACHMENT)
             write(port, host, first_cookie, {
                 "key": "entry-once", "fileId": file_id, "body": "owned by Ana",
             })
@@ -560,7 +569,7 @@ def main():
             assert len(first_rows) == 1 and first_rows[0]["file_id"] == file_id, first_rows
             assert second_rows == [], second_rows
             body, _ = app_request(port, host, f"/_konae/files/{file_id}", cookie=first_cookie)
-            assert body == contents
+            assert body == SEED_ATTACHMENT
             try:
                 app_request(port, host, f"/_konae/files/{file_id}", cookie=second_cookie)
             except HTTPError as error:
