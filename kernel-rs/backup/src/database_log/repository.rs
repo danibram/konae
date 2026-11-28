@@ -5,6 +5,7 @@ use aws_sdk_s3::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -20,6 +21,8 @@ const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const SEGMENT_METADATA_BYTES: usize = 4096;
 const MAX_CHAIN: usize = 4096;
 const ENVELOPE_BYTES: usize = 28;
+const APP_CUT_BYTES: usize = 8 * 1024 * 1024;
+const APP_BLOCK_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 struct Object {
@@ -41,6 +44,64 @@ struct SegmentRef {
     object: Object,
 }
 
+/// Authenticated pointer to the immutable non-WAL parts of one app cut.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCutRef {
+    pub key: String,
+    pub sha256: String,
+    pub sequence: u64,
+    pub published_revision: u64,
+    pub permissions_sha256: String,
+}
+
+/// An uploaded app-cut manifest that has not yet been installed in the head.
+#[derive(Clone, Debug)]
+pub struct PreparedAppCut {
+    scope: String,
+    object: Object,
+    published_revision: u64,
+    permissions_sha256: String,
+}
+
+/// The authenticated app metadata and immutable file blocks selected by a head.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCutPackage {
+    pub version: u32,
+    pub metadata: serde_json::Value,
+    pub files: Vec<AppCutFile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCutFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+    pub blocks: Vec<AppCutBlock>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppCutBlock {
+    pub key: String,
+    pub size: u32,
+    pub sha256: String,
+}
+
+impl PreparedAppCut {
+    fn reference(&self, sequence: u64) -> AppCutRef {
+        AppCutRef {
+            key: self.object.key.clone(),
+            sha256: self.object.sha256.clone(),
+            sequence,
+            published_revision: self.published_revision,
+            permissions_sha256: self.permissions_sha256.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Head {
     format: u32,
@@ -53,6 +114,8 @@ struct Head {
     segments: u32,
     snapshot: Snapshot,
     tail: Option<SegmentRef>,
+    #[serde(default)]
+    app_cut: Option<AppCutRef>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -114,6 +177,191 @@ impl Lease {
     pub fn epoch(&self) -> u64 {
         self.version.head.epoch
     }
+
+    pub(super) fn recovered(&self) -> bool {
+        self.recovered
+    }
+
+    pub(super) fn deadline(&self) -> tokio::time::Instant {
+        self.deadline
+    }
+
+    pub fn app_cut_ref(&self) -> Option<&AppCutRef> {
+        self.version.head.app_cut.as_ref()
+    }
+}
+
+/// A claimed and replayed database that has not been opened to the Kernel.
+/// The caller validates and installs its app cut before handing it to `Database`.
+pub struct Recovery {
+    repository: Repository,
+    lease: Lease,
+    destination: PathBuf,
+    app_cut_manifest: Option<Vec<u8>>,
+}
+
+impl Recovery {
+    pub(super) fn heartbeat_interval(&self) -> Duration {
+        self.repository.heartbeat_interval()
+    }
+
+    pub fn app_cut_ref(&self) -> Option<&AppCutRef> {
+        self.lease.app_cut_ref()
+    }
+
+    pub fn app_cut_manifest(&self) -> Option<&[u8]> {
+        self.app_cut_manifest.as_deref()
+    }
+
+    pub fn destination(&self) -> &Path {
+        &self.destination
+    }
+
+    /// Verifies that no other owner replaced the head during staging.
+    pub async fn verify_lease(&mut self) -> Result<()> {
+        self.repository.verify_lease(&mut self.lease).await
+    }
+
+    /// Updates the unopened database path after the staged app tree is installed.
+    pub fn relocate_database(&mut self, destination: &Path) -> Result<()> {
+        if destination == self.destination {
+            return Ok(());
+        }
+        let current = self.destination.try_exists()?;
+        let target = destination.try_exists()?;
+        ensure!(
+            current ^ target,
+            "Recovery database must exist at exactly one of its staging or final paths."
+        );
+        if current {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::rename(&self.destination, destination)?;
+        }
+        validate_image(destination)?;
+        if let Some(parent) = destination.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        self.destination = destination.to_owned();
+        Ok(())
+    }
+
+    /// Downloads and verifies every file selected by the authenticated cut manifest.
+    pub async fn materialize_app_cut(&mut self, destination: &Path) -> Result<AppCutPackage> {
+        let manifest = self
+            .app_cut_manifest
+            .as_deref()
+            .context("Durable database head has no app cut.")?;
+        let package: AppCutPackage = serde_json::from_slice(manifest)
+            .context("App-cut manifest has an unsupported shape.")?;
+        ensure!(
+            package.version == 1,
+            "App-cut manifest version is not supported."
+        );
+        ensure!(
+            package.metadata.is_object(),
+            "App-cut metadata must be a JSON object."
+        );
+        let reference = self
+            .lease
+            .app_cut_ref()
+            .context("Durable database head has no app cut.")?;
+        ensure!(
+            package.metadata["publishedRevision"].as_u64() == Some(reference.published_revision)
+                && package.metadata["permissionsSha256"].as_str()
+                    == Some(reference.permissions_sha256.as_str()),
+            "App-cut metadata differs from its head reference."
+        );
+        ensure!(
+            !destination.try_exists()?,
+            "App-cut materialization needs an empty staging path."
+        );
+        let mut paths = HashSet::new();
+        for file in &package.files {
+            ensure!(
+                crate::safe_relative_path(&file.path)
+                    && !file.path.contains('\0')
+                    && paths.insert(file.path.as_str())
+                    && hex_lower(&file.sha256, 64),
+                "App-cut manifest has an invalid or duplicate path."
+            );
+            ensure!(
+                file.size.div_ceil(APP_BLOCK_BYTES as u64) == file.blocks.len() as u64,
+                "App-cut file {} has the wrong block count.",
+                file.path
+            );
+            for (index, block) in file.blocks.iter().enumerate() {
+                ensure!(
+                    block.key.starts_with("app-data/")
+                        && hex_lower(&block.sha256, 64)
+                        && block.size > 0
+                        && block.size as usize <= APP_BLOCK_BYTES
+                        && (index + 1 == file.blocks.len()
+                            || block.size as usize == APP_BLOCK_BYTES),
+                    "App-cut file {} has an invalid block reference.",
+                    file.path
+                );
+            }
+        }
+        for file in &package.files {
+            for (slash, _) in file.path.match_indices('/') {
+                ensure!(
+                    !paths.contains(&file.path[..slash]),
+                    "App-cut path is both a file and a directory."
+                );
+            }
+        }
+        std::fs::create_dir_all(destination)?;
+        let mut cleanup = RemoveDirectory(destination.to_owned(), false);
+        for file in &package.files {
+            let target = destination.join(&file.path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)?;
+            let mut file_hash = Sha256::new();
+            let mut file_size = 0u64;
+            for block in &file.blocks {
+                self.repository.renew_if_due(&mut self.lease).await?;
+                let object = Object {
+                    key: block.key.clone(),
+                    sha256: block.sha256.clone(),
+                };
+                let bytes = self.repository.get_object(&object, APP_BLOCK_BYTES).await?;
+                ensure!(
+                    bytes.len() == block.size as usize,
+                    "App-cut block size differs for {}.",
+                    file.path
+                );
+                file_size = file_size
+                    .checked_add(bytes.len() as u64)
+                    .context("App-cut file size overflow.")?;
+                file_hash.update(&bytes);
+                output.write_all(&bytes)?;
+            }
+            ensure!(
+                file_size == file.size && hex::encode(file_hash.finalize()) == file.sha256,
+                "App-cut file {} failed its size or SHA-256 check.",
+                file.path
+            );
+            output.sync_all()?;
+        }
+        std::fs::File::open(destination)?.sync_all()?;
+        cleanup.1 = true;
+        Ok(package)
+    }
+
+    pub async fn renew(&mut self) -> Result<()> {
+        self.repository.renew(&mut self.lease).await
+    }
+
+    pub(super) fn into_parts(self) -> (Repository, Lease, PathBuf) {
+        (self.repository, self.lease, self.destination)
+    }
 }
 
 #[derive(Clone)]
@@ -161,6 +409,20 @@ impl Repository {
 
     /// Seeds a new repository from a closed SQLite image.
     pub async fn create(&self, image: &Path) -> Result<Lease> {
+        self.create_inner(image, None).await
+    }
+
+    /// Seeds a new repository and its first app cut under one conditional head write.
+    pub async fn create_with_app_cut(
+        &self,
+        image: &Path,
+        app_cut: PreparedAppCut,
+    ) -> Result<Lease> {
+        self.check_prepared(&app_cut).await?;
+        self.create_inner(image, Some(app_cut)).await
+    }
+
+    async fn create_inner(&self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<Lease> {
         ensure!(
             self.read_head().await?.is_none(),
             "Durable database is already initialized."
@@ -178,10 +440,107 @@ impl Repository {
                 segments: 0,
                 snapshot,
                 tail: None,
+                app_cut: app_cut.map(|cut| cut.reference(0)),
             },
             None,
         )
         .await
+    }
+
+    /// Uploads an immutable cut manifest without changing the authoritative head.
+    pub async fn prepare_app_cut(
+        &self,
+        staging: &Path,
+        metadata: serde_json::Value,
+        published_revision: u64,
+        permissions_sha256: &str,
+    ) -> Result<PreparedAppCut> {
+        ensure!(
+            metadata.is_object(),
+            "App-cut metadata must be a JSON object."
+        );
+        ensure!(
+            hex_lower(permissions_sha256, 64),
+            "App-cut permissions need a lowercase SHA-256."
+        );
+        ensure!(
+            metadata["publishedRevision"].as_u64() == Some(published_revision)
+                && metadata["permissionsSha256"].as_str() == Some(permissions_sha256),
+            "App-cut metadata differs from its head reference."
+        );
+        let mut files = Vec::new();
+        for (relative, path) in app_files(staging)? {
+            ensure!(
+                relative != "data/database.sqlite"
+                    && !relative.ends_with("-wal")
+                    && !relative.ends_with("-shm")
+                    && !relative.ends_with("-journal"),
+                "The app cut stores business SQLite through the durable WAL head."
+            );
+            let mut input = std::fs::File::open(path)?;
+            let mut content_hash = Sha256::new();
+            let mut size = 0u64;
+            let mut blocks = Vec::new();
+            loop {
+                let mut bytes = Vec::with_capacity(APP_BLOCK_BYTES);
+                Read::by_ref(&mut input)
+                    .take(APP_BLOCK_BYTES as u64)
+                    .read_to_end(&mut bytes)?;
+                if bytes.is_empty() {
+                    break;
+                }
+                size = size
+                    .checked_add(bytes.len() as u64)
+                    .context("App-cut file size overflow.")?;
+                content_hash.update(&bytes);
+                let block_size = bytes.len() as u32;
+                let object = self.put_app_data(bytes).await?;
+                blocks.push(AppCutBlock {
+                    key: object.key,
+                    size: block_size,
+                    sha256: object.sha256,
+                });
+            }
+            files.push(AppCutFile {
+                path: relative,
+                size,
+                sha256: hex::encode(content_hash.finalize()),
+                blocks,
+            });
+        }
+        let package = AppCutPackage {
+            version: 1,
+            metadata,
+            files,
+        };
+        let manifest = serde_json::to_vec(&package)?;
+        ensure!(
+            !manifest.is_empty() && manifest.len() <= APP_CUT_BYTES,
+            "App-cut manifest exceeds {} MiB.",
+            APP_CUT_BYTES / (1024 * 1024)
+        );
+        let object = self.put_object("app-cuts", manifest).await?;
+        Ok(PreparedAppCut {
+            scope: self.scope.clone(),
+            object,
+            published_revision,
+            permissions_sha256: permissions_sha256.to_owned(),
+        })
+    }
+
+    /// Publishes a cut whose dependencies were uploaded before this call.
+    pub async fn publish_app_cut(
+        &self,
+        lease: &mut Lease,
+        prepared: PreparedAppCut,
+    ) -> Result<AppCutRef> {
+        self.check_prepared(&prepared).await?;
+        self.require_recovered(lease)?;
+        let mut proposed = lease.version.head.clone();
+        let reference = prepared.reference(proposed.sequence);
+        proposed.app_cut = Some(reference.clone());
+        self.advance(lease, proposed).await?;
+        Ok(reference)
     }
 
     /// Takes an expired lease and pins the version the receiver must recover.
@@ -207,7 +566,49 @@ impl Repository {
         self.advance(lease, proposed).await
     }
 
+    /// Reads back the authoritative head to reject an owner displaced by clock skew.
+    pub async fn verify_lease(&self, lease: &mut Lease) -> Result<()> {
+        self.require_writer(lease)?;
+        let observed = self
+            .read_head()
+            .await?
+            .context("Durable database head is missing.")?;
+        let current = &lease.version;
+        if observed.etag != current.etag
+            || observed.head.owner != current.head.owner
+            || observed.head.epoch != current.head.epoch
+            || observed.head.revision != current.head.revision
+        {
+            lease.usable = false;
+            anyhow::bail!("Durable database writer lease was replaced.");
+        }
+        Ok(())
+    }
+
+    async fn check_prepared(&self, prepared: &PreparedAppCut) -> Result<()> {
+        ensure!(
+            prepared.scope == self.scope,
+            "Prepared app cut belongs to another durable database."
+        );
+        let reference = prepared.reference(0);
+        self.read_app_cut(&reference).await?;
+        Ok(())
+    }
+
     pub async fn append(&self, lease: &mut Lease, segment: &Segment) -> Result<u64> {
+        self.append_with_app_cut(lease, segment, None).await
+    }
+
+    /// Publishes the WAL segment and optional app cut with the same head CAS.
+    pub async fn append_with_app_cut(
+        &self,
+        lease: &mut Lease,
+        segment: &Segment,
+        app_cut: Option<PreparedAppCut>,
+    ) -> Result<u64> {
+        if let Some(cut) = app_cut.as_ref() {
+            self.check_prepared(cut).await?;
+        }
         self.require_recovered(lease)?;
         let mut proposed = lease.version.head.clone();
         let first = proposed
@@ -247,12 +648,28 @@ impl Repository {
             last,
             object,
         });
+        if let Some(cut) = app_cut {
+            proposed.app_cut = Some(cut.reference(last));
+        }
         self.advance(lease, proposed).await?;
         Ok(last)
     }
 
     /// The image represents the lease's confirmed sequence.
     pub async fn checkpoint(&self, lease: &mut Lease, image: &Path) -> Result<()> {
+        self.checkpoint_with_app_cut(lease, image, None).await
+    }
+
+    /// Publishes a closed database image and optional app cut with the same head CAS.
+    pub async fn checkpoint_with_app_cut(
+        &self,
+        lease: &mut Lease,
+        image: &Path,
+        app_cut: Option<PreparedAppCut>,
+    ) -> Result<()> {
+        if let Some(cut) = app_cut.as_ref() {
+            self.check_prepared(cut).await?;
+        }
         self.require_recovered(lease)?;
         let snapshot = self
             .put_snapshot(image, lease.sequence(), Some(lease))
@@ -262,7 +679,86 @@ impl Repository {
         proposed.tail = None;
         proposed.segments = 0;
         proposed.wal_bytes = 0;
+        if let Some(cut) = app_cut {
+            proposed.app_cut = Some(cut.reference(proposed.sequence));
+        }
         self.advance(lease, proposed).await
+    }
+
+    /// Replaces the durable database image and app cut in one head CAS.
+    pub async fn replace_with_app_cut(
+        &self,
+        lease: &mut Lease,
+        image: &Path,
+        app_cut: PreparedAppCut,
+    ) -> Result<()> {
+        self.checkpoint_with_app_cut(lease, image, Some(app_cut))
+            .await
+    }
+
+    /// Claims and replays one repository without opening the recovered database.
+    pub async fn begin_recovery(&self, destination: &Path) -> Result<Recovery> {
+        let mut lease = self.claim().await?;
+        self.recover(&mut lease, destination).await?;
+        let app_cut_manifest = match lease.app_cut_ref() {
+            Some(reference) => Some(self.read_app_cut(reference).await?),
+            None => None,
+        };
+        Ok(Recovery {
+            repository: self.clone(),
+            lease,
+            destination: destination.to_owned(),
+            app_cut_manifest,
+        })
+    }
+
+    /// Reads and authenticates the immutable manifest selected by the head.
+    pub async fn read_app_cut(&self, reference: &AppCutRef) -> Result<Vec<u8>> {
+        ensure!(
+            reference.key.starts_with("app-cuts/")
+                && hex_lower(&reference.sha256, 64)
+                && hex_lower(&reference.permissions_sha256, 64),
+            "Invalid app-cut reference."
+        );
+        let object = Object {
+            key: reference.key.clone(),
+            sha256: reference.sha256.clone(),
+        };
+        let bytes = self.get_object(&object, APP_CUT_BYTES).await?;
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .context("App-cut manifest is not valid JSON.")?;
+        Ok(bytes)
+    }
+
+    async fn put_app_data(&self, bytes: Vec<u8>) -> Result<Object> {
+        let sha256 = hex::encode(Sha256::digest(&bytes));
+        let key = format!("app-data/{sha256}");
+        let object = Object {
+            key: key.clone(),
+            sha256: sha256.clone(),
+        };
+        let encrypted = self.key.seal(&self.scope, &key, bytes)?;
+        let result = self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(format!("{}/{key}", self.scope))
+            .if_none_match("*")
+            .body(encrypted.into())
+            .send()
+            .await;
+        match result {
+            Ok(_) => Ok(object),
+            Err(failure)
+                if failure
+                    .raw_response()
+                    .is_some_and(|response| response.status().as_u16() == 412) =>
+            {
+                self.get_object(&object, APP_BLOCK_BYTES).await?;
+                Ok(object)
+            }
+            Err(failure) => Err(failure).context("Could not write immutable app-cut block."),
+        }
     }
 
     /// Rebuilds an unopened image. The caller must hold admission closed through this call.
@@ -529,7 +1025,13 @@ impl Repository {
                 && head.snapshot.at <= head.sequence
                 && head.segments as usize <= MAX_CHAIN
                 && (head.segments == 0) == head.tail.is_none()
-                && (head.snapshot.at == head.sequence) == head.tail.is_none(),
+                && (head.snapshot.at == head.sequence) == head.tail.is_none()
+                && head.app_cut.as_ref().is_none_or(|cut| {
+                    cut.sequence <= head.sequence
+                        && cut.key.starts_with("app-cuts/")
+                        && hex_lower(&cut.sha256, 64)
+                        && hex_lower(&cut.permissions_sha256, 64)
+                }),
             "Invalid durable database head."
         );
         Ok(Some(VersionedHead { head, etag }))
@@ -653,6 +1155,13 @@ fn id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
+fn hex_lower(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn now_ms() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
@@ -670,4 +1179,58 @@ impl Drop for Temporary {
             let _ = std::fs::remove_file(PathBuf::from(sidecar));
         }
     }
+}
+
+struct RemoveDirectory(PathBuf, bool);
+impl Drop for RemoveDirectory {
+    fn drop(&mut self) {
+        if !self.1 {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn app_files(root: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let metadata =
+        std::fs::symlink_metadata(root).context("App-cut staging directory is missing.")?;
+    ensure!(
+        metadata.file_type().is_dir(),
+        "App-cut staging path must be a directory."
+    );
+    fn visit(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) -> Result<()> {
+        for entry in std::fs::read_dir(directory)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                visit(root, &path, files)?;
+            } else {
+                ensure!(
+                    kind.is_file(),
+                    "App-cut staging cannot contain links or special files."
+                );
+                let relative = path.strip_prefix(root)?;
+                let relative = relative
+                    .components()
+                    .map(|part| match part {
+                        std::path::Component::Normal(value) => {
+                            value.to_str().context("App-cut paths must be UTF-8.")
+                        }
+                        _ => anyhow::bail!("App-cut path escapes its staging directory."),
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .join("/");
+                ensure!(
+                    crate::safe_relative_path(&relative) && !relative.contains('\0'),
+                    "App-cut path is invalid."
+                );
+                files.push((relative, path));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    visit(root, root, &mut files)?;
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(files)
 }
