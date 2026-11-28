@@ -277,22 +277,26 @@ describe("the published SDK prefixes every Kernel URL with the page's base path"
 });
 
 describe("files.upload sends the file's bytes in one request", () => {
-  async function uploadOn(pathname: string, putStatus: number, putError = "Use authenticated MCP for platform operations.") {
+  async function uploadOn(pathname: string, putStatus: number, putError = "Use authenticated MCP for platform operations.", direct = false, loseFirstPut = false) {
     const requests: string[] = [];
     const tools: string[] = [];
+    let puts = 0;
     const window: { miniapp?: { files: { upload: (file: File) => Promise<{ id: string; url: string }> } } } = {};
     const original = globalThis.fetch;
     globalThis.fetch = (async (url: string, init: RequestInit) => {
       requests.push(`${init.method} ${url}`);
       if (String(url).includes("/_konae/transfers/")) {
+        puts++;
+        if (direct && loseFirstPut && puts === 1) throw new TypeError("Response lost.");
         if (putStatus !== 200) return Response.json({ error: putError }, { status: putStatus });
+        if (direct) return Response.json({ result: { id: "file-1", name: "a.txt" } });
         return Response.json({ result: { transferId: "t-1", complete: true } });
       }
       const call = JSON.parse(String(init.body));
       if (!call.id) return new Response(null, { status: 202 });
       const name = call.params?.name;
       if (name) tools.push(name);
-      const result = name === "transfer_begin" ? { transferId: "t-1", chunkBytes: 65536 } : name === "files_upload" ? { id: "file-1", name: "a.txt" } : {};
+      const result = name === "transfer_begin" ? direct ? { transferId: "t-1", uploadUrl: "/_konae/transfers/t-1" } : { transferId: "t-1", chunkBytes: 65536 } : name === "files_upload" ? { id: "file-1", name: "a.txt" } : {};
       return Response.json({ jsonrpc: "2.0", id: call.id, result: call.method === "tools/call" ? { structuredContent: { result }, isError: false } : {} });
     }) as typeof fetch;
     try {
@@ -309,6 +313,22 @@ describe("files.upload sends the file's bytes in one request", () => {
     expect(stored).toEqual({ id: "file-1", name: "a.txt", url: "/p/notes/_konae/files/file-1" });
     expect(requests).toContain("PUT /p/notes/_konae/transfers/t-1");
     expect(tools).toEqual(["transfer_begin", "files_upload", "transfer_cancel"]);
+  });
+
+  test("uses the direct URL and retries a lost PUT response without a cleanup call", async () => {
+    const { stored, requests, tools } = await uploadOn("/p/notes/", 200, undefined, true, true);
+    expect(stored).toEqual({ id: "file-1", name: "a.txt", url: "/p/notes/_konae/files/file-1" });
+    expect(requests.filter((request) => request.startsWith("PUT "))).toEqual([
+      "PUT /p/notes/_konae/transfers/t-1",
+      "PUT /p/notes/_konae/transfers/t-1",
+    ]);
+    expect(tools).toEqual(["transfer_begin"]);
+  });
+
+  test("cancels a direct transfer after a refused upload", async () => {
+    const { stored, tools } = await uploadOn("/", 413, "File quota reached.", true);
+    expect((stored as Error).message).toBe("File quota reached.");
+    expect(tools).toEqual(["transfer_begin", "transfer_cancel"]);
   });
 
   test("a transfer path that answers 404 fails the upload and cancels the transfer", async () => {

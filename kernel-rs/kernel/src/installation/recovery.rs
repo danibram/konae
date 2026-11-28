@@ -154,7 +154,7 @@ pub async fn record(state: &AppState, entry: Entry) -> Result<()> {
     if targets.is_empty() {
         return Ok(());
     }
-    write(targets, state.s3.as_ref(), &state.data_bucket, &entry, state.copies.key()).await.map_err(|error_value| {
+    write(targets, state.copy_client(), state.copy_bucket(), &entry, state.copies.key()).await.map_err(|error_value| {
         anyhow::anyhow!(
             "The change holds on this server, but it could not be recorded at the copy target, so a restore could undo it: {error_value:#}. Repeat the same request to record it."
         )

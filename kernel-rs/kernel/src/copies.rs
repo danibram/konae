@@ -48,7 +48,7 @@ impl PathScope for Installation {
 }
 
 pub(crate) const DEPLOYMENT_DATABASES: [&str; 4] = ["database.sqlite", "identity.sqlite", "usage.sqlite", crate::layout::SECRETS_DATABASE];
-/// The prefix of copies in the installation's one bucket.
+/// The prefix of legacy copies in the configured copy bucket.
 pub const S3_PREFIX: &str = "copies/";
 const DEFAULT_INTERVAL_SECONDS: u64 = 3600;
 
@@ -79,7 +79,7 @@ pub struct CopyConfig {
 }
 
 impl CopyConfig {
-    /// `s3_configured` says whether `KONAE_S3_BUCKET` names a bucket.
+    /// `s3_configured` says whether a copy destination has S3 settings.
     pub fn from_env(data_root: &Path, s3_configured: bool) -> Result<Option<Self>> {
         // Refuses a short secret at startup rather than at the first copy.
         let key = CopyKey::from_env()?;
@@ -122,7 +122,7 @@ impl CopyConfig {
         match copy_s3 {
             None => {}
             Some("1") => {
-                ensure!(s3_configured, "KONAE_COPY_S3=1 needs KONAE_S3_BUCKET.");
+                ensure!(s3_configured, "KONAE_COPY_S3=1 needs a configured copy destination. Set KONAE_COPY_S3_BUCKET and its endpoint and keys, or configure the legacy KONAE_S3_BUCKET settings.");
                 targets.push(Target::S3 { prefix: S3_PREFIX.into() });
             }
             Some(_) => bail!("KONAE_COPY_S3 must be 1 when set."),
@@ -207,7 +207,7 @@ pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
         let kind = target.kind();
         let outcome = match &staged {
             Err(error_value) => Err(anyhow::anyhow!("the snapshot failed: {error_value:#}")),
-            Ok(staged) => match recovery::start_with_key(target, state.s3.as_ref(), &state.data_bucket, state.copies.key()).await {
+            Ok(staged) => match recovery::start_with_key(target, state.copy_client(), state.copy_bucket(), state.copies.key()).await {
                 Ok(()) => send(state, target, &staging, staged, &id, &mut cache).await,
                 Err(error_value) => Err(error_value.context("the revocation record could not be started")),
             },
@@ -265,8 +265,8 @@ async fn send(state: &AppState, target: &Target, staging: &Path, staged: &Staged
             tokio::task::spawn_blocking(move || send_to_directory(&staging, &directory, &id, &manifest, &legacy, installation.as_ref())).await?
         }
         Target::S3 { prefix } => {
-            let client = state.s3.as_ref().context("S3 is not configured.")?;
-            let target = S3CopyTarget { client, bucket: &state.data_bucket, prefix, key: state.copies.key().map(CopyKey::files) };
+            let client = state.copy_client().context("Copy S3 is not configured.")?;
+            let target = S3CopyTarget { client, bucket: state.copy_bucket(), prefix, key: state.copies.key().map(CopyKey::files) };
             send_to_s3(target, staging, &staged.manifest, id, cache, &staged.legacy_blobs, state.installation.as_ref()).await
         }
     }
@@ -280,8 +280,8 @@ async fn prune(state: &AppState, target: &Target, id: &str, cache: &mut Manifest
             tokio::task::spawn_blocking(move || prune_directory(&directory, now_ms())).await?
         }
         Target::S3 { prefix } => {
-            let s3 = state.s3.as_ref().context("S3 is not configured.")?;
-            prune_s3_cached(s3, &state.data_bucket, prefix, id, now_ms(), cache).await
+            let s3 = state.copy_client().context("Copy S3 is not configured.")?;
+            prune_s3_cached(s3, state.copy_bucket(), prefix, id, now_ms(), cache).await
         }
     }
 }
@@ -463,7 +463,7 @@ async fn source_for(from: &str) -> Result<Source> {
             let (bucket, prefix) = location.split_once('/').unwrap_or((location, ""));
             ensure!(!bucket.is_empty(), "{}", restore_usage());
             let (client, _) = crate::copy_bucket_from_env()?
-                .context("Set KONAE_S3_BUCKET, KONAE_S3_ENDPOINT and its keys to restore from S3.")?;
+                .context("Set KONAE_COPY_S3_BUCKET, KONAE_COPY_S3_ENDPOINT and its keys, or configure the legacy KONAE_S3_BUCKET settings, to restore from S3.")?;
             Source::S3 { client, bucket: bucket.to_owned(), prefix: normalize_prefix(prefix) }
         }
         None => Source::Directory(PathBuf::from(from)),
@@ -1053,7 +1053,7 @@ mod tests {
         assert_eq!(config.interval, Duration::from_secs(3600));
         let refuse = |dir, copy_s3, interval, s3| CopyConfig::parse(Vec::new(), dir, copy_s3, interval, data, s3).unwrap_err().to_string();
         assert!(refuse(Some("/srv/konae/data/copies"), None, None, false).contains("outside"));
-        assert_eq!(refuse(None, Some("1"), None, false), "KONAE_COPY_S3=1 needs KONAE_S3_BUCKET.");
+        assert!(refuse(None, Some("1"), None, false).starts_with("KONAE_COPY_S3=1 needs a configured copy destination."));
         assert_eq!(refuse(None, Some("copies/"), None, true), "KONAE_COPY_S3 must be 1 when set.");
         assert!(refuse(Some("/mnt/second"), None, Some("0"), false).contains("above zero"));
     }
@@ -1086,6 +1086,33 @@ mod tests {
         for path in [source, copies, restored] {
             let _ = std::fs::remove_dir_all(path);
         }
+    }
+
+    #[tokio::test]
+    async fn an_s3_copy_destination_keeps_live_file_bytes_on_disk() {
+        let (source, restored) = (scratch("copy-local-live"), scratch("copy-local-restored"));
+        let (deployment, _) = seed(&source);
+        let files = crate::layout::files(&source, &deployment.id);
+        let index: Value = serde_json::from_slice(&std::fs::read(files.join("index.json")).unwrap()).unwrap();
+        let file_id = index[0]["id"].as_str().unwrap();
+        let live_path = files.join(format!("{file_id}.blob"));
+        assert_eq!(std::fs::read(&live_path).unwrap(), b"attachment");
+
+        let mut state = state(&source);
+        let client = fake_s3_client().await;
+        state.copy_s3 = Some((client.clone(), "copy-only".into()));
+        Arc::get_mut(&mut state.copies).unwrap().key = Some(Arc::new(CopyKey::derive(TEST_SECRET)));
+        assert_eq!(state.files.store.kind(), "local");
+
+        let target = Target::S3 { prefix: S3_PREFIX.into() };
+        let id = run_copy(&state, std::slice::from_ref(&target)).await.unwrap();
+        assert_eq!(std::fs::read(&live_path).unwrap(), b"attachment", "a copy does not move the live attachment");
+        let remote = Source::S3 { client, bucket: "copy-only".into(), prefix: S3_PREFIX.into() };
+        restore(&remote, Some(&id), &restored, state.copies.key(), &crate::installation::Installation::for_test()).await.unwrap();
+        assert_eq!(std::fs::read(crate::layout::files(&restored, &deployment.id).join(format!("{file_id}.blob"))).unwrap(), b"attachment");
+
+        let _ = std::fs::remove_dir_all(source);
+        let _ = std::fs::remove_dir_all(restored);
     }
 
     #[tokio::test]
@@ -1279,7 +1306,7 @@ mod tests {
         let blob_id = index[0]["id"].as_str().unwrap();
         let mut state = state(&source);
         let (client, metrics) = fake_s3_client_with_metrics().await;
-        state.s3 = Some(client.clone());
+        state.copy_s3 = Some((client.clone(), "data".into()));
         Arc::get_mut(&mut state.copies).unwrap().key = Some(Arc::new(CopyKey::derive(TEST_SECRET)));
         let target = s3_target();
         let store_gets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
