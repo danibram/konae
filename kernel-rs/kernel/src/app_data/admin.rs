@@ -41,6 +41,11 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
         }
     };
     let operation = body.get("operation").and_then(Value::as_str).unwrap_or("");
+    if !matches!(operation, "inspect" | "browse" | "list-backups")
+        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app data through the Owner database door")
+    {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     if !matches!(operation, "list-backups" | "restore-backup") {
         if let Err(refused) = modules::require_on(&deployment.modules, "actions") { return refusal_error(&refused); }
     }

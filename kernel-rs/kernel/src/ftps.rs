@@ -410,6 +410,12 @@ impl Backend for BackendState {
         data: &mut (dyn AsyncRead + Send + Unpin),
     ) -> std::result::Result<u64, FsError> {
         let relative_path = normalize_device_path(path)?;
+        if self.state.app_recovery.protects(&user.deployment.id)
+            && (user.legacy.is_some()
+                || user.managed.as_ref().is_some_and(|credential| credential.kind == "device"))
+        {
+            return Err(FsError::PermissionDenied);
+        }
         if let Some(credential) = user
             .managed
             .as_ref()
@@ -1098,6 +1104,7 @@ pub async fn issue_member_upload(
     user_id: &str,
     destination: &str,
 ) -> Result<Value> {
+    state.app_recovery.reject_cut_change(&deployment.id, "issue an FTPS upload credential")?;
     ensure!(
         !user_id.is_empty(),
         "An app account is required for FTPS uploads."
@@ -1179,6 +1186,9 @@ pub async fn owner_credentials_call(
     tool: &str,
     input: &Value,
 ) -> Result<Value> {
+    if tool != "ftps_credentials_list" {
+        state.app_recovery.reject_cut_change(&deployment.id, "change FTPS credentials")?;
+    }
     ensure!(
         input.get("projectId").and_then(Value::as_str) == Some(deployment.project_id.as_str()),
         "Project not found or access denied."

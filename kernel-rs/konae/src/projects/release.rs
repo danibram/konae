@@ -347,6 +347,10 @@ pub(crate) async fn apply(
     crate::copies::Pending::through_catalogue(async {
             let id = a["planId"].as_str().unwrap();
             let row: (String,u64,String,u64,Option<String>,Option<String>,u64)=mcp::store(state)?.query_row("SELECT project,revision,transfer,expires,receipt,sources,source_revision FROM plans WHERE id=?1 AND owner=?2",params![id,owner.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+            let (_, _) = mcp::owned_project(state, owner, &row.0, "publish")?;
+            if let Some(deployment) = find_project_deployment(&*state.deployments.read().await, &row.0) {
+                state.kernel.app_recovery.reject_cut_change(&deployment.id, "publish the app")?;
+            }
             let _guard = database_lock(state, &format!("project:{}", row.0)).await;
             let (mut metadata, revision) = mcp::owned_project(state, owner, &row.0, "publish")?;
             let receipt: Option<String> =

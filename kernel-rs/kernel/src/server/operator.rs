@@ -340,6 +340,11 @@ fn read_test_reply(reader: impl Read) -> Result<(i64, crate::calls::SyntheticOut
 async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> Result<Value> {
     if name == "secret" {
         let deployment = find_project_deployment(&*state.deployments.read().await, id);
+        if words.words.first().map(String::as_str) == Some("set")
+            && let Some(deployment) = deployment.as_ref()
+        {
+            state.app_recovery.reject_cut_change(&deployment.id, "change app secrets")?;
+        }
         return match words.next().as_deref() {
             Some("list") => http::secrets_call(
                 &http::read_secrets(&state.data_root, id)?,
@@ -375,6 +380,16 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
         return import(state, id, words).await;
     }
     let deployment = served(state, id).await?;
+    let subcommand = words.words.first().map(String::as_str);
+    let refuses_cut_change = match name {
+        "module" | "invite" | "suspend" | "resume" | "signup-policy" | "maintenance" | "sql" => true,
+        "secret" | "api-key" => subcommand != Some("list"),
+        "test" => matches!(subcommand, Some("schedule" | "intake" | "reply" | "reset-effects")),
+        _ => false,
+    };
+    if refuses_cut_change {
+        state.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
+    }
     match name {
         "users" => {
             let mut arguments = json!({});

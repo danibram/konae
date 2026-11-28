@@ -1133,6 +1133,9 @@ pub async fn enqueue(state: &AppState, deployment: &Deployment, name: &str, inpu
 }
 
 pub async fn enqueue_with_traceparent(state: &AppState, deployment: &Deployment, name: &str, input: &Value, traceparent: Option<&str>) -> Response {
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "queue an app call") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") { return crate::refusal_error(&refused); }
     let source: Value = match serde_json::from_str(&deployment.actions) {
         Ok(source) => source,

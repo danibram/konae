@@ -183,12 +183,8 @@ impl AppRecovery {
         Ok(())
     }
 
-    pub(crate) fn reject_cut_change(&self, app_id: &str, operation: &str) -> Result<()> {
-        ensure!(
-            !self.protects(app_id),
-            "App {app_id} cannot {operation} until the Kernel can publish the matching app cut atomically. No app data was changed."
-        );
-        Ok(())
+    pub fn reject_cut_change(&self, app_id: &str, operation: &str) -> Result<()> {
+        cut_change_result(app_id, self.protects(app_id), operation)
     }
 
     /// The caller holds the app's exclusive database lock through this CAS.
@@ -293,6 +289,29 @@ impl AppRecovery {
         {
             app.unavailable.store(true, Ordering::Release);
         }
+    }
+}
+
+fn cut_change_result(app_id: &str, protected: bool, operation: &str) -> Result<()> {
+    ensure!(
+        !protected,
+        "App {app_id} cannot {operation} until the Kernel can publish the matching app cut atomically. No app data was changed."
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cut_change_result;
+
+    #[test]
+    fn cut_changes_are_allowed_for_local_apps_and_refused_for_protected_apps() {
+        assert!(cut_change_result("local-app", false, "publish the app").is_ok());
+        let refusal = cut_change_result("s3-app", true, "publish the app").unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "App s3-app cannot publish the app until the Kernel can publish the matching app cut atomically. No app data was changed."
+        );
     }
 }
 
