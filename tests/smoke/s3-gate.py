@@ -17,8 +17,11 @@ class S3Gate:
         self.events = []
         self.target = None
         self.stage = None
+        self.require_other_put = False
+        self.other_put_confirmed = False
         self.reached = Event()
         self.release = Event()
+        self.aborted = Event()
 
         gate = self
 
@@ -51,11 +54,20 @@ class S3Gate:
                 with gate.lock:
                     gate.events.append(event)
                     should_gate = (gate.target == self.path and self.command == "PUT"
-                                   and gate.stage is not None)
+                                   and gate.stage is not None
+                                   and (not gate.require_other_put or gate.other_put_confirmed))
                     stage = gate.stage if should_gate else None
+                if stage == "aborted":
+                    event["aborted"] = True
+                    self.close_connection = True
+                    return
                 if stage == "before":
                     gate.reached.set()
                     gate.release.wait()
+                    if gate.aborted.is_set():
+                        event["aborted"] = True
+                        self.close_connection = True
+                        return
 
                 connection = HTTPConnection(gate.host, gate.port, timeout=60)
                 try:
@@ -69,9 +81,16 @@ class S3Gate:
                     response = connection.getresponse()
                     payload = response.read()
                     event["status"] = response.status
+                    if self.command == "PUT" and self.path != gate.target and 200 <= response.status < 300:
+                        with gate.lock:
+                            gate.other_put_confirmed = True
                     if stage == "after" and 200 <= response.status < 300:
                         gate.reached.set()
                         gate.release.wait()
+                        if gate.aborted.is_set():
+                            event["response_dropped"] = True
+                            self.close_connection = True
+                            return
                     self.send_response(response.status, response.reason)
                     for name, value in response.getheaders():
                         if name.lower() not in {"connection", "transfer-encoding", "keep-alive"} and not (
@@ -104,19 +123,28 @@ class S3Gate:
         with self.lock:
             return list(self.events)
 
-    def arm(self, observed_path, stage):
+    def arm(self, observed_path, stage, require_other_put=False):
         if stage not in {"before", "after"}:
             raise ValueError("Gate stage must be before or after.")
         with self.lock:
             self.target = observed_path
             self.stage = stage
+            self.require_other_put = require_other_put
+            self.other_put_confirmed = False
             self.reached.clear()
             self.release.clear()
+            self.aborted.clear()
 
     def open(self):
         self.release.set()
         with self.lock:
             self.stage = None
+
+    def abort(self):
+        self.aborted.set()
+        self.release.set()
+        with self.lock:
+            self.stage = "aborted"
 
     def close(self):
         self.server.shutdown()
