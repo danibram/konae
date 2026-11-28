@@ -395,6 +395,7 @@ pub(crate) async fn wake_pending(state: &AppState) {
 pub(crate) fn record_delivery_result(data_root: &std::path::Path, scope: &str, intent_id: &str, recipient: &str, result: &str) -> anyhow::Result<Option<bool>> {
     let Some(app) = scope.strip_prefix("deployment:") else { return Ok(None) };
     let path = crate::layout::data(data_root, app).join("database.sqlite");
+    crate::app_recovery::reject_path_cut_change(&path, "record an email delivery result")?;
     if !path.is_file() { return Ok(None) }
     let mut connection = crate::app_recovery::open_read_write(&path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
