@@ -745,10 +745,10 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
     Ok(())
 }
 
-fn app_connection(data_root: &Path, app_id: &str) -> Result<Connection> {
+fn app_connection(data_root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     let path = crate::layout::database(data_root, app_id);
     if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-    let db = Connection::open(path)?;
+    let db = crate::app_recovery::open_read_write(&path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(include_str!("calls-app.sql"))?;
     Ok(db)

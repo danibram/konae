@@ -1,4 +1,5 @@
 use super::*;
+use sha2::Digest;
 
 pub async fn serve_file(
     State(state): State<AppState>,
@@ -76,7 +77,13 @@ pub async fn file_response(state: &AppState, deployment: &str, metadata: &Value,
             return response;
         }
     };
-    let blob = match state.files.store.get(deployment, id, range.clone()).await {
+    let protected = state.app_recovery.protects(deployment);
+    if protected
+        && let Err(failure) = state.app_recovery.verify_available(deployment).await
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
+    let blob = match state.files.store.get(deployment, id, if protected { None } else { range.clone() }).await {
         Ok(Some(blob)) => blob,
         Ok(None) => return not_found(),
         Err(e) => {
@@ -95,8 +102,41 @@ pub async fn file_response(state: &AppState, deployment: &str, metadata: &Value,
         "image/avif",
     ]
     .contains(&content_type);
-    let length = blob.length;
-    let mut response = Response::new(Body::from_stream(tokio_util::io::ReaderStream::with_capacity(blob.reader, 64 * 1024)));
+    let (body, length) = if protected {
+        let expected_size = usize::try_from(size).unwrap_or(usize::MAX);
+        if size > state.files.limits.max_file_bytes || blob.length != size {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "Protected file size differs from its published index.");
+        }
+        let mut bytes = Vec::with_capacity(expected_size);
+        let mut reader = blob.reader;
+        if let Err(failure) = reader.read_to_end(&mut bytes).await {
+            return error(StatusCode::SERVICE_UNAVAILABLE, &format!("Protected file could not be read: {failure}"));
+        }
+        if bytes.len() as u64 != size
+            || metadata["sha256"].as_str().is_some_and(|expected| hex::encode(sha2::Sha256::digest(&bytes)) != expected)
+        {
+            return error(StatusCode::SERVICE_UNAVAILABLE, "Protected file bytes differ from their published digest.");
+        }
+        if let Err(failure) = state.app_recovery.verify_available(deployment).await {
+            return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+        }
+        let bytes = if let Some(range) = &range {
+            let start = usize::try_from(range.start).unwrap_or(usize::MAX);
+            let end = usize::try_from(range.end).unwrap_or(usize::MAX);
+            if end > bytes.len() || start > end {
+                return error(StatusCode::SERVICE_UNAVAILABLE, "Protected file range differs from its published index.");
+            }
+            bytes[start..end].to_vec()
+        } else {
+            bytes
+        };
+        let length = bytes.len() as u64;
+        (Body::from(bytes), length)
+    } else {
+        let length = blob.length;
+        (Body::from_stream(tokio_util::io::ReaderStream::with_capacity(blob.reader, 64 * 1024)), length)
+    };
+    let mut response = Response::new(body);
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));

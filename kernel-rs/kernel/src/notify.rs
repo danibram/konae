@@ -173,7 +173,7 @@ pub(crate) async fn handle_intent(state: &AppState, deployment: &Deployment, id:
     let intent_id = id.to_owned();
     let query_id = intent_id.clone();
     let payload = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<IntentPayload>> {
-        let connection = Connection::open(&path)?;
+        let connection = crate::app_recovery::open_read_write(&path)?;
         ensure_intent_schema(&connection)?;
         let row: Option<String> = connection.query_row(
             "SELECT payload_json FROM __konae_notify_intents WHERE id=?1 AND state='pending' AND COALESCE(transfer_state,'')<>'paused'", [query_id], |row| row.get::<_, String>(0)
@@ -247,7 +247,7 @@ pub(crate) async fn handle_intent(state: &AppState, deployment: &Deployment, id:
     }
     if !failed.get() {
         let path = crate::layout::data(&state.data_root, &deployment.id).join("database.sqlite");
-        if let Ok(connection) = Connection::open(&path) {
+        if let Ok(connection) = crate::app_recovery::open_read_write(&path) {
             let _ = connection.execute("UPDATE __konae_notify_intents SET state='handed_off' WHERE id=?1 AND state='pending'", [intent_id]);
         }
     }
@@ -291,7 +291,7 @@ pub fn spawn_worker(state: AppState) {
             let id = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
                 let path = crate::layout::data(&root, &query_app).join("database.sqlite");
                 if !path.is_file() { return Ok(None); }
-                let connection = Connection::open(path)?;
+                let connection = crate::app_recovery::open_read_write(&path)?;
                 ensure_intent_schema(&connection)?;
                 connection.query_row("SELECT id FROM __konae_notify_intents WHERE state='pending' AND COALESCE(transfer_state,'')<>'paused' ORDER BY created_at,id LIMIT 1", [], |row| row.get(0)).optional().map_err(Into::into)
             }).await;
@@ -319,7 +319,7 @@ pub fn spawn_worker(state: AppState) {
             let remains = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
                 let path = crate::layout::data(&root, &query_app).join("database.sqlite");
                 if !path.is_file() { return Ok(false); }
-                let connection = Connection::open(path)?;
+                let connection = crate::app_recovery::open_read_write(&path)?;
                 let schema = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents')", [], |row| row.get::<_, bool>(0))?;
                 if !schema { return Ok(false); }
                 let completed = match query_intent {
@@ -364,7 +364,7 @@ pub(crate) async fn wake_pending(state: &AppState) {
         let pending = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
             let path = crate::layout::data(&root, &app).join("database.sqlite");
             if !path.is_file() { return Ok(false); }
-            let connection = Connection::open(path)?;
+            let connection = crate::app_recovery::open_read_write(&path)?;
             let exists = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents')", [], |row| row.get::<_, bool>(0))?;
             if !exists { return Ok(false); }
             ensure_intent_schema(&connection)?;
@@ -390,7 +390,7 @@ pub(crate) fn record_delivery_result(data_root: &std::path::Path, scope: &str, i
     let Some(app) = scope.strip_prefix("deployment:") else { return Ok(None) };
     let path = crate::layout::data(data_root, app).join("database.sqlite");
     if !path.is_file() { return Ok(None) }
-    let mut connection = rusqlite::Connection::open(&path)?;
+    let mut connection = crate::app_recovery::open_read_write(&path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     anyhow::ensure!(transaction.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents'")?.exists([])?,

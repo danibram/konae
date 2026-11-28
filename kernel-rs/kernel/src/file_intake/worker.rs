@@ -14,7 +14,7 @@ pub(crate) fn spawn_worker(state: AppState) {
             let _ = tokio::task::spawn_blocking(move || -> Result<()> {
                 let path = crate::layout::database(&root, &id);
                 if path.is_file() {
-                    let connection = Connection::open(path)?;
+                    let connection = crate::app_recovery::open_read_write(&path)?;
                     if connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get::<_, bool>(0))? {
                         connection.execute("UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE state IN ('leased','pending')", [crate::now_ms() as i64])?;
                     }
@@ -159,7 +159,7 @@ async fn defer_retry(state: &AppState, app: &str) {
     let _write = crate::database_lock(state, app).await;
     let path = crate::layout::database(&state.data_root, app);
     let now = crate::now_ms() as i64;
-    if let Ok(connection) = Connection::open(path) {
+    if let Ok(connection) = crate::app_recovery::open_read_write(&path) {
         let _ = connection.execute("UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE state='leased'", [now + 5_000]);
     }
     let dispatcher = state.dispatcher.clone();
@@ -198,7 +198,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
     if !path.is_file() {
         return Ok(());
     }
-    let connection = Connection::open(path)?;
+    let connection = crate::app_recovery::open_read_write(path)?;
     let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get(0))?;
     if exists {
         let active: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs WHERE state='leased' AND leased_until>?1)", [crate::now_ms() as i64], |row| row.get(0))?;
@@ -211,7 +211,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
 }
 
 pub(crate) fn pause_export(path: &std::path::Path) -> Result<()> {
-    let connection = Connection::open(path)?;
+    let connection = crate::app_recovery::open_read_write(path)?;
     let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get(0))?;
     if exists {
         connection.execute(

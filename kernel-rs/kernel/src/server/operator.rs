@@ -765,6 +765,10 @@ mod tests {
 /// Runs the operator commands both binaries answer: `restore`, the file
 /// store commands and `reconcile`. Returns whether one ran.
 pub async fn operator_command(installation: &Installation) -> Result<bool> {
+    if let Some(command) = std::env::args().nth(1).filter(|name| !name.starts_with('-')) {
+        let startup = crate::Startup::from_env()?;
+        crate::app_recovery::reject_offline_command(&startup.data_root, &command)?;
+    }
     Ok(copies::history::operator_command().await?
         || copies::operator_command(installation).await?
         || file_store::operator_command().await?

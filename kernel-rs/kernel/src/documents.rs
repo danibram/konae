@@ -254,7 +254,7 @@ async fn download(
 }
 
 pub fn pending(database: &Path) -> Result<bool> {
-    let db = Connection::open(database)?;
+    let db = crate::app_recovery::open_read_write(database)?;
     if !table_exists(&db)? {
         return Ok(false);
     }
@@ -274,7 +274,7 @@ pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
     if !database.is_file() {
         return Ok(Vec::new());
     }
-    let db = Connection::open(database)?;
+    let db = crate::app_recovery::open_read_write(database)?;
     if !table_exists(&db)? {
         return Ok(Vec::new());
     }
@@ -607,7 +607,7 @@ pub(crate) fn prepare_transfer(_state: &crate::AppState, _app: &str) -> Result<(
 }
 
 pub(crate) fn pause_export(database: &Path) -> Result<()> {
-    let db = Connection::open(database)?;
+    let db = crate::app_recovery::open_read_write(database)?;
     if table_exists(&db)? {
         db.execute("UPDATE __konae_documents SET state='paused' WHERE state IN ('pending','rendering','failed')", [])?;
     }
@@ -710,7 +710,7 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
         }
         let database = database.clone();
         tokio::task::spawn_blocking(move || {
-            let db = Connection::open(database)?;
+            let db = crate::app_recovery::open_read_write(&database)?;
             if table_exists(&db)? {
                 claim(&db)
             } else {
@@ -735,7 +735,7 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
         if !database.is_file() || crate::maintenance::pause(&state.data_root, app).is_some() {
             return Ok(false);
         }
-        let db = Connection::open(&database)?;
+        let db = crate::app_recovery::open_read_write(&database)?;
         if !table_exists(&db)? || !current_attempt(&db, &key, attempt, &token)? {
             return Ok(true);
         }
@@ -746,7 +746,7 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
             Err(error) => Err(error),
         };
         if let Err(error) = result {
-            Connection::open(&database)?.execute(
+            crate::app_recovery::open_read_write(&database)?.execute(
                 "UPDATE __konae_documents SET state='failed',error=?4 WHERE issue_key=?1 AND attempt=?2 AND attempt_token=?3 AND state='rendering'",
                 params![key, attempt, token, format!("{error:#}")],
             )?;
@@ -806,8 +806,8 @@ async fn store_rendered(
 
     let blob = uuid::Uuid::new_v4().to_string();
     state.files.store.put(app, &blob, pdf).await?;
-    let committed =
-        Connection::open(database).and_then(|db| complete(&db, key, attempt, token, &blob, size));
+    let committed = crate::app_recovery::open_read_write(database)
+        .and_then(|db| complete(&db, key, attempt, token, &blob, size));
     if !matches!(committed, Ok(true)) {
         if let Err(error) = state.files.store.delete(app, &blob).await {
             eprintln!("Could not remove uncommitted document blob {blob} for {app}: {error:#}");
@@ -821,7 +821,7 @@ async fn store_rendered(
 }
 
 fn has_failed(database: &Path) -> Result<bool> {
-    let db = Connection::open(database)?;
+    let db = crate::app_recovery::open_read_write(database)?;
     if !table_exists(&db)? {
         return Ok(false);
     }

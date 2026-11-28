@@ -78,7 +78,7 @@ pub struct Upload<'a> {
     pub visibility: Option<&'a str>,
 }
 
-async fn sync_index(directory: &Path) -> Result<(), Response> {
+pub(super) async fn sync_index(directory: &Path) -> Result<(), Response> {
     async {
         tokio::fs::File::open(directory.join("index.json")).await?.sync_all().await?;
         tokio::fs::File::open(directory).await?.sync_all().await
@@ -137,6 +137,15 @@ pub async fn upload_body(
     if let Err(failure) = local.receive_upload(&deployment.id, id, body, size, sha256).await {
         return Err(error(StatusCode::BAD_REQUEST, &failure.to_string()));
     }
+    if state.files.store.kind() != "local"
+        && let Err(failure) = state.files.store.put(
+            &deployment.id,
+            id,
+            &directory.join(format!("{id}.blob")),
+        ).await
+    {
+        return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The file could not be stored: {failure:#}")));
+    }
     let metadata = json!({
         "id": id,
         "name": name,
@@ -157,19 +166,14 @@ pub async fn upload_body(
         if let Some(refused) = file_room(state, &deployment.id, &files, size).await { return Err(refused); }
         files.insert(0, metadata.clone());
         let index = serde_json::to_vec_pretty(&files).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-        write_atomic(&directory.join("index.json"), &index).await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
+        write_atomic(&directory.join("index.json"), &index).await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+        sync_index(&directory).await?;
+        state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await
+            .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))
     }.await;
     match indexed {
-        Ok(()) => {
-            sync_index(&directory).await?;
-            Ok(file_view(deployment, &metadata, Some(&actor.user_id)))
-        }
-        Err(response) => {
-            if let Err(failure) = state.files.store.delete(&deployment.id, id).await {
-                eprintln!("konae: could not remove the bytes of refused file {id}: {failure:#}");
-            }
-            Err(response)
-        }
+        Ok(()) => Ok(file_view(deployment, &metadata, Some(&actor.user_id))),
+        Err(response) => Err(response),
     }
 }
 
@@ -284,17 +288,14 @@ pub async fn upload_from_path(state: &AppState, headers: &HeaderMap, upload: Upl
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
         write_atomic(&directory.join("index.json"), &index)
             .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        sync_index(&directory).await?;
+        state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await
+            .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))
     }
     .await;
     match indexed {
         Ok(()) => Json(json!({"result": file_view(&deployment, &metadata, Some(&actor.user_id))})).into_response(),
-        Err(response) => {
-            // No index names the bytes, so nothing can read them.
-            if let Err(e) = state.files.store.delete(&deployment.id, &id).await {
-                eprintln!("konae: could not remove the bytes of refused file {id}: {e:#}");
-            }
-            response
-        }
+        Err(response) => response,
     }
 }

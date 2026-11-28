@@ -11,7 +11,7 @@ pub struct ActionLock {
 }
 
 pub async fn action_lock(state: &AppState, id: &str, kind: &str) -> ActionLock {
-    let database = named_lock(state, id, false).await;
+    let database = named_lock(state, id, state.app_recovery.protects(id)).await;
     let write = if kind == "query" { None } else { Some(named_lock(state, &format!("write:{id}"), true).await) };
     ActionLock { _write: write, _database: database }
 }

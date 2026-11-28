@@ -88,6 +88,12 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     if let Err(e) = write_atomic(&directory.join("index.json"), &index).await {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
+    if let Err(failure) = super::upload::sync_index(&directory).await {
+        return failure;
+    }
+    if let Err(failure) = state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
     drop(_guard);
     // The index no longer names the file, so no reader can reach the bytes
     // even if removing them fails; `files-reconcile` removes what is left.

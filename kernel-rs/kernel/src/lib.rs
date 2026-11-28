@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 pub mod actions;
 pub mod app_accounts;
+pub mod app_recovery;
 pub mod app_data;
 pub mod app_folders;
 pub mod copies;
