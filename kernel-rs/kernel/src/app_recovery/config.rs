@@ -148,14 +148,14 @@ mod tests {
 
     #[test]
     fn bootstrapping_requires_an_explicit_flag() -> Result<()> {
-        let enabled = |name| {
+        let enabled = |name: &str| {
             if name == BOOTSTRAP {
                 return Some("1".into());
             }
             settings(name)
         };
         assert!(Config::parse(&enabled)?.unwrap().bootstrap);
-        let invalid = |name| {
+        let invalid = |name: &str| {
             if name == BOOTSTRAP {
                 return Some("skip".into());
             }
