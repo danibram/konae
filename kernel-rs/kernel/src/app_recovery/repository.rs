@@ -56,7 +56,7 @@ pub async fn prepare(
     .context("Installed app record is invalid.")?;
     let released = published_settings(&settings, &installed)?;
     let release_at = released_at(&installed, released);
-    let artifacts = artifact_digests(&app_folder, &installed, released)?;
+    let artifacts = artifact_digests(&app_folder, released)?;
     let permissions_sha256 = permissions_digest(&settings, &installed, released)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
     let sources_digest = crate::sources::digest_folder(&layout::sources(root, app_id)).await?;
@@ -136,7 +136,7 @@ pub fn validate_restored(
         package.metadata["artifactVersion"].as_str() == Some(installed.artifact_version.as_str()),
         "App-cut artifact version differs from the Installed record."
     );
-    let artifacts = artifact_digests(&app_folder, &installed, released)?;
+    let artifacts = artifact_digests(&app_folder, released)?;
     ensure!(
         package.metadata["artifactSha256"].as_str() == Some(artifacts.static_sha256.as_str())
             && package.metadata["serverArtifactSha256"].as_str()
@@ -291,11 +291,7 @@ struct ArtifactDigests {
     server_hashes: BTreeMap<String, String>,
 }
 
-fn artifact_digests(
-    app_folder: &Path,
-    installed: &Installed,
-    released: &ReleasedSettings,
-) -> Result<ArtifactDigests> {
+fn artifact_digests(app_folder: &Path, released: &ReleasedSettings) -> Result<ArtifactDigests> {
     let dist = crate::folder::read_dist(&app_folder.join("dist"))?;
     ensure!(!dist.is_empty(), "Published static artifact is missing.");
     let static_sha256 = crate::folder::version_of(&dist);
@@ -303,13 +299,6 @@ fn artifact_digests(
         released.artifact_digest.as_deref() == Some(static_sha256.as_str()),
         "Published static artifact digest differs from its Deployment record."
     );
-    let revision = crate::functions::revision_digest(&static_sha256, released.server.as_ref());
-    let expected_version = format!("v{}", &revision[..32]);
-    ensure!(
-        installed.artifact_version == expected_version,
-        "Installed artifact version does not identify the published static artifact."
-    );
-
     let published = match (
         &released.server,
         crate::functions::read_artifact(&app_folder.join("server"))?,
@@ -893,8 +882,7 @@ mod tests {
         let sources_digest = source_digest_sync(&source_dir)?;
         let dist_files = crate::folder::read_dist(&dist_dir)?;
         let artifact_digest = crate::folder::version_of(&dist_files);
-        let artifact_revision = crate::functions::revision_digest(&artifact_digest, None);
-        let artifact_version = format!("v{}", &artifact_revision[..32]);
+        let artifact_version = format!("v{}", uuid::Uuid::new_v4().simple());
         let mut settings = Settings::new(
             app_id,
             "Synthetic recovery",
@@ -943,7 +931,7 @@ mod tests {
 
         let replayed_database = root.join("replayed.sqlite");
         Connection::open(&replayed_database)?.execute_batch(schema)?;
-        let artifacts = artifact_digests(&app_folder, &installed, &released)?;
+        let artifacts = artifact_digests(&app_folder, &released)?;
         let package_files = app_files(&app_folder)?
             .into_iter()
             .map(|relative| {
