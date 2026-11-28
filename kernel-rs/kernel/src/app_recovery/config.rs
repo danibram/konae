@@ -1,4 +1,9 @@
-use std::sync::Arc;
+use std::{
+    fs,
+    io::{ErrorKind, Write},
+    path::Path,
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use konae_backup::CopyKey;
@@ -17,6 +22,7 @@ const PATH_STYLE: &str = "KONAE_DURABILITY_S3_PATH_STYLE";
 const SETTINGS: [&str; 9] = [
     APP_ID, SECRET, BOOTSTRAP, BUCKET, ENDPOINT, REGION, ACCESS_KEY, SECRET_KEY, PATH_STYLE,
 ];
+const ENROLLMENT: &str = ".s3-app-enrollment";
 
 pub(crate) struct Config {
     pub(crate) app_id: String,
@@ -63,6 +69,41 @@ impl Config {
             key: Arc::new(CopyKey::derive(&secret)),
         }))
     }
+}
+
+pub(crate) fn enrolled_app(data_root: &Path) -> Result<Option<String>> {
+    let marker = data_root.join(ENROLLMENT);
+    match fs::read_to_string(&marker) {
+        Ok(app_id) => {
+            ensure!(
+                crate::runtime::valid_app_id(&app_id),
+                "The S3 app enrollment is invalid."
+            );
+            Ok(Some(app_id))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("Could not read the S3 app enrollment."),
+    }
+}
+
+/// Records the enrollment while the caller holds the installation volume lock.
+pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
+    ensure!(
+        crate::runtime::valid_app_id(app_id),
+        "The S3 app ID is invalid."
+    );
+    if let Some(enrolled) = enrolled_app(data_root)? {
+        ensure!(
+            enrolled == app_id,
+            "This volume is already enrolled for app {enrolled}."
+        );
+        return Ok(());
+    }
+    let mut marker = fs::File::create_new(data_root.join(ENROLLMENT))?;
+    marker.write_all(app_id.as_bytes())?;
+    marker.sync_all()?;
+    fs::File::open(data_root)?.sync_all()?;
+    Ok(())
 }
 
 fn flag(get: Vars<'_>, name: &str, default: bool) -> Result<bool> {
@@ -122,5 +163,23 @@ mod tests {
         };
         assert!(Config::parse(&invalid).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn enrollment_survives_a_restart_and_refuses_another_app() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-enroll-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let result = (|| {
+            assert!(enrolled_app(&root)?.is_none());
+            enroll(&root, "app_recovery-test")?;
+            assert_eq!(enrolled_app(&root)?.as_deref(), Some("app_recovery-test"));
+            enroll(&root, "app_recovery-test")?;
+            assert!(enroll(&root, "app_other").is_err());
+            fs::write(root.join(ENROLLMENT), "")?;
+            assert!(enrolled_app(&root).is_err());
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
     }
 }
