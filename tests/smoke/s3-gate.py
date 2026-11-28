@@ -50,7 +50,9 @@ class S3Gate:
                 size = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(size) if size else b""
                 event = {"method": self.command, "path": self.path,
-                         "headers": dict(self.headers.items()), "body": body}
+                         "headers": {name: value for name, value in self.headers.items()
+                                     if name.lower() not in {"authorization", "x-amz-security-token"}},
+                         "body": body}
                 with gate.lock:
                     gate.events.append(event)
                     should_gate = (gate.target == self.path and self.command == "PUT"

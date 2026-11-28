@@ -6,12 +6,14 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import shutil
 import socket
 import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
@@ -61,10 +63,14 @@ def call(port, host, name, arguments, cookie=None, owner=False):
     headers = {"Host": host}
     if cookie:
         headers["Cookie"] = cookie
-    data, _ = request(port, route, {
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": name, "arguments": arguments},
-    }, headers)
+    try:
+        data, _ = request(port, route, {
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        }, headers)
+    except HTTPError as error:
+        detail = error.read().decode(errors="replace")
+        raise AssertionError(f"HTTP {error.code}: {detail}") from error
     if "error" in data:
         raise AssertionError(data["error"])
     result = data["result"]
@@ -225,7 +231,18 @@ def reserve_port():
         return sock.getsockname()[1]
 
 
-def assert_app_refuses(binary, env, root, host):
+def assert_reason(log, expected, context):
+    log.flush()
+    log.seek(0)
+    detail = log.read().decode(errors="replace")
+    lower = detail.lower()
+    assert any(word.lower() in lower for word in expected), (
+        f"{context} refused traffic without an expected recovery reason. "
+        f"Expected one of {expected}; log tail: {detail[-1200:]}"
+    )
+
+
+def assert_app_refuses(binary, env, root, host, expected_reason):
     port = reserve_port()
     process_env = dict(env, KONAE_DATA_DIR=str(root), KONAE_KERNEL_PORT=str(port))
     with tempfile.TemporaryFile() as log:
@@ -233,12 +250,14 @@ def assert_app_refuses(binary, env, root, host):
         try:
             for _ in range(150):
                 if process.poll() is not None:
+                    assert_reason(log, expected_reason, "App recovery")
                     return
                 try:
-                    response, _ = app_request(port, host, "/")
+                    app_request(port, host, "/")
                     raise AssertionError("An app with unavailable recovery state served HTTP 200.")
                 except HTTPError as error:
                     assert error.code >= 400, error.code
+                    assert_reason(log, expected_reason, "App recovery")
                     return
                 except OSError:
                     time.sleep(0.1)
@@ -253,6 +272,62 @@ def terminate(process):
     if process.poll() is None:
         process.kill()
     process.wait(timeout=10)
+
+
+@contextmanager
+def start_after_takeover(binary, env, root, timeout=90):
+    root.mkdir()
+    deadline = time.monotonic() + timeout
+    last_log = ""
+    while time.monotonic() < deadline:
+        port = reserve_port()
+        process_env = dict(env, KONAE_DATA_DIR=str(root), KONAE_KERNEL_PORT=str(port))
+        log = tempfile.TemporaryFile()
+        process = subprocess.Popen([str(binary)], env=process_env, stdout=log, stderr=log)
+        attempt_end = time.monotonic() + 15
+        ready = False
+        while time.monotonic() < attempt_end:
+            if process.poll() is not None:
+                break
+            try:
+                with urlopen(f"http://127.0.0.1:{port}/_konae/health", timeout=0.5) as response:
+                    ready = response.status == 200
+                if ready:
+                    break
+            except OSError:
+                time.sleep(0.1)
+        if ready:
+            try:
+                yield port, process
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                process.wait(timeout=10)
+                log.close()
+            return
+
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+        log.seek(0)
+        last_log = log.read().decode(errors="replace")
+        log.close()
+        if not any(term in last_log.lower() for term in ("lease", "epoch", "precondition failed", "412")):
+            raise AssertionError(f"Takeover failed for a reason other than the old lease: {last_log[-1200:]}")
+        time.sleep(0.25)
+    raise AssertionError(f"The old lease did not expire in {timeout}s. Last startup error: {last_log[-1200:]}")
+
+
+def expect_fenced(label, operation):
+    try:
+        operation()
+    except Exception as error:
+        detail = str(error).lower()
+        assert any(term in detail for term in ("lease", "epoch", "fencing", "durable state")), (
+            f"{label} failed without a fencing reason: {error}"
+        )
+        return
+    raise AssertionError(f"The paused old writer accepted a {label} after takeover.")
 
 
 def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_revision):
@@ -296,16 +371,15 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         thread.join(timeout=10)
         assert not thread.is_alive(), "The interrupted HTTP request did not finish."
         assert failure and not isinstance(failure[0], AssertionError), failure
+        gate.open()
 
-    time.sleep(3)
     recovered_root = lab_root / "recovered-before-pointer"
-    recovered_root.mkdir()
-    recovered_env = dict(durable, KONAE_DATA_DIR=str(recovered_root))
-    with server(binary, recovered_env) as (port, replacement):
+    with start_after_takeover(binary, durable, recovered_root) as (port, replacement):
         cookie, _ = check_app_state(port, host, file_id, set(confirmed))
         rows = runtime_call(port, host, cookie, "entries.mine", {})
         assert "not-confirmed-before-pointer" not in {row["idempotency_key"] for row in rows}
-        assert_app_refuses(binary, dict(durable), source_root, host)
+        assert_app_refuses(binary, dict(durable), source_root, host,
+                           ("lease", "epoch"))
 
         gate.arm(pointer, "after", require_other_put=True)
         lost_response = []
@@ -328,21 +402,44 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         thread.join(timeout=10)
         assert not thread.is_alive(), "The lost HTTP response did not finish."
         assert lost_response and not isinstance(lost_response[0], AssertionError), lost_response
-    time.sleep(3)
+        gate.open()
     final_root = lab_root / "recovered-after-pointer"
-    final_root.mkdir()
-    final_env = dict(durable, KONAE_DATA_DIR=str(final_root))
     final_start = len(gate.observe())
-    with server(binary, final_env) as (port, final_process):
-        cookie, _ = check_app_state(port, host, file_id, set(confirmed) | {"published-response-lost"})
-        runtime_call(port, host, cookie, "entries.add", {
+    with start_after_takeover(binary, durable, final_root) as (port, final_process):
+        old_cookie, _ = check_app_state(port, host, file_id, set(confirmed) | {"published-response-lost"})
+        runtime_call(port, host, old_cookie, "entries.add", {
             "key": "published-response-lost", "fileId": file_id, "body": "same key retry",
         })
-        rows = runtime_call(port, host, cookie, "entries.mine", {})
+        rows = runtime_call(port, host, old_cookie, "entries.mine", {})
         assert sum(row["idempotency_key"] == "published-response-lost" for row in rows) == 1
-        fetched = [event for event in gate.observe()[final_start:]
-                   if event["method"] == "GET" and event.get("status", 0) in range(200, 300)
-                   and not urlsplit(event["path"]).query]
+        os.kill(final_process.pid, signal.SIGSTOP)
+        try:
+            takeover_root = lab_root / "paused-writer-takeover"
+            with start_after_takeover(binary, durable, takeover_root) as (takeover_port, _takeover):
+                takeover_cookie, _ = check_app_state(
+                    takeover_port, host, file_id, set(confirmed) | {"published-response-lost"}
+                )
+                runtime_call(takeover_port, host, takeover_cookie, "entries.add", {
+                    "key": "takeover-writer", "fileId": file_id, "body": "new lease owner",
+                })
+                os.kill(final_process.pid, signal.SIGCONT)
+                time.sleep(0.3)
+                assert final_process.poll() is None, "The resumed old writer exited before fencing checks."
+                expect_fenced("read", lambda: runtime_call(port, host, old_cookie, "entries.mine", {}))
+                expect_fenced("write", lambda: runtime_call(port, host, old_cookie, "entries.add", {
+                    "key": "stale-writer-write", "fileId": file_id, "body": "must be refused",
+                }))
+                rows = runtime_call(takeover_port, host, takeover_cookie, "entries.mine", {})
+                keys = {row["idempotency_key"] for row in rows}
+                assert "stale-writer-write" not in keys, rows
+                assert "takeover-writer" in keys, rows
+                fetched = [event for event in gate.observe()[final_start:]
+                           if event["method"] == "GET" and event.get("status", 0) in range(200, 300)
+                           and not urlsplit(event["path"]).query]
+        finally:
+            if final_process.poll() is None:
+                os.kill(final_process.pid, signal.SIGCONT)
+                terminate(final_process)
 
     dependency_gets = [event for event in fetched if event["path"] != pointer]
     assert dependency_gets, "Recovery did not fetch an immutable S3 dependency."
@@ -356,18 +453,23 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     assert mc, "MinIO client is missing from PATH."
     subprocess.run([mc, "rm", "lab/" + env["KONAE_TEST_S3_BUCKET"] + "/" + missing_key],
                    env=env, check=True, capture_output=True)
-    assert_app_refuses(binary, final_env, lab_root / "missing-reference", host)
+    assert_app_refuses(binary, durable, lab_root / "missing-reference", host,
+                       ("nosuchkey", "not found", "missing", "manifest", "segment", "snapshot",
+                        "dependency", "checksum"))
 
     unavailable = reserve_port()
     unavailable_env = durability_settings(env, endpoint=f"http://127.0.0.1:{unavailable}")
-    assert_app_refuses(binary, unavailable_env, lab_root / "s3-unavailable", host)
+    assert_app_refuses(binary, unavailable_env, lab_root / "s3-unavailable", host,
+                       ("connection refused", "failed to connect", "connect error", "timed out",
+                        "dispatch failure", "request timeout", "service unavailable"))
     gate.close()
     print(json.dumps({
         "phase": "app-recovery", "confirmed": len(confirmed),
         "publishedRevision": published_revision, "artifactVersion": RELEASE_MARKER,
         "unconfirmedBeforePointerExcluded": True, "commitAfterPointerRecovered": True,
         "retryIdempotent": True, "privateFileBytesAndPermissionsRecovered": True,
-        "staleDiskRefused": True, "missingReferenceRefused": True,
+        "staleDiskRefused": True, "pausedWriterReadFenced": True,
+        "pausedWriterWriteFenced": True, "missingReferenceRefused": True,
         "s3UnavailableRefused": True,
     }), flush=True)
 
@@ -385,7 +487,7 @@ def main():
         env = cut["setting"](Path(root))
         env.update(KONAE_SETUP_KEY=SETUP_KEY, KONAE_COPY_INTERVAL_SECONDS="3600")
         env.update({key: value for key, value in os.environ.items()
-                    if key.startswith("KONAE_TEST_S3_")})
+                    if key.startswith(("KONAE_TEST_S3_", "MC_"))})
         publisher = args.publisher or args.binary.with_name("konae")
         with server(publisher, env) as (port, _process):
             owner = owner_cookie(port)
