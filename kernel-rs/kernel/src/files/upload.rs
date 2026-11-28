@@ -78,6 +78,13 @@ pub struct Upload<'a> {
     pub visibility: Option<&'a str>,
 }
 
+async fn sync_index(directory: &Path) -> Result<(), Response> {
+    async {
+        tokio::fs::File::open(directory.join("index.json")).await?.sync_all().await?;
+        tokio::fs::File::open(directory).await?.sync_all().await
+    }.await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
+}
+
 /// Streams a runtime upload directly into the local FileStore, then adds its
 /// metadata to the Deployment index.
 pub async fn upload_body(
@@ -86,9 +93,9 @@ pub async fn upload_body(
     actor: &AuthUser,
     upload: Upload<'_>,
     body: axum::body::Body,
-    size: u64,
-    sha256: &str,
+    expected: (&str, u64, &str),
 ) -> Result<Value, Response> {
+    let (id, size, sha256) = expected;
     if let Err(refused) = modules::require_on(&deployment.modules, "files") {
         return Err(refusal_error(&refused));
     }
@@ -115,13 +122,19 @@ pub async fn upload_body(
             return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()));
         }
         let files = read_file_index(&directory).await?;
+        if let Some(stored) = files.iter().find(|file| file["id"] == id) {
+            if stored["ownerId"] != actor.user_id || stored["sha256"] != sha256 || stored["size"] != size {
+                return Err(error(StatusCode::CONFLICT, "This upload already names a different file."));
+            }
+            sync_index(&directory).await?;
+            return Ok(file_view(deployment, stored, Some(&actor.user_id)));
+        }
         if let Some(refused) = file_room(state, &deployment.id, &files, size).await {
             return Err(refused);
         }
     }
-    let id = Uuid::new_v4().to_string();
     let local = crate::file_store::LocalFolder::new(&state.data_root);
-    if let Err(failure) = local.receive_upload(&deployment.id, &id, body, size, sha256).await {
+    if let Err(failure) = local.receive_upload(&deployment.id, id, body, size, sha256).await {
         return Err(error(StatusCode::BAD_REQUEST, &failure.to_string()));
     }
     let metadata = json!({
@@ -147,9 +160,12 @@ pub async fn upload_body(
         write_atomic(&directory.join("index.json"), &index).await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
     }.await;
     match indexed {
-        Ok(()) => Ok(file_view(deployment, &metadata, Some(&actor.user_id))),
+        Ok(()) => {
+            sync_index(&directory).await?;
+            Ok(file_view(deployment, &metadata, Some(&actor.user_id)))
+        }
         Err(response) => {
-            if let Err(failure) = state.files.store.delete(&deployment.id, &id).await {
+            if let Err(failure) = state.files.store.delete(&deployment.id, id).await {
                 eprintln!("konae: could not remove the bytes of refused file {id}: {failure:#}");
             }
             Err(response)

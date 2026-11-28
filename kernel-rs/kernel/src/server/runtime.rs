@@ -221,12 +221,15 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
         .is_ok_and(|transfer| transfer["directUpload"] == true)
         || crate::transfers::store(&state).ok().is_some_and(|database| {
             database.query_row(
-                "SELECT EXISTS(SELECT 1 FROM file_receipts WHERE transfer_id=?1 AND principal=?2)",
+                "SELECT EXISTS(SELECT 1 FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND request_hash='direct')",
                 rusqlite::params![id, caller.principal],
                 |row| row.get::<_, bool>(0),
             ).unwrap_or(false)
         });
     if direct {
+        if caller._identity_guard.is_some() {
+            return error(StatusCode::FORBIDDEN, "A direct upload requires an app session.");
+        }
         let Some(actor) = caller.actor.as_ref() else { return error(StatusCode::UNAUTHORIZED, "authentication-required"); };
         let result = receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id, &headers, request.into_body()).await;
         let mut response = match result {
@@ -254,19 +257,14 @@ async fn receive_direct_upload(
     body: axum::body::Body,
 ) -> Result<Value, Response> {
     let _guard = database_lock(state, &format!("transfer:{id}")).await;
-    let database = crate::transfers::store(state)
+    let mut database = crate::transfers::store(state)
         .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-    let previous: Option<(String, String)> = database.query_row(
-        "SELECT request_hash,body FROM file_receipts WHERE transfer_id=?1 AND principal=?2",
+    let previous: Option<String> = database.query_row(
+        "SELECT body FROM file_receipts WHERE transfer_id=?1 AND principal=?2 AND request_hash='direct'",
         rusqlite::params![id, principal],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| row.get(0),
     ).optional().map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-    if let Some((request_hash, stored)) = previous {
-        let transfer = crate::transfers::transfer(state, principal, &json!({"transferId":id}));
-        let expected = transfer.ok().and_then(|value| value["requestHash"].as_str().map(str::to_owned));
-        if expected.as_deref().is_some_and(|hash| hash != request_hash) {
-            return Err(error(StatusCode::BAD_REQUEST, "Upload retry changed its metadata."));
-        }
+    if let Some(stored) = previous {
         return serde_json::from_str(&stored)
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()));
     }
@@ -282,15 +280,23 @@ async fn receive_direct_upload(
         content_type: transfer["type"].as_str(),
         visibility: transfer["visibility"].as_str(),
     };
-    let result = files::upload_body(state, deployment, actor, upload, body, size, sha256).await?;
-    let request_hash = transfer["requestHash"].as_str().unwrap_or_default();
-    database.execute(
-        "INSERT INTO file_receipts(transfer_id,principal,request_hash,body) VALUES(?1,?2,?3,?4)",
-        rusqlite::params![id, principal, request_hash, result.to_string()],
-    ).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-    database.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", rusqlite::params![id, principal])
-        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-    if let Ok(path) = crate::transfers::transfer_path(state, id) { let _ = tokio::fs::remove_file(path).await; }
+    let result = match files::upload_body(state, deployment, actor, upload, body, (id, size, sha256)).await {
+        Ok(result) => result,
+        Err(refused) => {
+            audit(state, principal, "files_upload", Some(&deployment.id), &Err(anyhow::anyhow!("Upload refused.")));
+            return Err(refused);
+        }
+    };
+    let record = |database: &mut rusqlite::Connection| -> rusqlite::Result<()> {
+        let transaction = database.transaction()?;
+        transaction.execute(
+            "INSERT INTO file_receipts(transfer_id,principal,request_hash,body) VALUES(?1,?2,'direct',?3)",
+            rusqlite::params![id, principal, result.to_string()],
+        )?;
+        transaction.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", rusqlite::params![id, principal])?;
+        transaction.commit()
+    };
+    record(&mut database).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
     if counted(state, &deployment.id, headers).await {
         crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Upload);
     }
@@ -902,7 +908,7 @@ pub async fn runtime_call(
             }
             let t = transfer(state, principal, &a)?;
             anyhow::ensure!(
-                t["complete"] == true && t["direction"] == "upload",
+                t["complete"] == true && t["direction"] == "upload" && t["directUpload"] != true,
                 "File upload is incomplete."
             );
             let upload = files::Upload {
@@ -1169,6 +1175,12 @@ mod tests {
         let retry_hash = hex::encode(sha2::Sha256::digest(retry_bytes));
         let upload = call(2, "transfer_begin", json!({"size":retry_bytes.len(),"sha256":retry_hash,"name":"retry.jpg","type":"image/jpeg"})).await;
         let retry_url = format!("http://{address}{}", upload["uploadUrl"].as_str().unwrap());
+        let transfer_id = upload["transferId"].as_str().unwrap();
+        let transfer_record: (String, String, i64) = crate::transfers::store(&state).unwrap().query_row(
+            "SELECT principal,body,expires FROM transfers WHERE id=?1",
+            [transfer_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
         let bad = client
             .put(&retry_url)
             .headers(base_headers())
@@ -1196,6 +1208,25 @@ mod tests {
         assert!(replay.status().is_success());
         let replay: serde_json::Value = replay.json().await.unwrap();
         assert_eq!(first["result"]["id"], replay["result"]["id"]);
+
+        // Restore the pending transfer to reproduce an interruption before the receipt committed.
+        {
+            let mut database = crate::transfers::store(&state).unwrap();
+            let transaction = database.transaction().unwrap();
+            transaction.execute("DELETE FROM file_receipts WHERE transfer_id=?1", [transfer_id]).unwrap();
+            transaction.execute(
+                "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
+                rusqlite::params![transfer_id, transfer_record.0, transfer_record.1, transfer_record.2],
+            ).unwrap();
+            transaction.commit().unwrap();
+        }
+        let recovered = client.put(&retry_url).headers(base_headers())
+            .body(retry_bytes.to_vec()).send().await.unwrap();
+        assert_eq!(recovered.status(), reqwest::StatusCode::OK);
+        let recovered: serde_json::Value = recovered.json().await.unwrap();
+        assert_eq!(first["result"], recovered["result"]);
+        let files = call(21, "files_list", json!({})).await;
+        assert_eq!(files.as_array().unwrap().iter().filter(|file| file["name"] == "retry.jpg").count(), 1);
 
         serving.abort();
         let _ = tokio::fs::remove_dir_all(root).await;

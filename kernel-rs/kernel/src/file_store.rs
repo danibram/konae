@@ -92,36 +92,37 @@ impl LocalFolder {
         let directory = target.parent().context("A file has no folder.")?;
         tokio::fs::create_dir_all(directory).await?;
         let temp = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
-        let received = async {
-            let mut output = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .await?;
-            let mut stream = body.into_data_stream();
-            let mut hasher = sha2::Sha256::new();
-            let mut size = 0u64;
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                size = size.saturating_add(chunk.len() as u64);
-                ensure!(size <= expected_size, "Upload size or SHA-256 mismatch.");
-                hasher.update(&chunk);
-                output.write_all(&chunk).await?;
+        struct RemoveTemporary(PathBuf);
+        impl Drop for RemoveTemporary {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
             }
-            ensure!(size == expected_size, "Upload size or SHA-256 mismatch.");
-            ensure!(hex::encode(hasher.finalize()) == expected_sha256, "Upload size or SHA-256 mismatch.");
-            output.sync_all().await?;
-            drop(output);
-            tokio::fs::rename(&temp, &target).await?;
-            let directory = directory.to_owned();
-            tokio::task::spawn_blocking(move || std::fs::File::open(directory)?.sync_all()).await??;
-            Ok::<_, anyhow::Error>(())
-        }.await;
-        if received.is_err() {
-            let _ = tokio::fs::remove_file(&temp).await;
-            let _ = tokio::fs::remove_file(&target).await;
         }
-        received
+
+        let mut output = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .await?;
+        let _cleanup = RemoveTemporary(temp.clone());
+        let mut stream = body.into_data_stream();
+        let mut hasher = sha2::Sha256::new();
+        let mut size = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            size = size.saturating_add(chunk.len() as u64);
+            ensure!(size <= expected_size, "Upload size or SHA-256 mismatch.");
+            hasher.update(&chunk);
+            output.write_all(&chunk).await?;
+        }
+        ensure!(size == expected_size, "Upload size or SHA-256 mismatch.");
+        ensure!(hex::encode(hasher.finalize()) == expected_sha256, "Upload size or SHA-256 mismatch.");
+        output.sync_all().await?;
+        drop(output);
+        tokio::fs::rename(&temp, &target).await?;
+        let directory = directory.to_owned();
+        tokio::task::spawn_blocking(move || std::fs::File::open(directory)?.sync_all()).await??;
+        Ok(())
     }
 }
 
