@@ -519,8 +519,16 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     missing_key = unquote(parsed.path[len(prefix):])
     mc = shutil.which("mc")
     assert mc, "MinIO client is missing from PATH."
-    subprocess.run([mc, "rm", "lab/" + env["KONAE_TEST_S3_BUCKET"] + "/" + missing_key],
-                   env=env, check=True, capture_output=True)
+    endpoint = urlsplit(env["KONAE_TEST_S3_ENDPOINT"])
+    alias = urlsplit(env["MC_HOST_lab"])
+    assert (endpoint.scheme, endpoint.hostname, endpoint.port) == (
+        alias.scheme, alias.hostname, alias.port
+    ) and endpoint.hostname == "127.0.0.1" and env["KONAE_TEST_S3_BUCKET"] == "konae-test", (
+        "Dependency removal needs the disposable loopback MinIO bucket."
+    )
+    removal = subprocess.run([mc, "rm", "lab/konae-test/" + missing_key],
+                             capture_output=True, timeout=30)
+    assert removal.returncode == 0, removal.stderr.decode(errors="replace")
     missing_start = len(gate.observe())
     assert_app_refuses(binary, durable, lab_root / "missing-reference", host,
                        ("nosuchkey", "not found", "missing", "manifest", "segment", "snapshot",
