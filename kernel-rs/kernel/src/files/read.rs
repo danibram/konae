@@ -1,5 +1,6 @@
 use super::*;
 use sha2::Digest;
+use tokio::io::AsyncReadExt;
 
 pub async fn serve_file(
     State(state): State<AppState>,

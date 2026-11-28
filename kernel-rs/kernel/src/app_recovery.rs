@@ -297,7 +297,7 @@ pub(crate) fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedCo
         .get(path)
         .and_then(Weak::upgrade);
     let read_fence = app.clone();
-    let guard = if let Some(app) = app.as_ref() {
+    let mut guard = if let Some(app) = app.as_ref() {
         ensure!(app.is_ready(), "App {} has no valid S3 writer lease.", app.id);
         if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
             let database = app.database.clone();
