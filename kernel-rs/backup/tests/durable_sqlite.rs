@@ -24,7 +24,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering},
     },
     time::Duration,
 };
@@ -33,6 +33,7 @@ use uuid::Uuid;
 const LEASE: Duration = Duration::from_secs(2);
 static HALT_ID: AtomicI64 = AtomicI64::new(0);
 static UPLOADING_SEGMENT: AtomicBool = AtomicBool::new(false);
+static EXTERNAL_COMMIT_FRAMES: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug)]
 struct StopBeforePublishing;
@@ -567,5 +568,161 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
         })
         .await?;
     assert_eq!(rows, (1, 1));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
+    let root = Scratch::new()?;
+    let app_id = "synthetic_app";
+    let id = Uuid::new_v4().simple().to_string();
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let repository = repository(&id)?;
+    let permissions = "a".repeat(64);
+
+    let first_stage = root.0.join("first-cut");
+    write_app_marker(&first_stage, app_id, "release-one")?;
+    let first_cut = repository
+        .prepare_app_cut(
+            &first_stage,
+            serde_json::json!({
+                "appId": app_id,
+                "artifactVersion": "v1",
+                "publishedRevision": 1,
+                "permissionsSha256": permissions,
+            }),
+            1,
+            &permissions,
+        )
+        .await?;
+    let database = Database::create_with_app_cut(
+        repository.clone(),
+        seed_path,
+        root.0.join("first/database.sqlite"),
+        first_cut,
+    )
+    .await?;
+    let initial = database
+        .app_cut_ref()
+        .await?
+        .context("Initial app cut was not published.")?;
+    assert_eq!((initial.sequence, initial.published_revision), (0, 1));
+
+    let second_stage = root.0.join("second-cut");
+    write_app_marker(&second_stage, app_id, "release-two")?;
+    let second_cut = repository
+        .prepare_app_cut(
+            &second_stage,
+            serde_json::json!({
+                "appId": app_id,
+                "artifactVersion": "v2",
+                "publishedRevision": 2,
+                "permissionsSha256": permissions,
+            }),
+            2,
+            &permissions,
+        )
+        .await?;
+    database
+        .write_with_app_cut(second_cut, |transaction| {
+            transaction.execute("INSERT INTO writes VALUES (2)", [])?;
+            Ok(())
+        })
+        .await?;
+    let published = database
+        .app_cut_ref()
+        .await?
+        .context("Committed app cut is missing.")?;
+    assert_eq!((published.sequence, published.published_revision), (1, 2));
+    drop(database);
+
+    tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
+    let mut recovery = repository
+        .begin_recovery(&root.0.join("receiver/database.sqlite"))
+        .await?;
+    let destination = root.0.join("receiver-app");
+    let package = recovery.materialize_app_cut(&destination).await?;
+    assert_eq!(package.metadata["artifactVersion"], "v2");
+    assert_eq!(
+        std::fs::read(destination.join(format!("apps/{app_id}/app/index.html")))?,
+        b"release-two"
+    );
+    recovery.verify_lease().await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publication() -> Result<()>
+{
+    let root = Scratch::new()?;
+    let id = Uuid::new_v4().simple().to_string();
+    let (client, bucket) = store()?;
+    let repository = Repository::new(
+        client,
+        bucket,
+        &id,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        Duration::from_secs(30),
+    )?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    Connection::open(&seed_path)?.execute_batch("CREATE TABLE large(payload BLOB);")?;
+    let database_path = root.0.join("database.sqlite");
+    let database = Database::create(repository, seed_path, database_path.clone()).await?;
+    database
+        .write(|transaction| {
+            transaction.execute("INSERT INTO large(payload) VALUES (zeroblob(35651584))", [])?;
+            Ok(())
+        })
+        .await?;
+    let guard = database.begin_external_commit().await?;
+
+    let external = Connection::open(&database_path)?;
+    EXTERNAL_COMMIT_FRAMES.store(0, Ordering::Relaxed);
+    external.wal_hook(Some(|_, frames| {
+        EXTERNAL_COMMIT_FRAMES.store(frames as u32, Ordering::Relaxed);
+        Ok(())
+    }));
+    external.execute_batch("BEGIN IMMEDIATE;")?;
+    external.execute("INSERT INTO large(payload) VALUES (zeroblob(4096))", [])?;
+    external.execute_batch("COMMIT;")?;
+    let frames = EXTERNAL_COMMIT_FRAMES.load(Ordering::Relaxed);
+    ensure!(frames > 0, "External commit did not report WAL frames.");
+
+    database.maintain().await?;
+    assert!(
+        database
+            .read(|connection| Ok(connection.query_row(
+                "SELECT length(payload) FROM large",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?))
+            .await
+            .is_err()
+    );
+    let sequence = database.confirm_external_commit(frames, None).await?;
+    drop(external);
+    guard.finish();
+    assert_eq!(sequence, 2);
+    assert_eq!(
+        database
+            .read(|connection| Ok(connection.query_row(
+                "SELECT count(*) FROM large",
+                [],
+                |row| row.get::<_, i64>(0),
+            )?))
+            .await?,
+        2
+    );
+    Ok(())
+}
+
+fn write_app_marker(root: &Path, app_id: &str, marker: &str) -> Result<()> {
+    let file = root.join(format!("apps/{app_id}/app/index.html"));
+    std::fs::create_dir_all(file.parent().context("App marker has no parent.")?)?;
+    std::fs::write(file, marker)?;
     Ok(())
 }
