@@ -1738,6 +1738,8 @@ fn check_route_signature(
     headers: &HeaderMap,
     request: SignedRequest<'_>,
 ) -> std::result::Result<Option<String>, Response> {
+    state.app_recovery.reject_cut_change(&deployment.id, "record a signed HTTP delivery")
+        .map_err(|failure| refusal(StatusCode::CONFLICT, &failure.to_string()))?;
     let storage_error = |error_value: anyhow::Error| {
         error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string())
     };
@@ -1829,6 +1831,11 @@ async fn run_verified(
         None => input,
     };
     let action = &table.program.actions[name];
+    if action.issue.is_some()
+        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "issue a document attachment")
+    {
+        return refusal(StatusCode::CONFLICT, &failure.to_string());
+    }
     let params = match resolve_bindings(action, &input, caller.actor_id()) {
         Ok(params) => params,
         Err(message) => return refusal(StatusCode::BAD_REQUEST, &message),

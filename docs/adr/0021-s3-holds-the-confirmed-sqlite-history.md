@@ -43,9 +43,11 @@ Kernel deployment, health and operator tooling can treat this as active only aft
 
 Both Kernel binaries can enroll one published app. On first enrollment they upload an encrypted SQLite seed and app cut. The cut carries the published code, applied permissions, app accounts, secrets, and indexed file bytes. On restart the Kernel claims the S3 head, replays SQLite, verifies the cut, and opens the app under that same lease. The next start on an enrolled volume requires its durability configuration.
 
+Set `KONAE_DURABILITY_APP_ID`, `KONAE_DURABILITY_SECRET` and the `KONAE_DURABILITY_S3_*` connection settings. Set `KONAE_DURABILITY_BOOTSTRAP=1` for the first start from the existing published app. Remove the bootstrap setting once the seed is confirmed. A replacement Kernel uses the same app ID, repository and encryption secret on an empty volume.
+
 Actions and Functions confirm WAL before replying. Ordinary Files writes put their bytes in the app cut before replying, and Files reads wait behind publication. Existing accounts can sign in with a password. Sessions expire when the app moves to a new Kernel. The engine bounds an encoded WAL segment at 64 MiB and closes the writer if the commit cannot be confirmed.
 
-The protected app pauses scheduled work, notices, Calls, document rendering and File Intake consumers. The Kernel rejects permanent account changes, OAuth grants, release apply, replacement, Owner SQL writes and changes to published settings before they touch app state. Those paths need their own publication or delivery contract.
+The protected app pauses scheduled work, notices, Calls, document rendering and File Intake consumers. The installation mail worker leaves queued links and notices pending and defers receipt writes into the app. The Kernel rejects permanent account changes, OAuth grants, signed HTTP deliveries, release apply, replacement, Owner SQL writes and changes to published settings before they touch app state. Those paths need their own publication or delivery contract.
 
 The [installation recovery workflow](../../.github/workflows/recovery.yml) exercises both sides of the head update. It restores a published app into an empty volume, checks private file bytes and permissions, retries a commit whose response was lost, and checks that a resumed writer refuses reads and writes after takeover.
 
