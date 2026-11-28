@@ -90,9 +90,13 @@
   async function upload(file, options) {
     const chosen = options?.visibility === undefined ? undefined : visibility(options.visibility);
     const bytes = new Uint8Array(await file.arrayBuffer());
+    const metadata = {
+      name: file.name ?? 'file',
+      type: file.type || 'application/octet-stream',
+      visibility: chosen,
+    };
     const transfer = await call('transfer_begin', {
-      size: bytes.length, sha256: await checksum(bytes), name: file.name,
-      type: file.type || 'application/octet-stream', visibility: chosen,
+      size: bytes.length, sha256: await checksum(bytes), ...metadata,
     });
     if (transfer.uploadUrl) {
       try {
@@ -105,8 +109,7 @@
     }
     try {
       await sendWhole(transfer.transferId, bytes);
-      const saved = { transferId: transfer.transferId, name: file.name, type: file.type || 'application/octet-stream', visibility: chosen };
-      const stored = await call('files_upload', saved);
+      const stored = await call('files_upload', { transferId: transfer.transferId, ...metadata });
       return { ...stored, url: fileUrl(stored.id) };
     } finally { await call('transfer_cancel', { transferId: transfer.transferId }).catch(() => {}); }
   }
