@@ -78,6 +78,85 @@ pub struct Upload<'a> {
     pub visibility: Option<&'a str>,
 }
 
+/// Streams a runtime upload directly into the local FileStore, then adds its
+/// metadata to the Deployment index.
+pub async fn upload_body(
+    state: &AppState,
+    deployment: &Deployment,
+    actor: &AuthUser,
+    upload: Upload<'_>,
+    body: axum::body::Body,
+    size: u64,
+    sha256: &str,
+) -> Result<Value, Response> {
+    if let Err(refused) = modules::require_on(&deployment.modules, "files") {
+        return Err(refusal_error(&refused));
+    }
+    if size == 0 || size > state.files.limits.max_file_bytes {
+        return Err(error(StatusCode::PAYLOAD_TOO_LARGE, &state.files.limits.file_size_refused()));
+    }
+    let visibility = match (app_user_files(deployment), upload.visibility) {
+        (true, None | Some("app-users")) => "private",
+        (true, Some("private" | "public")) => return Err(error(StatusCode::BAD_REQUEST, files::FIXED_VISIBILITY)),
+        (false, None | Some("private")) => "private",
+        (false, Some("public")) => "public",
+        (_, Some(_)) => return Err(error(StatusCode::BAD_REQUEST, "File visibility must be private or public.")),
+    };
+    let name = upload.name.unwrap_or("file")
+        .replace(['/', '\\'], "-")
+        .chars().filter(|character| !character.is_control()).take(180).collect::<String>();
+    let content_type = upload.content_type.filter(|value| {
+        value.len() < 128 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-/".contains(&byte))
+    }).unwrap_or("application/octet-stream").to_owned();
+    let directory = crate::layout::files(&state.data_root, &deployment.id);
+    {
+        let _guard = database_lock(state, &deployment.id).await;
+        if let Err(failure) = reconcile_ftps_uploads(state, deployment).await {
+            return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()));
+        }
+        let files = read_file_index(&directory).await?;
+        if let Some(refused) = file_room(state, &deployment.id, &files, size).await {
+            return Err(refused);
+        }
+    }
+    let id = Uuid::new_v4().to_string();
+    let local = crate::file_store::LocalFolder::new(&state.data_root);
+    if let Err(failure) = local.receive_upload(&deployment.id, &id, body, size, sha256).await {
+        return Err(error(StatusCode::BAD_REQUEST, &failure.to_string()));
+    }
+    let metadata = json!({
+        "id": id,
+        "name": name,
+        "type": content_type,
+        "size": size,
+        "sha256": sha256,
+        "visibility": visibility,
+        "ownerId": actor.user_id,
+        "createdAt": now_ms(),
+    });
+    let indexed = async {
+        let _guard = database_lock(state, &deployment.id).await;
+        if let Err(failure) = reconcile_ftps_uploads(state, deployment).await {
+            return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()));
+        }
+        tokio::fs::create_dir_all(&directory).await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+        let mut files = read_file_index(&directory).await?;
+        if let Some(refused) = file_room(state, &deployment.id, &files, size).await { return Err(refused); }
+        files.insert(0, metadata.clone());
+        let index = serde_json::to_vec_pretty(&files).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+        write_atomic(&directory.join("index.json"), &index).await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
+    }.await;
+    match indexed {
+        Ok(()) => Ok(file_view(deployment, &metadata, Some(&actor.user_id))),
+        Err(response) => {
+            if let Err(failure) = state.files.store.delete(&deployment.id, &id).await {
+                eprintln!("konae: could not remove the bytes of refused file {id}: {failure:#}");
+            }
+            Err(response)
+        }
+    }
+}
+
 pub async fn upload_actor(state: &AppState, deployment: &Deployment, headers: &HeaderMap) -> Result<AuthUser, Response> {
     match authenticate_deployment(state, deployment, headers).await {
         Ok(Some(actor)) => Ok(actor),
