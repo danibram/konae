@@ -849,7 +849,7 @@ pub(crate) fn migrate_legacy_calls_explicit(data_root: &Path, deployment: &Deplo
 }
 
 #[cfg(test)]
-fn connection(data_root: &Path) -> Result<Connection> {
+fn connection(data_root: &Path) -> Result<crate::app_recovery::ProtectedConnection> {
     app_connection(data_root, "caller")
 }
 
