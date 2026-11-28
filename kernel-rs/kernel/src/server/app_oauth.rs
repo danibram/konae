@@ -372,6 +372,9 @@ async fn authorize(
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app OAuth grants") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let (_, requested) = match validate_request(&state, &headers, &deployment, &request) {
         Ok(value) => value,
         Err(message) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", message),
@@ -443,6 +446,9 @@ async fn consent(
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app OAuth grants") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let (registration, requested) =
         match validate_request(&state, &headers, &deployment, &form.request) {
             Ok(value) => value,
@@ -507,6 +513,9 @@ async fn token(
             "The app resource was not found.",
         );
     };
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app OAuth grants") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let _release = crate::named_lock(&state, &format!("publish:{}", deployment.id), false).await;
     let Some(deployment) = crate::deployment_by_id(&state, &deployment.id).await else {
         return oauth_error(
@@ -597,6 +606,9 @@ async fn revoke(
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::OK.into_response();
     };
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app OAuth grants") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     if client(&state, &deployment.id, &form.client_id).is_none() {
         return StatusCode::OK.into_response();
     }

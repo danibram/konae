@@ -523,6 +523,7 @@ pub async fn runtime_tool(
     let deployment = deployment_for(state, headers)
         .await
         .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
+    state.app_recovery.reject_cut_change(&deployment.id, "change app identity or challenges")?;
     let text = |key: &str| arguments[key].as_str().unwrap_or("").to_owned();
     let limit_key = if name == "auth_signup" || name == "auth_recover" { text("email") } else { "account-link".into() };
     if state.guards.auth_attempt(&deployment.id, client, &limit_key).is_err() {
@@ -596,6 +597,9 @@ async fn app_complete(state: AppState, request: Request, purpose: Purpose) -> Re
     let Some(deployment) = deployment_for(&state, request.headers()).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app identity or challenges") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let cookie_name = app_cookie_name(&state, &deployment.id, request.headers());
     let answer: ChallengeAnswer = match read_body(&state, request, &deployment.id, |_| "account-link".into()).await {
         Ok((answer, _)) => answer,
@@ -611,6 +615,9 @@ async fn app_recover(State(state): State<AppState>, request: Request) -> Respons
     let Some(deployment) = deployment_for(&state, request.headers()).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app identity or challenges") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let (input, client): (RecoveryRequest, _) =
         match read_body(&state, request, &deployment.id, |input: &RecoveryRequest| input.email.clone()).await {
             Ok(input) => input,

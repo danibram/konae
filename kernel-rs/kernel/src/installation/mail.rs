@@ -1044,11 +1044,16 @@ impl MailQueue {
 
     /// Sends the jobs that are due. Returns how many reached the provider.
     pub async fn run_once(&self) -> Result<usize> {
-        self.sync_notice_results()?;
+        self.run_once_excluding(&[]).await
+    }
+
+    async fn run_once_excluding(&self, protected_scopes: &[String]) -> Result<usize> {
+        let protected_scopes = serde_json::to_string(protected_scopes)?;
+        self.sync_notice_results(&protected_scopes)?;
         if self.preflight().state != "ready" {
             return Ok(0);
         }
-        let claimed = self.claim()?;
+        let claimed = self.claim(&protected_scopes)?;
         let mut sent = 0;
         for job in claimed {
             if self.process(job).await? {
@@ -1061,7 +1066,7 @@ impl MailQueue {
         Ok(sent)
     }
 
-    fn claim(&self) -> Result<Vec<Claimed>> {
+    fn claim(&self, protected_scopes: &str) -> Result<Vec<Claimed>> {
         let connection = self.connection()?;
         let at = now();
         if self.transport.name() == "smtp" {
@@ -1069,24 +1074,26 @@ impl MailQueue {
                 let mut statement = connection.prepare(
                     "UPDATE jobs SET state='failed', error_kind='delivery-uncertain', link_nonce=NULL, link_sealed=NULL,
                        leased_until=NULL, updated_at=?1
-                     WHERE purpose='notify' AND state='pending' AND leased_until IS NOT NULL AND leased_until < ?1
+                    WHERE purpose='notify' AND state='pending' AND leased_until IS NOT NULL AND leased_until < ?1
+                      AND scope NOT IN (SELECT value FROM json_each(?2))
                      RETURNING id",
                 )?;
-                statement.query_map([at], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+                statement.query_map(params![at, protected_scopes], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
             };
             for id in uncertain { self.sync_notice_result(&id, "uncertain")?; }
         }
         let mut statement = connection.prepare(
             "UPDATE jobs SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
              WHERE id IN (
-               SELECT id FROM jobs WHERE state = 'pending' AND next_attempt_at <= ?2
+                 SELECT id FROM jobs WHERE state = 'pending' AND next_attempt_at <= ?2
+                   AND scope NOT IN (SELECT value FROM json_each(?4))
                  AND (leased_until IS NULL OR leased_until < ?2)
                ORDER BY next_attempt_at LIMIT ?3)
              RETURNING id, purpose, recipient, scope, app_name, token_hash, link_nonce, link_sealed,
                        link_expires_at, attempts, created_at, inviter, action",
         )?;
         let rows = statement
-            .query_map(params![at + LEASE_MS, at, BATCH], |row| {
+            .query_map(params![at + LEASE_MS, at, BATCH, protected_scopes], |row| {
                 Ok(Claimed {
                     id: row.get(0)?,
                     purpose: row.get(1)?,
@@ -1327,8 +1334,8 @@ impl MailQueue {
         Ok(())
     }
 
-    fn sync_notice_results(&self) -> Result<()> {
-        let receipts = self.notice_receipts_to_sync(None, NOTICE_SYNC_BATCH, false)?;
+    fn sync_notice_results(&self, protected_scopes: &str) -> Result<()> {
+        let receipts = self.notice_receipts_to_sync(None, NOTICE_SYNC_BATCH, false, protected_scopes)?;
         for receipt in &receipts {
             self.try_sync_notice_result(receipt)?;
         }
@@ -1337,7 +1344,7 @@ impl MailQueue {
 
     fn sync_notice_results_for_scope(&self, scope: &str) -> Result<()> {
         loop {
-            let receipts = self.notice_receipts_to_sync(Some(scope), NOTICE_SYNC_BATCH, true)?;
+            let receipts = self.notice_receipts_to_sync(Some(scope), NOTICE_SYNC_BATCH, true, "[]")?;
             if receipts.is_empty() { return Ok(()); }
             for receipt in receipts {
                 let reflected = crate::notify::record_delivery_result(
@@ -1353,7 +1360,7 @@ impl MailQueue {
         }
     }
 
-    fn notice_receipts_to_sync(&self, scope: Option<&str>, limit: i64, ignore_retry_after: bool) -> Result<Vec<NoticeReceiptSync>> {
+    fn notice_receipts_to_sync(&self, scope: Option<&str>, limit: i64, ignore_retry_after: bool, protected_scopes: &str) -> Result<Vec<NoticeReceiptSync>> {
         let connection = self.connection()?;
         let retry_after = if ignore_retry_after { i64::MAX } else { now() };
         let query =
@@ -1366,10 +1373,11 @@ impl MailQueue {
                          ELSE 'queued' END
              FROM notice_receipts r JOIN jobs j ON j.id=r.job_id
              WHERE r.reflected_result IS NULL AND r.sync_after<=?2 AND (?1 IS NULL OR j.scope=?1)
+               AND j.scope NOT IN (SELECT value FROM json_each(?4))
              ORDER BY r.created_at,r.job_id LIMIT ?3"
         ;
         let mut statement = connection.prepare(query)?;
-        let rows = statement.query_map(params![scope, retry_after, limit], |row| Ok(NoticeReceiptSync {
+        let rows = statement.query_map(params![scope, retry_after, limit, protected_scopes], |row| Ok(NoticeReceiptSync {
             job_id: row.get(0)?,
             intent_id: row.get(1)?,
             recipient: row.get(2)?,
@@ -1819,11 +1827,15 @@ impl ChallengeOutbox for JobOutbox<'_> {
 
 /// Runs the worker on its interval and whenever a job is enqueued. Sending
 /// happens on this task, never in a request handler.
-pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatus>, _state: crate::AppState) {
+pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatus>, state: crate::AppState) {
     tokio::spawn(async move {
         queue.run_preflight().await;
         loop {
-            if let Err(error_value) = queue.run_once().await {
+            let protected_scopes = state.deployments.read().await.values()
+                .filter(|deployment| state.app_recovery.protects(&deployment.id))
+                .map(|deployment| auth::deployment_scope(&deployment.id))
+                .collect::<Vec<_>>();
+            if let Err(error_value) = queue.run_once_excluding(&protected_scopes).await {
                 eprintln!("Email worker pass failed: {error_value}");
             }
             let preflight = queue.preflight();
@@ -2195,6 +2207,22 @@ mod tests {
         assert_eq!(fixture.queue().run_once().await.unwrap(), 0, "an accepted job is not sent again");
     }
 
+    #[tokio::test]
+    async fn the_worker_leaves_protected_app_mail_queued() {
+        let transport = Scripted::new();
+        let fixture = fixture(transport.clone()).await;
+        fixture.signup(&fixture.app, "person@example.test").await.unwrap();
+        fixture.due_now();
+        let scope = auth::deployment_scope(&fixture.app.id);
+
+        assert_eq!(fixture.queue().run_once_excluding(&[scope]).await.unwrap(), 0);
+        assert!(transport.sent().is_empty());
+        assert_eq!(fixture.jobs()[0].1, "pending");
+
+        assert_eq!(fixture.queue().run_once().await.unwrap(), 1);
+        assert_eq!(transport.sent().len(), 1);
+    }
+
     /// Delivery J: a paused app sends no email. Its job waits uncounted and
     /// leaves once the pause ends.
     #[tokio::test]
@@ -2420,7 +2448,7 @@ mod tests {
         assert_eq!(transport.sent().len(), 1, "an accepted job is never sent again");
 
         fixture.signup(&fixture.other, "second@example.test").await.unwrap();
-        let claimed = again.claim().unwrap();
+        let claimed = again.claim("[]").unwrap();
         assert_eq!(claimed.len(), 1);
         assert_eq!(again.run_once().await.unwrap(), 0, "a leased job is not claimed twice");
         fixture.db().execute("UPDATE jobs SET leased_until = 1 WHERE state = 'pending'", []).unwrap();
@@ -3150,7 +3178,7 @@ mod tests {
         let notice = Notice { recipient: "owner@example.test", scope: &scope, creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
             subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: None, intent_id: Some("intent-crashed-send") };
         fixture.queue().record_notice_intent(&notice).unwrap();
-        assert_eq!(fixture.queue().claim().unwrap().len(), 1, "the first worker acquired the job before stopping");
+        assert_eq!(fixture.queue().claim("[]").unwrap().len(), 1, "the first worker acquired the job before stopping");
         fixture.db().execute("UPDATE jobs SET leased_until=1 WHERE purpose='notify'", []).unwrap();
         assert_eq!(fixture.queue().run_once().await.unwrap(), 0);
         assert!(transport.sent().is_empty(), "the restarted SMTP worker must not resend an unacknowledged message");

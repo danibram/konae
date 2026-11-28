@@ -1738,6 +1738,8 @@ fn check_route_signature(
     headers: &HeaderMap,
     request: SignedRequest<'_>,
 ) -> std::result::Result<Option<String>, Response> {
+    state.app_recovery.reject_cut_change(&deployment.id, "record a signed HTTP delivery")
+        .map_err(|failure| refusal(StatusCode::CONFLICT, &failure.to_string()))?;
     let storage_error = |error_value: anyhow::Error| {
         error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string())
     };
@@ -1829,6 +1831,11 @@ async fn run_verified(
         None => input,
     };
     let action = &table.program.actions[name];
+    if action.issue.is_some()
+        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "issue a document attachment")
+    {
+        return refusal(StatusCode::CONFLICT, &failure.to_string());
+    }
     let params = match resolve_bindings(action, &input, caller.actor_id()) {
         Ok(params) => params,
         Err(message) => return refusal(StatusCode::BAD_REQUEST, &message),
@@ -1976,6 +1983,10 @@ async fn read_file_as_key(
     if files::app_user_files(deployment) || !files::valid_file_id(id) {
         return not_found();
     }
+    let _index = match files::lock_published_index(state, &deployment.id).await {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
     let Some(metadata) = files::find_file_metadata(state, &deployment.id, id).await else {
         return not_found();
     };

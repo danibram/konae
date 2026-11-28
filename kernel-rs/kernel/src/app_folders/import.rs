@@ -163,6 +163,7 @@ pub async fn import_data(
 /// database takes the schema of `target`. It checks each file as
 /// `package::verify` checks an upload, and the caller holds the project lock.
 pub async fn import_folder(state: &AppState, deployment: &Deployment, folder: &Path, target: &Target, confirmation: Option<&str>) -> Result<Outcome> {
+    state.app_recovery.reject_cut_change(&deployment.id, "import app data")?;
     let data = folder.join("data");
     let database = data.join("database.sqlite");
     ensure!(database.is_file() || !crate::modules::is_on(&deployment.modules, "actions"), "{} holds no database.sqlite to import while actions is on.", data.display());
@@ -209,6 +210,7 @@ async fn import_incoming(
     confirmation: Option<&str>,
     sources: bool,
 ) -> Result<Outcome> {
+    state.app_recovery.reject_cut_change(&deployment.id, "import app data")?;
     let transfer_hold = crate::notify::TransferHold::begin(&state.data_root, &deployment.id)?;
     let change = plan(state, incoming.database.as_deref(), target)?;
     if change.confirmation().is_some_and(|expected| confirmation != Some(expected.as_str())) {

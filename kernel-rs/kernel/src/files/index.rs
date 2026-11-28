@@ -15,6 +15,10 @@ pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Re
     if is_private(&deployment) && actor.is_none() {
         return error(StatusCode::UNAUTHORIZED, "authentication-required");
     }
+    let _index = match lock_published_index(&state, &deployment.id).await {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
     let actor_id = actor.as_ref().map(|user| user.user_id.as_str());
     let directory = crate::layout::files(&state.data_root, &deployment.id);
     let files = match read_file_index(&directory).await {
@@ -27,6 +31,18 @@ pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Re
         .map(|file| file_view(&deployment, file, actor_id))
         .collect::<Vec<_>>();
     Json(json!({"result": visible})).into_response()
+}
+
+pub(crate) async fn lock_published_index(
+    state: &AppState, app_id: &str,
+) -> Result<Option<NamedLockGuard>, Response> {
+    if !state.app_recovery.protects(app_id) {
+        return Ok(None);
+    }
+    let guard = crate::named_lock(state, app_id, false).await;
+    state.app_recovery.ensure_available(app_id)
+        .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))?;
+    Ok(Some(guard))
 }
 
 /// Finds indexed metadata for one ID. Read routes treat a missing or invalid

@@ -41,6 +41,14 @@ Kernel deployment, health and operator tooling can treat this as active only aft
 
 ## Implementation state
 
-The `database_log` module owns the writer lease, encrypted snapshots and ordered WAL segments. Its database handle becomes ready after recovery and maintains the lease between requests. The recovery workflow exercises it by killing a subprocess after it uploads a segment and before it publishes the head. The replacement starts on an empty directory, recovers the five confirmed writes, excludes the abandoned segment and accepts a new write.
+Both Kernel binaries can enroll one published app. On first enrollment they upload an encrypted SQLite seed and app cut. The cut carries the published code, applied permissions, app accounts, secrets, and indexed file bytes. On restart the Kernel claims the S3 head, replays SQLite, verifies the cut, and opens the app under that same lease. The next start on an enrolled volume requires its durability configuration.
 
-Activation in the Kernel depends on the coordinator covering the live Action and Function transaction paths, owner operations and the app bootstrap. The process test proves the database lifecycle through the storage module. The first segment format bounds an encoded batch at 64 MiB and fails closed if a transaction exceeds it. Exercise the largest supported app writes before using this format for live Kernel traffic.
+Set `KONAE_DURABILITY_APP_ID`, `KONAE_DURABILITY_SECRET` and the `KONAE_DURABILITY_S3_*` connection settings. Set `KONAE_DURABILITY_BOOTSTRAP=1` for the first start from the existing published app. Remove the bootstrap setting once the seed is confirmed. A replacement Kernel uses the same app ID, repository and encryption secret on an empty volume.
+
+Actions and Functions confirm WAL before replying. Ordinary Files writes put their bytes in the app cut before replying, and Files reads wait behind publication. Existing accounts can sign in with a password. Sessions expire when the app moves to a new Kernel. The engine bounds an encoded WAL segment at 64 MiB and closes the writer if the commit cannot be confirmed.
+
+The protected app pauses scheduled work, notices, Calls, document rendering and File Intake consumers. The installation mail worker leaves queued links and notices pending and defers receipt writes into the app. The Kernel rejects permanent account changes, OAuth grants, signed HTTP deliveries, release apply, replacement, Owner SQL writes and changes to published settings before they touch app state. Those paths need their own publication or delivery contract.
+
+The [installation recovery workflow](../../.github/workflows/recovery.yml) exercises both sides of the head update. It restores a published app into an empty volume, checks private file bytes and permissions, retries a commit whose response was lost, and checks that a resumed writer refuses reads and writes after takeover.
+
+**Keep scheduled installation copies.** The S3 head supports restart at the app's latest confirmed state. Copies provide earlier recovery points and include installation state such as owner accounts and addresses. App recovery does not recreate the installation catalog.

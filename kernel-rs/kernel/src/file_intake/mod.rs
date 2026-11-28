@@ -22,10 +22,7 @@ pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String
     if !database.is_file() {
         return Ok(Vec::new());
     }
-    let connection = rusqlite::Connection::open_with_flags(
-        database,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    let connection = crate::app_recovery::open_read_only(database)?;
     let exists = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_versions')",
         [], |row| row.get::<_, bool>(0),

@@ -90,6 +90,8 @@ fn storage(error_value: rusqlite::Error) -> AuthError {
 /// What the invitation page shows before the person chooses a password: the
 /// invited email, the app and whether accepting can work. Changes nothing.
 pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> Result<Value, AuthError> {
+    state.app_recovery.reject_cut_change(&deployment.id, "read app invitation challenges")
+        .map_err(|_| AuthError::InvalidChallenge)?;
     let auth = store(state, deployment)?;
     let token_hash = auth::hash_token(token);
     let scope = auth::deployment_scope(&deployment.id);
@@ -131,6 +133,8 @@ pub async fn accept(
     token: &str,
     password: &str,
 ) -> Result<AuthSession, AuthError> {
+    state.app_recovery.reject_cut_change(&deployment.id, "accept an app invitation")
+        .map_err(|_| AuthError::InvalidChallenge)?;
     let password = password.to_owned();
     let chosen = blocking(move || NewPassword::prepare(&password)).await?;
     let _identity_guard = database_lock(state, &format!("identity:{}", deployment.id)).await;
@@ -187,6 +191,9 @@ async fn inspect_route(State(state): State<AppState>, request: Request) -> Respo
     let Some(deployment) = deployment_for(&state, request.headers()).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "read app invitation challenges") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let input: TokenInput = match accounts::read_body(&state, request, &deployment.id, |_| "account-link".into()).await {
         Ok((input, _client)) => input,
         Err(response) => return response,
@@ -205,6 +212,9 @@ async fn accept_route(State(state): State<AppState>, request: Request) -> Respon
     let Some(deployment) = deployment_for(&state, request.headers()).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "accept an app invitation") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let cookie_name = crate::app_cookie_name(&state, &deployment.id, request.headers());
     let input: AcceptInput = match accounts::read_body(&state, request, &deployment.id, |_| "account-link".into()).await {
         Ok((input, _client)) => input,
@@ -307,6 +317,9 @@ async fn off<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'stati
 /// already authorized.
 pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, name: &str, a: &Value) -> Result<Value> {
     crate::modules::require_on(&deployment.modules, "auth")?;
+    if !matches!(name, "app_users_list" | "app_invitations_list") {
+        state.app_recovery.reject_cut_change(&deployment.id, "change app accounts or invitations")?;
+    }
     let inviter = sender.id.as_str();
     let limit = a["limit"].as_u64().map_or(50, |value| value as usize).clamp(1, MAX_PAGE);
     let cursor = a["cursor"].as_str().map(str::to_owned);

@@ -498,6 +498,12 @@ impl Invocation {
             .get(name)
             .ok_or_else(Failure::storage)?
             .clone();
+        if action.issue.is_some()
+            && let Some(database) = self.database.as_deref()
+        {
+            crate::app_recovery::reject_path_cut_change(database, "issue a document attachment")
+                .map_err(|failure| Failure::new("function.action-unavailable", 503, failure.to_string()))?;
+        }
         crate::functions::check_function_action(&self.function_name, name, &action, &self.program)?;
         crate::validate_action(name, &action)?;
         if self.method == "GET" && action.kind != "query" {
@@ -695,7 +701,7 @@ impl Drop for Invocation {
 }
 
 struct RequestConnection {
-    db: Connection,
+    db: crate::app_recovery::ProtectedConnection,
     internal: Arc<AtomicBool>,
     budget: Budget,
 }
@@ -707,7 +713,7 @@ impl RequestConnection {
         } else {
             OpenFlags::SQLITE_OPEN_READ_WRITE
         };
-        let db = Connection::open_with_flags(path, flags).map_err(|_| Failure::storage())?;
+        let db = crate::app_recovery::open_database(path, flags).map_err(|_| Failure::storage())?;
         let progress = budget.clone();
         db.progress_handler(100, Some(move || progress.check().is_err()))
             .map_err(|_| Failure::storage())?;

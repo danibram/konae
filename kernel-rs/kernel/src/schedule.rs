@@ -194,6 +194,7 @@ pub fn paused_schedules(deployment: &super::Deployment) -> Vec<Value> {
 
 /// Runs one declared schedule on demand from an operator command.
 pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name: &str) -> anyhow::Result<Value> {
+    state.app_recovery.reject_cut_change(&deployment.id, "run scheduled work")?;
     anyhow::ensure!(state.execution_mode.is_test(), "Manual schedule runs are available only in local test mode.");
     if let Some(id) = name.strip_prefix("cron:") {
         return cron::run(state, deployment, id, super::now_ms(), true).await;
@@ -255,6 +256,9 @@ async fn tick(
     let cron_time = cron_at.and_then(|at| time::OffsetDateTime::from_unix_timestamp((at / 1_000) as i64).ok().map(|time| (at, time)));
     let deployments = state.deployments.read().await.values().cloned().collect::<Vec<_>>();
     for deployment in deployments {
+        if state.app_recovery.protects(&deployment.id) {
+            continue;
+        }
         if let Some((at, time)) = cron_time {
             cron::tick(state, &deployment, running_crons, at, time);
         }
@@ -293,6 +297,7 @@ async fn run_due(
     now: &(dyn Fn() -> u64 + Sync),
 ) -> anyhow::Result<()> {
     let id = &deployment.id;
+    state.app_recovery.reject_cut_change(id, "run scheduled work")?;
     let folder = crate::layout::data(&state.data_root, id);
     if !folder.is_dir() {
         return Ok(());

@@ -319,6 +319,7 @@ async fn accept(
     delivery_key: Option<&str>,
     authorize: impl FnOnce() -> Result<()> + Send,
 ) -> Result<AcceptOutcome> {
+    state.app_recovery.reject_cut_change(&deployment.id, "accept a file-intake attachment")?;
     let path = normalize_relative_path(relative_path)?;
     let metadata = tokio::fs::metadata(staged_bytes)
         .await

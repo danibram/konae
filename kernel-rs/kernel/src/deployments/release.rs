@@ -51,6 +51,9 @@ pub async fn deploy_import_held(state: &AppState, input: DeployInput) -> Respons
 }
 
 async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import: bool) -> Response {
+    if let Err(failure) = state.app_recovery.reject_cut_change(&input.project.id, "publish or replace the app") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let validation = if restoring_import { runtime::validate_import_release(state, &input, None).await }
         else { runtime::validate_release(state, &input, None).await };
     if let Err(error_value) = validation {
