@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client as S3Client;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const MIB: u64 = 1024 * 1024;
 pub const DEFAULT_QUOTA_BYTES: u64 = 20 * MIB;
@@ -74,6 +74,54 @@ impl LocalFolder {
 
     fn path(&self, deployment: &str, file: &str) -> PathBuf {
         crate::layout::files(&self.root, deployment).join(format!("{file}.blob"))
+    }
+
+    /// Receives one upload beside its final path and publishes it by rename.
+    pub async fn receive_upload(
+        &self,
+        deployment: &str,
+        file: &str,
+        body: axum::body::Body,
+        expected_size: u64,
+        expected_sha256: &str,
+    ) -> Result<()> {
+        use futures_util::StreamExt;
+        use sha2::Digest;
+
+        let target = self.path(deployment, file);
+        let directory = target.parent().context("A file has no folder.")?;
+        tokio::fs::create_dir_all(directory).await?;
+        let temp = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
+        let received = async {
+            let mut output = tokio::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .await?;
+            let mut stream = body.into_data_stream();
+            let mut hasher = sha2::Sha256::new();
+            let mut size = 0u64;
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk?;
+                size = size.saturating_add(chunk.len() as u64);
+                ensure!(size <= expected_size, "Upload size or SHA-256 mismatch.");
+                hasher.update(&chunk);
+                output.write_all(&chunk).await?;
+            }
+            ensure!(size == expected_size, "Upload size or SHA-256 mismatch.");
+            ensure!(hex::encode(hasher.finalize()) == expected_sha256, "Upload size or SHA-256 mismatch.");
+            output.sync_all().await?;
+            drop(output);
+            tokio::fs::rename(&temp, &target).await?;
+            let directory = directory.to_owned();
+            tokio::task::spawn_blocking(move || std::fs::File::open(directory)?.sync_all()).await??;
+            Ok::<_, anyhow::Error>(())
+        }.await;
+        if received.is_err() {
+            let _ = tokio::fs::remove_file(&temp).await;
+            let _ = tokio::fs::remove_file(&target).await;
+        }
+        received
     }
 }
 
@@ -1370,6 +1418,33 @@ pub mod tests {
     async fn the_local_folder_keeps_the_store_contract() {
         let root = std::env::temp_dir().join(format!("konae-local-store-{}", uuid::Uuid::new_v4()));
         store_contract(&LocalFolder::new(&root), &root.join("scratch")).await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn local_upload_stream_checks_bytes_and_leaves_no_partial_file() {
+        use sha2::Digest;
+
+        let root = std::env::temp_dir().join(format!("konae-local-upload-{}", uuid::Uuid::new_v4()));
+        let store = LocalFolder::new(&root);
+        let deployment = "app-test";
+        let id = uuid::Uuid::new_v4().to_string();
+        let bytes = vec![0x5a; 1024 * 1024];
+        let checksum = hex::encode(sha2::Sha256::digest(&bytes));
+        store.receive_upload(deployment, &id, axum::body::Body::from(bytes.clone()), bytes.len() as u64, &checksum).await.unwrap();
+        let path = store.path(deployment, &id);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let wrong_id = uuid::Uuid::new_v4().to_string();
+        let refused = store.receive_upload(deployment, &wrong_id, axum::body::Body::from("wrong"), bytes.len() as u64, &checksum).await.unwrap_err();
+        assert!(refused.to_string().contains("Upload size or SHA-256 mismatch."));
+        let wrong_hash_id = uuid::Uuid::new_v4().to_string();
+        let wrong_hash = store.receive_upload(deployment, &wrong_hash_id, axum::body::Body::from(vec![0x33; bytes.len()]), bytes.len() as u64, &checksum).await.unwrap_err();
+        assert!(wrong_hash.to_string().contains("Upload size or SHA-256 mismatch."));
+        let directory = path.parent().unwrap();
+        assert!(!directory.join(format!("{wrong_id}.blob")).exists());
+        assert!(!directory.join(format!("{wrong_hash_id}.blob")).exists());
+        assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 }

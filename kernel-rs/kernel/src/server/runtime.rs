@@ -217,12 +217,85 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
     if caller.anonymous {
         return error(StatusCode::UNAUTHORIZED, "authentication-required");
     }
+    let direct = crate::transfers::transfer(&state, &caller.principal, &json!({"transferId":id}))
+        .is_ok_and(|transfer| transfer["directUpload"] == true)
+        || crate::transfers::store(&state).ok().is_some_and(|database| {
+            database.query_row(
+                "SELECT EXISTS(SELECT 1 FROM file_receipts WHERE transfer_id=?1 AND principal=?2)",
+                rusqlite::params![id, caller.principal],
+                |row| row.get::<_, bool>(0),
+            ).unwrap_or(false)
+        });
+    if direct {
+        let Some(actor) = caller.actor.as_ref() else { return error(StatusCode::UNAUTHORIZED, "authentication-required"); };
+        let result = receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id, &headers, request.into_body()).await;
+        let mut response = match result {
+            Ok(value) => Json(json!({"result": value})).into_response(),
+            Err(response) => response,
+        };
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     let mut response = match crate::transfers::receive_body(&state, &caller.principal, &id, request.into_body()).await {
         Ok(result) => Json(json!({"result": result})).into_response(),
         Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
     };
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+async fn receive_direct_upload(
+    state: &AppState,
+    deployment: &Deployment,
+    actor: &crate::auth::AuthUser,
+    principal: &str,
+    id: &str,
+    headers: &HeaderMap,
+    body: axum::body::Body,
+) -> Result<Value, Response> {
+    let _guard = database_lock(state, &format!("transfer:{id}")).await;
+    let database = crate::transfers::store(state)
+        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+    let previous: Option<(String, String)> = database.query_row(
+        "SELECT request_hash,body FROM file_receipts WHERE transfer_id=?1 AND principal=?2",
+        rusqlite::params![id, principal],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+    if let Some((request_hash, stored)) = previous {
+        let transfer = crate::transfers::transfer(state, principal, &json!({"transferId":id}));
+        let expected = transfer.ok().and_then(|value| value["requestHash"].as_str().map(str::to_owned));
+        if expected.as_deref().is_some_and(|hash| hash != request_hash) {
+            return Err(error(StatusCode::BAD_REQUEST, "Upload retry changed its metadata."));
+        }
+        return serde_json::from_str(&stored)
+            .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()));
+    }
+    let transfer = crate::transfers::transfer(state, principal, &json!({"transferId":id}))
+        .map_err(|failure| error(StatusCode::NOT_FOUND, &failure.to_string()))?;
+    if transfer["directUpload"] != true {
+        return Err(error(StatusCode::NOT_FOUND, "Transfer not found or expired."));
+    }
+    let size = transfer["size"].as_u64().ok_or_else(|| error(StatusCode::BAD_REQUEST, "Invalid upload size."))?;
+    let sha256 = transfer["sha256"].as_str().unwrap_or_default();
+    let upload = files::Upload {
+        name: transfer["name"].as_str(),
+        content_type: transfer["type"].as_str(),
+        visibility: transfer["visibility"].as_str(),
+    };
+    let result = files::upload_body(state, deployment, actor, upload, body, size, sha256).await?;
+    let request_hash = transfer["requestHash"].as_str().unwrap_or_default();
+    database.execute(
+        "INSERT INTO file_receipts(transfer_id,principal,request_hash,body) VALUES(?1,?2,?3,?4)",
+        rusqlite::params![id, principal, request_hash, result.to_string()],
+    ).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+    database.execute("DELETE FROM transfers WHERE id=?1 AND principal=?2", rusqlite::params![id, principal])
+        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+    if let Ok(path) = crate::transfers::transfer_path(state, id) { let _ = tokio::fs::remove_file(path).await; }
+    if counted(state, &deployment.id, headers).await {
+        crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Upload);
+    }
+    audit(state, principal, "files_upload", Some(&deployment.id), &Ok(result.clone()));
+    Ok(result)
 }
 
 pub async fn runtime(State(state): State<AppState>, request: Request) -> Response {
@@ -588,7 +661,7 @@ pub fn transfer_tools(runtime: bool) -> Vec<Value> {
             } else {
                 "Start a size-bounded upload with an expected SHA-256 checksum. An upload is at most 32 MiB unless it names a component of an export, which may be as large as that component's quota."
             },
-            json!({"size":{"type":"integer","minimum":1},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"projectId":{"type":"string"},"component":{"type":"string","enum":crate::package::component_names()}}),
+            json!({"size":{"type":"integer","minimum":1},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"projectId":{"type":"string"},"component":{"type":"string","enum":crate::package::component_names()},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]}}),
             &["size", "sha256"],
             false,
         ),
@@ -920,6 +993,213 @@ pub fn origin(state: &AppState, headers: &HeaderMap) -> String {
 mod tests {
     use axum::http::{header, HeaderMap};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn direct_upload_runs_over_loopback_and_reads_only_after_indexing() {
+        use axum::Router;
+        use reqwest::Client;
+        use sha2::Digest;
+        use std::time::Instant;
+
+        let root =
+            std::env::temp_dir().join(format!("konae-direct-upload-{}", uuid::Uuid::new_v4()));
+        let (state, mut headers) = crate::tests::login_test_state(&root, "public").await;
+        let deployment = state
+            .deployments
+            .read()
+            .await
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let session = crate::accounts::app_store(&state, &deployment)
+            .unwrap()
+            .signup("upload@example.test", "laboratory-password")
+            .unwrap();
+        let cookie = format!(
+            "{}={}",
+            crate::app_cookie_name(&state, &deployment.id, &headers),
+            session.token
+        );
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        headers.insert(
+            header::ORIGIN,
+            "http://login-test.localhost".parse().unwrap(),
+        );
+
+        let app = Router::new()
+            .merge(super::routes())
+            .merge(crate::http::routes())
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = Client::new();
+        let endpoint = format!("http://{address}/_konae/mcp");
+        let base_headers = || {
+            let mut request_headers = reqwest::header::HeaderMap::new();
+            request_headers.insert("host", "login-test.localhost".parse().unwrap());
+            request_headers.insert("origin", "http://login-test.localhost".parse().unwrap());
+            request_headers.insert("cookie", cookie.parse().unwrap());
+            request_headers
+        };
+        let tool_call = |id: u64, name: &'static str, arguments: serde_json::Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+        let call = |id: u64, name: &'static str, arguments: serde_json::Value| {
+            let client = client.clone();
+            let endpoint = endpoint.clone();
+            let request_headers = base_headers();
+            async move {
+                let response = client
+                    .post(endpoint)
+                    .headers(request_headers)
+                    .json(&tool_call(id, name, arguments))
+                    .send()
+                    .await
+                    .unwrap();
+                let body: serde_json::Value = response.json().await.unwrap();
+                assert!(body["result"]["isError"] != true, "{body}");
+                body["result"]["structuredContent"]["result"].clone()
+            }
+        };
+
+        for size in [512 * 1024usize, 1024 * 1024] {
+            let mut jpeg = vec![0u8; size];
+            jpeg[0..2].copy_from_slice(&[0xff, 0xd8]);
+            jpeg[size - 2..].copy_from_slice(&[0xff, 0xd9]);
+            let sha256 = hex::encode(sha2::Sha256::digest(&jpeg));
+            let started = Instant::now();
+            let upload = call(
+                1,
+                "transfer_begin",
+                json!({"size":size,"sha256":sha256,"name":"lab.jpg","type":"image/jpeg"}),
+            )
+            .await;
+            let upload_url = format!("http://{address}{}", upload["uploadUrl"].as_str().unwrap());
+            let put = client
+                .put(upload_url)
+                .headers(base_headers())
+                .body(jpeg.clone())
+                .send()
+                .await
+                .unwrap();
+            assert!(put.status().is_success());
+            let result: serde_json::Value = put.json().await.unwrap();
+            let file_id = result["result"]["id"].as_str().unwrap();
+            println!(
+                "direct upload {size} bytes: 2 HTTP requests, {:?}",
+                started.elapsed()
+            );
+            let read = client
+                .get(format!("http://{address}/_konae/files/{file_id}"))
+                .headers(base_headers())
+                .send()
+                .await
+                .unwrap();
+            assert!(read.status().is_success());
+            assert_eq!(read.bytes().await.unwrap().as_ref(), jpeg);
+
+            let sha256 = hex::encode(sha2::Sha256::digest(&jpeg));
+            let started = Instant::now();
+            let transfer = call(10, "transfer_begin", json!({"size":size,"sha256":sha256})).await;
+            let legacy_put = client
+                .put(format!(
+                    "http://{address}/_konae/transfers/{}",
+                    transfer["transferId"].as_str().unwrap()
+                ))
+                .headers(base_headers())
+                .body(jpeg.clone())
+                .send()
+                .await
+                .unwrap();
+            assert!(legacy_put.status().is_success());
+            let saved = call(
+                11,
+                "files_upload",
+                json!({"transferId":transfer["transferId"],"name":"lab.jpg","type":"image/jpeg"}),
+            )
+            .await;
+            call(
+                12,
+                "transfer_cancel",
+                json!({"transferId":transfer["transferId"]}),
+            )
+            .await;
+            println!(
+                "legacy upload {size} bytes: 4 HTTP requests, {:?}",
+                started.elapsed()
+            );
+            let read = client
+                .get(format!(
+                    "http://{address}/_konae/files/{}",
+                    saved["id"].as_str().unwrap()
+                ))
+                .headers(base_headers())
+                .send()
+                .await
+                .unwrap();
+            assert!(read.status().is_success());
+            assert_eq!(read.bytes().await.unwrap().as_ref(), jpeg);
+        }
+
+        let other_session = crate::accounts::app_store(&state, &deployment)
+            .unwrap()
+            .signup("other@example.test", "laboratory-password")
+            .unwrap();
+        let bytes = b"actor scoped";
+        let upload = call(20, "transfer_begin", json!({
+            "size": bytes.len(),
+            "sha256": hex::encode(sha2::Sha256::digest(bytes)),
+            "name": "actor.jpg",
+            "type": "image/jpeg"
+        })).await;
+        let upload_url = format!("http://{address}{}", upload["uploadUrl"].as_str().unwrap());
+        let mut other_headers = base_headers();
+        other_headers.insert(
+            "cookie",
+            format!("{}={}", crate::app_cookie_name(&state, &deployment.id, &headers), other_session.token).parse().unwrap(),
+        );
+        let refused = client.put(&upload_url).headers(other_headers).body(bytes.to_vec()).send().await.unwrap();
+        assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+        let accepted = client.put(&upload_url).headers(base_headers()).body(bytes.to_vec()).send().await.unwrap();
+        assert!(accepted.status().is_success());
+
+        let retry_bytes = b"retry body";
+        let retry_hash = hex::encode(sha2::Sha256::digest(retry_bytes));
+        let upload = call(2, "transfer_begin", json!({"size":retry_bytes.len(),"sha256":retry_hash,"name":"retry.jpg","type":"image/jpeg"})).await;
+        let retry_url = format!("http://{address}{}", upload["uploadUrl"].as_str().unwrap());
+        let bad = client
+            .put(&retry_url)
+            .headers(base_headers())
+            .body("bad")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+        let first = client
+            .put(&retry_url)
+            .headers(base_headers())
+            .body(retry_bytes.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert!(first.status().is_success());
+        let first: serde_json::Value = first.json().await.unwrap();
+        let replay = client
+            .put(&retry_url)
+            .headers(base_headers())
+            .body(retry_bytes.to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert!(replay.status().is_success());
+        let replay: serde_json::Value = replay.json().await.unwrap();
+        assert_eq!(first["result"]["id"], replay["result"]["id"]);
+
+        serving.abort();
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
 
     #[test]
     fn the_instructions_name_only_runtime_tools() {
