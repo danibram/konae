@@ -53,6 +53,12 @@ def server(binary, env):
         try:
             wait(ready, "server did not start")
             yield port, proc
+        except Exception as failure:
+            log.seek(0)
+            detail = log.read().decode(errors="replace").strip()
+            if detail and detail not in str(failure):
+                failure.add_note(f"Server output on port {port}:\n{detail[-6000:]}")
+            raise
         finally:
             if proc.poll() is None:
                 proc.terminate()

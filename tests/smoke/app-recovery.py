@@ -288,30 +288,39 @@ def assert_reason(log, expected, context):
     )
 
 
-def assert_app_refuses(binary, env, root, host, expected_reason):
-    port = reserve_port()
-    process_env = dict(env, KONAE_DATA_DIR=str(root), KONAE_KERNEL_PORT=str(port))
-    with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen([str(binary)], env=process_env, stdout=log, stderr=log)
-        try:
-            for _ in range(150):
-                if process.poll() is not None:
-                    assert_reason(log, expected_reason, "App recovery")
-                    return
-                try:
-                    app_request(port, host, "/")
-                    raise AssertionError("An app with unavailable recovery state served HTTP 200.")
-                except HTTPError as error:
-                    assert error.code >= 400, error.code
-                    assert_reason(log, expected_reason, "App recovery")
-                    return
-                except OSError:
-                    time.sleep(0.1)
-            raise AssertionError("The Kernel did not refuse app traffic with unavailable recovery state.")
-        finally:
-            if process.poll() is None:
-                process.terminate()
-            process.wait(timeout=10)
+def assert_app_refuses(binary, env, root, host, expected_reason, *, wait_for_lease=False):
+    deadline = time.monotonic() + 90
+    while True:
+        port = reserve_port()
+        process_env = dict(env, KONAE_DATA_DIR=str(root), KONAE_KERNEL_PORT=str(port))
+        with tempfile.TemporaryFile() as log:
+            process = subprocess.Popen([str(binary)], env=process_env, stdout=log, stderr=log)
+            try:
+                for _ in range(150):
+                    if process.poll() is not None:
+                        log.seek(0)
+                        detail = log.read().decode(errors="replace")
+                        if wait_for_lease and "already has a writer" in detail:
+                            assert time.monotonic() < deadline, detail
+                            time.sleep(0.25)
+                            break
+                        assert_reason(log, expected_reason, "App recovery")
+                        return
+                    try:
+                        app_request(port, host, "/")
+                        raise AssertionError("An app with unavailable recovery state served HTTP 200.")
+                    except HTTPError as error:
+                        assert error.code >= 400, error.code
+                        assert_reason(log, expected_reason, "App recovery")
+                        return
+                    except OSError:
+                        time.sleep(0.1)
+                else:
+                    raise AssertionError("The Kernel did not refuse app traffic with unavailable recovery state.")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                process.wait(timeout=10)
 
 
 def terminate(process):
@@ -358,7 +367,7 @@ def start_after_takeover(binary, env, root, timeout=90):
         log.seek(0)
         last_log = log.read().decode(errors="replace")
         log.close()
-        if not any(term in last_log.lower() for term in ("lease", "epoch", "precondition failed", "412")):
+        if not any(term in last_log.lower() for term in ("lease", "epoch", "already has a writer", "precondition failed", "412")):
             raise AssertionError(f"Takeover failed for a reason other than the old lease: {last_log[-1200:]}")
         time.sleep(0.25)
     raise AssertionError(f"The old lease did not expire in {timeout}s. Last startup error: {last_log[-1200:]}")
@@ -436,7 +445,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
                               if row["idempotency_key"] == "confirmed-before-cut")
         assert confirmed_file == active_file, rows
         assert_app_refuses(binary, dict(durable), source_root, host,
-                           ("lease", "epoch"))
+                           ("lease", "epoch", "already has a writer"))
         assert_app_refuses(binary, dict(env), source_root, host,
                            ("s3-enrolled", "durability configuration"))
 
@@ -493,14 +502,14 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
                 assert "stale-writer-write" not in keys, rows
                 assert "takeover-writer" in keys, rows
                 fetched = [event for event in gate.observe()[final_start:]
-                           if event["method"] == "GET" and event.get("status", 0) in range(200, 300)
-                           and not urlsplit(event["path"]).query]
+                           if event["method"] == "GET" and event.get("status", 0) in range(200, 300)]
         finally:
             if final_process.poll() is None:
                 os.kill(final_process.pid, signal.SIGCONT)
                 terminate(final_process)
 
-    dependency_gets = [event for event in fetched if event["path"] != pointer]
+    dependency_gets = [event for event in fetched
+                       if urlsplit(event["path"]).path != urlsplit(pointer).path]
     assert dependency_gets, "Recovery did not fetch an immutable S3 dependency."
     missing_path = dependency_gets[-1]["path"]
 
@@ -512,9 +521,13 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     assert mc, "MinIO client is missing from PATH."
     subprocess.run([mc, "rm", "lab/" + env["KONAE_TEST_S3_BUCKET"] + "/" + missing_key],
                    env=env, check=True, capture_output=True)
+    missing_start = len(gate.observe())
     assert_app_refuses(binary, durable, lab_root / "missing-reference", host,
                        ("nosuchkey", "not found", "missing", "manifest", "segment", "snapshot",
-                        "dependency", "checksum"))
+                        "dependency", "checksum"), wait_for_lease=True)
+    assert any(event["method"] == "GET" and event.get("status") == 404
+               and urlsplit(event["path"]).path == parsed.path
+               for event in gate.observe()[missing_start:]), "Recovery did not check the deleted dependency."
 
     unavailable = reserve_port()
     unavailable_env = durability_settings(env, endpoint=f"http://127.0.0.1:{unavailable}")
