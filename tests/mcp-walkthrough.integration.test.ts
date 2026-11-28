@@ -443,7 +443,9 @@ describe("the MCP walkthrough", () => {
     expect(refused.error).toBe("Unknown tool or insufficient permission. project_export needs a credential with export_data. Run konae login with --export-data, or use a token from token_create that includes it.");
 
     r.step("export");
-    const exported = await tool("project_export", { projectId: s.deploymentId });
+    const exported = await tool("project_export", { projectId: s.deploymentId }, {
+      pick: (value: { folder: Transfer }) => ({ ...value, folder: { ...value.folder, size: "<folder size in bytes>" } }),
+    });
     const result = exported.result as { manifest: any; downloads: Record<string, Transfer>; folder: Transfer };
     r.name(result.manifest.packageId, "<package id>");
     r.name(result.folder.transferId, "<folder download>");
@@ -456,7 +458,8 @@ describe("the MCP walkthrough", () => {
     const source = new McpClient(`${a.url}/mcp`, { token: s.token });
     const components: Record<string, Uint8Array> = {};
     for (const [name, transfer] of Object.entries(result.downloads)) components[name] = await source.download(transfer);
-    await source.cancel(result.folder.transferId).catch(() => {});
+    const folder = await source.download(result.folder);
+    expect(folder.byteLength).toBeGreaterThan(0);
 
     r.step("second-kernel");
     b = await startKernel(ports.b, path.join(root, "kernel-b"), setupKeyB);
