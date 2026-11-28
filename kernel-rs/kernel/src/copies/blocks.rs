@@ -73,7 +73,7 @@ pub(super) fn targets(data: &Path, s3: bool, keyed: bool) -> Result<Vec<Target>>
         targets.push(Target::BlocksDirectory(actual));
     }
     if let Some(id) = remote {
-        ensure!(s3 && valid_repository(&id), "KONAE_COPY_V3_S3 requires a configured bucket and a 32-digit lowercase hex repository ID.");
+        ensure!(s3 && valid_repository(&id), "KONAE_COPY_V3_S3 requires a configured copy bucket and a 32-digit lowercase hex repository ID.");
         targets.push(Target::BlocksS3 {
             prefix: format!("copies-v3/{id}/"),
         });
@@ -116,7 +116,7 @@ fn repository<'a>(state: &AppState, source: &'a Source) -> Result<Repository<'a>
 }
 
 pub(super) async fn prune(state: &AppState, target: &Target, current: &str) -> Result<usize> {
-    let source = source(target, state.s3.as_ref(), &state.data_bucket)?;
+    let source = source(target, state.copy_client(), state.copy_bucket())?;
     repository(state, &source)?
         .prune(state.installation.as_ref(), crate::now_ms(), current)
         .await
@@ -128,7 +128,7 @@ pub(super) async fn publish(
     staging: &Path,
     cut: &StagedCopy,
 ) -> Result<()> {
-    let source = source(target, state.s3.as_ref(), &state.data_bucket)?;
+    let source = source(target, state.copy_client(), state.copy_bucket())?;
     let repo = repository(state, &source)?;
     repo.publish(
         staging,
