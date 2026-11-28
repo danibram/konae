@@ -271,6 +271,21 @@ def durability_settings(env, app_id=APP_ID, bootstrap=False, endpoint=None):
     return values
 
 
+def delete_lab_object(env, key):
+    mc = shutil.which("mc")
+    assert mc, "MinIO client is missing from PATH."
+    endpoint = urlsplit(env["KONAE_TEST_S3_ENDPOINT"])
+    alias = urlsplit(env["MC_HOST_lab"])
+    assert (endpoint.scheme, endpoint.hostname, endpoint.port) == (
+        alias.scheme, alias.hostname, alias.port
+    ) and endpoint.hostname == "127.0.0.1" and env["KONAE_TEST_S3_BUCKET"] == "konae-test", (
+        "Dependency removal needs the disposable loopback MinIO bucket."
+    )
+    removal = subprocess.run([mc, "rm", "lab/konae-test/" + key],
+                             capture_output=True, timeout=30)
+    assert removal.returncode == 0, removal.stderr.decode(errors="replace")
+
+
 def reserve_port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -436,6 +451,9 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         assert failure and not isinstance(failure[0], AssertionError), failure
         gate.open()
 
+    if env.get("KONAE_S3_BUCKET"):
+        for indexed_id, _ in files:
+            delete_lab_object(env, f"files/{APP_ID}/{indexed_id}")
     recovered_root = lab_root / "recovered-before-pointer"
     with start_after_takeover(binary, durable, recovered_root) as (port, replacement):
         cookie, _ = check_app_state(port, host, files, set(confirmed))
@@ -517,18 +535,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     prefix = "/" + env["KONAE_TEST_S3_BUCKET"] + "/"
     assert parsed.path.startswith(prefix), missing_path
     missing_key = unquote(parsed.path[len(prefix):])
-    mc = shutil.which("mc")
-    assert mc, "MinIO client is missing from PATH."
-    endpoint = urlsplit(env["KONAE_TEST_S3_ENDPOINT"])
-    alias = urlsplit(env["MC_HOST_lab"])
-    assert (endpoint.scheme, endpoint.hostname, endpoint.port) == (
-        alias.scheme, alias.hostname, alias.port
-    ) and endpoint.hostname == "127.0.0.1" and env["KONAE_TEST_S3_BUCKET"] == "konae-test", (
-        "Dependency removal needs the disposable loopback MinIO bucket."
-    )
-    removal = subprocess.run([mc, "rm", "lab/konae-test/" + missing_key],
-                             capture_output=True, timeout=30)
-    assert removal.returncode == 0, removal.stderr.decode(errors="replace")
+    delete_lab_object(env, missing_key)
     missing_start = len(gate.observe())
     assert_app_refuses(binary, durable, lab_root / "missing-reference", host,
                        ("nosuchkey", "not found", "missing", "manifest", "segment", "snapshot",
@@ -549,6 +556,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         "publishedRevision": published_revision, "artifactVersion": RELEASE_MARKER,
         "unconfirmedBeforePointerExcluded": True, "commitAfterPointerRecovered": True,
         "retryIdempotent": True, "privateFileBytesAndPermissionsRecovered": True,
+        "fileStore": "s3" if env.get("KONAE_S3_BUCKET") else "local",
         "staleDiskRefused": True, "pausedWriterReadFenced": True,
         "pausedWriterWriteFenced": True, "missingReferenceRefused": True,
         "s3UnavailableRefused": True,
@@ -563,20 +571,42 @@ def main():
                         help="Konae binary used to publish the synthetic app")
     parser.add_argument("--recovery", action="store_true",
                         help="Run the app-level S3 crash and replacement drill")
+    parser.add_argument("--s3-files", action="store_true",
+                        help="Delete live S3 file objects after the crash and recover them from the cut")
     parser.add_argument("--functions-runner", type=Path,
-                        help="Use a local deno_core runner to write through a Function")
+                        help="Write through a Function with a local runner")
+    parser.add_argument("--functions-preparer", type=Path,
+                        help="Use a Wasm runner with this local component preparer")
+    parser.add_argument("--starling-tools", type=Path,
+                        help="Directory containing the Wasm preparation tools")
     args = parser.parse_args()
+    if args.functions_preparer and not args.functions_runner:
+        parser.error("--functions-preparer requires --functions-runner")
     with tempfile.TemporaryDirectory(prefix="konae-app-recovery-") as root:
         env = cut["setting"](Path(root))
         env.update(KONAE_SETUP_KEY=SETUP_KEY, KONAE_COPY_INTERVAL_SECONDS="3600")
         env.update({key: value for key, value in os.environ.items()
                     if key.startswith(("KONAE_TEST_S3_", "MC_"))})
+        if args.s3_files:
+            if not args.recovery or "KONAE_TEST_S3_ENDPOINT" not in env:
+                parser.error("--s3-files requires --recovery under with-minio.py")
+            env.update({f"KONAE_S3_{key}": env[f"KONAE_TEST_S3_{key}"]
+                        for key in ("BUCKET", "ENDPOINT", "ACCESS_KEY", "SECRET_KEY")})
+            env["KONAE_S3_PATH_STYLE"] = "1"
         function_writes = args.functions_runner is not None
         write = partial(add_entry, function_writes=function_writes)
         if args.functions_runner:
             env.update(KONAE_FUNCTIONS_RUNNER=str(args.functions_runner.resolve(strict=True)),
-                       KONAE_FUNCTIONS_RUNNER_KIND="deno", KONAE_FUNCTIONS_DEVELOPMENT="1",
-                       KONAE_FUNCTIONS_TIMEOUT_MS="10000")
+                       KONAE_FUNCTIONS_RUNNER_KIND="wasm" if args.functions_preparer else "deno",
+                       KONAE_FUNCTIONS_DEVELOPMENT="1", KONAE_FUNCTIONS_TIMEOUT_MS="10000")
+        if args.functions_preparer:
+            cache = Path(root) / "wasm-cache"
+            cache.mkdir(mode=0o700)
+            env["PATH"] = os.environ["PATH"]
+            env["KONAE_FUNCTIONS_PREPARER"] = str(args.functions_preparer.resolve(strict=True))
+            env["KONAE_FUNCTIONS_WASM_CACHE"] = str(cache)
+        if args.starling_tools:
+            env["KONAE_STARLING_TOOLS"] = str(args.starling_tools.resolve(strict=True))
         publisher = args.publisher or args.binary.with_name("konae")
         with server(publisher, env) as (port, _process):
             owner = owner_cookie(port)
