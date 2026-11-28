@@ -1976,6 +1976,10 @@ async fn read_file_as_key(
     if files::app_user_files(deployment) || !files::valid_file_id(id) {
         return not_found();
     }
+    let _index = match files::lock_published_index(state, &deployment.id).await {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
     let Some(metadata) = files::find_file_metadata(state, &deployment.id, id).await else {
         return not_found();
     };

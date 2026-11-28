@@ -19,6 +19,10 @@ pub async fn serve_file(
     if private_deployment && actor.is_none() {
         return error(StatusCode::UNAUTHORIZED, "authentication-required");
     }
+    let _index = match super::index::lock_published_index(&state, &deployment.id).await {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
     let actor_id = actor.as_ref().map(|user| user.user_id.as_str());
     let Some(metadata) = find_file_metadata(&state, &deployment.id, &id).await else {
         return error(StatusCode::NOT_FOUND, "File not found.");

@@ -167,7 +167,10 @@ pub async fn upload_body(
         files.insert(0, metadata.clone());
         let index = serde_json::to_vec_pretty(&files).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
         write_atomic(&directory.join("index.json"), &index).await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
-        sync_index(&directory).await?;
+        if let Err(failure) = sync_index(&directory).await {
+            state.app_recovery.mark_unavailable(&deployment.id);
+            return Err(failure);
+        }
         state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await
             .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))
     }.await;
@@ -289,7 +292,10 @@ pub async fn upload_from_path(state: &AppState, headers: &HeaderMap, upload: Upl
         write_atomic(&directory.join("index.json"), &index)
             .await
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
-        sync_index(&directory).await?;
+        if let Err(failure) = sync_index(&directory).await {
+            state.app_recovery.mark_unavailable(&deployment.id);
+            return Err(failure);
+        }
         state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await
             .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))
     }

@@ -89,6 +89,7 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
     if let Err(failure) = super::upload::sync_index(&directory).await {
+        state.app_recovery.mark_unavailable(&deployment.id);
         return failure;
     }
     if let Err(failure) = state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await {
