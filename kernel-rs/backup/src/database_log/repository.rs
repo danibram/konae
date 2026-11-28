@@ -198,6 +198,14 @@ pub struct Recovery {
     lease: Lease,
     destination: PathBuf,
     app_cut_manifest: Option<Vec<u8>>,
+    readiness: CutReadiness,
+}
+
+#[derive(PartialEq, Eq)]
+enum CutReadiness {
+    NeedsMaterialization,
+    NeedsValidation,
+    Ready,
 }
 
 impl Recovery {
@@ -249,6 +257,10 @@ impl Recovery {
 
     /// Downloads and verifies every file selected by the authenticated cut manifest.
     pub async fn materialize_app_cut(&mut self, destination: &Path) -> Result<AppCutPackage> {
+        ensure!(
+            self.readiness == CutReadiness::NeedsMaterialization,
+            "This recovery does not need app-cut materialization."
+        );
         let manifest = self
             .app_cut_manifest
             .as_deref()
@@ -352,15 +364,31 @@ impl Recovery {
         }
         std::fs::File::open(destination)?.sync_all()?;
         cleanup.1 = true;
+        self.readiness = CutReadiness::NeedsValidation;
         Ok(package)
+    }
+
+    /// The Kernel calls this after validating and installing the materialized app cut.
+    pub async fn mark_app_cut_ready(&mut self) -> Result<()> {
+        ensure!(
+            self.readiness == CutReadiness::NeedsValidation,
+            "The app cut must be materialized before it can open."
+        );
+        self.verify_lease().await?;
+        self.readiness = CutReadiness::Ready;
+        Ok(())
     }
 
     pub async fn renew(&mut self) -> Result<()> {
         self.repository.renew(&mut self.lease).await
     }
 
-    pub(super) fn into_parts(self) -> (Repository, Lease, PathBuf) {
-        (self.repository, self.lease, self.destination)
+    pub(super) fn into_parts(self) -> Result<(Repository, Lease, PathBuf)> {
+        ensure!(
+            self.readiness == CutReadiness::Ready,
+            "The recovered app cut must be validated before it can open."
+        );
+        Ok((self.repository, self.lease, self.destination))
     }
 }
 
@@ -704,11 +732,17 @@ impl Repository {
             Some(reference) => Some(self.read_app_cut(reference).await?),
             None => None,
         };
+        let readiness = if app_cut_manifest.is_some() {
+            CutReadiness::NeedsMaterialization
+        } else {
+            CutReadiness::Ready
+        };
         Ok(Recovery {
             repository: self.clone(),
             lease,
             destination: destination.to_owned(),
             app_cut_manifest,
+            readiness,
         })
     }
 

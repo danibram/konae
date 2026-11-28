@@ -119,7 +119,7 @@ impl Writer {
         recovery: Recovery,
         external: Arc<ExternalState>,
     ) -> Result<Self> {
-        let (repository, lease, path) = recovery.into_parts();
+        let (repository, lease, path) = recovery.into_parts()?;
         Self::from_recovered(repository, lease, &path, external).await
     }
 

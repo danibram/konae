@@ -544,12 +544,14 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
         .await?;
     let reference = recovered.app_cut_ref().context("Missing app cut.")?;
     assert_eq!((reference.sequence, reference.published_revision), (1, 2));
+    assert!(recovered.mark_app_cut_ready().await.is_err());
     let recovered_files = root.0.join("recovered-files");
     recovered.materialize_app_cut(&recovered_files).await?;
     assert_eq!(
         std::fs::read(recovered_files.join("attachment.txt"))?,
         b"confirmed"
     );
+    recovered.mark_app_cut_ready().await?;
     let reopened = Database::open_recovered(recovered).await?;
     let rows: (i64, i64) = reopened
         .read(|connection| {
