@@ -43,7 +43,7 @@ Kernel deployment, health and operator tooling can treat this as active only aft
 
 Both Kernel binaries can enroll one published app. On first enrollment they upload an encrypted SQLite seed and app cut. The cut carries the published code, applied permissions, app accounts, secrets, and indexed file bytes. On restart the Kernel claims the S3 head, replays SQLite, verifies the cut, and opens the app under that same lease. The next start on an enrolled volume requires its durability configuration.
 
-Set `KONAE_DURABILITY_APP_ID`, `KONAE_DURABILITY_SECRET` and the `KONAE_DURABILITY_S3_*` connection settings. Set `KONAE_DURABILITY_BOOTSTRAP=1` for the first start from the existing published app. Remove the bootstrap setting once the seed is confirmed. A replacement Kernel uses the same app ID, repository and encryption secret on an empty volume.
+See [Recover a published app from S3](../app-recovery.md) for configuration, enrollment, and replacement.
 
 Actions and Functions confirm WAL before replying. Ordinary Files writes put their bytes in the app cut before replying, and Files reads wait behind publication. Existing accounts can sign in with a password. Sessions expire when the app moves to a new Kernel. The engine bounds an encoded WAL segment at 64 MiB and closes the writer if the commit cannot be confirmed.
 
