@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+from functools import partial
 from pathlib import Path
 import runpy
 import signal
@@ -112,7 +113,7 @@ def owner_cookie(port):
     return headers["Set-Cookie"].split(";")[0]
 
 
-def publish(port, cookie):
+def publish(port, cookie, function_writes=False):
     call(port, "localhost", "project_create", {
         "projectId": APP_ID, "name": "Recovery drill", "slug": "recovery-drill",
     }, cookie, owner=True)
@@ -121,12 +122,29 @@ def publish(port, cookie):
         "manifest": {"version": 1, "visibility": "public"},
         "files": {"schema.sql": SCHEMA, "actions.json": json.dumps(ACTION_DOCUMENT)},
     }
-    payload = json.dumps({
-        "project": project, "visibility": "public",
-        "initialModules": {"actions": {"on": True}, "auth": {"on": True}, "files": {"on": True}},
-        "artifact": {"version": 1, "entrypoint": "index.html",
-                     "files": {"index.html": f"<!doctype html><main>{RELEASE_MARKER}</main>"}},
-    }).encode()
+    modules = {"actions": {"on": True}, "auth": {"on": True}, "files": {"on": True}}
+    artifact = {"version": 1, "entrypoint": "index.html",
+                "files": {"index.html": f"<!doctype html><main>{RELEASE_MARKER}</main>"}}
+    release = {"project": project, "visibility": "public",
+               "initialModules": modules, "artifact": artifact}
+    if function_writes:
+        entry = "functions/add.js"
+        bundle = (
+            'export async function handle(request, context) {'
+            ' const input = await request.json();'
+            ' await context.actions.call("entries.add", input);'
+            ' return new Response(null, { status: 204 });'
+            ' }'
+        )
+        manifest = {"version": 1, "functions": {"add": {
+            "entry": entry, "mount": "/api/entries", "methods": ["POST"],
+            "access": "authenticated", "actions": ["entries.add"],
+        }}}
+        project["files"].update({"functions.json": json.dumps(manifest), entry: bundle})
+        release["serverArtifact"] = {"version": 1, "abi": "konae-functions/1",
+                                     "manifest": manifest, "bundles": {"add": bundle}}
+        modules["functions"] = {"on": True}
+    payload = json.dumps(release).encode()
     transfer = upload(port, "localhost", cookie, payload, APP_ID)
     try:
         observed = call(port, "localhost", "project_inspect", {"projectId": APP_ID}, cookie, owner=True)
@@ -142,8 +160,9 @@ def publish(port, cookie):
         call(port, "localhost", "transfer_cancel", {"transferId": transfer}, cookie, owner=True)
 
 
-def app_request(port, host, route, body=None, cookie=None, method=None, content_type="application/json"):
-    headers = {"Host": host, "Sec-Fetch-Site": "same-origin"}
+def app_request(port, host, route, body=None, cookie=None, method=None,
+                content_type="application/json", extra_headers=None):
+    headers = {"Host": host, "Sec-Fetch-Site": "same-origin", **(extra_headers or {})}
     if cookie:
         headers["Cookie"] = cookie
     data = body if isinstance(body, bytes) else (json.dumps(body).encode() if body is not None else None)
@@ -174,6 +193,21 @@ def runtime_call(port, host, cookie, name, arguments):
     if name.startswith("entries."):
         return call(port, host, "actions_invoke", {"name": name, "input": arguments}, cookie)
     return call(port, host, name, arguments, cookie)
+
+
+def add_entry(port, host, cookie, arguments, *, function_writes, replay=False):
+    if not function_writes:
+        return runtime_call(port, host, cookie, "entries.add", arguments)
+    try:
+        app_request(port, host, "/api/entries", arguments, cookie,
+                    extra_headers={"Idempotency-Key": arguments["key"]})
+    except HTTPError as error:
+        if not replay or error.code != 409:
+            raise
+        detail = json.load(error)
+        assert detail.get("code") == "idempotency_replay", detail
+    else:
+        assert not replay, "A Function replay ran again after its receipt was committed."
 
 
 def check_app_state(port, host, file_id, expected_keys):
@@ -322,7 +356,10 @@ def expect_fenced(label, operation):
     try:
         operation()
     except Exception as error:
-        detail = str(error).lower()
+        detail = str(error)
+        if isinstance(error, HTTPError):
+            detail += " " + error.read().decode(errors="replace")
+        detail = detail.lower()
         assert any(term in detail for term in ("lease", "epoch", "fencing", "durable state")), (
             f"{label} failed without a fencing reason: {error}"
         )
@@ -330,17 +367,19 @@ def expect_fenced(label, operation):
     raise AssertionError(f"The paused old writer accepted a {label} after takeover.")
 
 
-def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_revision):
+def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_revision,
+                   function_writes):
     if "KONAE_TEST_S3_ENDPOINT" not in env:
         raise AssertionError("The recovery drill needs tests/smoke/with-minio.py.")
     gate = S3Gate(env["KONAE_TEST_S3_ENDPOINT"]).start()
+    write = partial(add_entry, function_writes=function_writes)
     durable = durability_settings(env, endpoint=gate.endpoint)
     lab_root.mkdir()
     initial = dict(durable, KONAE_DATA_DIR=str(source_root), KONAE_DURABILITY_BOOTSTRAP="1")
     with server(binary, initial) as (port, first_process):
         first_cookie, _ = check_app_state(port, host, file_id, {"entry-once"})
         initial_event = len(gate.observe())
-        runtime_call(port, host, first_cookie, "entries.add", {
+        write(port, host, first_cookie, {
             "key": "confirmed-before-cut", "fileId": file_id, "body": "confirmed before crash",
         })
         confirmed = ["entry-once", "confirmed-before-cut"]
@@ -352,7 +391,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
 
         def blocked_action():
             try:
-                runtime_call(port, host, first_cookie, "entries.add", {
+                write(port, host, first_cookie, {
                     "key": "not-confirmed-before-pointer", "fileId": file_id, "body": "must not publish",
                 })
             except Exception as error:
@@ -386,7 +425,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
 
         def published_without_response():
             try:
-                runtime_call(port, host, cookie, "entries.add", {
+                write(port, host, cookie, {
                     "key": "published-response-lost", "fileId": file_id, "body": "retry is idempotent",
                 })
             except Exception as error:
@@ -407,9 +446,9 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     final_start = len(gate.observe())
     with start_after_takeover(binary, durable, final_root) as (port, final_process):
         old_cookie, _ = check_app_state(port, host, file_id, set(confirmed) | {"published-response-lost"})
-        runtime_call(port, host, old_cookie, "entries.add", {
-            "key": "published-response-lost", "fileId": file_id, "body": "same key retry",
-        })
+        write(port, host, old_cookie, {
+            "key": "published-response-lost", "fileId": file_id, "body": "retry is idempotent",
+        }, replay=True)
         rows = runtime_call(port, host, old_cookie, "entries.mine", {})
         assert sum(row["idempotency_key"] == "published-response-lost" for row in rows) == 1
         os.kill(final_process.pid, signal.SIGSTOP)
@@ -419,14 +458,14 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
                 takeover_cookie, _ = check_app_state(
                     takeover_port, host, file_id, set(confirmed) | {"published-response-lost"}
                 )
-                runtime_call(takeover_port, host, takeover_cookie, "entries.add", {
+                write(takeover_port, host, takeover_cookie, {
                     "key": "takeover-writer", "fileId": file_id, "body": "new lease owner",
                 })
                 os.kill(final_process.pid, signal.SIGCONT)
                 time.sleep(0.3)
                 assert final_process.poll() is None, "The resumed old writer exited before fencing checks."
                 expect_fenced("read", lambda: runtime_call(port, host, old_cookie, "entries.mine", {}))
-                expect_fenced("write", lambda: runtime_call(port, host, old_cookie, "entries.add", {
+                expect_fenced("write", lambda: write(port, host, old_cookie, {
                     "key": "stale-writer-write", "fileId": file_id, "body": "must be refused",
                 }))
                 rows = runtime_call(takeover_port, host, takeover_cookie, "entries.mine", {})
@@ -465,6 +504,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     gate.close()
     print(json.dumps({
         "phase": "app-recovery", "confirmed": len(confirmed),
+        "writePath": "function" if function_writes else "action",
         "publishedRevision": published_revision, "artifactVersion": RELEASE_MARKER,
         "unconfirmedBeforePointerExcluded": True, "commitAfterPointerRecovered": True,
         "retryIdempotent": True, "privateFileBytesAndPermissionsRecovered": True,
@@ -482,16 +522,24 @@ def main():
                         help="Konae binary used to publish the synthetic app")
     parser.add_argument("--recovery", action="store_true",
                         help="Run the app-level S3 crash and replacement drill")
+    parser.add_argument("--functions-runner", type=Path,
+                        help="Use a local deno_core runner to write through a Function")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="konae-app-recovery-") as root:
         env = cut["setting"](Path(root))
         env.update(KONAE_SETUP_KEY=SETUP_KEY, KONAE_COPY_INTERVAL_SECONDS="3600")
         env.update({key: value for key, value in os.environ.items()
                     if key.startswith(("KONAE_TEST_S3_", "MC_"))})
+        function_writes = args.functions_runner is not None
+        write = partial(add_entry, function_writes=function_writes)
+        if args.functions_runner:
+            env.update(KONAE_FUNCTIONS_RUNNER=str(args.functions_runner.resolve(strict=True)),
+                       KONAE_FUNCTIONS_RUNNER_KIND="deno", KONAE_FUNCTIONS_DEVELOPMENT="1",
+                       KONAE_FUNCTIONS_TIMEOUT_MS="10000")
         publisher = args.publisher or args.binary.with_name("konae")
         with server(publisher, env) as (port, _process):
             owner = owner_cookie(port)
-            host, inspected = publish(port, owner)
+            host, inspected = publish(port, owner, function_writes)
             _, first_cookie = app_account(port, host, ACCOUNTS[0])
             _, second_cookie = app_account(port, host, ACCOUNTS[1])
             contents = b"synthetic private attachment for recovery"
@@ -501,12 +549,12 @@ def main():
                 "visibility": "private",
             })
             file_id = file["id"]
-            runtime_call(port, host, first_cookie, "entries.add", {
+            write(port, host, first_cookie, {
                 "key": "entry-once", "fileId": file_id, "body": "owned by Ana",
             })
-            runtime_call(port, host, first_cookie, "entries.add", {
-                "key": "entry-once", "fileId": file_id, "body": "retry must not duplicate",
-            })
+            write(port, host, first_cookie, {
+                "key": "entry-once", "fileId": file_id, "body": "owned by Ana",
+            }, replay=True)
             first_rows = runtime_call(port, host, first_cookie, "entries.mine", {})
             second_rows = runtime_call(port, host, second_cookie, "entries.mine", {})
             assert len(first_rows) == 1 and first_rows[0]["file_id"] == file_id, first_rows
@@ -523,6 +571,7 @@ def main():
             assert RELEASE_MARKER.encode() in page
             print(json.dumps({
                 "phase": "http-prevalidation", "appId": APP_ID,
+                "writePath": "function" if function_writes else "action",
                 "publishedRevision": inspected["sourcesRevision"],
                 "accounts": len(ACCOUNTS), "idempotentRows": len(first_rows),
                 "secondAccountRows": len(second_rows), "privateReadDenied": True,
@@ -530,7 +579,7 @@ def main():
             }), flush=True)
         if args.recovery:
             recovery_drill(args.binary, env, Path(root) / "lab", Path(root), host, file_id,
-                           inspected["sourcesRevision"])
+                           inspected["sourcesRevision"], function_writes)
 
 
 if __name__ == "__main__":
