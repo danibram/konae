@@ -46,7 +46,10 @@ pub async fn accept_ftps_staged(
         let _identity = database_lock(state, &format!("identity:{}", deployment.id)).await;
         if let Some((receipt_owner, file_id, status)) = journal_receipt(state, deployment, upload_id)? {
             anyhow::ensure!(receipt_owner == owner_id, "FTPS upload receipt belongs to another owner.");
-            if status == "pending" { reconcile_ftps_uploads(state, deployment).await?; }
+            if status == "pending" {
+                reconcile_ftps_uploads(state, deployment).await?;
+                state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
+            }
             return Ok(file_id);
         }
         reconcile_ftps_uploads(state, deployment).await?;
@@ -72,6 +75,7 @@ pub async fn accept_ftps_staged(
         write_index_durable(&directory.join("index.json"), &serde_json::to_vec_pretty(&files)?).await?;
         let indexed = journal_create(state, deployment)?.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [upload_id])?;
         anyhow::ensure!(indexed == 1, "FTPS receipt disappeared before indexing.");
+        state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
         Ok(id.clone())
     }.await;
     match result {
@@ -100,7 +104,7 @@ pub fn ftps_upload_file_id(
     if !db_path.is_file() {
         return Ok(None);
     }
-    let db = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = crate::app_recovery::open_read_only(&db_path)?;
     if !has_journal(&db)? {
         return Ok(None);
     }
@@ -134,7 +138,7 @@ pub async fn reconcile_ftps_uploads(
         return Ok(());
     }
     let pending = {
-        let db = Connection::open(&db_path)?;
+        let db = crate::app_recovery::open_read_write(&db_path)?;
         if !has_journal(&db)? {
             return Ok(());
         }
@@ -181,20 +185,21 @@ pub async fn reconcile_ftps_uploads(
         )
         .await?;
     }
-    let db = Connection::open(db_path)?;
+    let db = crate::app_recovery::open_read_write(&db_path)?;
     db.execute_batch("PRAGMA synchronous=FULL;")?;
     for (upload_id, _, _) in pending {
         db.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [upload_id])?;
     }
+    state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
     Ok(())
 }
 
-fn journal_create(state: &AppState, deployment: &Deployment) -> anyhow::Result<Connection> {
+fn journal_create(state: &AppState, deployment: &Deployment) -> anyhow::Result<crate::app_recovery::ProtectedConnection> {
     let path = crate::layout::database(&state.data_root, &deployment.id);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let db = Connection::open(path)?;
+    let db = crate::app_recovery::open_read_write(&path)?;
     db.execute_batch("PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS __konae_ftps_uploads(upload_id TEXT PRIMARY KEY,owner_id TEXT NOT NULL,file_id TEXT NOT NULL UNIQUE,metadata_json TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('pending','indexed'))) WITHOUT ROWID;")?;
     Ok(db)
 }
@@ -212,7 +217,7 @@ fn journal_receipt(
     if !path.is_file() {
         return Ok(None);
     }
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = crate::app_recovery::open_read_only(&path)?;
     if !has_journal(&db)? {
         return Ok(None);
     }
@@ -234,7 +239,7 @@ fn blob_is_journaled(
     if !path.is_file() {
         return Ok(false);
     }
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = crate::app_recovery::open_read_only(&path)?;
     if !has_journal(&db)? {
         return Ok(false);
     }

@@ -745,10 +745,10 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
     Ok(())
 }
 
-fn app_connection(data_root: &Path, app_id: &str) -> Result<Connection> {
+fn app_connection(data_root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     let path = crate::layout::database(data_root, app_id);
     if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-    let db = Connection::open(path)?;
+    let db = crate::app_recovery::open_read_write(&path)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(include_str!("calls-app.sql"))?;
     Ok(db)
@@ -849,7 +849,7 @@ pub(crate) fn migrate_legacy_calls_explicit(data_root: &Path, deployment: &Deplo
 }
 
 #[cfg(test)]
-fn connection(data_root: &Path) -> Result<Connection> {
+fn connection(data_root: &Path) -> Result<crate::app_recovery::ProtectedConnection> {
     app_connection(data_root, "caller")
 }
 
@@ -1133,6 +1133,9 @@ pub async fn enqueue(state: &AppState, deployment: &Deployment, name: &str, inpu
 }
 
 pub async fn enqueue_with_traceparent(state: &AppState, deployment: &Deployment, name: &str, input: &Value, traceparent: Option<&str>) -> Response {
+    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "queue an app call") {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") { return crate::refusal_error(&refused); }
     let source: Value = match serde_json::from_str(&deployment.actions) {
         Ok(source) => source,
@@ -1555,6 +1558,10 @@ pub fn spawn_worker(state: AppState) {
             };
             let app = turn.app().to_owned();
             timers.cancel(&app);
+            if state.app_recovery.protects(&app) {
+                timers.remove(&app);
+                continue;
+            }
             if !state.deployments.read().await.values().any(|deployment| deployment.id == app) {
                 timers.remove(&app);
                 continue;
@@ -1609,6 +1616,7 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
 }
 
 async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
+    state.app_recovery.reject_cut_change(app_id, "deliver app calls")?;
     let Some(deployment) = state.deployments.read().await.values().find(|deployment| deployment.id == app_id).cloned() else { return Ok(0) };
     let claim_lock = crate::database_lock(state, app_id).await;
     if !crate::layout::database(&state.data_root, app_id).is_file()

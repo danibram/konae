@@ -16,6 +16,7 @@ pub struct AppState {
     pub execution_mode: execution::ExecutionMode,
     pub deployments: Arc<RwLock<HashMap<String, Deployment>>>,
     pub db_locks: LockMap,
+    pub app_recovery: crate::app_recovery::AppRecovery,
     /// S3 client and bucket for remote copies and revocation records.
     pub copy_s3: Option<(S3Client, String)>,
     pub data_root: PathBuf,
@@ -57,6 +58,7 @@ impl AppState {
             execution_mode: execution::ExecutionMode::Live,
             deployments: Arc::new(RwLock::new(HashMap::new())),
             db_locks: LockMap::default(),
+            app_recovery: crate::app_recovery::AppRecovery::default(),
             copy_s3: None,
             files: file_store::Files::local(root),
             data_root: root.into(),

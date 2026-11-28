@@ -93,21 +93,46 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
 }
 
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
-    let request = if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|path| path.as_str() == "/{*path}") {
+    let app_id = crate::deployment_for(&state, request.headers())
+        .await
+        .map(|deployment| deployment.id);
+    if let Some(app_id) = app_id.as_deref()
+        && let Err(failure) = state.app_recovery.verify_available(app_id).await
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
+    if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|path| path.as_str() == "/{*path}") {
         match functions::http::dispatch(&state, request).await {
-            Ok(response) => return response,
-            Err(request) => request,
+            Ok(response) => return verify_response(&state, app_id.as_deref(), response).await,
+            Err(request) => return serve_non_function(&state, request, next, app_id.as_deref()).await,
         }
-    } else {
-        request
-    };
+    }
+    serve_non_function(&state, request, next, app_id.as_deref()).await
+}
+
+async fn serve_non_function(
+    state: &AppState,
+    request: Request,
+    next: axum::middleware::Next,
+    app_id: Option<&str>,
+) -> Response {
     // The legacy handlers join their SQLite work before releasing the copy gate.
     let operation = request.extensions().get::<Operation>().map(|operation| operation.0.clone());
     let task = tokio::spawn(async move {
         let _operation = operation;
         next.run(request).await
     });
-    task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    let response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    verify_response(state, app_id, response).await
+}
+
+async fn verify_response(state: &AppState, app_id: Option<&str>, response: Response) -> Response {
+    if let Some(app_id) = app_id
+        && let Err(failure) = state.app_recovery.verify_available(app_id).await
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
+    response
 }
 
 pub async fn health(State(state): State<AppState>) -> impl IntoResponse {

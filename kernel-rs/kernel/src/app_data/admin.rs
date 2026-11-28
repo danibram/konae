@@ -41,6 +41,11 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
         }
     };
     let operation = body.get("operation").and_then(Value::as_str).unwrap_or("");
+    if !matches!(operation, "inspect" | "browse" | "list-backups")
+        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app data through the Owner database door")
+    {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     if !matches!(operation, "list-backups" | "restore-backup") {
         if let Err(refused) = modules::require_on(&deployment.modules, "actions") { return refusal_error(&refused); }
     }
@@ -110,7 +115,7 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
 }
 
 pub fn inspect_database(path: &Path) -> Result<Vec<Value>> {
-    let db = Connection::open(path)?;
+    let db = crate::app_recovery::open_read_write(path)?;
     let mut statement = db.prepare(&format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) ORDER BY name", crate::modules::reserved_sql_names()))?;
     let names = statement
         .query_map([], |row| row.get::<_, String>(0))?
@@ -154,7 +159,7 @@ pub fn quote_identifier(value: &str) -> String {
 }
 
 pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
-    let db = Connection::open(path)?;
+    let db = crate::app_recovery::open_read_write(path)?;
     restrict_database(&db)?;
     let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
     let columns = table_columns(&db, table)?;
@@ -242,7 +247,7 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
     if tokens.windows(3).any(|tokens| tokens[0].is_word("RENAME") && tokens[1].is_word("TO") && matches!(tokens[2].kind, SqlTokKind::Word | SqlTokKind::Ident) && schema_transform::is_internal_table(&tokens[2].text)) {
         anyhow::bail!("SQL cannot rename a table to a reserved Kernel table.");
     }
-    let db = Connection::open(path)?;
+    let db = crate::app_recovery::open_read_write(path)?;
     restrict_database(&db)?;
     let started = std::time::Instant::now();
     let first = sql
@@ -292,7 +297,7 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
 
 pub fn admin_update_cell(path: &Path, body: &Value) -> Response {
     let result = (|| -> Result<()> {
-        let db = Connection::open(path)?;
+        let db = crate::app_recovery::open_read_write(path)?;
         limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
         let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
         let column = body.get("columnName").and_then(Value::as_str).unwrap_or("");
@@ -322,7 +327,7 @@ pub fn admin_update_cell(path: &Path, body: &Value) -> Response {
 
 pub fn admin_insert_row(path: &Path, body: &Value) -> Response {
     let result = (|| -> Result<()> {
-        let db = Connection::open(path)?;
+        let db = crate::app_recovery::open_read_write(path)?;
         limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
         let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
         let columns = table_columns(&db, table)?;
@@ -373,7 +378,7 @@ pub fn admin_insert_row(path: &Path, body: &Value) -> Response {
 
 pub fn admin_delete_row(path: &Path, body: &Value) -> Response {
     let result = (|| -> Result<()> {
-        let db = Connection::open(path)?;
+        let db = crate::app_recovery::open_read_write(path)?;
         limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
         let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
         table_columns(&db, table)?;

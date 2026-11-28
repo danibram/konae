@@ -1,0 +1,161 @@
+"""Forward signed S3 HTTP requests and pause one observed PUT for recovery drills."""
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Lock, Thread
+from urllib.parse import urlsplit
+
+
+class S3Gate:
+    def __init__(self, upstream):
+        parsed = urlsplit(upstream)
+        if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}:
+            raise ValueError("The S3 gate only forwards to a loopback HTTP endpoint.")
+        self.host = parsed.hostname
+        self.port = parsed.port
+        self.prefix = parsed.path.rstrip("/")
+        self.lock = Lock()
+        self.events = []
+        self.target = None
+        self.stage = None
+        self.require_other_put = False
+        self.other_put_confirmed = False
+        self.reached = Event()
+        self.release = Event()
+        self.aborted = Event()
+
+        gate = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                self.forward()
+
+            def do_HEAD(self):
+                self.forward()
+
+            def do_POST(self):
+                self.forward()
+
+            def do_PUT(self):
+                self.forward()
+
+            def do_DELETE(self):
+                self.forward()
+
+            def do_OPTIONS(self):
+                self.forward()
+
+            def forward(self):
+                size = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(size) if size else b""
+                event = {"method": self.command, "path": self.path,
+                         "headers": {name: value for name, value in self.headers.items()
+                                     if name.lower() not in {"authorization", "x-amz-security-token"}},
+                         "body": body}
+                with gate.lock:
+                    gate.events.append(event)
+                    should_gate = (gate.target == self.path and self.command == "PUT"
+                                   and gate.stage is not None
+                                   and (not gate.require_other_put or gate.other_put_confirmed))
+                    stage = gate.stage if should_gate else None
+                if stage == "aborted":
+                    event["aborted"] = True
+                    self.close_connection = True
+                    return
+                if stage == "before":
+                    gate.reached.set()
+                    gate.release.wait()
+                    if gate.aborted.is_set():
+                        event["aborted"] = True
+                        self.close_connection = True
+                        return
+
+                connection = HTTPConnection(gate.host, gate.port, timeout=60)
+                try:
+                    connection.putrequest(self.command, gate.prefix + self.path,
+                                          skip_host=True, skip_accept_encoding=True)
+                    for name, value in self.headers.items():
+                        if name.lower() not in {"connection", "proxy-connection", "keep-alive",
+                                                "transfer-encoding", "upgrade"}:
+                            connection.putheader(name, value)
+                    connection.endheaders(body)
+                    response = connection.getresponse()
+                    payload = response.read()
+                    event["status"] = response.status
+                    if self.command == "PUT" and self.path != gate.target and 200 <= response.status < 300:
+                        with gate.lock:
+                            gate.other_put_confirmed = True
+                    if stage == "after" and 200 <= response.status < 300:
+                        gate.reached.set()
+                        gate.release.wait()
+                        if gate.aborted.is_set():
+                            event["response_dropped"] = True
+                            self.close_connection = True
+                            return
+                    self.send_response(response.status, response.reason)
+                    for name, value in response.getheaders():
+                        if name.lower() not in {"connection", "transfer-encoding", "keep-alive"} and not (
+                            name.lower() == "content-length" and self.command != "HEAD"
+                        ):
+                            self.send_header(name, value)
+                    if self.command != "HEAD":
+                        self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(payload)
+                finally:
+                    connection.close()
+
+            def log_message(self, _format, *_args):
+                return
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = Thread(target=self.server.serve_forever, daemon=True)
+
+    @property
+    def endpoint(self):
+        return f"http://127.0.0.1:{self.server.server_port}"
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def observe(self):
+        with self.lock:
+            return list(self.events)
+
+    def arm(self, observed_path, stage, require_other_put=False):
+        if stage not in {"before", "after"}:
+            raise ValueError("Gate stage must be before or after.")
+        with self.lock:
+            self.target = observed_path
+            self.stage = stage
+            self.require_other_put = require_other_put
+            self.other_put_confirmed = False
+            self.reached.clear()
+            self.release.clear()
+            self.aborted.clear()
+
+    def open(self):
+        self.release.set()
+        with self.lock:
+            self.stage = None
+
+    def abort(self):
+        self.aborted.set()
+        self.release.set()
+        with self.lock:
+            self.stage = "aborted"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *_exc):
+        self.open()
+        self.close()

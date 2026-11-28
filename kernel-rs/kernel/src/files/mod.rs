@@ -21,3 +21,4 @@ pub use upload::upload_file;
 #[cfg(test)]
 use change::BAD_VISIBILITY;
 use index::{file_room, read_file_index};
+pub(crate) use index::lock_published_index;

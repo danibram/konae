@@ -111,6 +111,11 @@ async fn invoke_action_inner(
     if action.access == "granted" {
         return error(StatusCode::FORBIDDEN, "action-grant-required");
     }
+    if action.issue.is_some()
+        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "issue a document attachment")
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
 
     let execution = crate::execution::Context::new(
         deployment.id.clone(),
@@ -139,6 +144,7 @@ async fn invoke_action_inner(
     };
 
     if action.kind == "call" {
+        let _guard = action_lock(&state, &deployment.id, "call").await;
         let traceparent = state.otlp.as_ref().and_then(|_| (headers.get_all(crate::functions::trace::TRACEPARENT).iter().count() == 1)
             .then(|| headers.get(crate::functions::trace::TRACEPARENT).and_then(|value| value.to_str().ok()))
             .flatten());
