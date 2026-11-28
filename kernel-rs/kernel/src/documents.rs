@@ -274,7 +274,7 @@ pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
     if !database.is_file() {
         return Ok(Vec::new());
     }
-    let db = crate::app_recovery::open_read_write(database)?;
+    let db = crate::app_recovery::open_read_write(&database)?;
     if !table_exists(&db)? {
         return Ok(Vec::new());
     }
