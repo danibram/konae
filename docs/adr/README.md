@@ -1,6 +1,6 @@
 # Architecture decisions
 
-Each record states one standing decision as it holds now, with its reason and the options it rejected. When a decision changes, its record changes, and the git history keeps the earlier text. A new decision that fits no record gets the next free number, 0019. A record whose status is proposed states a decision the code does not hold yet.
+Each record states one standing decision as it holds now, with its reason and the options it rejected. When a decision changes, its record changes, and the git history keeps the earlier text. A new decision that fits no record gets the next free number. A record whose status is proposed states a decision the code does not hold yet.
 
 | ADR | Decides |
 | --- | --- |
@@ -23,6 +23,8 @@ Each record states one standing decision as it holds now, with its reason and th
 | [0017](0017-a-query-may-answer-a-page-path.md) | Proposed. An anonymous query may declare a page path with parameters, and the Kernel writes the row's title and card |
 | [0018](0018-typescript-functions-load-on-demand-and-use-kernel-services.md) | Experimental. Funciones TypeScript con carga bajo demanda, Server Actions y traslado entre instalaciones |
 | [0019](0019-functions-stream-request-bodies-with-bounded-ipc.md) | Functions transmiten cuerpos HTTP por chunks binarios, con contabilidad de bytes, backpressure y fingerprints versionados |
+| [0020](0020-wasm-functions-runner.md) | Functions can run in a WASM runner behind the shared contract |
+| [0021](0021-s3-holds-the-confirmed-sqlite-history.md) | Proposed. S3 owns the confirmed WAL history and the writer lease |
 
 ## Which record answers a question
 
@@ -58,3 +60,4 @@ Each record states one standing decision as it holds now, with its reason and th
 | When does a search engine list an app, and under which address? | 0016 |
 | How does a row get its own address, title and card? | 0017 |
 | ¿Cómo ejecutar funciones TypeScript sin mantener activas las apps que no las usan? | 0018 |
+| How does a protected database recover after the node loses its disk? | 0021 |
