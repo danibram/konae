@@ -90,8 +90,7 @@ async fn s3_failure_is_local_to_the_target_and_survives_restart() {
         Arc::new(status)
     };
     let mut state = state(&live);
-    state.s3 = Some(client.clone());
-    state.data_bucket = bucket.clone();
+    state.copy_s3 = Some((client.clone(), bucket.clone()));
     state.copies = open();
     let first = run_copy(&state, &config.targets).await.unwrap();
     let manifest = read_manifest(&source, &first).await.unwrap().unwrap();

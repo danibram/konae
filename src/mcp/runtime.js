@@ -67,14 +67,49 @@
     throw error;
   }
 
+  async function sendDirect(uploadUrl, bytes) {
+    let response;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await fetch(base + uploadUrl, {
+          method: 'PUT', credentials: 'same-origin',
+          headers: { 'content-type': 'application/octet-stream' }, body: bytes,
+        });
+        break;
+      } catch (error) {
+        if (attempt === 1) throw error;
+      }
+    }
+    const body = await response.json().catch(() => ({}));
+    if (response.ok && body.result?.id) return body.result;
+    const error = new Error(typeof body.error === 'string' ? body.error : 'File upload failed.');
+    error.status = response.status;
+    throw error;
+  }
+
   async function upload(file, options) {
     const chosen = options?.visibility === undefined ? undefined : visibility(options.visibility);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const transfer = await call('transfer_begin', { size: bytes.length, sha256: await checksum(bytes) });
+    const metadata = {
+      name: file.name ?? 'file',
+      type: file.type || 'application/octet-stream',
+      visibility: chosen,
+    };
+    const transfer = await call('transfer_begin', {
+      size: bytes.length, sha256: await checksum(bytes), ...metadata,
+    });
+    if (transfer.uploadUrl) {
+      try {
+        const stored = await sendDirect(transfer.uploadUrl, bytes);
+        return { ...stored, url: fileUrl(stored.id) };
+      } catch (error) {
+        await call('transfer_cancel', { transferId: transfer.transferId }).catch(() => {});
+        throw error;
+      }
+    }
     try {
       await sendWhole(transfer.transferId, bytes);
-      const saved = { transferId: transfer.transferId, name: file.name, type: file.type || 'application/octet-stream', visibility: chosen };
-      const stored = await call('files_upload', saved);
+      const stored = await call('files_upload', { transferId: transfer.transferId, ...metadata });
       return { ...stored, url: fileUrl(stored.id) };
     } finally { await call('transfer_cancel', { transferId: transfer.transferId }).catch(() => {}); }
   }

@@ -6,7 +6,7 @@ use tokio::sync::RwLock;
 
 use crate::limits::{Guards, trusted_proxies};
 use crate::{
-    AppState, LockMap, accounts, copies, copy_bucket_from_env, domain, env, execution,
+    AppState, LockMap, accounts, copies, domain, env, execution,
     file_store, functions, heap, hosts, installation, load_deployments, mail, path, runtime,
     schedule, security,
 };
@@ -149,15 +149,12 @@ pub async fn state_from_env(
     let public_origin = startup.hosts.public_origin.clone();
     tokio::fs::create_dir_all(crate::layout::apps(&data_root)).await?;
     let account_settings = accounts::AccountSettings::from_env(&data_root, mail_key, &public_origin, &installation, startup.execution_mode)?;
-    let (s3, data_bucket, copy_config) = if startup.execution_mode.is_test() {
-        (None, String::new(), None)
+    let (copy_settings, copy_config) = if startup.execution_mode.is_test() {
+        (None, None)
     } else {
-        let (s3, data_bucket) = match copy_bucket_from_env()? {
-            Some((client, bucket)) => (Some(client), bucket),
-            None => (None, String::new()),
-        };
-        let copy_config = copies::CopyConfig::from_env(&data_root, s3.is_some())?;
-        (s3, data_bucket, copy_config)
+        let settings = file_store::S3Settings::copies(&file_store::env_var)?;
+        let config = copies::CopyConfig::from_env(&data_root, settings.is_some())?;
+        (settings, config)
     };
     let deployments = load_deployments(&data_root, &public_origin).await?;
     let files = if startup.execution_mode.is_test() {
@@ -165,15 +162,19 @@ pub async fn state_from_env(
     } else {
         file_store::Files::from_env(&data_root).await?
     };
-    let copies = copies::CopyStatus::open(copy_config.as_ref(), &copies::status_directory(&data_root),
-        &file_store::env_var("KONAE_S3_ENDPOINT").unwrap_or_default(), &data_bucket);
+    let copies = copies::CopyStatus::open(
+        copy_config.as_ref(),
+        &copies::status_directory(&data_root),
+        copy_settings.as_ref().map_or("", |settings| settings.endpoint.as_str()),
+        copy_settings.as_ref().map_or("", |settings| settings.bucket.as_str()),
+    );
+    let copy_s3 = copy_settings.map(|settings| (file_store::s3_client(&settings), settings.bucket));
     let otlp = functions::otlp::Exporter::from_env()?;
     let state = AppState {
         execution_mode: startup.execution_mode,
         deployments: Arc::new(RwLock::new(deployments)),
         db_locks: LockMap::default(),
-        s3,
-        data_bucket,
+        copy_s3,
         data_root,
         files,
         copies: Arc::new(copies),
