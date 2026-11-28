@@ -16,8 +16,8 @@ pub struct AppState {
     pub execution_mode: execution::ExecutionMode,
     pub deployments: Arc<RwLock<HashMap<String, Deployment>>>,
     pub db_locks: LockMap,
-    pub s3: Option<S3Client>,
-    pub data_bucket: String,
+    /// S3 client and bucket for remote copies and revocation records.
+    pub copy_s3: Option<(S3Client, String)>,
     pub data_root: PathBuf,
     /// Where file bytes live and how many a Deployment may hold.
     pub files: file_store::Files,
@@ -57,8 +57,7 @@ impl AppState {
             execution_mode: execution::ExecutionMode::Live,
             deployments: Arc::new(RwLock::new(HashMap::new())),
             db_locks: LockMap::default(),
-            s3: None,
-            data_bucket: "data".into(),
+            copy_s3: None,
             files: file_store::Files::local(root),
             data_root: root.into(),
             copies: Default::default(),
@@ -74,5 +73,15 @@ impl AppState {
             dispatcher: Arc::new(execution::Dispatcher::default()),
             otlp: None,
         }
+    }
+}
+
+impl AppState {
+    pub(crate) fn copy_client(&self) -> Option<&S3Client> {
+        self.copy_s3.as_ref().map(|(client, _)| client)
+    }
+
+    pub(crate) fn copy_bucket(&self) -> &str {
+        self.copy_s3.as_ref().map_or("", |(_, bucket)| bucket.as_str())
     }
 }

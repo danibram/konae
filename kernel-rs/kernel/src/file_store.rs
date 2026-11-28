@@ -231,10 +231,29 @@ impl S3Settings {
         }))
     }
 
-    /// Copies and the revocation record use `KONAE_S3_BUCKET` with an empty
-    /// prefix. `None` without it.
+    /// Copies and their revocation record use dedicated settings when any
+    /// `KONAE_COPY_S3_*` value is set. Otherwise they retain the legacy
+    /// `KONAE_S3_*` settings. `None` when neither configuration exists.
     pub fn copies(get: Vars<'_>) -> Result<Option<Self>> {
-        Ok(Self::files(get)?.map(|settings| Self { prefix: String::new(), ..settings }))
+        const COPY_NAMES: [&str; 6] = [
+            "KONAE_COPY_S3_BUCKET", "KONAE_COPY_S3_ENDPOINT", "KONAE_COPY_S3_REGION",
+            "KONAE_COPY_S3_ACCESS_KEY", "KONAE_COPY_S3_SECRET_KEY", "KONAE_COPY_S3_PATH_STYLE",
+        ];
+        if !COPY_NAMES.iter().any(|name| get(name).is_some()) {
+            return Ok(Self::files(get)?.map(|settings| Self { prefix: String::new(), ..settings }));
+        }
+        let bucket = get("KONAE_COPY_S3_BUCKET")
+            .context("KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.")?;
+        let required = |name: &str| get(name).with_context(|| format!("KONAE_COPY_S3_BUCKET is set, so {name} is required."));
+        Ok(Some(Self {
+            endpoint: required("KONAE_COPY_S3_ENDPOINT")?,
+            region: get("KONAE_COPY_S3_REGION").unwrap_or_else(|| "us-east-1".into()),
+            bucket,
+            prefix: String::new(),
+            access_key: required("KONAE_COPY_S3_ACCESS_KEY")?,
+            secret_key: required("KONAE_COPY_S3_SECRET_KEY")?,
+            path_style: path_style(get, "KONAE_COPY_S3_PATH_STYLE")?,
+        }))
     }
 }
 
@@ -977,7 +996,7 @@ pub mod tests {
         move |name| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
     }
 
-    /// One bucket holds file bytes under `files/` and copies at its root.
+    /// Legacy settings share one bucket, while dedicated copy settings remain separate.
     #[test]
     fn the_s3_settings_name_one_bucket() {
         let full = [
@@ -996,6 +1015,23 @@ pub mod tests {
         assert_eq!(missing, "KONAE_S3_BUCKET is set, so KONAE_S3_ENDPOINT is required.");
         let keyless = S3Settings::files(&table(&full[..2])).unwrap_err().to_string();
         assert_eq!(keyless, "KONAE_S3_BUCKET is set, so KONAE_S3_ACCESS_KEY is required.");
+
+        let separate = [
+            ("KONAE_COPY_S3_BUCKET", "copies"), ("KONAE_COPY_S3_ENDPOINT", "https://copy.example"),
+            ("KONAE_COPY_S3_ACCESS_KEY", "copy-a"), ("KONAE_COPY_S3_SECRET_KEY", "copy-s"),
+            ("KONAE_S3_BUCKET", "files"), ("KONAE_S3_ENDPOINT", "https://files.example"),
+            ("KONAE_S3_ACCESS_KEY", "files-a"), ("KONAE_S3_SECRET_KEY", "files-s"),
+        ];
+        let files = S3Settings::files(&table(&separate)).unwrap().unwrap();
+        let copies = S3Settings::copies(&table(&separate)).unwrap().unwrap();
+        assert_eq!((files.bucket.as_str(), files.endpoint.as_str(), files.access_key.as_str()), ("files", "https://files.example", "files-a"));
+        assert_eq!((copies.bucket.as_str(), copies.endpoint.as_str(), copies.access_key.as_str()), ("copies", "https://copy.example", "copy-a"));
+        let partial = [("KONAE_COPY_S3_ENDPOINT", "https://copy.example")];
+        assert_eq!(S3Settings::copies(&table(&partial)).unwrap_err().to_string(), "KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.");
+        let missing_credentials = [
+            ("KONAE_COPY_S3_BUCKET", "copies"), ("KONAE_COPY_S3_ENDPOINT", "https://copy.example"),
+        ];
+        assert_eq!(S3Settings::copies(&table(&missing_credentials)).unwrap_err().to_string(), "KONAE_COPY_S3_BUCKET is set, so KONAE_COPY_S3_ACCESS_KEY is required.");
     }
 
     #[test]
