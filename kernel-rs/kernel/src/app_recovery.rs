@@ -14,7 +14,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use konae_backup::database_log::{Database, ExternalCommitGuard};
-use rusqlite::{Connection, OpenFlags, ffi};
+use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi};
 
 #[derive(Clone, Default)]
 pub struct AppRecovery {
@@ -67,8 +67,14 @@ unsafe extern "C" fn confirm_wal_commit(
     }));
     match result {
         Ok(Ok(_)) => ffi::SQLITE_OK,
-        _ => {
+        Ok(Err(error)) => {
             context.app.unavailable.store(true, Ordering::Release);
+            eprintln!("Could not confirm SQLite commit for app {}: {error:#}", context.app.id);
+            ffi::SQLITE_ERROR
+        }
+        Err(_) => {
+            context.app.unavailable.store(true, Ordering::Release);
+            eprintln!("SQLite commit confirmation panicked for app {}.", context.app.id);
             ffi::SQLITE_ERROR
         }
     }
@@ -332,6 +338,7 @@ pub(crate) fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedCo
         app.filter(|_| flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE)),
         guard.as_mut(),
     ) {
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         let mut context = Box::new(WalHookContext {
             database: app.database.clone(),
             runtime: app.runtime.clone(),

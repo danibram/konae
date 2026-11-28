@@ -1,7 +1,7 @@
 use super::{AppCutRef, Lease, PreparedAppCut, Recovery, Repository, WalCursor};
 use crate::SqliteSnapshot;
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior, config::DbConfig};
 use std::{
     cell::Cell,
     fs::File,
@@ -135,12 +135,7 @@ impl Writer {
         );
         repository.verify_lease(&mut lease).await?;
         external.update_deadline(lease.deadline());
-        let connection = Connection::open(path)?;
-        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
-        connection.wal_hook(Some(|_, frames| {
-            COMMITTED_FRAMES.set(frames as u32);
-            Ok(())
-        }));
+        let connection = open_writer_connection(path)?;
         Ok(Self {
             repository,
             lease,
@@ -419,12 +414,7 @@ impl Writer {
         if let Some(parent) = self.path.parent() {
             File::open(parent)?.sync_all()?;
         }
-        let connection = Connection::open(&self.path)?;
-        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
-        connection.wal_hook(Some(|_, frames| {
-            COMMITTED_FRAMES.set(frames as u32);
-            Ok(())
-        }));
+        let connection = open_writer_connection(&self.path)?;
         self.connection = Some(connection);
         self.wal = None;
         self.external.update_deadline(self.lease.deadline());
@@ -467,6 +457,18 @@ impl Writer {
         );
         self.repository.require_writer(&self.lease)
     }
+}
+
+fn open_writer_connection(path: &Path) -> Result<Connection> {
+    let connection = Connection::open(path)?;
+    connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+    connection.query_row("PRAGMA schema_version", [], |_| Ok(()))?;
+    connection.wal_hook(Some(|_, frames| {
+        COMMITTED_FRAMES.set(frames as u32);
+        Ok(())
+    }));
+    Ok(connection)
 }
 
 fn validate_closed_image(path: &Path) -> Result<()> {
