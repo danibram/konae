@@ -197,6 +197,10 @@ impl Writer {
 
     pub fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.require_ready()?;
+        ensure!(
+            !self.external.active.load(Ordering::Acquire),
+            "Cannot read while an external SQLite transaction is guarded."
+        );
         let read =
             Connection::open_with_flags(&self.path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         read.execute_batch("PRAGMA query_only=ON;")?;
@@ -207,19 +211,20 @@ impl Writer {
         &mut self,
         work: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        self.verify_reader().await?;
+        let value = self.read(work)?;
+        self.verify_reader().await?;
+        Ok(value)
+    }
+
+    pub(super) async fn verify_reader(&mut self) -> Result<()> {
         self.require_ready()?;
         if let Err(failure) = self.repository.verify_lease(&mut self.lease).await {
             self.external.lost.store(true, Ordering::Release);
             return Err(failure);
         }
         self.external.update_deadline(self.lease.deadline());
-        let value = self.read(work)?;
-        if let Err(failure) = self.repository.verify_lease(&mut self.lease).await {
-            self.external.lost.store(true, Ordering::Release);
-            return Err(failure);
-        }
-        self.external.update_deadline(self.lease.deadline());
-        Ok(value)
+        Ok(())
     }
 
     /// Runs one trusted Kernel transaction. Its result becomes visible after

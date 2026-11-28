@@ -582,7 +582,7 @@ impl Repository {
             lease.usable = false;
             anyhow::bail!("Durable database writer lease was replaced.");
         }
-        Ok(())
+        self.require_writer(lease)
     }
 
     async fn check_prepared(&self, prepared: &PreparedAppCut) -> Result<()> {

@@ -213,6 +213,16 @@ impl Database {
         .await
     }
 
+    /// Proves the current epoch before bytes from the local app leave the Kernel.
+    pub async fn verify_reader(&self) -> Result<()> {
+        self.run(|writer, reply| {
+            Box::pin(async move {
+                let _ = reply.send(writer.verify_reader().await);
+            })
+        })
+        .await
+    }
+
     pub async fn read<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
