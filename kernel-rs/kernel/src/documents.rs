@@ -254,7 +254,7 @@ async fn download(
 }
 
 pub fn pending(database: &Path) -> Result<bool> {
-    let db = crate::app_recovery::open_read_write(database)?;
+    let db = crate::app_recovery::open_read_write(&database)?;
     if !table_exists(&db)? {
         return Ok(false);
     }
@@ -709,10 +709,10 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
             return Ok(false);
         }
         let database = database.clone();
-        tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || -> Result<_> {
             let db = crate::app_recovery::open_read_write(&database)?;
             if table_exists(&db)? {
-                claim(&db)
+                Ok(claim(&db)?)
             } else {
                 Ok(None)
             }
@@ -807,7 +807,7 @@ async fn store_rendered(
     let blob = uuid::Uuid::new_v4().to_string();
     state.files.store.put(app, &blob, pdf).await?;
     let committed = crate::app_recovery::open_read_write(database)
-        .and_then(|db| complete(&db, key, attempt, token, &blob, size));
+        .and_then(|db| Ok(complete(&db, key, attempt, token, &blob, size)?));
     if !matches!(committed, Ok(true)) {
         if let Err(error) = state.files.store.delete(app, &blob).await {
             eprintln!("Could not remove uncommitted document blob {blob} for {app}: {error:#}");

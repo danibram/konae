@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{AppCutFile, AppCutPackage, PreparedAppCut, Repository};
+use konae_backup::database_log::{AppCutPackage, PreparedAppCut, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -869,6 +869,7 @@ async fn digest_async(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use konae_backup::database_log::AppCutFile;
     use std::collections::HashMap;
 
     #[test]

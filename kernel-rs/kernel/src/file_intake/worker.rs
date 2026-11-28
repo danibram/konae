@@ -198,7 +198,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
     if !path.is_file() {
         return Ok(());
     }
-    let connection = crate::app_recovery::open_read_write(path)?;
+    let connection = crate::app_recovery::open_read_write(&path)?;
     let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get(0))?;
     if exists {
         let active: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs WHERE state='leased' AND leased_until>?1)", [crate::now_ms() as i64], |row| row.get(0))?;
