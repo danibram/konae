@@ -20,6 +20,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - File intake stores immutable versions from declared sources and resumes their pending consumers after a restart or import. [File intake](./docs/file-intake.md)
 - Apps can publish upload-only FTPS destinations in `app/ftps.json`. Members can request a one-use credential to upload a file only they can read. Project owners can issue, rotate, or revoke credentials for devices that upload regularly. [FTPS](./docs/ftps.md)
 - Operators can send installation copies to a dedicated S3 bucket with separate credentials while keeping active files on disk. [File storage and copies](./docs/operate.md#file-bytes-in-a-bucket)
+- Operators can protect one published app per Kernel with an encrypted S3 repository. A replacement Kernel can recover its latest confirmed rows, published code, accounts, permissions, and files on an empty volume. [Recover a published app from S3](./docs/app-recovery.md)
 
 ### Changed
 
