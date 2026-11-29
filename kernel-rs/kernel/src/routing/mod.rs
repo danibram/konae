@@ -15,3 +15,4 @@ pub use serving::{serve_root, login_page, serve_artifact, serve_key, count_page_
 pub use deployment_host::{deployment_for, deployment_for_host, deployment_for_request};
 pub use address::{deployment_url, safe_slug, content_type};
 pub(crate) use serving::serve_key_with_routes;
+pub(crate) use serving::not_found_response;

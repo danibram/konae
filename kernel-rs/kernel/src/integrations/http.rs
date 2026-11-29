@@ -1000,13 +1000,14 @@ fn peer(request: &Request) -> Option<std::net::SocketAddr> {
 
 /// A Deployment's routes, parsed once from its `actions.json`.
 pub struct RouteTable {
+    pub(crate) revision: String,
     program: ActionProgram,
     routes: HashMap<String, (String, HttpBinding)>,
     pages: Vec<(String, String)>,
 }
 
 impl RouteTable {
-    fn parse(actions: &str) -> Self {
+    fn parse(actions: &str, revision: &str) -> Self {
         let program: ActionProgram = serde_json::from_str(actions).unwrap_or(ActionProgram {
             version: 1,
             actions: HashMap::new(),
@@ -1045,6 +1046,7 @@ impl RouteTable {
                 .then_with(|| left_name.cmp(right_name))
         });
         Self {
+            revision: revision.to_owned(),
             program,
             routes,
             pages,
@@ -1095,7 +1097,10 @@ fn route_cache() -> &'static std::sync::Mutex<HashMap<String, CachedRoutes>> {
 }
 
 fn cache_table(deployment: &Deployment) -> Arc<RouteTable> {
-    let table = Arc::new(RouteTable::parse(&deployment.actions));
+    let table = Arc::new(RouteTable::parse(
+        &deployment.actions,
+        &deployment.artifact_version,
+    ));
     let mut cache = route_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1386,17 +1391,8 @@ pub(crate) async fn serve_page_path(
 }
 
 async fn page_not_found(state: &AppState, deployment: &Deployment) -> Response {
-    match read_artifact(state, deployment, "404.html").await {
-        Ok(bytes) => {
-            let mut response = artifact_response(bytes, "404.html");
-            *response.status_mut() = StatusCode::NOT_FOUND;
-            response
-                .headers_mut()
-                .insert("x-robots-tag", HeaderValue::from_static("noindex"));
-            response
-        }
-        Err(_) => artifact::not_found_page(),
-    }
+    let bytes = read_artifact(state, deployment, "404.html").await.ok();
+    crate::routing::not_found_response(bytes, is_private(deployment), true)
 }
 
 fn match_page(pattern: &str, path: &str) -> Option<serde_json::Map<String, Value>> {
@@ -2405,6 +2401,7 @@ mod tests {
         let second = publish_route(&state, "route_cache_test", "/api/total").await;
         assert_eq!(second.id, first.id);
         assert_ne!(second.artifact_version, first.artifact_version);
+        assert_eq!(route_table(&second).revision, second.artifact_version);
         assert_eq!(
             route_parses(&second.id),
             2,
@@ -2423,6 +2420,7 @@ mod tests {
         // loads the record without a publish parses on the first request.
         let mut restarted = second.clone();
         restarted.artifact_version = "v-restarted".into();
+        assert_eq!(route_table(&restarted).revision, restarted.artifact_version);
         state
             .deployments
             .write()
