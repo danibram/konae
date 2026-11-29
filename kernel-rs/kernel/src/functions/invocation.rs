@@ -122,14 +122,16 @@ pub enum Admission {
     Run(Invocation),
 }
 
-pub fn lookup_receipt(
+/// The HTTP caller verifies the head before returning a replay, conflict or error.
+/// A miss is checked again inside the fenced write transaction.
+pub(super) fn lookup_receipt(
     database: &PathBuf,
     actor: Option<&str>,
     function_name: &str,
     key: &str,
     budget: &Budget,
 ) -> Result<Option<String>> {
-    let connection = RequestConnection::open(database, true, false, budget)?;
+    let connection = RequestConnection::open(database, true, true, budget)?;
     let stored: Option<(String, Option<String>)> = connection.internal(|| {
         connection.sql(|| {
             connection

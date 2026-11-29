@@ -550,11 +550,26 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         deleted = runtime_call(port, host, first_cookie, "files_delete", {"fileId": discarded})
         assert deleted["deleted"] is True, deleted
         initial_event = len(gate.observe())
-        write(port, host, first_cookie, {
+        confirmed_entry = {
             "key": "confirmed-before-cut", "fileId": active_file, "body": "confirmed before crash",
-        })
+        }
+        write(port, host, first_cookie, confirmed_entry)
         confirmed = ["entry-once", "confirmed-before-cut"]
-        pointer = last_confirmed_pointer(gate.observe()[initial_event:])
+        write_events = gate.observe()[initial_event:]
+        pointer = last_confirmed_pointer(write_events)
+        if function_writes:
+            head = urlsplit(pointer).path
+            head_reads = [event for event in write_events
+                          if event["method"] == "GET" and urlsplit(event["path"]).path == head]
+            assert len(head_reads) == 3, [
+                (event["method"], event["path"]) for event in write_events
+            ]
+            replay_start = len(gate.observe())
+            write(port, host, first_cookie, confirmed_entry, replay=True)
+            replay_objects = [(event["method"], urlsplit(event["path"]).path)
+                              for event in gate.observe()[replay_start:]]
+            assert replay_objects.count(("GET", head)) == 1, replay_objects
+            assert not any("/segments/" in path for _, path in replay_objects), replay_objects
         check_installation_copy(port, Path(copy_root))
         expected_rows = runtime_call(port, host, first_cookie, "entries.mine", {})
         head_get = verify_read_checks(gate, pointer, lambda: read(port, host, first_cookie), expected_rows)

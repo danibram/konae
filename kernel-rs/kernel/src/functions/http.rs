@@ -638,9 +638,12 @@ pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut reques
     };
     let verify_read_response = state.app_recovery.protects(&observed.id)
         && request.method() == Method::GET && !function.actions.is_empty();
+    let fenced_post = request.method() == Method::POST && !function.actions.is_empty();
     if verify_read_response {
         request.extensions_mut().insert(crate::server::DatabaseReadResponse);
-    } else if let Err(failure) = state.app_recovery.verify_available(&observed.id).await {
+    } else if !fenced_post
+        && let Err(failure) = state.app_recovery.verify_available(&observed.id).await
+    {
         return Ok(crate::error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()));
     }
     let mut response = invoke(state, observed, observed_name, request, Trigger::Http).await?;

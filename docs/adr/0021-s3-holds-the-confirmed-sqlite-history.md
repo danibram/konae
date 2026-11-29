@@ -26,6 +26,8 @@ The Kernel serializes commit publication for each protected database. It writes 
 
 Server Action queries through `actions_invoke` and eligible GET Functions read SQLite on the Kernel's disk. A shared guard keeps those reads away from SQLite transactions that can commit before S3 confirms them. Once the Kernel has built the response, it reads the authenticated S3 head and checks its lease, owner, epoch, revision, and ETag. Responses already queued when the GET starts may share that check. A response that becomes ready during the GET waits for a new check. If the head cannot be verified, the Kernel refuses the response. The check catches a takeover even when the old writer's local lease deadline has not passed.
 
+A POST Function can look up an idempotency receipt under that same local read guard. The Kernel checks the head before returning a replay or conflict. If the lookup misses, the write transaction checks the writer lease when it opens, then looks for the receipt again while holding the write guard. The Kernel confirms the WAL and checks the head before returning the result.
+
 When the Kernel prepares an app cut, it authenticates the manifest from the last confirmed head. An indexed file with the same ID, size, and SHA-256 can keep its immutable block references. The Kernel can also reuse a block whose SHA-256 matches a block in that manifest. It stores new blocks before publishing the next manifest and its index under the same conditional head update. The new index determines which files remain in the cut. Recovery still verifies the referenced blocks before opening the app.
 
 ### Startup and snapshots
