@@ -62,10 +62,7 @@ import { ExplorerTree } from "./components/ExplorerTree";
 import { ActionContractView } from "./components/ActionContractView";
 import { useActionContract } from "./components/useActionContract";
 import { ACTION_CONTRACT_MARKDOWN } from "./lib/action-contract";
-import { isSignedOutError, ownerInitials, platformAccessHref, useOwnerSession, type OwnerSession } from "./components/owner-session";
-import { PlatformAccess } from "./components/PlatformAccess";
-import { BootShell } from "./components/BootShell";
-import { useLoadingHold } from "./components/loading-hold";
+import { isSignedOutError, ownerInitials, platformAccessHref, type OwnerSession } from "./components/owner-session";
 import { heldLazy } from "./components/held-lazy";
 import { filesUnder, renamePath } from "./components/project-tree";
 import { usePreviewProblems } from "./components/usePreviewProblems";
@@ -96,7 +93,6 @@ import { ProposalHostLifecycle, RECOVERED_PREVIEW_RESET_NOTICE } from "./runtime
 const WhatHappenedView = heldLazy(() => import("./components/WhatHappenedView").then((module) => module.WhatHappenedView));
 const CapabilityWorkspace = heldLazy(() => import("./components/CapabilityWorkspace").then((module) => module.CapabilityWorkspace));
 const AppSettingsDialog = heldLazy(() => import("./components/AppSettingsDialog").then((module) => module.AppSettingsDialog));
-const LocalFirstRun = lazy(() => import("./components/LocalFirstRun").then((module) => ({ default: module.LocalFirstRun })));
 const DurableHistoryDialog = lazy(() => import("./components/DurableHistoryDialog").then((module) => ({ default: module.DurableHistoryDialog })));
 const LocalHistoryAttachmentDialog = lazy(() => import("./components/LocalHistoryAttachmentDialog").then((module) => ({ default: module.LocalHistoryAttachmentDialog })));
 
@@ -120,66 +116,21 @@ const knownFileMeta: Record<string, { label: string; icon: typeof FileText; lang
   "actions.json": { label: "actions.json", icon: ShieldCheck, language: "SERVER ACTIONS" },
 };
 
-const UsagePage = lazy(() => import("./components/UsagePage").then((module) => ({ default: module.UsagePage })));
-
-const DesignSystem = lazy(() => import("./components/DesignSystem").then((module) => ({ default: module.DesignSystem })));
-
 const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl+";
 
-function LegacyApp() {
-  if (window.location.pathname === "/local") return <Suspense fallback={<main className="local-first-run" aria-busy="true">Opening local app…</main>}><LocalFirstRun /></Suspense>;
-  if (window.location.pathname === "/platform-access") return <PlatformAccess />;
-  if (window.location.pathname === "/design-system") return <PublicDesignSystem />;
-  return <PlatformGate />;
+export function EditorApp({ ownerSession, refreshOwnerSession, sources, loaded, initialEntry, workspaceNotice, onWorkspaceNotice }: {
+  ownerSession: Extract<OwnerSession, { state: "signed-in" }>;
+  refreshOwnerSession: () => void;
+  sources: ProjectSources;
+  loaded: Awaited<ReturnType<ProjectSources["load"]>>;
+  initialEntry: PanelId;
+  workspaceNotice: string;
+  onWorkspaceNotice: (notice: string) => void;
+}) {
+  return <WorkspaceApp ownerSession={ownerSession} refreshOwnerSession={refreshOwnerSession} sources={sources} loaded={loaded} initialEntry={initialEntry} workspaceNotice={workspaceNotice} onWorkspaceNotice={onWorkspaceNotice} />;
 }
 
-export function EditorApp({ ownerSession, refreshOwnerSession }: { ownerSession: Extract<OwnerSession, { state: "signed-in" }>; refreshOwnerSession: () => void }) {
-  return <WorkspaceGate ownerSession={ownerSession} refreshOwnerSession={refreshOwnerSession} />;
-}
-
-function PublicDesignSystem() {
-  const [session] = useOwnerSession();
-  return <Suspense fallback={<BootShell ownerSession={session} />}><DesignSystem ownerSession={session} /></Suspense>;
-}
-
-function PlatformGate() {
-  const [session, refresh] = useOwnerSession();
-
-  useEffect(() => {
-    if (session.state === "signed-out") {
-      const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      window.location.replace(platformAccessHref(returnTo));
-    }
-  }, [session.state]);
-
-  if (session.state === "unavailable") {
-    return <main className="platform-page"><div className="platform-main"><CardForPlatformError message={session.message} onRetry={refresh} /></div></main>;
-  }
-  if (session.state !== "signed-in") return <BootShell ownerSession={session} />;
-  if (window.location.pathname === "/usage") return <Suspense fallback={<BootShell ownerSession={session} />}><UsagePage key={session.ownerId} ownerSession={session} /></Suspense>;
-  return <WorkspaceGate key={session.ownerId} ownerSession={session} refreshOwnerSession={refresh} />;
-}
-
-function WorkspaceGate({ ownerSession, refreshOwnerSession }: { ownerSession: Extract<OwnerSession, { state: "signed-in" }>; refreshOwnerSession: () => void }) {
-  const [sources] = useState(() => new ProjectSources(ownerSession.ownerId));
-  const [loaded, setLoaded] = useState<Awaited<ReturnType<ProjectSources["load"]>> | null>(null);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    let active = true;
-    void sources.load().then((value) => { if (active) setLoaded(value); }).catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
-    return () => { active = false; };
-  }, [sources]);
-  const booting = useLoadingHold(!loaded, { sinceNavigation: true });
-  if (error) return <main className="platform-page"><div className="platform-main"><CardForPlatformError message={error} onRetry={() => window.location.reload()} /></div></main>;
-  if (!loaded || booting) return <BootShell ownerSession={ownerSession} />;
-  return <WorkspaceApp ownerSession={ownerSession} refreshOwnerSession={refreshOwnerSession} sources={sources} loaded={loaded} />;
-}
-
-function CardForPlatformError({ message, onRetry }: { message: string; onRetry: () => void }) {
-  return <div className="platform-card"><h1>Platform unavailable</h1><p role="alert">Could not check your session. {message}</p><Button onClick={onRetry}>Try again</Button></div>;
-}
-
-function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded }: { ownerSession: Extract<OwnerSession, { state: "signed-in" }>; refreshOwnerSession: () => void; sources: ProjectSources; loaded: { projects: MiniAppProject[]; missing: ProjectMetadata[]; deployments: Record<string, DeploymentReceipt> } }) {
+function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, initialEntry, workspaceNotice, onWorkspaceNotice }: { ownerSession: Extract<OwnerSession, { state: "signed-in" }>; refreshOwnerSession: () => void; sources: ProjectSources; loaded: { projects: MiniAppProject[]; missing: ProjectMetadata[]; deployments: Record<string, DeploymentReceipt> }; initialEntry: PanelId; workspaceNotice: string; onWorkspaceNotice: (notice: string) => void }) {
   const workspaceStorage = useMemo(() => ownerStorage(ownerSession.ownerId), [ownerSession.ownerId]);
   const [initialWorkspace] = useState(() => {
     const cached = loadWorkspaceState(workspaceStorage);
@@ -188,6 +139,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded }: { 
   const [missing, setMissing] = useState(loaded.missing);
   const [projects, setProjects] = useState(initialWorkspace.projects);
   const [deployments, setDeployments] = useState(initialWorkspace.deployments);
+  const loadedWorkspaceRef = useRef(loaded);
+  useEffect(() => {
+    const previous = loadedWorkspaceRef.current;
+    if (previous !== loaded) {
+      const previousIds = new Set(previous.projects.map((item) => item.id));
+      const loadedIds = new Set(loaded.projects.map((item) => item.id));
+      const added = loaded.projects.filter((item) => !previousIds.has(item.id));
+      const removed = new Set(previous.projects.filter((item) => !loadedIds.has(item.id)).map((item) => item.id));
+      if (added.length || removed.size) setProjects((current) => [...current.filter((item) => !removed.has(item.id)), ...added.filter((item) => !current.some((existing) => existing.id === item.id))]);
+      setMissing(loaded.missing);
+      setDeployments((current) => ({ ...current, ...loaded.deployments }));
+      loadedWorkspaceRef.current = loaded;
+    }
+  }, [loaded]);
   const [project, setProject] = useState(() => initialWorkspace.projects.find((item) => item.id === initialWorkspace.activeProjectId) ?? initialWorkspace.projects[0] ?? cloneStarter());
   const [previewProject, setPreviewProject] = useState(project);
   const [loadingProjectId, setLoadingProjectId] = useState("");
@@ -1403,7 +1368,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded }: { 
     return () => { active = false; };
   }, [route, projects, project.id, sources]);
 
-  const arrival = useRef<PanelId>("preview");
+  const arrival = useRef<PanelId>(initialEntry);
   const seenProject = useRef<string | null>(null);
   useEffect(() => {
     if (route.screen !== "editor" || !("projectId" in route) || !projects.some((item) => item.id === route.projectId)) {
@@ -2435,6 +2400,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded }: { 
       </nav>
 
       <div className="stage-notices">
+        {workspaceNotice && <Alert tone="danger" action={<Button size="sm" onClick={() => onWorkspaceNotice("")}>Dismiss</Button>}>{workspaceNotice}</Alert>}
         {operationError && <Alert tone="danger" action={<Button size="sm" onClick={() => setOperationError("")}>Dismiss</Button>}>{operationError}</Alert>}
         {sourceConflict && <Alert tone="warning" action={<Button size="sm" onClick={() => void reloadConflictingSources()}>Reload saved sources</Button>}>This app changed on another machine. Your draft is still here. Reload the saved sources to continue.</Alert>}
         {exportAhead && <Alert tone="warning" title="The export runs your last deploy" action={<Button size="sm" onClick={() => setExportAhead(false)}>Dismiss</Button>}>The folder holds your saved files. An app started from it runs your last deploy. Deploy changes, then export again, to make them match.</Alert>}

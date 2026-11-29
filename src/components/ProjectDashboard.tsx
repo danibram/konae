@@ -11,7 +11,7 @@ import { changesNotDeployed, releasedAt } from "../deployments/deployed-changes"
 import { useSourceDigests } from "../deployments/source-digest";
 import { groupProjects, listOrder, nameFromDescription, projectEntries, uniqueName, type ProjectEntry, type ProjectSort } from "./project-list";
 import { exactTime } from "../lib/relative-time";
-import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates";
+import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates/catalog";
 import "./project-list.css";
 
 type Props = {
