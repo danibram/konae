@@ -55,11 +55,13 @@ pub(crate) fn get(
         }
     }
 
-    let raw: serde_json::Value = serde_json::from_str(&deployment.actions)?;
-    let program = Arc::new(CachedProgram {
-        program: serde_json::from_value(raw.clone())?,
-        raw,
-    });
+    let program: ActionProgram = serde_json::from_str(&deployment.actions)?;
+    let raw = if program.actions.values().any(|action| action.issue.is_some()) {
+        serde_json::from_str(&deployment.actions)?
+    } else {
+        serde_json::Value::Null
+    };
+    let program = Arc::new(CachedProgram { program, raw });
     if deployment.actions.len() <= MAX_PROGRAM_BYTES {
         let mut cache = cache()
             .lock()
@@ -158,6 +160,8 @@ mod tests {
 
         let invalid = deployment("app", "r1", "{".into());
         assert!(get(root_a, &invalid).is_err());
+        let duplicate = deployment("app", "r1", r#"{"version":1,"actions":{},"actions":{}}"#.into());
+        assert!(get(root_a, &duplicate).is_err());
     }
 
     #[test]
