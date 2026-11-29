@@ -66,6 +66,19 @@ pub(crate) async fn serve_key_with_routes(
         Some(value) => value,
         None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
+    let publication_headers = crate::security::PublicationHeaders::from_deployment(&state, &deployment);
+    let mut response = serve_deployment(state, deployment, headers, path, routes).await;
+    response.extensions_mut().insert(publication_headers);
+    response
+}
+
+async fn serve_deployment(
+    state: AppState,
+    deployment: Deployment,
+    headers: HeaderMap,
+    path: String,
+    routes: Option<Arc<http::RouteTable>>,
+) -> Response {
     if is_private(&deployment) && path == "robots.txt" {
         return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "User-agent: *\nAllow: /\n").into_response();
     }
@@ -82,13 +95,6 @@ pub(crate) async fn serve_key_with_routes(
     let seo_on = modules::is_on(&deployment.modules, "seo");
     let address = seo_on.then(|| seo::address(&state, &deployment));
     let cache = ArtifactCache::of(&deployment);
-    let routes = routes.map(|routes| {
-        if routes.revision == deployment.artifact_version {
-            routes
-        } else {
-            http::route_table(&deployment)
-        }
-    });
 
     let navigation = headers
         .get("sec-fetch-dest")
@@ -122,10 +128,13 @@ pub(crate) async fn serve_key_with_routes(
         }
     }
 
-    if let Some(routes) = routes.as_ref() {
-        let page_path = format!("/{}", path.trim_start_matches('/'));
-        if let Some(response) = http::serve_page_path(&state, &deployment, routes, &page_path, &headers).await {
-            return response;
+    if routes.is_some() {
+        let routes = http::route_table(&deployment);
+        if routes.has_pages() {
+            let page_path = format!("/{}", path.trim_start_matches('/'));
+            if let Some(response) = http::serve_page_path(&state, &deployment, &routes, &page_path, &headers).await {
+                return response;
+            }
         }
     }
 

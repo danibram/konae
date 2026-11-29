@@ -5,6 +5,27 @@ use sha2::{Digest, Sha256};
 
 const MAX_HASHED_HTML: usize = 32 * 1024 * 1024;
 
+#[derive(Clone)]
+pub(crate) struct PublicationHeaders {
+    private: bool,
+    seo_off: bool,
+    connects: Vec<String>,
+}
+
+impl PublicationHeaders {
+    pub(crate) fn from_deployment(state: &AppState, deployment: &Deployment) -> Self {
+        Self {
+            private: crate::is_private(deployment),
+            seo_off: !crate::modules::is_on(&deployment.modules, "seo"),
+            connects: if state.execution_mode.is_test() {
+                Vec::new()
+            } else {
+                crate::calls::connects(&deployment.manifest)
+            },
+        }
+    }
+}
+
 /// The policy for a response from an app host, given the hash sources of its
 /// inline scripts.
 ///
@@ -193,16 +214,22 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
 /// Adds the isolation headers to every response.
 pub async fn headers(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let deployment = deployment_for_request(&state, request.headers(), request.uri().path()).await;
-    let app = deployment.is_some();
-    let private = deployment.as_ref().is_some_and(crate::is_private);
-    let seo_off = deployment.as_ref().is_some_and(|deployment| !crate::modules::is_on(&deployment.modules, "seo"));
+    let mut app = deployment.is_some();
+    let mut private = deployment.as_ref().is_some_and(crate::is_private);
+    let mut seo_off = deployment.as_ref().is_some_and(|deployment| !crate::modules::is_on(&deployment.modules, "seo"));
     if state.execution_mode.is_test() && app {
         request.headers_mut().remove(header::IF_NONE_MATCH);
     }
-    let connects = if state.execution_mode.is_test() { Vec::new() } else { deployment.map(|deployment| crate::calls::connects(&deployment.manifest)).unwrap_or_default() };
+    let mut connects = if state.execution_mode.is_test() { Vec::new() } else { deployment.map(|deployment| crate::calls::connects(&deployment.manifest)).unwrap_or_default() };
     let hsts = hsts(&state, request.headers());
     let response = next.run(request).await;
     let (mut parts, body) = response.into_parts();
+    if let Some(snapshot) = parts.extensions.remove::<PublicationHeaders>() {
+        app = true;
+        private = snapshot.private;
+        seo_off = snapshot.seo_off;
+        connects = snapshot.connects;
+    }
     let html = parts
         .headers
         .get(header::CONTENT_TYPE)

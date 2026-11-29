@@ -2668,49 +2668,64 @@ async fn a_pending_call_continuation_blocks_an_incompatible_release_until_finish
 
 #[tokio::test]
 async fn static_get_keeps_body_and_etag_together_across_rollback_and_paused_publish() {
-    async fn get(state: AppState, host: &str) -> (StatusCode, String, String) {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, host.parse().unwrap());
-        let response = crate::serve_key(state, headers, "index.html".into()).await;
+    async fn get(state: AppState, host: &str, etag: Option<&str>) -> (StatusCode, String, String, String) {
+        let mut request = Request::builder().uri("/").header(header::HOST, host);
+        if let Some(etag) = etag {
+            request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        use tower::ServiceExt;
+        let response = crate::stack(state, axum::Router::new())
+            .oneshot(request)
+            .await
+            .unwrap();
         let status = response.status();
         let etag = response.headers().get(header::ETAG).and_then(|value| value.to_str().ok()).unwrap_or("").to_owned();
+        let csp = response.headers().get(header::CONTENT_SECURITY_POLICY).and_then(|value| value.to_str().ok()).unwrap_or("").to_owned();
         let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap();
-        (status, body, etag)
+        (status, body, etag, csp)
     }
     let root = std::env::temp_dir().join(format!("konae-publish-get-{}", Uuid::new_v4()));
     tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-    let state = test_state(&root);
+    let mut state = test_state(&root);
+    state.execution_mode = execution::ExecutionMode::Live;
     let schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);";
     let actions = json!({"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT id FROM notes LIMIT 10","bindings":[]}});
-    let first = release_body("app_publish_get", schema, actions.clone(), "<p>A</p>", None);
+    let mut first = release_body("app_publish_get", schema, actions.clone(), "<p>A</p>", None);
+    first["project"]["manifest"] = json!({"connects":["https://old.example.test"]});
     let response = deploy(&state, first.to_string().as_bytes()).await;
     let first_status = response.status();
     let first_body = String::from_utf8(axum::body::to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap();
     assert_eq!(first_status, StatusCode::OK, "{first_body}");
     let first_deployment = state.deployments.read().await.values().find(|item| item.id == "app_publish_get").unwrap().clone();
-    let original = get(state.clone(), &first_deployment.hostname).await;
+    let original = get(state.clone(), &first_deployment.hostname, None).await;
     assert_eq!(original.0, StatusCode::OK);
     assert!(original.1.contains("A"));
+    assert!(original.3.contains("https://old.example.test"), "{}", original.3);
+    let cached = get(state.clone(), &first_deployment.hostname, Some(&original.2)).await;
+    assert_eq!(cached.0, StatusCode::NOT_MODIFIED);
+    assert_eq!(cached.2, original.2);
 
     let failed = release_body("app_publish_get", schema, actions.clone(), "<p>rollback</p>", None);
     FAILING_RELEASE_STEPS.lock().unwrap().push(("app_publish_get".into(), "swap_sources"));
     assert_ne!(deploy(&state, failed.to_string().as_bytes()).await.status(), StatusCode::OK);
     FAILING_RELEASE_STEPS.lock().unwrap().retain(|(id, _)| id != "app_publish_get");
-    let after_rollback = get(state.clone(), &first_deployment.hostname).await;
+    let after_rollback = get(state.clone(), &first_deployment.hostname, None).await;
     assert_eq!((after_rollback.1.as_str(), after_rollback.2.as_str()), (original.1.as_str(), original.2.as_str()));
 
-    let second = release_body("app_publish_get", schema, actions.clone(), "<p>B</p>", None);
+    let mut second = release_body("app_publish_get", schema, actions.clone(), "<p>B</p>", None);
+    second["project"]["manifest"] = json!({"connects":["https://new.example.test"]});
     let held = database_lock(&state, "app_publish_get").await;
     let publishing_state = state.clone();
     let publishing = tokio::spawn(async move { deploy(&publishing_state, second.to_string().as_bytes()).await.status() });
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let blocked_get_state = state.clone();
     let hostname = first_deployment.hostname.clone();
-    let pending_get = tokio::spawn(async move { get(blocked_get_state, &hostname).await });
+    let pending_get = tokio::spawn(async move { get(blocked_get_state, &hostname, None).await });
     let other = release_body("app_publish_other", schema, actions, "<p>other app</p>", None);
     assert_eq!(deploy(&state, other.to_string().as_bytes()).await.status(), StatusCode::OK);
     let other_host = state.deployments.read().await.values().find(|item| item.id == "app_publish_other").unwrap().hostname.clone();
-    let other_response = get(state.clone(), &other_host).await;
+    let other_response = get(state.clone(), &other_host, None).await;
     assert_eq!(other_response.0, StatusCode::OK);
     assert!(other_response.1.contains("other app"));
     drop(held);
@@ -2720,6 +2735,77 @@ async fn static_get_keeps_body_and_etag_together_across_rollback_and_paused_publ
     assert_eq!(after_publish.0, StatusCode::OK);
     assert!(after_publish.1.contains("B"));
     assert_ne!(after_publish.2, original.2);
+    assert!(after_publish.3.contains("https://new.example.test"), "{}", after_publish.3);
+    assert!(!after_publish.3.contains("https://old.example.test"), "{}", after_publish.3);
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn spa_cache_and_pages_404_keep_headers_through_the_kernel_stack() {
+    use tower::ServiceExt;
+
+    let root = std::env::temp_dir().join(format!("konae-stack-serving-{}", Uuid::new_v4()));
+    tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
+    let mut state = test_state(&root);
+    state.execution_mode = execution::ExecutionMode::Live;
+    let mut body = release_body("app_stack_serving", "", json!({}), "<p>SPA shell</p>", None);
+    body["project"]["manifest"] = json!({"routing":"spa"});
+    body["artifact"]["files"]["404.html"] = json!("<p>Not found</p>");
+    let response = deploy(&state, body.to_string().as_bytes()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let deployment = state.deployments.read().await.values().find(|item| item.id == "app_stack_serving").unwrap().clone();
+
+    let request = |path: &str, etag: Option<&str>| {
+        let mut request = Request::builder().uri(path).header(header::HOST, &deployment.hostname);
+        if let Some(etag) = etag {
+            request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        request.body(Body::empty()).unwrap()
+    };
+    let stack = crate::stack(state.clone(), axum::Router::new());
+    let fallback = stack.clone().oneshot(request("/deep/missing", None)).await.unwrap();
+    assert_eq!(fallback.status(), StatusCode::OK);
+    assert_eq!(fallback.headers()[header::CACHE_CONTROL], "public, no-cache");
+    let etag = fallback.headers()[header::ETAG].clone();
+    assert!(String::from_utf8(axum::body::to_bytes(fallback.into_body(), 100_000).await.unwrap().to_vec()).unwrap().contains("SPA shell"));
+    let cached = stack.clone().oneshot(request("/deep/missing", etag.to_str().ok())).await.unwrap();
+    assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(cached.headers()[header::CACHE_CONTROL], "public, no-cache");
+
+    state.deployments.write().await.get_mut(&deployment.hostname).unwrap().manifest["routing"] = json!("pages");
+    let missing = stack.oneshot(request("/missing", None)).await.unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(String::from_utf8(axum::body::to_bytes(missing.into_body(), 100_000).await.unwrap().to_vec()).unwrap().contains("Not found"));
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn a_private_page_without_a_row_uses_no_store_through_the_kernel_stack() {
+    use tower::ServiceExt;
+
+    let root = std::env::temp_dir().join(format!("konae-private-page-404-{}", Uuid::new_v4()));
+    let (state, headers) = login_test_state(&root, "private").await;
+    let mut deployment = state.deployments.read().await.values().next().unwrap().clone();
+    deployment.actions = json!({"version":1,"actions":{"posts.head":{
+        "kind":"query","access":"anonymous","statement":"SELECT title FROM posts LIMIT 1","bindings":[],
+        "page":{"path":"/posts","file":"post.html"}
+    }}}).to_string();
+    state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+    let dist = crate::layout::dist(&root, &deployment.id);
+    tokio::fs::create_dir_all(&dist).await.unwrap();
+    tokio::fs::write(dist.join("404.html"), "<p>Private not found</p>").await.unwrap();
+    tokio::fs::write(dist.join("post.html"), "<p>Post</p>").await.unwrap();
+    let database = Connection::open(database_path(&state, &deployment.id)).unwrap();
+    database.execute_batch("CREATE TABLE posts(title TEXT);").unwrap();
+    drop(database);
+    let (headers, _) = signed_in(&state, &deployment.id, &headers, "reader@example.test");
+    let request = Request::builder().uri("/posts").header(header::HOST, headers[header::HOST].clone())
+        .header(header::COOKIE, headers[header::COOKIE].clone()).body(Body::empty()).unwrap();
+    let response = crate::stack(state, axum::Router::new()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(response.headers()["x-robots-tag"], "noindex");
+    assert!(String::from_utf8(axum::body::to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap().contains("Private not found"));
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
