@@ -645,7 +645,6 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
             .map(|deployment| deployment.id.clone())
             .collect::<Vec<_>>();
         for app in apps {
-            if state.app_recovery.protects(&app) { continue; }
             let database = crate::layout::database(&state.data_root, &app);
             if database.is_file()
                 && (pending(&database).unwrap_or(false) || has_failed(&database).unwrap_or(false))
@@ -694,7 +693,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
 }
 
 async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
-    state.app_recovery.reject_cut_change(app, "process document work")?;
+    state.app_recovery.ensure_available(app)?;
     let database = crate::layout::database(&state.data_root, app);
     let job = {
         let _operation = state.copies.operations.read().await;
@@ -748,6 +747,7 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
             Err(error) => Err(error),
         };
         if let Err(error) = result {
+            state.app_recovery.ensure_available(app)?;
             crate::app_recovery::open_read_write(&database)?.execute(
                 "UPDATE __konae_documents SET state='failed',error=?4 WHERE issue_key=?1 AND attempt=?2 AND attempt_token=?3 AND state='rendering'",
                 params![key, attempt, token, format!("{error:#}")],
@@ -808,6 +808,28 @@ async fn store_rendered(
 
     let blob = uuid::Uuid::new_v4().to_string();
     state.files.store.put(app, &blob, pdf).await?;
+    if state.app_recovery.protects(app) {
+        let change = crate::app_recovery::repository::BlobChange {
+            new_blob: Some(crate::modules::BlobReference {
+                id: blob.clone(),
+                size,
+                module: "documents".to_owned(),
+            }),
+            files_index: None,
+        };
+        let key = key.to_owned();
+        let token = token.to_owned();
+        return state.app_recovery.commit_blob_change(
+            &state.data_root, app, state.files.store.as_ref(), change,
+            move |tx| {
+                ensure!(
+                    complete(tx, &key, attempt, &token, &blob, size)?,
+                    "The document render attempt no longer owns this issue."
+                );
+                Ok(())
+            },
+        ).await;
+    }
     let committed = crate::app_recovery::open_read_write(database)
         .and_then(|db| Ok(complete(&db, key, attempt, token, &blob, size)?));
     if !matches!(committed, Ok(true)) {

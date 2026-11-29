@@ -8,12 +8,15 @@ const LEASE_MS: i64 = 60_000;
 
 pub(crate) fn spawn_worker(state: AppState) {
     tokio::spawn(async move {
-        for deployment in state.deployments.read().await.values() {
-            if state.app_recovery.protects(&deployment.id) { continue; }
+        let apps: Vec<_> = state.deployments.read().await.values().map(|app| app.id.clone()).collect();
+        for id in apps {
+            let operation = state.copies.operations.clone().read_owned().await;
+            let lock = crate::database_lock(&state, &id).await;
             let root = state.data_root.clone();
-            let id = deployment.id.clone();
+            let app = id.clone();
             let _ = tokio::task::spawn_blocking(move || -> Result<()> {
-                let path = crate::layout::database(&root, &id);
+                let (_operation, _lock) = (operation, lock);
+                let path = crate::layout::database(&root, &app);
                 if path.is_file() {
                     let connection = crate::app_recovery::open_read_write(&path)?;
                     if connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get::<_, bool>(0))? {
@@ -26,7 +29,7 @@ pub(crate) fn spawn_worker(state: AppState) {
                 .dispatcher
                 .wake(
                     crate::execution::WorkResource::FileIntake,
-                    deployment.id.clone(),
+                    id,
                 )
                 .await;
         }
@@ -49,7 +52,6 @@ pub(crate) fn spawn_worker(state: AppState) {
             let Some(deployment) = deployment else {
                 continue;
             };
-            if state.app_recovery.protects(&app) { continue; }
             match run_one(&state, &deployment).await {
                 Ok(true) => {
                     state
@@ -68,7 +70,7 @@ pub(crate) fn spawn_worker(state: AppState) {
 }
 
 pub(super) async fn run_one(state: &AppState, deployment: &Deployment) -> Result<bool> {
-    state.app_recovery.reject_cut_change(&deployment.id, "process file-intake work")?;
+    state.app_recovery.ensure_available(&deployment.id)?;
     let _operation = state.copies.operations.read().await;
     let _write = crate::database_lock(state, &deployment.id).await;
     if crate::maintenance::pause(&state.data_root, &deployment.id).is_some() {
