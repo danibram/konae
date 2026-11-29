@@ -114,7 +114,7 @@
       },
       "fixture": {
         "kind": "wrong_runner_signature",
-        "wit": "world ipc { export handle: func(input: string, limit: u32) -> u32; export has-shutdown: func() -> bool; export shutdown: func(); export spin: func(); }"
+        "wit": "world ipc { export handle: func(input: string, limit: u32) -> u32; export spin: func(); }"
       }
     },
     {

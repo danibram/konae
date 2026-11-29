@@ -1,6 +1,6 @@
 # StarlingMonkey memory with many functions
 
-A worker keeps one linked native component. Init checks and retains the read-only descriptors for the app version. The first request loads the component named by the invocation. Requests to the same object reuse it, including when two names share a device and inode. A switch drops the previous Store and native image before reading the replacement. Each request still gets a fresh Store. The worker retains the latest successful Store for its shutdown hook.
+A worker keeps one linked native component. Init checks and retains the read-only descriptors for the app version. The first request loads the component named by the invocation. Requests to the same object reuse it, including when two names share a device and inode. A switch drops the previous Store and native image before reading the replacement. Each request still gets a fresh Store, and the worker drops it right after sending the response.
 
 The Kernel verifies the prepared files before handing their descriptors to the worker. The runner checks native compatibility and links the allowed host imports when it first loads each image. It reads the inherited descriptor at offset zero on every load, so eviction and reload work without opening a path or compiling during a request. The app folder, preparation cache format and IPC/3 messages stay the same.
 

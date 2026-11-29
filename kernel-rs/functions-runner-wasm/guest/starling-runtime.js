@@ -158,18 +158,6 @@ export function hostRuntime(app) {
         running = false;
       }
     },
-    hasShutdown() { return typeof app.shutdown === 'function'; },
-    async shutdown() {
-      running = true;
-      requestGeneration++;
-      seedRandom(randomSeed());
-      try {
-        if (typeof app.shutdown === 'function') await runtime.shutdown(app.shutdown);
-      } finally {
-        clearAllTimers();
-        running = false;
-      }
-    },
     spin() { while (true) {} },
   };
 }

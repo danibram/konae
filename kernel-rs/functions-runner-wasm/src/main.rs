@@ -122,7 +122,6 @@ fn compile_component(output: &std::path::Path) -> Result<()> {
 enum Command {
     Invoke(Arc<Request>, String, protocol::Input),
     Spin(Arc<Request>),
-    Shutdown(u64),
 }
 
 fn worker() -> Result<()> {
@@ -244,10 +243,6 @@ fn worker() -> Result<()> {
                         break;
                     }
                 }
-                ParentMessage::Shutdown { grace_ms } => {
-                    let _ = command_tx.try_send(Command::Shutdown(grace_ms));
-                    return;
-                }
                 ParentMessage::Init { .. } | ParentMessage::InitPrepared { .. } => break,
             }
         }
@@ -293,22 +288,11 @@ fn worker() -> Result<()> {
         engine: Some(engine_kind),
     })?;
 
-    let mut last = None;
     while let Ok(command) = command_rx.recv() {
         let (request, input) = match command {
             Command::Invoke(request, function, input) => (request, Some((function, input))),
             Command::Spin(request) => (request, None),
-            Command::Shutdown(grace) => {
-                let (invoked, error) = last
-                    .as_mut()
-                    .map_or((false, None), |guest: &mut Invocation| {
-                        guest.shutdown(grace)
-                    });
-                send(&ChildMessage::ShutdownComplete { invoked, error })?;
-                return Ok(());
-            }
         };
-        drop(last.take());
         let bridge = Bridge::new(
             store_limits(limits.heap_bytes),
             Instant::now() + PARENT_FAILURE_LIMIT,
@@ -317,6 +301,7 @@ fn worker() -> Result<()> {
             limits.operation_limit,
             limits.response_bytes,
         );
+        let mut instance = None;
         let result = (|| {
             bridge.check()?;
             let function = input.as_ref().map(|(name, _)| name.as_str());
@@ -332,11 +317,9 @@ fn worker() -> Result<()> {
                     .next()
                     .ok_or_else(|| WorkerError::new("invalid_init"))?,
             };
-            let mut guest = Invocation::new(&compiler, bridge, &limits, component)?;
+            let guest = instance.insert(Invocation::new(&compiler, bridge, &limits, component)?);
             if let Some((_, input)) = input {
-                let output = guest.invoke(input, limits.response_bytes)?;
-                last = Some(guest);
-                Ok(output)
+                guest.invoke(input, limits.response_bytes)
             } else {
                 guest.spin()?;
                 bail!("unexpected_spin_result")
@@ -355,6 +338,7 @@ fn worker() -> Result<()> {
             }
         };
         send(&response)?;
+        drop(instance);
     }
     Ok(())
 }

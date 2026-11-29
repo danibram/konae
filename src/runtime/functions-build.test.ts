@@ -159,7 +159,7 @@ test("the Node resolver refuses esm.sh Node modules and unsupported built-in sub
   await expect(bundleFunctions(path.join(root, "app"), parseFunctions(source))).rejects.toThrow({ code: "function.node-module-unsupported", message: "Server functions cannot import the Node.js module node:path/win32." });
 });
 
-test("both builders preserve aliased handle, shutdown, and extra exports", async () => {
+test("both builders preserve aliased handle and extra exports", async () => {
   const root = await folder();
   const source = "const run = () => new Response('ok'); const stop = () => {}; export { run as handle, stop as shutdown }; export const extra = 1;";
   await writeFile(path.join(root, "app/functions/orders.ts"), source);
