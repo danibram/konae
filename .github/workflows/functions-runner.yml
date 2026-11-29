@@ -21,6 +21,7 @@ on:
       - docker-compose.yml
       - .dockerignore
       - scripts/test-exported-functions-compose.sh
+      - spikes/functions-performance/linux.py
       - docs/operate.md
       - src/lib/app-folder.ts
       - src/lib/app-folder.test.ts
@@ -106,6 +107,15 @@ jobs:
         env:
           KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
         run: scripts/test-exported-functions-compose.sh deno
+      - name: Measure packaged runners on native Linux
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: python3 spikes/functions-performance/linux.py --image konae-export-ci-kernel --out reports/functions-performance.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: functions-performance-${{ matrix.arch }}
+          path: reports/functions-performance.json
+          if-no-files-found: warn
 
   strict-linux:
     strategy:
