@@ -305,6 +305,7 @@ async fn receive_direct_upload(
 }
 
 pub async fn runtime(State(state): State<AppState>, request: Request) -> Response {
+    let deferred = request.extensions().get::<super::http::RuntimeAppCheck>().cloned();
     let headers = request.headers().clone();
     let peer = peer_of(&request);
     let RuntimeCaller { deployment, principal, tools, anonymous, account_only, app_tools, actor, _identity_guard, _release_guard } = match runtime_caller(&state, &headers, peer).await {
@@ -319,6 +320,13 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
     };
     let id = call.get("id").cloned().unwrap_or(Value::Null);
     let method = call["method"].as_str().unwrap();
+    let deferred_app = deferred.as_ref().map(|check| check.0.as_str());
+    if let Some(app_id) = deferred_app
+        && !(method == "tools/call" && call["params"]["name"] == "actions_invoke")
+        && let Err(failure) = state.app_recovery.verify_available(app_id).await
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
     if account_only
         && !(["initialize", "ping"].contains(&method)
             || method.starts_with("notifications/")
@@ -331,6 +339,7 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
         return without_id(method);
     }
     let mut clear_cookie = false;
+    let mut read_response = false;
     let mut session_cookie: Option<HeaderValue> = None;
     let result = match method {
         "initialize" => Ok(
@@ -418,6 +427,10 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
                     }
                     Err(e) => Err(e),
                 }
+            } else if name == "actions_invoke" {
+                let (result, read) = runtime_action(&state, &headers, &arguments, deferred_app).await;
+                read_response = read;
+                result
             } else if published_action_tool {
                 match actor.clone() {
                     Some(actor) => response_value(crate::actions::invoke_action_pinned(state.clone(), deployment.clone(), actor, name.to_owned(), headers.clone(), arguments.clone()).await).await,
@@ -437,6 +450,9 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
         _ => return rpc_error(id, -32601, "Method not found."),
     };
     let mut response = answer(id, result);
+    if read_response {
+        response.extensions_mut().insert(super::http::DatabaseReadResponse);
+    }
     if clear_cookie {
         response
             .headers_mut()
@@ -795,6 +811,28 @@ pub async fn response_value(response: Response) -> Result<Value> {
     Ok(value["result"].clone())
 }
 
+async fn runtime_action(
+    state: &AppState,
+    headers: &HeaderMap,
+    arguments: &Value,
+    deferred_app: Option<&str>,
+) -> (Result<Value>, bool) {
+    let response = crate::actions::invoke_action_for_runtime(
+        state.clone(),
+        arguments["name"].as_str().unwrap().to_owned(),
+        headers.clone(),
+        arguments.get("input").cloned().unwrap_or(json!({})),
+        deferred_app,
+    )
+    .await;
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        let wait = response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()).and_then(|value| value.parse().ok()).unwrap_or(1);
+        return (Err(limits::Busy(std::time::Duration::from_secs(wait)).into()), false);
+    }
+    let read = response.extensions().get::<super::http::DatabaseReadResponse>().is_some();
+    (response_value(response).await, read)
+}
+
 
 /// A tool's failed result. The text stays the sentence clients read today; a
 /// refused Capsule also answers `{ error: { code, message, hint } }` (ADR-0004).
@@ -853,20 +891,7 @@ pub async fn runtime_call(
             result
         }
         "auth_logout" => response_value(logout(State(state.clone()), headers.clone()).await).await,
-        "actions_invoke" => {
-            let response = invoke_action(
-                State(state.clone()),
-                AxumPath(a["name"].as_str().unwrap().to_owned()),
-                headers.clone(),
-                Json(a.get("input").cloned().unwrap_or(json!({}))),
-            )
-            .await;
-            if response.status() == StatusCode::TOO_MANY_REQUESTS {
-                let wait = response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()).and_then(|value| value.parse().ok()).unwrap_or(1);
-                return Err(limits::Busy(std::time::Duration::from_secs(wait)).into());
-            }
-            response_value(response).await
-        }
+        "actions_invoke" => runtime_action(state, headers, &a, None).await.0,
         "files_list" => {
             let mut files =
                 response_value(files::list_files(State(state.clone()), headers.clone()).await).await?;
