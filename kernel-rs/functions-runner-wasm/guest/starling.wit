@@ -22,7 +22,5 @@ world ipc {
     import host;
     import crypto;
     export handle: func(input: string, limit: u32) -> string;
-    export has-shutdown: func() -> bool;
-    export shutdown: func();
     export spin: func();
 }

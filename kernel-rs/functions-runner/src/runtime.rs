@@ -1,4 +1,4 @@
-use crate::worker::{ChildBridge, ExecutionWatchdog, IsolateRegistration};
+use crate::worker::{ChildBridge, IsolateRegistration};
 use anyhow::{Result, anyhow};
 use deno_core::{
     JsRuntime, ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader,
@@ -16,7 +16,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[cfg(test)]
@@ -155,10 +155,7 @@ pub struct Runtime {
     js: JsRuntime,
     invoke: v8::Global<v8::Function>,
     cancel: v8::Global<v8::Function>,
-    shutdown: v8::Global<v8::Function>,
     handler: v8::Global<v8::Value>,
-    shutdown_handler: v8::Global<v8::Value>,
-    pub has_shutdown: bool,
     bridge: Arc<ChildBridge>,
     response_bytes: usize,
 }
@@ -212,7 +209,7 @@ impl Runtime {
             "worker:bootstrap-result",
             "(() => { const value = globalThis.__functions_bootstrap; delete globalThis.__functions_bootstrap; delete globalThis.Deno; delete globalThis.__bootstrap; delete globalThis.WebAssembly; return value; })()",
         )?;
-        let (invoke, cancel, shutdown) = {
+        let (invoke, cancel) = {
             deno_core::scope!(scope, js);
             let object = v8::Local::new(scope, bootstrap)
                 .to_object(scope)
@@ -226,11 +223,7 @@ impl Runtime {
                     .map_err(|_| anyhow!("bootstrap_invalid"))?;
                 Ok(v8::Global::new(scope, callback))
             };
-            (
-                function("invoke")?,
-                function("cancel")?,
-                function("shutdown")?,
-            )
+            (function("invoke")?, function("cancel")?)
         };
         let id = match js.load_main_es_module_from_code(&specifier, source).await {
             Ok(id) => id,
@@ -246,7 +239,7 @@ impl Runtime {
             return Err(WorkerError::new("unsupported_runtime_api").into());
         }
         let namespace = js.get_module_namespace(id)?;
-        let (handler, shutdown_handler, has_shutdown) = {
+        let handler = {
             deno_core::scope!(scope, js);
             let object = v8::Local::new(scope, namespace);
             let key = v8::String::new(scope, "handle").unwrap();
@@ -256,26 +249,14 @@ impl Runtime {
             if !handler.is_function() {
                 return Err(anyhow!("handler_missing"));
             }
-            let key = v8::String::new(scope, "shutdown").unwrap();
-            let shutdown = object
-                .get(scope, key.into())
-                .ok_or_else(|| anyhow!("shutdown_invalid"))?;
-            let has_shutdown = shutdown.is_function();
-            (
-                v8::Global::new(scope, handler),
-                v8::Global::new(scope, shutdown),
-                has_shutdown,
-            )
+            v8::Global::new(scope, handler)
         };
         Ok(Self {
             _isolate_registration: isolate_registration,
             js,
             invoke,
             cancel,
-            shutdown,
             handler,
-            shutdown_handler,
-            has_shutdown,
             bridge,
             response_bytes: limits.response_bytes,
         })
@@ -297,7 +278,7 @@ impl Runtime {
             ]
         };
         let invoke = self.invoke.clone();
-        let result = self.run(&invoke, args, None).await;
+        let result = self.run(&invoke, args).await;
         let pending = self
             .js
             .runtime_activity_stats_factory()
@@ -327,35 +308,10 @@ impl Runtime {
         result?;
         Err(anyhow!("loop_returned"))
     }
-    pub async fn shutdown(&mut self, grace: Duration) -> Result<()> {
-        if !self.has_shutdown {
-            return Ok(());
-        }
-        let deadline = Instant::now() + grace;
-        let terminate_at = deadline - (grace / 4).min(Duration::from_millis(30));
-        let cancel_at = terminate_at - (grace / 4).min(Duration::from_millis(10));
-        let isolate = self.js.v8_isolate().thread_safe_handle();
-        let _watchdog = ExecutionWatchdog::arm_at(isolate.clone(), terminate_at);
-        let callback = self.shutdown.clone();
-        let args = vec![self.shutdown_handler.clone()];
-        match tokio::time::timeout_at(
-            terminate_at.into(),
-            self.run(&callback, args, Some(cancel_at)),
-        )
-        .await
-        {
-            Ok(result) => result.map(|_| ()),
-            Err(_) => {
-                isolate.terminate_execution();
-                Err(anyhow!("shutdown_failed"))
-            }
-        }
-    }
     async fn run(
         &mut self,
         callback: &v8::Global<v8::Function>,
         args: Vec<v8::Global<v8::Value>>,
-        abort_at: Option<Instant>,
     ) -> Result<String> {
         let pending = self.js.call_with_args(callback, &args);
         tokio::pin!(pending);
@@ -368,10 +324,7 @@ impl Runtime {
             if let Some(result) = step {
                 break result?;
             }
-            if !aborted
-                && (self.bridge.cancelled()
-                    || abort_at.is_some_and(|deadline| Instant::now() >= deadline))
-            {
+            if !aborted && self.bridge.cancelled() {
                 aborted = true;
                 let abort = self.js.call_with_args(&self.cancel, &[]);
                 self.js

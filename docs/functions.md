@@ -280,9 +280,9 @@ The Kernel runs a POST action invocation in a SQLite transaction. It commits act
 
 The Kernel authenticates each retry before looking up its receipt. An identical retry returns `409 idempotency_replay`, even when the original response body remains in an older receipt. New receipts keep the request fingerprint and a fixed marker instead of the response body. The existing receipt table stays unchanged, so an app export can still open on this Kernel. A caller must read current state through an authorized request.
 
-For POST functions with actions, consume the complete request body before the first `context.actions.call`. If the handler calls an action early, the invocation fails even if it catches the rejected Promise. Each request gets fresh JavaScript state, even when the Kernel reuses the worker process. Store durable state through Server Actions. The supervisor can kill a worker that fails to respond to cancellation.
+For POST functions with actions, consume the complete request body before the first `context.actions.call`. If the handler calls an action early, the invocation fails even if it catches the rejected Promise. Each request gets fresh JavaScript state, even when the Kernel reuses the worker process. The runner drops that state as soon as it sends the response, so no global, timer or allocation outlives its request. Store durable state through Server Actions; it lives only in the app's SQLite. The supervisor can kill a worker that fails to respond to cancellation.
 
-A bundle may export `shutdown(signal)` to release resources when the worker retires. The runner calls it in the last completed request's JavaScript state, when that state is still available. The hook has a short deadline and may not run after a crash, memory exhaustion or a blocked loop. It does not roll back a transaction that already committed.
+A worker that retires runs no app code. The supervisor kills and reaps the process. The runner calls only `handle`, so an export named `shutdown` is an ordinary export that never runs. Killing a worker does not roll back a transaction that already committed.
 
 ## Separate limits
 

@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
-pub const ABI: &str = "konae-functions-ipc/3";
+pub const ABI: &str = "konae-functions-ipc/4";
 pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -122,9 +122,6 @@ pub enum ParentMessage {
         bytes: Vec<u8>,
         done: bool,
     },
-    Shutdown {
-        grace_ms: u64,
-    },
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -154,10 +151,6 @@ pub enum ChildMessage {
         capability: Option<Capability>,
         code: String,
         detail: Option<String>,
-    },
-    ShutdownComplete {
-        invoked: bool,
-        error: Option<String>,
     },
 }
 
@@ -351,7 +344,7 @@ mod tests {
     fn rejects_truncated_frame_and_unknown_fields() {
         let mut short = Cursor::new([0, 0, 0, 8, b'{']);
         assert!(read::<_, ParentMessage>(&mut short).is_err());
-        let data = br#"{"kind":"Shutdown","grace_ms":10,"actor":"owner"}"#;
+        let data = br#"{"kind":"Cancel","capability":{"generation":"g","request":1,"token":"t"},"actor":"owner"}"#;
         let mut bytes = (data.len() as u32).to_be_bytes().to_vec();
         bytes.extend_from_slice(data);
         assert!(read::<_, ParentMessage>(&mut Cursor::new(bytes)).is_err());

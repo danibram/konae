@@ -8,11 +8,11 @@ This document records the parity investigation. Its measured baselines are the S
 
 The builder evaluates module-level code once. Each request restores that state in a fresh instance. A counter declared as `let counter = 0` returns 1 on every request if the handler increments it once. An app stores durable changes through Server Actions.
 
-At the top level, `Date.now()`, `new Date()` and the callable `Date()` currently use the runner's fixed initialization clock. The artifact does not carry a build timestamp. Inside a handler or retirement hook, those forms read wall time. Local date formatting uses UTC. Explicit dates such as `new Date(0)` keep standard JavaScript semantics.
+At the top level, `Date.now()`, `new Date()` and the callable `Date()` currently use the runner's fixed initialization clock. The artifact does not carry a build timestamp. Inside a handler, those forms read wall time. Local date formatting uses UTC. Explicit dates such as `new Date(0)` keep standard JavaScript semantics.
 
 The deno_core probe returned counter 1 three times and evaluated the top-level clock anew each time. The spike returned counter 1 three times and froze top-level `Date.now()` at zero. Top-level `+new Date()` froze a nonzero initialization value. In the handler, `Date.now()` advanced and `+new Date()` stayed frozen. The adapter must preserve these observed semantics.
 
-Parity work remains open. The runner must use the same clock provider for all implicit Date reads, freeze top-level initialization, and read wall time inside an invocation or retirement hook. The existing artifact format carries no build timestamp, so documentation does not promise timestamp preservation.
+Parity work remains open. The runner must use the same clock provider for all implicit Date reads, freeze top-level initialization, and read wall time inside an invocation. The existing artifact format carries no build timestamp, so documentation does not promise timestamp preservation.
 
 ### Initialization refusals
 
