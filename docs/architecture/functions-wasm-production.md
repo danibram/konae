@@ -1,6 +1,8 @@
 # Build and ship StarlingMonkey functions
 
-The editor and the CLI both publish self-contained ESM for each declared function. The two builders can emit different bytes for the same dependency because one reads esm.sh and the other reads installed packages. Preparation always uses the bytes the caller publishes. The destination Kernel prepares StarlingMonkey components before a released version can serve. The preferred layout is one component per version. A person can copy the published app folder to a matching Kernel and sign in with the same app account. Server Actions keep the same row rules. [ADR 0020](../adr/0020-wasm-functions-runner.md) records the proposed decision.
+The shipped Kernel uses IPC/4 and prepares one StarlingMonkey component per published bundle. Workers keep components linked within memory limits and discard the Store at the end of each request. The app folder carries its self-contained ESM, accounts, data, and rules. [ADR-0020](../adr/0020-wasm-functions-runner.md) records the launch policy. [Functions performance](functions-performance.md) records the current measurements.
+
+The sections below describe the original design and its experiments.
 
 ## 1. Componentize at the destination before serving
 
