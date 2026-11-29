@@ -24,6 +24,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Changed
 
+- Apps protected by S3 can issue PDFs, receive File Intake deliveries, and accept FTPS uploads. The Kernel confirms file bytes and their database records together before returning success. [App recovery](./docs/app-recovery.md)
 - Protected Server Action queries and GET Functions read local SQLite and check the S3 head once before responding. Responses ready together can share that check. [App recovery](./docs/app-recovery.md)
 - Browser uploads use one request to open a transfer and one PUT with disk or S3 storage. Apps protected by S3 recovery reuse previously confirmed file blocks when publishing the next recovery point. [File uploads](./docs/guides/upload-files.md) · [App recovery](./docs/app-recovery.md)
 - StarlingMonkey now serves server functions by default. Installations can select deno_core with `KONAE_FUNCTIONS_RUNNER_KIND=deno`.

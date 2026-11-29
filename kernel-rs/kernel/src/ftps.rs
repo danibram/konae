@@ -410,12 +410,8 @@ impl Backend for BackendState {
         data: &mut (dyn AsyncRead + Send + Unpin),
     ) -> std::result::Result<u64, FsError> {
         let relative_path = normalize_device_path(path)?;
-        if self.state.app_recovery.protects(&user.deployment.id)
-            && (user.legacy.is_some()
-                || user.managed.as_ref().is_some_and(|credential| credential.kind == "device"))
-        {
-            return Err(FsError::PermissionDenied);
-        }
+        self.state.app_recovery.ensure_available(&user.deployment.id)
+            .map_err(|error| FsError::Local(format!("FTPS app is unavailable: {error:#}")))?;
         if let Some(credential) = user
             .managed
             .as_ref()
@@ -1104,7 +1100,7 @@ pub async fn issue_member_upload(
     user_id: &str,
     destination: &str,
 ) -> Result<Value> {
-    state.app_recovery.reject_cut_change(&deployment.id, "issue an FTPS upload credential")?;
+    state.app_recovery.verify_available(&deployment.id).await?;
     ensure!(
         !user_id.is_empty(),
         "An app account is required for FTPS uploads."
@@ -1156,20 +1152,18 @@ pub async fn member_upload_status(
 ) -> Result<Value> {
     let _lock = crate::database_lock(state, &deployment.id).await;
     let active = active_deployment(state, deployment).await?;
-    ensure!(
-        credentials::ticket_status(&state.data_root, upload_id, &active.id, user_id)?.is_some(),
-        "FTPS upload not found."
-    );
+    let ticket = credentials::ticket_status(&state.data_root, upload_id, &active.id, user_id)?;
     crate::files::reconcile_ftps_uploads(state, &active).await?;
-    let (expired, consumed) =
-        credentials::ticket_status(&state.data_root, upload_id, &active.id, user_id)?
-            .context("FTPS upload not found.")?;
     let file_id =
         crate::files::ftps_upload_file_id(&state.data_root, &active.id, user_id, upload_id)?;
     if file_id.is_some() {
-        let _ = credentials::mark_receipt(&state.data_root, &active.id, upload_id)?;
+        if ticket.is_some() {
+            let _ = credentials::mark_receipt(&state.data_root, &active.id, upload_id)?;
+        }
+        state.app_recovery.verify_available(&active.id).await?;
         return Ok(json!({"uploadId": upload_id, "status": "complete", "fileId": file_id}));
     }
+    let (expired, consumed) = ticket.context("FTPS upload not found.")?;
     if consumed {
         return Ok(json!({"uploadId": upload_id, "status": "complete"}));
     }
@@ -1186,9 +1180,7 @@ pub async fn owner_credentials_call(
     tool: &str,
     input: &Value,
 ) -> Result<Value> {
-    if tool != "ftps_credentials_list" {
-        state.app_recovery.reject_cut_change(&deployment.id, "change FTPS credentials")?;
-    }
+    state.app_recovery.verify_available(&deployment.id).await?;
     ensure!(
         input.get("projectId").and_then(Value::as_str) == Some(deployment.project_id.as_str()),
         "Project not found or access denied."
@@ -1232,6 +1224,7 @@ pub async fn owner_credentials_call(
                         .any(|item| item["credentialId"] == response["credentialId"])),
                 "FTPS credential read-back failed."
             );
+            state.app_recovery.publish_app_cut(&state.data_root, &active.id, state.files.store.as_ref()).await?;
             Ok(response)
         }
         "ftps_device_rotate" => {
@@ -1249,6 +1242,7 @@ pub async fn owner_credentials_call(
                     .is_some_and(|items| items.iter().any(|item| item["credentialId"] == id)),
                 "FTPS credential read-back failed."
             );
+            state.app_recovery.publish_app_cut(&state.data_root, &active.id, state.files.store.as_ref()).await?;
             Ok(response)
         }
         "ftps_credential_revoke" => {
@@ -1268,6 +1262,7 @@ pub async fn owner_credentials_call(
                     .is_some_and(|items| items.iter().any(|item| item["credentialId"] == id)),
                 "FTPS credential revocation did not persist."
             );
+            state.app_recovery.publish_app_cut(&state.data_root, &active.id, state.files.store.as_ref()).await?;
             Ok(json!({"credentialId": id, "revoked": true}))
         }
         _ => anyhow::bail!("Unknown FTPS credential operation."),

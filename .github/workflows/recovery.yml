@@ -38,11 +38,15 @@ jobs:
           client=RELEASE.2025-08-13T08-35-41Z
           curl -fsSL --retry 3 "https://github.com/minio/minio/releases/download/$server/minio.linux-amd64.$server" -o minio
           curl -fsSL --retry 3 "https://github.com/minio/mc/releases/download/$client/mc.linux-amd64.$client" -o mc
+          typst=typst-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 "https://github.com/typst/typst/releases/download/v0.14.2/$typst.tar.xz" -o typst.tar.xz
           sha256sum -c <<'SUMS'
           7c5bd8512c6e966455b1d198209358b2d191c77a83ab377c4073281065fb855f  minio
           01f866e9c5f9b87c2b09116fa5d7c06695b106242d829a8bb32990c00312e891  mc
+          a6044cbad2a954deb921167e257e120ac0a16b20339ec01121194ff9d394996d  typst.tar.xz
           SUMS
-          chmod +x minio mc
+          tar -xJf typst.tar.xz --strip-components=1 "$typst/typst"
+          chmod +x minio mc typst
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Build both installation profiles
         run: cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bins
@@ -72,6 +76,12 @@ jobs:
               --binary "$CARGO_TARGET_DIR/release/$profile" \
               --publisher "$CARGO_TARGET_DIR/release/konae" --recovery "${files[@]}"
           done
+      - name: Recover Documents, File Intake and FTPS around the S3 head update
+        run: |
+          python3 tests/smoke/with-minio.py python3 tests/smoke/protected-modules.py \
+            --binary "$CARGO_TARGET_DIR/release/konae" --typst "$RUNNER_TEMP/lab-bin/typst"
+          python3 tests/smoke/with-minio.py python3 tests/smoke/protected-modules.py \
+            --binary "$CARGO_TARGET_DIR/release/konae" --typst "$RUNNER_TEMP/lab-bin/typst" --s3-files
       - name: Restore each profile from directory and MinIO
         shell: bash
         run: |

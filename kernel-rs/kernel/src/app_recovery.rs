@@ -228,6 +228,36 @@ impl AppRecovery {
         Ok(())
     }
 
+    /// The caller holds the app's database lock from preparation through publication.
+    pub(crate) async fn commit_blob_change<T: Send + 'static>(
+        &self,
+        root: &Path,
+        app_id: &str,
+        files: &dyn crate::file_store::FileStore,
+        change: repository::BlobChange<'_>,
+        work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.ensure_available(app_id)?;
+        let app = self
+            .protected
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .filter(|app| app.id == app_id)
+            .cloned()
+            .context("App has no S3 recovery writer.")?;
+        let reference = app.database.app_cut_ref().await?.context("Protected app has no confirmed cut.")?;
+        let previous = app.repository.app_cut_reuse(&reference).await?;
+        let cut = repository::prepare_with_blob_change(
+            &app.repository, root, app_id, files, Some(previous), change,
+        ).await?;
+        let result = app.database.write_with_app_cut(cut, work).await;
+        if result.is_err() && app.database.verify_reader().await.is_err() {
+            app.unavailable.store(true, Ordering::Release);
+        }
+        result
+    }
+
     pub async fn verify_available(&self, app_id: &str) -> Result<()> {
         self.verify(app_id, false).await
     }

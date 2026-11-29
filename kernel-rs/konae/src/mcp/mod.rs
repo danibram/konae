@@ -1623,7 +1623,7 @@ fn recovery_write_scope(name: &str, operation: Option<&str>) -> Option<&'static 
         | "hostname_clear" => Some("publish"),
         "project_sources_save" | "project_delete" | "project_create" => Some("write"),
         "database_execute" if !["inspect", "browse", "list-backups"].contains(&operation.unwrap_or("")) => Some("write"),
-        "ftps_device_create" | "ftps_device_rotate" | "ftps_credential_revoke" | "app_user_enter"
+        "app_user_enter"
         | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
         | "app_invitation_resend" | "app_invitation_revoke" => Some("manage_users"),
         _ => None,
@@ -1636,7 +1636,7 @@ mod recovery_write_tests {
 
     #[test]
     fn protected_apps_reject_unpublished_owner_writes_and_keep_reads_open() {
-        for tool in ["release_apply", "project_import", "module_set", "secret_set", "app_user_suspend", "ftps_device_create"] {
+        for tool in ["release_apply", "project_import", "module_set", "secret_set", "app_user_suspend"] {
             assert!(recovery_write_scope(tool, None).is_some(), "{tool}");
         }
         assert_eq!(recovery_write_scope("project_sources_save", None), Some("write"));
@@ -1645,6 +1645,9 @@ mod recovery_write_tests {
         assert_eq!(recovery_write_scope("database_execute", Some("inspect")), None);
         assert_eq!(recovery_write_scope("project_inspect", None), None);
         assert_eq!(recovery_write_scope("release_plan", None), None);
+        for tool in ["ftps_device_create", "ftps_device_rotate", "ftps_credential_revoke"] {
+            assert_eq!(recovery_write_scope(tool, None), None, "{tool}");
+        }
     }
 }
 

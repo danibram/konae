@@ -129,11 +129,6 @@ async fn invoke_action_inner(
     if action.access == "granted" {
         return error(StatusCode::FORBIDDEN, "action-grant-required");
     }
-    if action.issue.is_some()
-        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "issue a document attachment")
-    {
-        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
-    }
 
     let execution = crate::execution::Context::new(
         deployment.id.clone(),

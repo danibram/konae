@@ -41,6 +41,13 @@ impl Drop for Scratch {
     }
 }
 
+/// Projects blob references and the Files index for one pending SQLite transaction.
+#[derive(Default)]
+pub(crate) struct BlobChange<'a> {
+    pub new_blob: Option<modules::BlobReference>,
+    pub files_index: Option<&'a [Value]>,
+}
+
 /// Captures one published app's non-WAL files and prepares their immutable S3 objects.
 pub async fn prepare(
     repository: &Repository,
@@ -48,6 +55,17 @@ pub async fn prepare(
     app_id: &str,
     files: &dyn FileStore,
     previous: Option<AppCutReuse>,
+) -> Result<PreparedAppCut> {
+    prepare_with_blob_change(repository, root, app_id, files, previous, BlobChange::default()).await
+}
+
+pub(crate) async fn prepare_with_blob_change(
+    repository: &Repository,
+    root: &Path,
+    app_id: &str,
+    files: &dyn FileStore,
+    previous: Option<AppCutReuse>,
+    change: BlobChange<'_>,
 ) -> Result<PreparedAppCut> {
     ensure!(crate::runtime::valid_app_id(app_id), "App ID is invalid.");
     let app_folder = layout::folder(root, app_id);
@@ -62,7 +80,15 @@ pub async fn prepare(
     let permissions_sha256 = permissions_digest(&settings, &installed, released)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
     let sources_digest = crate::sources::digest_folder(&layout::sources(root, app_id)).await?;
-    let file_refs = modules::blob_references_in_data_dir(&layout::data(root, app_id))?;
+    let mut file_refs = modules::blob_references_in_data_dir(&layout::data(root, app_id))?;
+    if let Some(blob) = change.new_blob {
+        ensure!(
+            file_refs.iter().all(|existing| existing.id != blob.id),
+            "App cut already references the new blob {}.",
+            blob.id
+        );
+        file_refs.push(blob);
+    }
 
     let scratch = Scratch::new(root)?;
     let captured_app = layout::folder(&scratch.0, app_id);
@@ -78,6 +104,7 @@ pub async fn prepare(
         &layout::files(root, app_id),
         &layout::files(&scratch.0, app_id),
         previous.as_ref(),
+        change.files_index,
     )
     .await?;
 
@@ -491,7 +518,26 @@ fn snapshot_app_databases(source: &Path, target: &Path) -> Result<()> {
             .with_context(|| format!("Could not snapshot app data {name}."))?;
         if name == "identity.sqlite" {
             invalidate_sessions_and_links(&to)?;
+        } else if name == crate::layout::SECRETS_DATABASE {
+            invalidate_ftps_tickets(&to)?;
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn invalidate_ftps_tickets(path: &Path) -> Result<()> {
+    if !path.is_file() {
+        return Ok(());
+    }
+    let db = Connection::open(path)?;
+    if table_exists(&db, "__konae_ftps_credentials")? {
+        db.execute_batch(
+            "PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
+             BEGIN IMMEDIATE;
+             DELETE FROM __konae_ftps_credentials WHERE kind='member';
+             UPDATE __konae_ftps_credentials SET reserved_upload_id=NULL,reserved_at=NULL WHERE reserved_at IS NOT NULL;
+             COMMIT;",
+        )?;
     }
     Ok(())
 }
@@ -527,19 +573,25 @@ async fn capture_files(
     source_directory: &Path,
     directory: &Path,
     previous: Option<&AppCutReuse>,
+    next_index: Option<&[Value]>,
 ) -> Result<(BTreeMap<String, Option<String>>, Vec<String>)> {
     fs::create_dir_all(directory)?;
-    let index: Vec<Value> = match fs::read(source_directory.join("index.json")) {
-        Ok(index) => {
-            let entries = serde_json::from_slice(&index).context("App Files index is invalid.")?;
-            fs::write(directory.join("index.json"), index)?;
-            entries
+    let index: Vec<Value> = if let Some(index) = next_index {
+        fs::write(directory.join("index.json"), serde_json::to_vec_pretty(index)?)?;
+        index.to_vec()
+    } else {
+        match fs::read(source_directory.join("index.json")) {
+            Ok(index) => {
+                let entries = serde_json::from_slice(&index).context("App Files index is invalid.")?;
+                fs::write(directory.join("index.json"), index)?;
+                entries
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::write(directory.join("index.json"), b"[]")?;
+                Vec::new()
+            }
+            Err(error) => return Err(error.into()),
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::write(directory.join("index.json"), b"[]")?;
-            Vec::new()
-        }
-        Err(error) => return Err(error.into()),
     };
     let indexed_hashes: HashMap<_, _> = index
         .iter()
@@ -554,10 +606,13 @@ async fn capture_files(
         );
         let relative = format!("apps/{app_id}/data/files/{}.blob", reference.id);
         if let Some(previous) = previous
-            && let Some(expected) = indexed_hashes.get(reference.id.as_str())
             && let Some(file) = previous.file(&relative)
             && file.size == reference.size
-            && file.sha256 == *expected
+            // Documents and Intake assign a fresh ID to each immutable blob.
+            && match indexed_hashes.get(reference.id.as_str()) {
+                Some(expected) => file.sha256 == *expected,
+                None => reference.module != "files",
+            }
             && let Some(version) = previous.file_version(&reference.id)
         {
             versions.insert(reference.id.clone(), serde_json::from_value(version.clone())?);
