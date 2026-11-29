@@ -1208,7 +1208,7 @@ async fn get_route_inner(state: AppState, relative: String, request: Request) ->
             state,
             request.headers().clone(),
             relative,
-            Some(table),
+            true,
         )
         .await;
     }

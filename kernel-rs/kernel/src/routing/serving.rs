@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use anyhow::Result;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
@@ -48,14 +46,14 @@ pub async fn serve_artifact(
 }
 
 pub async fn serve_key(state: AppState, headers: HeaderMap, path: String) -> Response {
-    serve_key_with_routes(state, headers, path, None).await
+    serve_key_with_routes(state, headers, path, false).await
 }
 
 pub(crate) async fn serve_key_with_routes(
     state: AppState,
     headers: HeaderMap,
     path: String,
-    routes: Option<Arc<http::RouteTable>>,
+    check_pages: bool,
 ) -> Response {
     let selected = match deployment_for(&state, &headers).await {
         Some(value) => value,
@@ -67,7 +65,7 @@ pub(crate) async fn serve_key_with_routes(
         None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
     let publication_headers = crate::security::PublicationHeaders::from_deployment(&state, &deployment);
-    let mut response = serve_deployment(state, deployment, headers, path, routes).await;
+    let mut response = serve_deployment(state, deployment, headers, path, check_pages).await;
     response.extensions_mut().insert(publication_headers);
     response
 }
@@ -77,7 +75,7 @@ async fn serve_deployment(
     deployment: Deployment,
     headers: HeaderMap,
     path: String,
-    routes: Option<Arc<http::RouteTable>>,
+    check_pages: bool,
 ) -> Response {
     if is_private(&deployment) && path == "robots.txt" {
         return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "User-agent: *\nAllow: /\n").into_response();
@@ -128,7 +126,7 @@ async fn serve_deployment(
         }
     }
 
-    if routes.is_some() {
+    if check_pages {
         let routes = http::route_table(&deployment);
         if routes.has_pages() {
             let page_path = format!("/{}", path.trim_start_matches('/'));
