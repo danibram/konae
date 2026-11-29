@@ -88,6 +88,7 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     if let Err(e) = write_atomic(&directory.join("index.json"), &index).await {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
+    files::invalidate_file_index(&directory);
     if let Err(failure) = super::upload::sync_index(&directory).await {
         state.app_recovery.mark_unavailable(&deployment.id);
         return failure;

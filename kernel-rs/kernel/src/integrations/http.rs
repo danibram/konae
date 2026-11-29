@@ -1208,7 +1208,7 @@ async fn get_route_inner(state: AppState, relative: String, request: Request) ->
             state,
             request.headers().clone(),
             relative,
-            Some(table),
+            true,
         )
         .await;
     }
@@ -1386,17 +1386,8 @@ pub(crate) async fn serve_page_path(
 }
 
 async fn page_not_found(state: &AppState, deployment: &Deployment) -> Response {
-    match read_artifact(state, deployment, "404.html").await {
-        Ok(bytes) => {
-            let mut response = artifact_response(bytes, "404.html");
-            *response.status_mut() = StatusCode::NOT_FOUND;
-            response
-                .headers_mut()
-                .insert("x-robots-tag", HeaderValue::from_static("noindex"));
-            response
-        }
-        Err(_) => artifact::not_found_page(),
-    }
+    let bytes = read_artifact(state, deployment, "404.html").await.ok();
+    crate::routing::not_found_response(bytes, is_private(deployment), true)
 }
 
 fn match_page(pattern: &str, path: &str) -> Option<serde_json::Map<String, Value>> {

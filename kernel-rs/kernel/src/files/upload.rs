@@ -174,6 +174,7 @@ pub async fn upload_body(
         files.insert(0, metadata.clone());
         let index = serde_json::to_vec_pretty(&files).map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
         write_atomic(&directory.join("index.json"), &index).await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+        files::invalidate_file_index(&directory);
         if let Err(failure) = sync_index(&directory).await {
             state.app_recovery.mark_unavailable(&deployment.id);
             return Err(failure);
@@ -299,6 +300,7 @@ pub async fn upload_from_path(state: &AppState, headers: &HeaderMap, upload: Upl
         write_atomic(&directory.join("index.json"), &index)
             .await
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        files::invalidate_file_index(&directory);
         if let Err(failure) = sync_index(&directory).await {
             state.app_recovery.mark_unavailable(&deployment.id);
             return Err(failure);

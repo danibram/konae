@@ -1,11 +1,11 @@
-import { McpClient, platformMcp, type AgentExecution } from "../mcp/client";
+import { McpClient, McpError, platformMcp, type AgentExecution } from "../mcp/client";
 import type { MiniAppProject } from "./types";
 import type { DeploymentReceipt } from "../deployments/client";
 import { checkSourceFiles } from "./source-rules";
 import { checkSourceUpload } from "./size";
 import { isEncoded } from "./source-files";
 
-export type ProjectMetadata = { id: string; name: string; slug: string; manifest?: MiniAppProject["manifest"]; directories?: string[]; updatedAt?: number };
+export type ProjectMetadata = { id: string; name: string; slug: string; manifest?: MiniAppProject["manifest"]; directories?: string[]; updatedAt?: number; purpose?: string };
 type SourceResult = { revision: number; transfer: Parameters<McpClient["download"]>[0] | null; project?: ProjectMetadata; cancelled?: boolean };
 export type ReloadedSources = { revision: number; project: MiniAppProject | null; serverSnapshot?: string };
 export class SaveSupersededError extends Error { constructor() { super("This save was replaced by a newer draft before it reached the server."); } }
@@ -64,21 +64,38 @@ export class ProjectSources {
   }
 
   async load() {
-    const result = await this.client.call<{ projects: { project: { id: string; name: string; slug: string } }[] }>("projects_list");
+    type ListedProject = { project: { id: string; name: string; slug: string }; sources?: ProjectMetadata | null; sourcesRevision?: number; deployment?: DeploymentReceipt | null };
+    let result: { projects: ListedProject[] };
+    try {
+      result = await this.client.call<{ projects: ListedProject[] }>("projects_list", { includeMetadata: true });
+    } catch (error) {
+      if (!(error instanceof McpError) || error.message !== "Unknown argument includeMetadata.") throw error;
+      result = await this.client.call<{ projects: ListedProject[] }>("projects_list");
+    }
+
     const missing: ProjectMetadata[] = [];
     const projects: MiniAppProject[] = [];
     const deployments: Record<string, DeploymentReceipt> = {};
-    for (const { project } of result.projects) {
-      const inspected = await this.client.call<{ deployment: DeploymentReceipt | null }>("project_inspect", { projectId: project.id });
-      if (inspected.deployment) deployments[project.id] = inspected.deployment;
-      const saved = await this.client.call<SourceResult>("project_sources_read", { projectId: project.id, metadataOnly: true });
-      this.revisions.set(project.id, saved.revision);
-      if (!saved.project) { missing.push({ ...project, manifest: { version: 1, visibility: "private" } as MiniAppProject["manifest"] }); continue; }
+    for (const entry of result.projects) {
+      const { project } = entry;
+      let { sources, deployment } = entry;
+      let revision = sources ? entry.sourcesRevision ?? 0 : 0;
+      if (!("sources" in entry)) {
+        const inspected = await this.client.call<{ deployment: DeploymentReceipt | null }>("project_inspect", { projectId: project.id });
+        const saved = await this.client.call<SourceResult>("project_sources_read", { projectId: project.id, metadataOnly: true });
+        deployment = inspected.deployment;
+        sources = saved.project;
+        revision = saved.revision;
+      }
+      if (deployment) deployments[project.id] = deployment;
+      this.revisions.set(project.id, revision);
+      if (!sources) { missing.push({ ...project, manifest: { version: 1, visibility: "private" } as MiniAppProject["manifest"] }); continue; }
       this.sourcesExist.add(project.id);
       const stub: MiniAppProject = {
-        id: saved.project.id, name: saved.project.name, slug: saved.project.slug,
-        files: {}, encodings: {}, directories: saved.project.directories ?? [],
-        manifest: saved.project.manifest ?? ({ version: 1, visibility: "private" } as MiniAppProject["manifest"]), updatedAt: saved.project.updatedAt ?? 0,
+        id: sources.id, name: sources.name, slug: sources.slug,
+        files: {}, encodings: {}, directories: sources.directories ?? [],
+        manifest: sources.manifest ?? ({ version: 1, visibility: "private" } as MiniAppProject["manifest"]), updatedAt: sources.updatedAt ?? 0,
+        ...(sources.purpose ? { purpose: sources.purpose } : {}),
       };
       projects.push(stub);
     }

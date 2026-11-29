@@ -172,7 +172,7 @@ try {
   await assert.rejects(action(runtime("journal"), "entries.list"), /authentication-required/);
   check("Private journal rows", "A second account cannot read the first account's entry, and its delete is refused with the guard.");
 
-  assert.match(await (await getPage("board")).text(), /<title>Sign in<\/title>/);
+  assert.match(await (await getPage("board")).text(), /<title>Sign in · board<\/title>/);
   await setSignupPolicy(receipts.board.id, "allowlist", ["@team.example"]);
   const lead = await signupApp("board", "lead@team.example");
   const member = await signupApp("board", "member@team.example");
@@ -306,7 +306,8 @@ try {
   await writeFile(path.join(retryApp, "actions.json"), JSON.stringify(returningActions));
   await assert.rejects(publishLocal(retryRoot, retryConfig, token.token), /cannot use RETURNING/);
   await writeFile(path.join(retryApp, "actions.json"), originalActions);
-  assert((await publishLocal(retryRoot, retryConfig, token.token)).url.startsWith("http://retry-"));
+  const retried = await publishLocal(retryRoot, retryConfig, token.token);
+  assert.equal(new URL(retried.url).origin, `http://retry.localhost:${port}`);
   check("Failed publish recovery", "Nine failed release plans free their transfers, and the repaired project publishes with the same credential.");
 
   const probe = runtime("probe");

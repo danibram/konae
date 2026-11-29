@@ -90,7 +90,7 @@ These are not bugs to paper over. Say them when they matter.
 
 ## Where the work lives
 
-- `src/` is the editor. `src/components/ProjectDashboard.tsx` is the project list, `src/components/AgentPanel.tsx` is the conversation, and `src/App.tsx` is the file editor.
+- `src/App.tsx` routes the editor. `src/components/ProjectDashboard.tsx` shows the project list, `src/components/AgentPanel.tsx` shows the conversation, and `src/EditorApp.tsx` opens the file editor.
 - `src/agent/system-prompt.ts` is what the build agent is told. `src/agent/gate.ts` is the Validation Gate. `src/lib/query-bound.ts` is the row limit both doors share.
 - Backend ownership and paths live in [Konae architecture](docs/architecture.md#modules-of-kernel). Start with the module that owns the rule. The Kernel's `app_folders/layout.rs` names the paths in an app folder, and `server/operator.rs` holds the `kernel` commands.
 - `kernel-rs/konae` links the Kernel and owns the Owner's MCP and Projects. `guide.rs` defines the `platform_guide` topics, including `rules` and `pieces`.

@@ -344,6 +344,9 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
     }
 
 
+    // Static pages read under `serve:{id}` shared. Take it alone before the
+    // database lock, because a page holds it while it waits for that lock.
+    let serve_guard = named_lock(state, &format!("serve:{id}"), true).await;
     let database_guard = database_lock(&state, &id).await;
     let staged_database = layout::private(&state.data_root, &id).join(format!("release-{artifact_version}.sqlite"));
     let candidate_transforms = input.project.files.get("schema-transforms.json").map(String::as_str);
@@ -467,6 +470,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
     staged_sources.finish().await;
     if let Err(e) = pending.finish() { return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()); }
     http::routes_published(&deployment);
+    drop(serve_guard);
     state.functions.release_changed(&id, &deployment.artifact_version).await;
     if input.initial_package.is_some() {
         modules::wake_durable_work(state, &id).await;
