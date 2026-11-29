@@ -172,6 +172,13 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_S3_REGION` | `us-east-1` | S3 region. |
 | `KONAE_S3_ACCESS_KEY`, `KONAE_S3_SECRET_KEY` | required with `KONAE_S3_BUCKET` | The key pair for the bucket. |
 | `KONAE_S3_PATH_STYLE` | `1` | `1` addresses the bucket as `<endpoint>/<bucket>`, `0` as `<bucket>.<endpoint host>`. |
+| `KONAE_DURABILITY_APP_ID` | unset | Published app whose confirmed state the Kernel records in S3. See [Recover a published app](app-recovery.md). |
+| `KONAE_DURABILITY_BOOTSTRAP` | unset | Set to `1` on the first start that enrolls an existing app. Remove it for later starts and recovery. |
+| `KONAE_DURABILITY_SECRET` | required for app recovery | Encryption secret of at least 32 bytes. The replacement Kernel needs the same secret. |
+| `KONAE_DURABILITY_S3_BUCKET`, `KONAE_DURABILITY_S3_ENDPOINT` | required for app recovery | Existing bucket and S3 endpoint for the app's recovery repository. |
+| `KONAE_DURABILITY_S3_ACCESS_KEY`, `KONAE_DURABILITY_S3_SECRET_KEY` | required for app recovery | Credentials for the recovery repository. |
+| `KONAE_DURABILITY_S3_REGION` | `us-east-1` | Region of the recovery bucket. |
+| `KONAE_DURABILITY_S3_PATH_STYLE` | `1` | Set to `0` to address the recovery bucket by hostname. |
 | `KONAE_COPY_DIR` | unset | Directory, on another disk, that receives scheduled copies of the data directory. It must be outside `KONAE_DATA_DIR`. |
 | `KONAE_COPY_S3` | unset | `1` sends scheduled copies to `copies/` in the copy destination bucket. Dedicated `KONAE_COPY_S3_*` settings select that destination. Without them, copies use the legacy `KONAE_S3_*` bucket and credentials. |
 | `KONAE_COPY_S3_BUCKET` | unset | Bucket for remote copies and their revocation records. Set with `KONAE_COPY_S3_ENDPOINT`, `KONAE_COPY_S3_ACCESS_KEY` and `KONAE_COPY_S3_SECRET_KEY`. The live file store still follows `KONAE_S3_BUCKET`. |

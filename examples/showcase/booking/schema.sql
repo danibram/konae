@@ -22,3 +22,4 @@ CREATE TABLE IF NOT EXISTS bookings (
 CREATE UNIQUE INDEX IF NOT EXISTS bookings_one_holder ON bookings(room_id, day, slot) WHERE cancelled_at IS NULL;
 CREATE INDEX IF NOT EXISTS bookings_by_ref ON bookings(booking_ref);
 CREATE INDEX IF NOT EXISTS bookings_by_day ON bookings(day, room_id, slot);
+CREATE INDEX IF NOT EXISTS bookings_by_user_day_ref ON bookings(user_id, day, booking_ref) WHERE cancelled_at IS NULL;

@@ -64,6 +64,9 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
     } else { None };
     let _project_guard = database_lock(&state, &format!("project:{}", deployment.project_id)).await;
     let _release_guard = named_lock(state, &format!("publish:{}", deployment.id), operation == "restore-backup").await;
+    // A source restore swaps `dist/` and the Deployment, so static pages wait. Take
+    // this before the database lock, as a release does.
+    let _serve_guard = if operation == "restore-backup" { Some(named_lock(state, &format!("serve:{}", deployment.id), true).await) } else { None };
     let path = database_path(&state, &deployment.id);
     let _guard = database_lock(&state, &deployment.id).await;
     match operation {

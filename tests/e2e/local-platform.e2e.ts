@@ -148,6 +148,8 @@ async function waitForKernelSave(page: Page) {
 
 async function showSection(page: Page, name: "Preview" | "Describe" | "Access" | "Files" | "Data" | "Uploads") {
   const tab = page.getByRole("navigation", { name: "Workspace sections" }).getByRole("tab", { name, exact: true });
+  // The editor loads on demand, so the section bar is absent until its chunk and the project have mounted.
+  await page.getByRole("navigation", { name: "Workspace sections" }).waitFor({ state: "visible", timeout: 15_000 }).catch(() => {});
   if (await tab.count()) {
     await tab.click();
     await expect(tab).toHaveAttribute("aria-selected", "true");
@@ -790,8 +792,8 @@ test("Modules settings show auth and read back seo after reload", async ({ page 
   await modulesTab.click();
   await expect(modulesTab).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator("#app-settings-modules")).toBeVisible();
-  await expect(settings.getByText("This project is not published yet. Module settings travel with the first release.")).toBeVisible();
-  await expect(settings.locator(".module-settings-card")).toHaveCount(6);
+  await expect(settings.getByText("This project is not published yet.")).toHaveCount(0);
+  await expect(settings.locator(".module-settings-card")).toHaveCount(10);
   await expect(settings.locator(".module-settings-card").filter({ hasText: "Data and actions" })).toContainText("actions");
   await expect(settings.locator(".module-settings-card").filter({ hasText: "File storage" })).toContainText("files");
   await expect(settings.locator(".module-settings-card").filter({ hasText: "App accounts" })).toContainText("auth");
@@ -806,12 +808,12 @@ test("Modules settings show auth and read back seo after reload", async ({ page 
   await expect(modulesTab).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator("#app-settings-modules")).toBeVisible();
   const filesCard = settings.locator(".module-settings-card").filter({ hasText: "File storage" });
-  await settings.getByLabel("Who can read every file", { exact: true }).selectOption("app-users");
+  await settings.getByLabel("Who can read Files uploads", { exact: true }).selectOption("app-users");
   await filesCard.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(settings.getByLabel("Who can read every file", { exact: true })).toHaveValue("app-users");
-  await settings.getByLabel("Who can read every file", { exact: true }).selectOption("");
+  await expect(settings.getByLabel("Who can read Files uploads", { exact: true })).toHaveValue("app-users");
+  await settings.getByLabel("Who can read Files uploads", { exact: true }).selectOption("");
   await filesCard.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(settings.getByLabel("Who can read every file", { exact: true })).toHaveValue("");
+  await expect(settings.getByLabel("Who can read Files uploads", { exact: true })).toHaveValue("");
   await expect(settings.getByLabel("Canonical address", { exact: true }).locator("option")).toContainText(["Custom domain", "Generated hostname", "Path address"]);
   const seoCard = settings.locator(".module-settings-card").filter({ hasText: "Search listing" });
   await settings.getByLabel("Canonical address", { exact: true }).selectOption("path");
@@ -1308,22 +1310,32 @@ test("full document navigation cancels allocated source reads before their respo
   const projectPath = await createProject(page, `Reload transfer probe ${Date.now()}`, "tasks");
   const allocatedTransfers: string[] = [];
   let completedCancels = 0;
+  const heldRequestIds: string[] = [];
+  const canceledReads = new Set<string>();
+  const cancelSeen = new Set<string>();
   let holdNext = false;
   let signalReady: () => void = () => {};
   let releaseResponse: () => void = () => {};
   await page.route("**/mcp", async (route) => {
     const body = route.request().postData() ?? "";
     if (body.includes('"cancelRequestId"')) {
+      cancelSeen.add(String(body.match(/"cancelRequestId":"([^"]+)"/)?.[1]));
       const response = await route.fetch();
-      completedCancels++;
+      const canceled = heldRequestIds.find((id) => body.includes(`"cancelRequestId":"${id}"`));
+      if (canceled) canceledReads.add(canceled);
+      completedCancels = canceledReads.size;
       await route.fulfill({ response }).catch(() => {});
       return;
     }
     if (holdNext && body.includes('"project_sources_read"') && !body.includes('"metadataOnly":true')) {
-      holdNext = false;
       const response = await route.fetch();
       const responseText = await response.text();
       const result = JSON.parse(responseText).result.structuredContent.result;
+      const requestId = String(body.match(/"requestId":"([^"]+)"/)?.[1]);
+      // In development StrictMode mounts the editor twice and its first read is canceled at once. Hold only the read the open editor still wants.
+      if (!holdNext || cancelSeen.has(requestId) || !result.transfer) { await route.fulfill({ response }).catch(() => {}); return; }
+      holdNext = false;
+      heldRequestIds.push(requestId);
       expect(result.transfer.transferId).toBeTruthy();
       allocatedTransfers.push(result.transfer.transferId);
       signalReady();
@@ -1341,7 +1353,7 @@ test("full document navigation cancels allocated source reads before their respo
     await ready;
     await page.goto("/");
     await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
-    await expect.poll(() => completedCancels).toBe(attempt + 1);
+    await expect.poll(() => canceledReads.has(heldRequestIds[attempt])).toBe(true);
     releaseResponse();
   }
   await page.unroute("**/mcp");

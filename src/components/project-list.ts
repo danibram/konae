@@ -17,7 +17,8 @@ export type ProjectSort = "edited" | "name";
 const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'" };
 
 export function projectPurpose(project: MiniAppProject): string {
-  const raw = project.files["index.html"]?.match(/data-purpose="([^"]+)"/)?.[1] ?? "";
+  const page = project.files["index.html"];
+  const raw = (page === undefined ? project.purpose : page.match(/data-purpose="([^"]+)"/)?.[1]) ?? "";
   return raw.replace(/&(amp|lt|gt|quot|#39|apos);/g, (_, name: string) => entities[name]);
 }
 

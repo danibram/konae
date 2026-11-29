@@ -5,6 +5,27 @@ use sha2::{Digest, Sha256};
 
 const MAX_HASHED_HTML: usize = 32 * 1024 * 1024;
 
+#[derive(Clone)]
+pub(crate) struct PublicationHeaders {
+    private: bool,
+    seo_off: bool,
+    connects: Vec<String>,
+}
+
+impl PublicationHeaders {
+    pub(crate) fn from_deployment(state: &AppState, deployment: &Deployment) -> Self {
+        Self {
+            private: crate::is_private(deployment),
+            seo_off: !crate::modules::is_on(&deployment.modules, "seo"),
+            connects: if state.execution_mode.is_test() {
+                Vec::new()
+            } else {
+                crate::calls::connects(&deployment.manifest)
+            },
+        }
+    }
+}
+
 /// The policy for a response from an app host, given the hash sources of its
 /// inline scripts.
 ///
@@ -88,22 +109,26 @@ pub fn hsts(state: &AppState, headers: &HeaderMap) -> Option<&'static str> {
 /// text after it turns CRLF and lone CR into LF, so the scan does the same.
 /// A script with `src` has no text and adds nothing.
 pub fn inline_script_hashes(html: &[u8]) -> Vec<String> {
-    let lower = html.to_ascii_lowercase();
     let mut hashes = Vec::new();
     let mut cursor = 0;
-    while let Some(found) = find(&lower[cursor..], b"<script") {
+    while let Some(found) = find_tag(&html[cursor..], b"<script") {
         let name_end = cursor + found + b"<script".len();
-        let Some(&next) = lower.get(name_end) else { break };
+        let Some(&next) = html.get(name_end) else { break };
         if !matches!(next, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/' | b'>') {
             cursor = name_end;
             continue;
         }
-        let Some(tag_end) = start_tag_end(&lower, name_end) else { break };
+        let Some(tag_end) = start_tag_end(html, name_end) else { break };
         let text_start = tag_end + 1;
-        let text_end = find(&lower[text_start..], b"</script").map_or(lower.len(), |at| text_start + at);
+        let text_end = find_tag(&html[text_start..], b"</script").map_or(html.len(), |at| text_start + at);
         let text = &html[text_start..text_end];
         if !text.is_empty() {
-            let hash = format!("'sha256-{}'", encode_base64(&Sha256::digest(normalize_newlines(text))));
+            let digest = if memchr::memchr(b'\r', text).is_some() {
+                Sha256::digest(normalize_newlines(text))
+            } else {
+                Sha256::digest(text)
+            };
+            let hash = format!("'sha256-{}'", encode_base64(&digest));
             if !hashes.contains(&hash) {
                 hashes.push(hash);
             }
@@ -113,13 +138,15 @@ pub fn inline_script_hashes(html: &[u8]) -> Vec<String> {
     hashes
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+fn find_tag(html: &[u8], tag: &[u8]) -> Option<usize> {
+    memchr::memchr_iter(b'<', html).find(|&at| {
+        html.get(at..at + tag.len()).is_some_and(|name| name.eq_ignore_ascii_case(tag))
+    })
 }
 
-fn start_tag_end(lower: &[u8], from: usize) -> Option<usize> {
+fn start_tag_end(html: &[u8], from: usize) -> Option<usize> {
     let mut quote = None;
-    for (offset, &byte) in lower[from..].iter().enumerate() {
+    for (offset, &byte) in html[from..].iter().enumerate() {
         match quote {
             Some(open) if byte == open => quote = None,
             Some(_) => {}
@@ -187,16 +214,22 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
 /// Adds the isolation headers to every response.
 pub async fn headers(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let deployment = deployment_for_request(&state, request.headers(), request.uri().path()).await;
-    let app = deployment.is_some();
-    let private = deployment.as_ref().is_some_and(crate::is_private);
-    let seo_off = deployment.as_ref().is_some_and(|deployment| !crate::modules::is_on(&deployment.modules, "seo"));
+    let mut app = deployment.is_some();
+    let mut private = deployment.as_ref().is_some_and(crate::is_private);
+    let mut seo_off = deployment.as_ref().is_some_and(|deployment| !crate::modules::is_on(&deployment.modules, "seo"));
     if state.execution_mode.is_test() && app {
         request.headers_mut().remove(header::IF_NONE_MATCH);
     }
-    let connects = if state.execution_mode.is_test() { Vec::new() } else { deployment.map(|deployment| crate::calls::connects(&deployment.manifest)).unwrap_or_default() };
+    let mut connects = if state.execution_mode.is_test() { Vec::new() } else { deployment.map(|deployment| crate::calls::connects(&deployment.manifest)).unwrap_or_default() };
     let hsts = hsts(&state, request.headers());
     let response = next.run(request).await;
     let (mut parts, body) = response.into_parts();
+    if let Some(snapshot) = parts.extensions.remove::<PublicationHeaders>() {
+        app = true;
+        private = snapshot.private;
+        seo_off = snapshot.seo_off;
+        connects = snapshot.connects;
+    }
     let html = parts
         .headers
         .get(header::CONTENT_TYPE)

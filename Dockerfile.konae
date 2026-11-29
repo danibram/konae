@@ -6,7 +6,13 @@ FROM --platform=$BUILDPLATFORM oven/bun:1.3.11 AS editor
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
-COPY . .
+COPY index.html vite.config.ts tsconfig.json tsconfig.app.json tsconfig.node.json ./
+COPY scripts/dev-owner.ts ./scripts/dev-owner.ts
+COPY public ./public
+COPY src ./src
+COPY docs/documents.md docs/file-intake.md docs/ftps.md docs/mcp-app-tools.md ./docs/
+COPY docs/guides/schema-transformations.md ./docs/guides/
+COPY kernel-rs/kernel/src/refusal-codes.json kernel-rs/kernel/src/signature-presets.json kernel-rs/kernel/src/module-cases.json ./kernel-rs/kernel/src/
 RUN bun run build
 
 FROM rust:1.91-bookworm AS build

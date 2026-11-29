@@ -621,6 +621,7 @@ async fn restore_with_witness(
     };
     let root = destination.to_owned();
     tokio::task::spawn_blocking(move || activate(&staging, &root, sync_path)).await??;
+    crate::files::invalidate_file_indexes(destination);
     let deployments = manifest
         .files
         .iter()

@@ -25,6 +25,7 @@ futures-util.workspace = true
 hex.workspace = true
 lettre.workspace = true
 libc.workspace = true
+memchr = "2"
 rusqlite.workspace = true
 reqwest.workspace = true
 ring.workspace = true

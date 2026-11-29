@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use anyhow::Result;
 use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
@@ -48,24 +46,43 @@ pub async fn serve_artifact(
 }
 
 pub async fn serve_key(state: AppState, headers: HeaderMap, path: String) -> Response {
-    serve_key_with_routes(state, headers, path, None).await
+    serve_key_with_routes(state, headers, path, false).await
 }
 
 pub(crate) async fn serve_key_with_routes(
     state: AppState,
     headers: HeaderMap,
     path: String,
-    routes: Option<Arc<http::RouteTable>>,
+    check_pages: bool,
 ) -> Response {
-    let selected = match deployment_for(&state, &headers).await {
-        Some(value) => value,
+    let selected_id = match deployment_for(&state, &headers).await {
+        Some(deployment) => deployment.id,
         None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
-    let release = crate::named_lock(&state, &selected.id, false).await;
-    let deployment = match crate::deployment_by_id(&state, &selected.id).await {
-        Some(value) => value,
-        None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
+    // Not `publish:{id}`. A function call or an MCP call holds that name shared
+    // for its whole run, and tokio's lock queues every new reader behind a
+    // waiting publisher, so a long call would stall static pages. `serve:{id}`
+    // is held alone by a release only from before it takes the database lock
+    // until the Deployment, `dist/` and routes are replaced. Take it before the
+    // database lock, never after.
+    let _release = crate::named_lock(&state, &format!("serve:{selected_id}"), false).await;
+    let deployment = match deployment_for(&state, &headers).await {
+        Some(value) if value.id == selected_id => value,
+        _ => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
+    let publication_headers = crate::security::PublicationHeaders::from_deployment(&state, &deployment);
+    let mut response = serve_deployment(state, deployment, headers, path, check_pages).await;
+    response.extensions_mut().insert(publication_headers);
+    response
+}
+
+async fn serve_deployment(
+    state: AppState,
+    deployment: Deployment,
+    headers: HeaderMap,
+    path: String,
+    check_pages: bool,
+) -> Response {
     if is_private(&deployment) && path == "robots.txt" {
         return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "User-agent: *\nAllow: /\n").into_response();
     }
@@ -82,9 +99,6 @@ pub(crate) async fn serve_key_with_routes(
     let seo_on = modules::is_on(&deployment.modules, "seo");
     let address = seo_on.then(|| seo::address(&state, &deployment));
     let cache = ArtifactCache::of(&deployment);
-
-
-
 
     let navigation = headers
         .get("sec-fetch-dest")
@@ -118,11 +132,13 @@ pub(crate) async fn serve_key_with_routes(
         }
     }
 
-    drop(release);
-    if let Some(routes) = routes.as_ref() {
-        let page_path = format!("/{}", path.trim_start_matches('/'));
-        if let Some(response) = http::serve_page_path(&state, &deployment, routes, &page_path, &headers).await {
-            return response;
+    if check_pages {
+        let routes = http::route_table(&deployment);
+        if routes.has_pages() {
+            let page_path = format!("/{}", path.trim_start_matches('/'));
+            if let Some(response) = http::serve_page_path(&state, &deployment, &routes, &page_path, &headers).await {
+                return response;
+            }
         }
     }
 
@@ -138,15 +154,19 @@ pub(crate) async fn serve_key_with_routes(
                 if seo_on { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
                 response
             }
-            Err(_) => error(StatusCode::NOT_FOUND, "Artifact not found."),
+            Err(_) => {
+                let mut response = error(StatusCode::NOT_FOUND, "Artifact not found.");
+                if is_private(&deployment) {
+                    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+                }
+                response
+            }
         },
         artifact::Routing::Pages => match read_artifact(&state, &deployment, "404.html").await {
             Ok(bytes) => {
-                let mut response = artifact_response(bytes, "404.html");
-                *response.status_mut() = StatusCode::NOT_FOUND;
-                response
+                not_found_response(Some(bytes), is_private(&deployment), false)
             }
-            Err(_) => artifact::not_found_page(),
+            Err(_) => not_found_response(None, is_private(&deployment), false),
         },
     }
 }
@@ -312,4 +332,74 @@ pub fn artifact_response(bytes: Vec<u8>, path: &str) -> Response {
         HeaderValue::from_static("nosniff"),
     );
     response
+}
+
+pub(crate) fn not_found_response(bytes: Option<Vec<u8>>, private: bool, noindex: bool) -> Response {
+    let mut response = match bytes {
+        Some(bytes) => artifact_response(bytes, "404.html"),
+        None => artifact::not_found_page(),
+    };
+    *response.status_mut() = StatusCode::NOT_FOUND;
+    if noindex {
+        response
+            .headers_mut()
+            .insert("x-robots-tag", HeaderValue::from_static("noindex"));
+    }
+    if private {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_not_found_responses_are_never_stored() {
+        for bytes in [Some(b"private 404".to_vec()), None] {
+            let response = not_found_response(bytes, true, true);
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+            assert_eq!(response.headers()["x-robots-tag"], "noindex");
+        }
+    }
+
+    #[test]
+    fn public_not_found_response_keeps_its_existing_headers() {
+        let response = not_found_response(Some(b"public 404".to_vec()), false, false);
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(!response.headers().contains_key(header::CACHE_CONTROL));
+        assert!(!response.headers().contains_key("x-robots-tag"));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_publisher_does_not_block_page_database_reads() {
+        let root = std::env::temp_dir().join(format!("konae-serving-lock-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let state = AppState::for_test(&root);
+        let release = crate::named_lock(&state, "publish:fixture", false).await;
+        let publisher_state = state.clone();
+        let publisher = tokio::spawn(async move {
+            let _release = crate::named_lock(&publisher_state, "publish:fixture", true).await;
+            let _database = crate::named_lock(&publisher_state, "fixture", true).await;
+        });
+        tokio::task::yield_now().await;
+        let database_read = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::named_lock(&state, "fixture", false),
+        )
+        .await
+        .expect("a queued publisher must not block a shared database read");
+        drop(database_read);
+        drop(release);
+        tokio::time::timeout(std::time::Duration::from_secs(1), publisher)
+            .await
+            .expect("the publisher should continue after the release snapshot ends")
+            .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

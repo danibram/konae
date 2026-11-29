@@ -116,6 +116,7 @@ pub async fn accept_ftps_staged(
         files.insert(0, metadata);
         tokio::fs::create_dir_all(&directory).await?;
         write_index_durable(&directory.join("index.json"), &serde_json::to_vec_pretty(&files)?).await?;
+        super::invalidate_file_index(&directory);
         let indexed = journal_create(state, deployment)?.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [upload_id])?;
         anyhow::ensure!(indexed == 1, "FTPS receipt disappeared before indexing.");
         state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
@@ -157,6 +158,7 @@ async fn install_confirmed_index(
     let result = async {
         tokio::fs::create_dir_all(directory).await?;
         write_index_durable(&directory.join("index.json"), &serde_json::to_vec_pretty(index)?).await?;
+        super::invalidate_file_index(directory);
         Ok(())
     }.await;
     if result.is_err() {
@@ -268,6 +270,7 @@ pub async fn reconcile_ftps_uploads(
             &serde_json::to_vec_pretty(&files)?,
         )
         .await?;
+        super::invalidate_file_index(&directory);
     }
     let db = crate::app_recovery::open_read_write(&db_path)?;
     db.execute_batch("PRAGMA synchronous=FULL;")?;
