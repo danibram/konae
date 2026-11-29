@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use crate::{
-    ActionProgram, AppState, Ran, action_lock, authenticate_deployment, calls, copies,
+    AppState, Ran, action_lock, authenticate_deployment, calls, copies,
     deployment_for, enter, error, guard, http, is_private, modules, notify, now_ms, refusal_error,
     resolve_bindings, run_action_in_slot, usage,
 };
@@ -59,7 +59,7 @@ async fn invoke_action_inner(
     if let Err(refused) = modules::require_on(&deployment.modules, "actions") {
         return refusal_error(&refused);
     }
-    let program: ActionProgram = match serde_json::from_str(&deployment.actions) {
+    let program = match super::program_cache::get(&state.data_root, &deployment) {
         Ok(value) => value,
         Err(_) => {
             return error(
@@ -68,7 +68,7 @@ async fn invoke_action_inner(
             );
         }
     };
-    let action = match program.actions.get(&name) {
+    let action = match program.program.actions.get(&name) {
         Some(value) => value,
         None => return error(StatusCode::NOT_FOUND, "Server action not declared."),
     };
@@ -87,7 +87,7 @@ async fn invoke_action_inner(
     }
     // A call's then mutation records what the call's answer said, so no one
     // else may write it.
-    if let Some(call) = calls::then_of(&program, &name) {
+    if let Some(call) = calls::then_of(&program.program, &name) {
         return error(
             StatusCode::FORBIDDEN,
             &format!("Action {name} runs only after the call {call} answers."),
@@ -173,8 +173,7 @@ async fn invoke_action_inner(
                         input: input.clone(), account: actor.as_ref().map(|user| user.user_id.clone()),
                         actor_id: actor.as_ref().map(|user| user.user_id.clone()), at: now_ms(),
                         documents_rule: action.issue.as_ref().and_then(|issue| {
-                            let source = serde_json::from_str::<Value>(&deployment.actions).ok()?;
-                            serde_json::to_string(source["actions"].get(&issue.download)?).ok()
+                            serde_json::to_string(program.raw["actions"].get(&issue.download)?).ok()
                         }) }).await,
                 Ok(permit) => run_action_in_slot(db_path, action, params, permit).await,
                 Err(wait) => return http::rate_limited(wait),

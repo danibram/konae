@@ -3,6 +3,7 @@ mod binding;
 mod execution;
 mod lock;
 mod model;
+mod program_cache;
 mod results;
 pub mod shape;
 pub mod sql_rules;
