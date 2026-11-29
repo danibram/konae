@@ -158,6 +158,7 @@ async fn install_confirmed_index(
     let result = async {
         tokio::fs::create_dir_all(directory).await?;
         write_index_durable(&directory.join("index.json"), &serde_json::to_vec_pretty(index)?).await?;
+        super::invalidate_file_index(directory);
         Ok(())
     }.await;
     if result.is_err() {

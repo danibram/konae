@@ -8,7 +8,36 @@ const INDEX_CACHE_ENTRIES: usize = 32;
 const INDEX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct IndexVersion { len: u64, modified: Option<SystemTime> }
+struct IndexVersion {
+    len: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(unix)]
+    changed_seconds: i64,
+    #[cfg(unix)]
+    changed_nanoseconds: i64,
+}
+
+#[cfg(unix)]
+fn index_version(metadata: &std::fs::Metadata) -> Option<IndexVersion> {
+    use std::os::unix::fs::MetadataExt;
+    Some(IndexVersion {
+        len: metadata.len(),
+        modified: metadata.modified().ok()?,
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        changed_seconds: metadata.ctime(),
+        changed_nanoseconds: metadata.ctime_nsec(),
+    })
+}
+
+#[cfg(not(unix))]
+fn index_version(_: &std::fs::Metadata) -> Option<IndexVersion> {
+    None
+}
 
 struct CachedIndex {
     version: IndexVersion,
@@ -47,7 +76,7 @@ fn cached_file(path: &Path, version: IndexVersion, id: &str) -> Option<Option<Va
     Some(result)
 }
 
-fn cache_index(path: &Path, version: IndexVersion, files: Vec<Value>, bytes: usize) {
+fn cache_index(path: &Path, version: IndexVersion, files: HashMap<String, Value>, bytes: usize) {
     if bytes > INDEX_CACHE_BYTES {
         invalidate_file_index_path(path);
         return;
@@ -56,13 +85,6 @@ fn cache_index(path: &Path, version: IndexVersion, files: Vec<Value>, bytes: usi
     if let Some(old) = cache.entries.remove(path) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
     cache.recent.retain(|entry| entry != path);
     cache.bytes = cache.bytes.saturating_add(bytes);
-    let mut by_id = HashMap::new();
-    for file in files {
-        if let Some(id) = file["id"].as_str() {
-            by_id.entry(id.to_owned()).or_insert(file);
-        }
-    }
-    let files = by_id;
     cache.entries.insert(path.to_owned(), CachedIndex { version, files, bytes, #[cfg(test)] hits: 0 });
     cache.recent.push_back(path.to_owned());
     while cache.entries.len() > INDEX_CACHE_ENTRIES || cache.bytes > INDEX_CACHE_BYTES {
@@ -141,13 +163,22 @@ pub async fn find_file_metadata(state: &AppState, deployment: &str, id: &str) ->
         return None;
     }
     let path = crate::layout::files(&state.data_root, deployment).join("index.json");
-    let metadata = tokio::fs::metadata(&path).await.ok()?;
-    let version = IndexVersion { len: metadata.len(), modified: metadata.modified().ok() };
-    if let Some(file) = cached_file(&path, version, id) { return file; }
-    let bytes = tokio::fs::read(&path).await.ok()?;
-    let files = serde_json::from_slice::<Vec<Value>>(&bytes).ok()?;
-    let found = files.iter().find(|file| file["id"].as_str() == Some(id)).cloned();
-    cache_index(&path, version, files, bytes.len());
+    let mut file = tokio::fs::File::open(&path).await.ok()?;
+    let version = index_version(&file.metadata().await.ok()?);
+    if let Some(version) = version {
+        if let Some(file) = cached_file(&path, version, id) { return file; }
+    }
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await.ok()?;
+    let rows = serde_json::from_slice::<Vec<Value>>(&bytes).ok()?;
+    let mut files = HashMap::with_capacity(rows.len());
+    for row in rows {
+        if let Some(row_id) = row["id"].as_str() {
+            files.entry(row_id.to_owned()).or_insert(row);
+        }
+    }
+    let found = files.get(id).cloned();
+    if let Some(version) = version { cache_index(&path, version, files, bytes.len()); }
     found
 }
 
@@ -188,6 +219,7 @@ pub(super) async fn file_room(state: &AppState, app: &str, files: &[Value], size
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[tokio::test]
     async fn hot_metadata_reads_use_the_cached_index() {
@@ -243,6 +275,84 @@ mod tests {
         invalidate_file_indexes(&root);
         assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap()["name"], "restored");
 
+        invalidate_file_index(&directory);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn atomic_replacement_with_the_same_length_and_mtime_reloads_acl_metadata() {
+        let root = std::env::temp_dir().join(format!("konae-file-index-atomic-{}", Uuid::new_v4()));
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+        let id = Uuid::new_v4().to_string();
+        let directory = crate::layout::files(&root, &deployment.id);
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let path = directory.join("index.json");
+        let old = json!([{"id":id,"name":"same","ownerId":"alice","visibility":"public"}]);
+        let new = json!([{"id":id,"name":"sam","ownerId":"bobby","visibility":"private"}]);
+        let old_bytes = serde_json::to_vec(&old).unwrap();
+        let new_bytes = serde_json::to_vec(&new).unwrap();
+        assert_eq!(old_bytes.len(), new_bytes.len());
+        tokio::fs::write(&path, old_bytes).await.unwrap();
+        let before = tokio::fs::metadata(&path).await.unwrap();
+        let cached = find_file_metadata(&state, &deployment.id, &id).await.unwrap();
+        assert_eq!(cached["ownerId"], "alice");
+        assert!(file_readable(&deployment, &cached, Some("alice")));
+
+        let staged = directory.join("index.replacement");
+        tokio::fs::write(&staged, new_bytes).await.unwrap();
+        let modified = before.modified().unwrap();
+        std::fs::File::open(&staged).unwrap().set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
+        tokio::fs::rename(&staged, &path).await.unwrap();
+        let after = tokio::fs::metadata(&path).await.unwrap();
+        assert_eq!(before.len(), after.len());
+        assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+        use std::os::unix::fs::MetadataExt;
+        assert_ne!((before.dev(), before.ino()), (after.dev(), after.ino()));
+
+        let replaced = find_file_metadata(&state, &deployment.id, &id).await.unwrap();
+        assert_eq!(replaced["ownerId"], "bobby");
+        assert_eq!(replaced["visibility"], "private");
+        assert!(!file_readable(&deployment, &replaced, Some("alice")));
+        assert!(file_readable(&deployment, &replaced, Some("bobby")));
+        invalidate_file_index(&directory);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn measures_cold_and_hot_lookup_latency_with_ten_thousand_files() {
+        let root = std::env::temp_dir().join(format!("konae-file-index-10k-{}", Uuid::new_v4()));
+        let state = AppState::for_test(&root);
+        let directory = crate::layout::files(&root, "app");
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let rows = (0..MAX_FILES).map(|number| json!({
+            "id": format!("00000000-0000-4000-8000-{number:012x}"),
+            "name": format!("file-{number}"),
+            "size": number + 1,
+            "ownerId": "owner",
+            "visibility": "private",
+        })).collect::<Vec<_>>();
+        let id = rows.last().unwrap()["id"].as_str().unwrap().to_owned();
+        tokio::fs::write(directory.join("index.json"), serde_json::to_vec(&rows).unwrap()).await.unwrap();
+
+        let mut cold = Vec::with_capacity(15);
+        for _ in 0..15 {
+            invalidate_file_index(&directory);
+            let started = Instant::now();
+            assert!(find_file_metadata(&state, "app", &id).await.is_some());
+            cold.push(started.elapsed());
+        }
+        let mut hot = Vec::with_capacity(200);
+        for _ in 0..200 {
+            let started = Instant::now();
+            assert!(find_file_metadata(&state, "app", &id).await.is_some());
+            hot.push(started.elapsed());
+        }
+        cold.sort_unstable();
+        hot.sort_unstable();
+        eprintln!("file index with {MAX_FILES} rows, median cold lookup {} us, median hot lookup {} us (same find_file_metadata function)", cold[cold.len() / 2].as_micros(), hot[hot.len() / 2].as_micros());
         invalidate_file_index(&directory);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
