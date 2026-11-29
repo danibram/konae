@@ -1,0 +1,386 @@
+diff --git a/kernel-rs/functions-executor/src/lib.rs b/kernel-rs/functions-executor/src/lib.rs
+index 116d3d92..0c41b74f 100644
+--- a/kernel-rs/functions-executor/src/lib.rs
++++ b/kernel-rs/functions-executor/src/lib.rs
+@@ -3,6 +3,7 @@ mod containment;
+ pub mod protocol;
+ pub mod sandbox;
+ mod supervisor;
++pub mod timing;
+ 
+ pub use budget::{Budget, BudgetError, MutationOutcomeState};
+ pub use containment::MemoryPolicy;
+diff --git a/kernel-rs/functions-executor/src/supervisor.rs b/kernel-rs/functions-executor/src/supervisor.rs
+index 08c00b7d..dbdbda42 100644
+--- a/kernel-rs/functions-executor/src/supervisor.rs
++++ b/kernel-rs/functions-executor/src/supervisor.rs
+@@ -328,6 +328,7 @@ impl Worker {
+                 },
+             )
+             .current_dir("/")
++            .envs(std::env::var_os("KONAE_TIMING_DIR").map(|dir| ("KONAE_TIMING_DIR", dir)))
+             .stdin(Stdio::piped())
+             .stdout(Stdio::piped())
+             .stderr(Stdio::piped())
+@@ -797,8 +798,11 @@ impl Worker {
+             }));
+         }
+         let mut can_resynchronize = false;
++        let timing_req = capability.request;
++        crate::timing::mark("k.send", timing_req, 0);
+         let result = (|| {
+             self.send(&message, budget)?;
++            crate::timing::mark("k.sent", timing_req, 0);
+             can_resynchronize = true;
+             let mut sequence = 0u64;
+             let mut body_sequence = 0u64;
+@@ -815,6 +819,7 @@ impl Worker {
+                             can_resynchronize = false;
+                             return Err(fail("capability_expired"));
+                         }
++                        crate::timing::mark("k.op_recv", timing_req, seq);
+                         sequence = seq;
+                         if sequence > self.limits.operation_limit as u64 {
+                             can_resynchronize = false;
+@@ -855,6 +860,7 @@ impl Worker {
+                         }
+                         can_resynchronize = false;
+                         self.send(&response, budget)?;
++                        crate::timing::mark("k.op_sent", timing_req, sequence);
+                         can_resynchronize = true;
+                     }
+                     ChildMessage::BodyRead {
+@@ -890,6 +896,7 @@ impl Worker {
+                         capability: received,
+                         output,
+                     } => {
++                        crate::timing::mark("k.reply", timing_req, output.body.len() as u64);
+                         if received != capability {
+                             return Err(fail("capability_expired"));
+                         }
+diff --git a/kernel-rs/functions-runner-wasm/src/bridge.rs b/kernel-rs/functions-runner-wasm/src/bridge.rs
+index ecbc8409..617c901a 100644
+--- a/kernel-rs/functions-runner-wasm/src/bridge.rs
++++ b/kernel-rs/functions-runner-wasm/src/bridge.rs
+@@ -151,7 +151,9 @@ impl Bridge {
+     }
+ 
+     fn exchange(&self, message: ChildMessage, capability: &Capability) -> Result<ParentMessage> {
++        konae_functions_executor::timing::mark("w.op_write", capability.request, 0);
+         protocol::write(&mut io::stdout(), &message)?;
++        konae_functions_executor::timing::mark("w.op_written", capability.request, 0);
+         loop {
+             self.check()?;
+             match self.replies.recv_timeout(Duration::from_millis(1)) {
+@@ -163,6 +165,7 @@ impl Bridge {
+                         _ => unreachable!(),
+                     };
+                     if received == capability {
++                        konae_functions_executor::timing::mark("w.op_back", capability.request, 0);
+                         self.check()?;
+                         return Ok(message);
+                     }
+diff --git a/kernel-rs/functions-runner-wasm/src/main.rs b/kernel-rs/functions-runner-wasm/src/main.rs
+index f624fd82..bcaeda74 100644
+--- a/kernel-rs/functions-runner-wasm/src/main.rs
++++ b/kernel-rs/functions-runner-wasm/src/main.rs
+@@ -226,6 +226,7 @@ fn worker() -> Result<()> {
+                 }
+                 ParentMessage::Invoke { ref capability, .. }
+                 | ParentMessage::Spin { ref capability } => {
++                    konae_functions_executor::timing::mark("w.recv", capability.request, 0);
+                     if capability.generation != invoke_generation {
+                         break;
+                     }
+@@ -308,7 +309,10 @@ fn worker() -> Result<()> {
+                 return Ok(());
+             }
+         };
++        let timing_req = request.capability.request;
++        konae_functions_executor::timing::mark("w.cmd", timing_req, 0);
+         drop(last.take());
++        konae_functions_executor::timing::mark("w.dropped", timing_req, 0);
+         let bridge = Bridge::new(
+             store_limits(limits.heap_bytes),
+             Instant::now() + PARENT_FAILURE_LIMIT,
+@@ -322,6 +326,7 @@ fn worker() -> Result<()> {
+             let function = input.as_ref().map(|(name, _)| name.as_str());
+             #[cfg(feature = "starling-runner")]
+             let component = prepared.load(&compiler, function)?;
++            konae_functions_executor::timing::mark("w.loaded", timing_req, 0);
+             #[cfg(feature = "quickjs-runner")]
+             let component = match function {
+                 Some(name) => prepared
+@@ -333,8 +338,10 @@ fn worker() -> Result<()> {
+                     .ok_or_else(|| WorkerError::new("invalid_init"))?,
+             };
+             let mut guest = Invocation::new(&compiler, bridge, &limits, component)?;
++            konae_functions_executor::timing::mark("w.instantiated", timing_req, 0);
+             if let Some((_, input)) = input {
+                 let output = guest.invoke(input, limits.response_bytes)?;
++                konae_functions_executor::timing::mark("w.invoked", timing_req, 0);
+                 last = Some(guest);
+                 Ok(output)
+             } else {
+@@ -354,7 +361,9 @@ fn worker() -> Result<()> {
+                 }
+             }
+         };
++        konae_functions_executor::timing::mark("w.send", timing_req, 0);
+         send(&response)?;
++        konae_functions_executor::timing::mark("w.sent", timing_req, 0);
+     }
+     Ok(())
+ }
+diff --git a/kernel-rs/functions-runner-wasm/src/starling.rs b/kernel-rs/functions-runner-wasm/src/starling.rs
+index 1c93a799..325e6029 100644
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -61,13 +61,18 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
+     host.func_wrap(
+         "op-worker-call",
+         |mut store, (args,): (String,)| -> Result<(String,)> {
++            konae_functions_executor::timing::mark("w.hc_in", 0, args.len() as u64);
+             let bridge = store.data_mut();
+             if args.len() > MAX_OPERATION_BYTES {
+                 bridge.failure("operation_too_large");
+                 return Ok((r#"{"Err":"operation_too_large"}"#.into(),));
+             }
+-            let bytes = bridge.call(serde_json::from_str::<Value>(&args)?)?;
+-            Ok((String::from_utf8(bytes)?,))
++            let parsed = serde_json::from_str::<Value>(&args)?;
++            konae_functions_executor::timing::mark("w.hc_parsed", 0, 0);
++            let bytes = bridge.call(parsed)?;
++            let text = String::from_utf8(bytes)?;
++            konae_functions_executor::timing::mark("w.hc_out", 0, text.len() as u64);
++            Ok((text,))
+         },
+     )?;
+     host.func_wrap("op-worker-body-read", |mut store, ()| {
+@@ -197,9 +202,13 @@ impl PreparedComponents {
+             .is_none_or(|(identity, _)| *identity != descriptor.identity)
+         {
+             // Drop the old image before allocating space to read its replacement.
++            konae_functions_executor::timing::mark("w.load_miss", 0, descriptor.size);
+             self.loaded = None;
++            konae_functions_executor::timing::mark("w.load_dropped", 0, 0);
+             let bytes = descriptor.read()?;
++            konae_functions_executor::timing::mark("w.load_read", 0, bytes.len() as u64);
+             let component = Invocation::pack_prepared(compiler, &bytes)?;
++            konae_functions_executor::timing::mark("w.load_linked", 0, 0);
+             self.loaded = Some((descriptor.identity, component));
+         }
+         Ok(&self.loaded.as_ref().unwrap().1)
+@@ -258,6 +267,7 @@ impl Invocation {
+         _limits: &WorkerLimits,
+         component: &InstancePre<Bridge>,
+     ) -> Result<Self> {
++        konae_functions_executor::timing::mark("w.store0", 0, 0);
+         let mut store = Store::new(&compiler.engine, bridge);
+         store.limiter(|bridge| &mut bridge.limits);
+         store.set_epoch_deadline(1);
+@@ -266,7 +276,9 @@ impl Invocation {
+             Ok(UpdateDeadline::Continue(1))
+         });
+         store.data().check()?;
++        konae_functions_executor::timing::mark("w.inst0", 0, 0);
+         let instance = component.instantiate(&mut store).map_err(memory_error)?;
++        konae_functions_executor::timing::mark("w.inst1", 0, 0);
+         Ok(Self { instance, store })
+     }
+ 
+@@ -274,7 +286,9 @@ impl Invocation {
+         let input = serde_json::to_string(&input)?;
+         let function: TypedFunc<(&str, u32), (String,)> =
+             self.instance.get_typed_func(&mut self.store, "handle")?;
++        konae_functions_executor::timing::mark("w.handle0", 0, input.len() as u64);
+         let result = function.call(&mut self.store, (&input, limit as u32));
++        konae_functions_executor::timing::mark("w.handle1", 0, 0);
+         self.store.data_mut().crypto.clear();
+         if let Some(code) = self.store.data().failure.as_ref() {
+             return Err(WorkerError::with_detail(
+@@ -293,6 +307,7 @@ impl Invocation {
+             }
+         })?;
+         function.post_return(&mut self.store)?;
++        konae_functions_executor::timing::mark("w.post_return", 0, 0);
+         self.store.data().check()?;
+         ensure!(
+             output.len() <= limit * 6 + 128 * 1024,
+diff --git a/kernel-rs/functions-runner/src/runtime.rs b/kernel-rs/functions-runner/src/runtime.rs
+index e1940ae8..399f6a73 100644
+--- a/kernel-rs/functions-runner/src/runtime.rs
++++ b/kernel-rs/functions-runner/src/runtime.rs
+@@ -232,6 +232,7 @@ impl Runtime {
+                 function("shutdown")?,
+             )
+         };
++        konae_functions_executor::timing::mark("d.isolate", 0, 0);
+         let id = match js.load_main_es_module_from_code(&specifier, source).await {
+             Ok(id) => id,
+             Err(_error) if rejected_import.load(Ordering::SeqCst) => {
+@@ -239,12 +240,14 @@ impl Runtime {
+             }
+             Err(error) => return Err(error.into()),
+         };
++        konae_functions_executor::timing::mark("d.module_loaded", 0, 0);
+         let evaluation = js.mod_evaluate(id);
+         js.run_event_loop(Default::default()).await?;
+         evaluation.await?;
+         if bridge.error().as_deref() == Some("unsupported_runtime_api") {
+             return Err(WorkerError::new("unsupported_runtime_api").into());
+         }
++        konae_functions_executor::timing::mark("d.module_evaluated", 0, 0);
+         let namespace = js.get_module_namespace(id)?;
+         let (handler, shutdown_handler, has_shutdown) = {
+             deno_core::scope!(scope, js);
+diff --git a/kernel-rs/functions-runner/src/worker.rs b/kernel-rs/functions-runner/src/worker.rs
+index 86c8383c..f9d59f32 100644
+--- a/kernel-rs/functions-runner/src/worker.rs
++++ b/kernel-rs/functions-runner/src/worker.rs
+@@ -246,6 +246,7 @@ impl ChildBridge {
+         if !protocol::operation_fits(&operation, &args) {
+             return Err(self.reject("operation_too_large"));
+         }
++        konae_functions_executor::timing::mark("d.op_write", capability.request, sequence);
+         self.send(&ChildMessage::Operation {
+             capability: capability.clone(),
+             sequence,
+@@ -253,7 +254,9 @@ impl ChildBridge {
+             args,
+         })
+         .map_err(|_| self.reject("worker_protocol_error"))?;
+-        match self.receive()? {
++        let received = self.receive()?;
++        konae_functions_executor::timing::mark("d.op_back", capability.request, sequence);
++        match received {
+             ParentMessage::OperationResult {
+                 capability: returned,
+                 sequence: received_sequence,
+@@ -468,7 +471,10 @@ pub fn worker_main() -> Result<()> {
+                     )?;
+                     continue;
+                 };
++                let timing_req = capability.request;
++                konae_functions_executor::timing::mark("d.cmd", timing_req, 0);
+                 drop(last_runtime.take());
++                konae_functions_executor::timing::mark("d.dropped", timing_req, 0);
+                 bridge.begin(capability.clone());
+                 let (result, completed_runtime) = match executor.block_on(Runtime::new(
+                     &function,
+@@ -477,7 +483,9 @@ pub fn worker_main() -> Result<()> {
+                     bridge.clone(),
+                 )) {
+                     Ok(mut runtime) => {
++                        konae_functions_executor::timing::mark("d.runtime_ready", timing_req, 0);
+                         let result = executor.block_on(runtime.invoke(input, capability.clone()));
++                        konae_functions_executor::timing::mark("d.invoked", timing_req, 0);
+                         let completed = result.is_ok();
+                         (result, completed.then_some(runtime))
+                     }
+@@ -489,7 +497,9 @@ pub fn worker_main() -> Result<()> {
+                 } else {
+                     None
+                 };
++                konae_functions_executor::timing::mark("d.send", timing_req, 0);
+                 send_invocation_result(&bridge, capability, result)?;
++                konae_functions_executor::timing::mark("d.sent", timing_req, 0);
+             }
+             ParentMessage::Spin { capability } => {
+                 if capability.generation != generation {
+diff --git a/kernel-rs/kernel/src/functions/http.rs b/kernel-rs/kernel/src/functions/http.rs
+index ad396cc9..2411cde0 100644
+--- a/kernel-rs/kernel/src/functions/http.rs
++++ b/kernel-rs/kernel/src/functions/http.rs
+@@ -636,6 +636,7 @@ pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut reques
+     let Some((observed_name, function)) = declaration(observed, request.uri().path()) else {
+         return Err(request);
+     };
++    konae_functions_executor::timing::mark("k.dispatch", 0, 0);
+     let verify_read_response = state.app_recovery.protects(&observed.id)
+         && request.method() == Method::GET && !function.actions.is_empty();
+     if verify_read_response {
+@@ -958,7 +959,9 @@ pub(super) async fn invoke(
+             let name = name.clone();
+             let worker_trace = trace.clone();
+             trace.retain_native();
++            konae_functions_executor::timing::mark("k.spawn_blocking", 0, 0);
+             let task = tokio::task::spawn_blocking(move || {
++                konae_functions_executor::timing::mark("k.blocking", 0, 0);
+                 let _native_trace_completion = NativeTraceCompletion(worker_trace.clone());
+                 let budget = worker_budget;
+                 let _operation = operation;
+@@ -968,6 +971,7 @@ pub(super) async fn invoke(
+                 let mut sql_guard = None;
+                 let prepare_started = Instant::now();
+                 let bundles_result = pinned_bundle(&state, &deployment, &name);
++                konae_functions_executor::timing::mark("k.bundle", 0, 0);
+                 let prepare_us = prepare_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                 let _ = worker_trace.push(TraceRecord {
+                     parent: Some(0),
+@@ -1010,8 +1014,11 @@ pub(super) async fn invoke(
+                 let action_body = body.clone();
+                 let action_trace = worker_trace.clone();
+                 let handler_started = Instant::now();
++                konae_functions_executor::timing::mark("k.run", 0, 0);
+                 let run = lease.run_stream(&name, &bundles, input, request_body, &budget, &mut |operation, args| {
+                     ipc_sequence = ipc_sequence.saturating_add(1);
++                    konae_functions_executor::timing::mark("k.cb_in", 0, ipc_sequence as u64);
++                    let _cb_out = TimingOnDrop("k.cb_out", ipc_sequence as u64);
+                     if operation != "action" {
+                         let _ = action_trace.push(TraceRecord { parent: Some(0), name: "konae.action", start_us: action_trace.elapsed_us(), duration_us: 0,
+                             action_name: Some("<unknown>"), origin: Some("function"), sequence: Some(ipc_sequence), rows_read: None, rows_written: None, reply_bytes: None, sqlite_us: None, error_code: Some("function.operation-forbidden".into()) });
+@@ -1073,7 +1080,9 @@ pub(super) async fn invoke(
+                                 }
+                             }
+                         }
+-                        match function_data::admit_with_response_check(config, budget.clone(), verify_read_response) {
++                        let admitted = function_data::admit_with_response_check(config, budget.clone(), verify_read_response);
++                        konae_functions_executor::timing::mark("k.admitted", 0, 0);
++                        match admitted {
+                             Ok(Admission::Replay(error)) => {
+                                 let code = error.code.to_owned();
+                                 replayed = Some(error);
+@@ -1101,6 +1110,7 @@ pub(super) async fn invoke(
+                         }
+                     }
+                 });
++                konae_functions_executor::timing::mark("k.run_done", 0, 0);
+                 let worker_us = handler_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                 let init_us = run.initialization.as_micros().min(u64::MAX as u128) as u64;
+                 let handler_us = worker_us.saturating_sub(init_us);
+@@ -1338,6 +1348,7 @@ pub(super) async fn invoke(
+                     }
+                 };
+                 drop((sql_slot, sql_guard));
++                konae_functions_executor::timing::mark("k.finished", 0, 0);
+                 Timed {
+                     response,
+                     queue,
+@@ -1363,7 +1374,7 @@ pub(super) async fn invoke(
+             }
+         }
+     };
+-    Ok(record(
++    let recorded = record(
+         state,
+         &deployment,
+         name,
+@@ -1371,7 +1382,16 @@ pub(super) async fn invoke(
+         started,
+         timed,
+         &trace,
+-    ))
++    );
++    konae_functions_executor::timing::mark("k.recorded", 0, 0);
++    Ok(recorded)
++}
++
++struct TimingOnDrop(&'static str, u64);
++impl Drop for TimingOnDrop {
++    fn drop(&mut self) {
++        konae_functions_executor::timing::mark(self.0, 0, self.1);
++    }
+ }
+ 
+ static BUNDLE_CACHE: OnceLock<
