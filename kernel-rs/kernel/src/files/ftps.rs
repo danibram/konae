@@ -70,6 +70,7 @@ pub async fn accept_ftps_staged(
         files.insert(0, metadata);
         tokio::fs::create_dir_all(&directory).await?;
         write_index_durable(&directory.join("index.json"), &serde_json::to_vec_pretty(&files)?).await?;
+        super::invalidate_file_index(&directory);
         let indexed = journal_create(state, deployment)?.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [upload_id])?;
         anyhow::ensure!(indexed == 1, "FTPS receipt disappeared before indexing.");
         Ok(id.clone())
@@ -180,6 +181,7 @@ pub async fn reconcile_ftps_uploads(
             &serde_json::to_vec_pretty(&files)?,
         )
         .await?;
+        super::invalidate_file_index(&directory);
     }
     let db = Connection::open(db_path)?;
     db.execute_batch("PRAGMA synchronous=FULL;")?;

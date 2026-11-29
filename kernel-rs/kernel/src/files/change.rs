@@ -88,6 +88,7 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     if let Err(e) = write_atomic(&directory.join("index.json"), &index).await {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
+    files::invalidate_file_index(&directory);
     drop(_guard);
     // The index no longer names the file, so no reader can reach the bytes
     // even if removing them fails; `files-reconcile` removes what is left.

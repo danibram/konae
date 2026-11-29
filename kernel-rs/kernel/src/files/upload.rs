@@ -189,7 +189,9 @@ pub async fn upload_from_path(state: &AppState, headers: &HeaderMap, upload: Upl
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
         write_atomic(&directory.join("index.json"), &index)
             .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+        files::invalidate_file_index(&directory);
+        Ok(())
     }
     .await;
     match indexed {

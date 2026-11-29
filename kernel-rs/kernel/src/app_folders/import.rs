@@ -456,6 +456,7 @@ async fn replace_held(state: &AppState, deployment: &Deployment, incoming: Incom
             let files = layout::files(&state.data_root, &deployment.id);
             tokio::fs::create_dir_all(&files).await?;
             tokio::fs::rename(&index, files.join("index.json")).await?;
+            crate::files::invalidate_file_index(&files);
             forget_unlisted(state, deployment).await?;
         }
         pending.finish()?;
