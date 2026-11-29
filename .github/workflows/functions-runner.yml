@@ -9,6 +9,7 @@ on:
       - kernel-rs/functions-runner/**
       - kernel-rs/functions-runner-wasm/**
       - kernel-rs/functions-prepare/**
+      - kernel-rs/vendor/wasmtime/**
       - kernel-rs/kernel/src/functions/**
       - kernel-rs/kernel/src/app_folders/folder.rs
       - scripts/build-functions-runner.sh

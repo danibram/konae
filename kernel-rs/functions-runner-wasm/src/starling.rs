@@ -8,10 +8,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    os::{
-        fd::FromRawFd,
-        unix::fs::{FileExt, MetadataExt},
-    },
+    os::{fd::FromRawFd, unix::fs::MetadataExt},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -123,9 +120,25 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     crate::crypto::link(linker)
 }
 
+/// Resident memory a worker keeps for itself besides guest memory and component files.
+const WORKER_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
+/// Each loaded component holds a duplicate descriptor. With 32 inherited ones and stdio this
+/// stays under the worker's limit of 64 descriptors.
+const LOADED_COMPONENTS: usize = 8;
+
 pub struct PreparedComponents {
     descriptors: BTreeMap<String, ComponentDescriptor>,
-    loaded: Option<((u64, u64), InstancePre<Bridge>)>,
+    /// Most bytes of component files mapped at once. Every mapped page may become resident and count
+    /// against the RSS limit, so the files fit in the room that guest memory leaves.
+    mapped_budget: u64,
+    /// Least recently used first.
+    loaded: Vec<LoadedComponent>,
+}
+
+struct LoadedComponent {
+    identity: (u64, u64),
+    size: u64,
+    component: InstancePre<Bridge>,
 }
 
 struct ComponentDescriptor {
@@ -155,54 +168,73 @@ impl ComponentDescriptor {
             size,
         })
     }
-
-    fn read(&self) -> Result<Vec<u8>> {
-        let mut bytes = vec![0; self.size as usize];
-        self.file.read_exact_at(&mut bytes, 0)?;
-        ensure!(
-            self.file.metadata()?.len() == self.size,
-            "prepared component size changed"
-        );
-        Ok(bytes)
-    }
 }
 
 impl PreparedComponents {
-    pub fn open(components: BTreeMap<String, u32>) -> Result<Self> {
+    pub fn open(components: BTreeMap<String, u32>, limits: &WorkerLimits) -> Result<Self> {
         let descriptors = components
             .into_iter()
             .map(|(name, fd)| Ok((name, ComponentDescriptor::open(fd)?)))
             .collect::<Result<_>>()?;
         Ok(Self {
             descriptors,
-            loaded: None,
+            mapped_budget: (limits.rss_bytes as u64)
+                .saturating_sub(limits.heap_bytes as u64)
+                .saturating_sub(WORKER_RESERVE_BYTES),
+            loaded: Vec::new(),
         })
     }
 
-    pub fn load(&mut self, compiler: &Compiler, name: Option<&str>) -> Result<&InstancePre<Bridge>> {
-        let descriptor = match name {
+    pub fn load(
+        &mut self,
+        compiler: &Compiler,
+        name: Option<&str>,
+    ) -> Result<&InstancePre<Bridge>> {
+        let (name, descriptor) = match name {
             Some(name) => self
                 .descriptors
-                .get(name)
+                .get_key_value(name)
                 .ok_or_else(|| WorkerError::new("invalid_function_name"))?,
             None => self
                 .descriptors
-                .values()
+                .iter()
                 .next()
                 .ok_or_else(|| WorkerError::new("invalid_init"))?,
         };
-        if self
+        if let Some(index) = self
             .loaded
-            .as_ref()
-            .is_none_or(|(identity, _)| *identity != descriptor.identity)
+            .iter()
+            .position(|loaded| loaded.identity == descriptor.identity)
         {
-            // Drop the old image before allocating space to read its replacement.
-            self.loaded = None;
-            let bytes = descriptor.read()?;
-            let component = Invocation::pack_prepared(compiler, &bytes)?;
-            self.loaded = Some((descriptor.identity, component));
+            let loaded = self.loaded.remove(index);
+            self.loaded.push(loaded);
+        } else {
+            let mut mapped = self.loaded.iter().map(|loaded| loaded.size).sum::<u64>();
+            while !self.loaded.is_empty()
+                && (mapped + descriptor.size > self.mapped_budget
+                    || self.loaded.len() >= LOADED_COMPONENTS)
+            {
+                mapped -= self.loaded.remove(0).size;
+            }
+            ensure!(
+                descriptor.file.metadata()?.len() == descriptor.size,
+                "prepared component size changed"
+            );
+            // The Kernel verified this file in its private cache, which it changes only by renaming
+            // new files into place, so the mapping keeps the verified bytes.
+            let component = unsafe {
+                Component::deserialize_open_file(&compiler.engine, descriptor.file.try_clone()?)
+            }
+            .context("Load the prepared StarlingMonkey component")?;
+            let component = Invocation::link(compiler, component)?;
+            eprintln!("konae-functions-runner-wasm: loaded {name}");
+            self.loaded.push(LoadedComponent {
+                identity: descriptor.identity,
+                size: descriptor.size,
+                component,
+            });
         }
-        Ok(&self.loaded.as_ref().unwrap().1)
+        Ok(&self.loaded.last().unwrap().component)
     }
 }
 
@@ -212,10 +244,7 @@ pub struct Invocation {
 }
 
 impl Invocation {
-    fn pack_prepared(compiler: &Compiler, bytes: &[u8]) -> Result<InstancePre<Bridge>> {
-        // The Kernel verifies the native file in the operator's cache before passing its descriptor.
-        let component = unsafe { Component::deserialize(&compiler.engine, bytes) }
-            .context("Load the prepared StarlingMonkey component")?;
+    fn link(compiler: &Compiler, component: Component) -> Result<InstancePre<Bridge>> {
         let imports = component
             .component_type()
             .imports(&compiler.engine)
