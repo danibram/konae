@@ -1626,7 +1626,7 @@ async fn page_queries_wait_through_database_swap_and_keep_the_new_wal() {
         state.clone(),
         headers,
         "posts/hello".into(),
-        Some(routes),
+        true,
     ));
     let blocked = tokio::time::timeout(std::time::Duration::from_millis(20), async {
         while !request.is_finished() {
@@ -1677,7 +1677,7 @@ async fn page_queries_wait_through_database_swap_and_keep_the_new_wal() {
         state.clone(),
         headers,
         "posts/hello".into(),
-        Some(http::route_table(&deployment)),
+        true,
     )
     .await;
     assert_eq!(untitled.headers()["x-robots-tag"], "noindex");
