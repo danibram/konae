@@ -323,6 +323,34 @@ fn six_distinct_components_share_one_worker() {
     }
 }
 
+#[cfg(feature = "starling-runner")]
+#[test]
+fn alternating_functions_stay_loaded_in_one_worker() {
+    let bundle = Bundle::with_sources(fixtures::NAMED_BUNDLES);
+    let mut worker = worker(&bundle, Duration::from_secs(2));
+    for _ in 0..3 {
+        for function in ["orders", "users"] {
+            let output = invoke_function(
+                &mut worker,
+                function,
+                input("/", "alice"),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(output.body, function);
+        }
+    }
+    worker.shutdown().unwrap();
+    let diagnostics = worker.diagnostics();
+    for function in ["orders", "users"] {
+        let loads = diagnostics
+            .lines()
+            .filter(|line| *line == format!("konae-functions-runner-wasm: loaded {function}"))
+            .count();
+        assert_eq!(1, loads, "{function} loaded {loads} times:\n{diagnostics}");
+    }
+}
+
 #[test]
 fn static_import_is_refused_before_module_evaluation() {
     let bundle = Bundle::new(

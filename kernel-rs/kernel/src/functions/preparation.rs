@@ -83,9 +83,10 @@ impl Drop for PreparationJob {
     }
 }
 
-/// Shared file locks keep verified native objects in the cache until release.
+/// Verified native objects of one release, by alias key. Shared file locks keep them in the cache,
+/// and workers get duplicates of these descriptors instead of a second verification.
 #[derive(Default)]
-pub struct PreparedPin(Vec<File>);
+pub struct PreparedPin(BTreeMap<String, File>);
 
 type ReleasePin = Arc<Mutex<PreparedPin>>;
 
@@ -229,7 +230,7 @@ impl Preparation {
                     continue;
                 }
                 if let Some(file) = cached_object(&cache.directory, alias)? {
-                    pin_file(&mut pins, file)?;
+                    pin_file(&mut pins, alias, file)?;
                     continue;
                 }
             }
@@ -244,7 +245,7 @@ impl Preparation {
                 let file = cache
                     .install(&staging, &alias, &manifest, &component)
                     .with_context(|| format!("Prepare native component for {name}"))?;
-                pin_file(&mut pins, file)?;
+                pin_file(&mut pins, &alias, file)?;
             }
         }
         Ok(pins)
@@ -310,46 +311,20 @@ impl Preparation {
         check_cache_directory(&cache.directory)?;
         let entries: Vec<_> = bundles
             .iter()
-            .map(|(name, source)| (name, alias_key(source, &self.identity, &cache.target)))
+            .map(|(name, source)| {
+                (
+                    name.clone(),
+                    alias_key(source, &self.identity, &cache.target),
+                )
+            })
             .collect();
-        let open_entry = |(name, key): &(&String, String)| -> Result<_> {
-            Ok((
-                name.to_string(),
-                key.clone(),
-                cached_object(&cache.directory, key)?,
-            ))
-        };
-        let opened = if entries.len() <= NATIVE_VERIFY_READERS {
-            entries.iter().map(open_entry).collect::<Result<Vec<_>>>()?
-        } else {
-            let chunk_size = entries.len().div_ceil(NATIVE_VERIFY_READERS);
-            std::thread::scope(|scope| {
-                let readers = entries
-                    .chunks(chunk_size)
-                    .map(|chunk| {
-                        scope.spawn(|| chunk.iter().map(open_entry).collect::<Result<Vec<_>>>())
-                    })
-                    .collect::<Vec<_>>();
-                let mut opened = Vec::new();
-                for reader in readers {
-                    opened.extend(
-                        reader
-                            .join()
-                            .map_err(|_| anyhow::anyhow!("Wasm cache verification stopped"))??,
-                    );
-                }
-                Ok::<_, anyhow::Error>(opened)
-            })?
-        };
-        let mut files = BTreeMap::new();
-        for (name, key, file) in opened {
-            let Some(file) = file else {
+        match verified_objects(&cache.directory, entries, pin.as_ref())? {
+            Ok(files) => Ok(files),
+            Err(key) => {
                 self.repair(key, bundles, pin);
-                return Err(konae_functions_executor::WorkerError::new("cache_busy").into());
-            };
-            files.insert(name, file);
+                Err(konae_functions_executor::WorkerError::new("cache_busy").into())
+            }
         }
-        Ok(files)
     }
 
     fn repair(
@@ -428,9 +403,76 @@ pub(super) fn prepare_test_bundles(bundles: &BTreeMap<String, String>) -> Result
         .prepare(bundles, PreparationJob::claim(None)?)
 }
 
-fn pin_file(pins: &mut PreparedPin, file: File) -> Result<()> {
+/// Returns a descriptor per function, or the alias key of an object missing from the cache.
+/// Objects already in the release pin are duplicated without reading them again. The cache
+/// directory is private to the Kernel user, which installs objects by rename and never writes
+/// one in place, so a retained descriptor keeps the bytes it was verified with.
+fn verified_objects(
+    cache: &Path,
+    entries: Vec<(String, String)>,
+    pin: Option<&ReleasePin>,
+) -> Result<Result<BTreeMap<String, File>, String>> {
+    let mut files = BTreeMap::new();
+    let mut unverified = Vec::new();
+    {
+        let pinned = pin.map(|pin| pin.lock().unwrap());
+        for (name, key) in entries {
+            match pinned.as_ref().and_then(|pinned| pinned.0.get(&key)) {
+                Some(file) => {
+                    files.insert(name, file.try_clone()?);
+                }
+                None => unverified.push((name, key)),
+            }
+        }
+    }
+    let open_entry = |(name, key): &(String, String)| -> Result<_> {
+        Ok((name.clone(), key.clone(), cached_object(cache, key)?))
+    };
+    let opened = if unverified.len() <= NATIVE_VERIFY_READERS {
+        unverified
+            .iter()
+            .map(open_entry)
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        let chunk_size = unverified.len().div_ceil(NATIVE_VERIFY_READERS);
+        std::thread::scope(|scope| {
+            let readers = unverified
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(|| chunk.iter().map(open_entry).collect::<Result<Vec<_>>>())
+                })
+                .collect::<Vec<_>>();
+            let mut opened = Vec::new();
+            for reader in readers {
+                opened.extend(
+                    reader
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("Wasm cache verification stopped"))??,
+                );
+            }
+            Ok::<_, anyhow::Error>(opened)
+        })?
+    };
+    for (name, key, file) in opened {
+        let Some(file) = file else {
+            return Ok(Err(key));
+        };
+        if let Some(pin) = pin {
+            let mut pinned = pin.lock().unwrap();
+            // Eviction locks a file exclusively just before removing it. The open descriptor
+            // still serves this request, and the next spawn verifies the object again.
+            if !pinned.0.contains_key(&key) {
+                let _ = pin_file(&mut pinned, &key, file.try_clone()?);
+            }
+        }
+        files.insert(name, file);
+    }
+    Ok(Ok(files))
+}
+
+fn pin_file(pins: &mut PreparedPin, key: &str, file: File) -> Result<()> {
     lock_file(&file, libc::LOCK_SH | libc::LOCK_NB).context("Pin prepared Wasm object")?;
-    pins.0.push(file);
+    pins.0.insert(key.to_owned(), file);
     Ok(())
 }
 
@@ -470,6 +512,21 @@ fn check_cache_directory(cache: &Path) -> Result<()> {
             && metadata.mode() & 0o722 == 0o700,
         "Unsafe Wasm cache directory"
     );
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(cache.as_os_str().as_bytes())?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        ensure!(
+            unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } == 0,
+            "Read the Wasm cache file system: {}",
+            std::io::Error::last_os_error()
+        );
+        ensure!(
+            unsafe { stat.assume_init() }.f_flag & libc::ST_NOEXEC == 0,
+            "KONAE_FUNCTIONS_WASM_CACHE is on a noexec file system. Workers map native code from it."
+        );
+    }
     Ok(())
 }
 
@@ -642,7 +699,11 @@ fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
 
 fn alias_key(source: &str, identity: &HelperIdentity, target: &NativeTarget) -> String {
     let mut hash = Sha256::new();
-    let source_sha256 = format!("{:x}", Sha256::digest(source.as_bytes()));
+    // ring uses the CPU's SHA-256 instructions; a spawn hashes every bundle of the version.
+    let source_sha256 = hex::encode(ring::digest::digest(
+        &ring::digest::SHA256,
+        source.as_bytes(),
+    ));
     for value in [
         source_sha256.as_str(),
         &identity.abi,
@@ -1017,6 +1078,81 @@ fi
     }
 
     #[test]
+    fn a_release_keeps_the_object_it_verified_after_the_cache_entry_is_replaced() {
+        use std::os::unix::fs::FileExt;
+
+        let cache = Staging::new(&std::env::temp_dir()).unwrap();
+        let path = cache.path.join(format!("{}.cwasm", "a".repeat(64)));
+        let key = "b".repeat(64);
+        fs::write(&path, b"good").unwrap();
+        install_alias(
+            &cache.path,
+            &key,
+            &path,
+            &format!("{:x}", Sha256::digest(b"good")),
+        )
+        .unwrap();
+        let pin = Arc::new(Mutex::new(PreparedPin::default()));
+        let entries = || vec![("orders".to_owned(), key.clone())];
+        let read = |files: BTreeMap<String, File>| {
+            let mut bytes = [0; 4];
+            files["orders"].read_exact_at(&mut bytes, 0).unwrap();
+            bytes
+        };
+        let first = verified_objects(&cache.path, entries(), Some(&pin))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&read(first), b"good");
+
+        let replacement = cache.path.join("replacement");
+        fs::write(&replacement, b"evil").unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        install_alias(
+            &cache.path,
+            &key,
+            &path,
+            &format!("{:x}", Sha256::digest(b"evil")),
+        )
+        .unwrap();
+        let pinned = verified_objects(&cache.path, entries(), Some(&pin))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&read(pinned), b"good");
+        let unpinned = verified_objects(&cache.path, entries(), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&read(unpinned), b"evil");
+
+        fs::remove_file(&path).unwrap();
+        assert!(
+            verified_objects(&cache.path, entries(), None)
+                .unwrap()
+                .is_err()
+        );
+        let still_pinned = verified_objects(&cache.path, entries(), Some(&pin))
+            .unwrap()
+            .unwrap();
+        assert_eq!(&read(still_pinned), b"good");
+    }
+
+    #[test]
+    fn alias_keys_name_the_same_cache_entries() {
+        let identity = HelperIdentity {
+            abi: "konae-functions-wasm/1".into(),
+            engine_sha256: "e".repeat(64),
+            builder_fingerprint: "builder".into(),
+        };
+        let target = NativeTarget {
+            wasmtime: "38.0.4".into(),
+            target_fingerprint: "430b97da8d3bc6db".into(),
+        };
+        assert_eq!(
+            alias_key("export default {}", &identity, &target),
+            "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2"
+        );
+    }
+
+    #[test]
     fn hung_operator_tool_is_killed_and_reaped() {
         let dir = Staging::new(&std::env::temp_dir()).unwrap();
         let pid_path = dir.path.join("pid");
@@ -1063,7 +1199,7 @@ fi
         let path = cache.path.join(format!("{}.cwasm", "a".repeat(64)));
         fs::write(&path, b"object").unwrap();
         let mut pin = PreparedPin::default();
-        pin_file(&mut pin, File::open(&path).unwrap()).unwrap();
+        pin_file(&mut pin, &"b".repeat(64), File::open(&path).unwrap()).unwrap();
         assert!(ensure_cache_room(&cache.path, 1, 1).is_err());
         assert!(path.is_file());
         drop(pin);

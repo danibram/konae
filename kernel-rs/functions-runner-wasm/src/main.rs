@@ -260,7 +260,7 @@ fn worker() -> Result<()> {
         }
     });
     #[cfg(feature = "starling-runner")]
-    let mut prepared = PreparedComponents::open(components)?;
+    let mut prepared = PreparedComponents::open(components, &limits)?;
     #[cfg(feature = "quickjs-runner")]
     let prepared = {
         let mut prepared = std::collections::BTreeMap::new();
