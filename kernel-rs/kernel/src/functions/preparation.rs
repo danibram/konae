@@ -682,7 +682,11 @@ fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
 
 fn alias_key(source: &str, identity: &HelperIdentity, target: &NativeTarget) -> String {
     let mut hash = Sha256::new();
-    let source_sha256 = format!("{:x}", Sha256::digest(source.as_bytes()));
+    // ring uses the CPU's SHA-256 instructions; a spawn hashes every bundle of the version.
+    let source_sha256 = hex::encode(ring::digest::digest(
+        &ring::digest::SHA256,
+        source.as_bytes(),
+    ));
     for value in [
         source_sha256.as_str(),
         &identity.abi,
@@ -1112,6 +1116,23 @@ fi
             .unwrap()
             .unwrap();
         assert_eq!(&read(still_pinned), b"good");
+    }
+
+    #[test]
+    fn alias_keys_name_the_same_cache_entries() {
+        let identity = HelperIdentity {
+            abi: "konae-functions-wasm/1".into(),
+            engine_sha256: "e".repeat(64),
+            builder_fingerprint: "builder".into(),
+        };
+        let target = NativeTarget {
+            wasmtime: "38.0.4".into(),
+            target_fingerprint: "430b97da8d3bc6db".into(),
+        };
+        assert_eq!(
+            alias_key("export default {}", &identity, &target),
+            "b70e76fd8d47866b25909ff745ea205a79f2ca340afa7d20fb568eb5d2703ed2"
+        );
     }
 
     #[test]
