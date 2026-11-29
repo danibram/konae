@@ -2741,6 +2741,47 @@ async fn static_get_keeps_body_and_etag_together_across_rollback_and_paused_publ
 }
 
 #[tokio::test]
+async fn static_get_does_not_wait_for_a_function_call_that_holds_the_app_while_a_publisher_waits() {
+    use tower::ServiceExt;
+    async fn get(state: AppState, host: &str) -> (StatusCode, String) {
+        let request = Request::builder().uri("/").header(header::HOST, host).body(Body::empty()).unwrap();
+        let response = crate::stack(state, axum::Router::new()).oneshot(request).await.unwrap();
+        let status = response.status();
+        (status, String::from_utf8(axum::body::to_bytes(response.into_body(), 100_000).await.unwrap().to_vec()).unwrap())
+    }
+    let root = std::env::temp_dir().join(format!("konae-publish-stall-{}", Uuid::new_v4()));
+    tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
+    let mut state = test_state(&root);
+    state.execution_mode = execution::ExecutionMode::Live;
+    let schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);";
+    let actions = json!({"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT id FROM notes LIMIT 10","bindings":[]}});
+    let first = release_body("app_publish_stall", schema, actions.clone(), "<p>A</p>", None);
+    assert_eq!(deploy(&state, first.to_string().as_bytes()).await.status(), StatusCode::OK);
+    let host = state.deployments.read().await.values().find(|item| item.id == "app_publish_stall").unwrap().hostname.clone();
+
+    // A function call or an MCP call holds the app shared for its whole run.
+    let invocation = named_lock(&state, "publish:app_publish_stall", false).await;
+    let second = release_body("app_publish_stall", schema, actions, "<p>B</p>", None);
+    let publishing_state = state.clone();
+    let publishing = tokio::spawn(async move { deploy(&publishing_state, second.to_string().as_bytes()).await.status() });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!publishing.is_finished(), "the publisher must wait for the running call");
+
+    let served = tokio::time::timeout(std::time::Duration::from_secs(2), get(state.clone(), &host))
+        .await
+        .expect("a static page must not queue behind a publisher that waits for a call");
+    assert_eq!(served.0, StatusCode::OK);
+    assert!(served.1.contains("A") && !served.1.contains("B"), "{}", served.1);
+
+    drop(invocation);
+    assert_eq!(publishing.await.unwrap(), StatusCode::OK);
+    let after = get(state.clone(), &host).await;
+    assert_eq!(after.0, StatusCode::OK);
+    assert!(after.1.contains("B"), "{}", after.1);
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
 async fn spa_cache_and_pages_404_keep_headers_through_the_kernel_stack() {
     use tower::ServiceExt;
 

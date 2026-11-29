@@ -59,7 +59,13 @@ pub(crate) async fn serve_key_with_routes(
         Some(deployment) => deployment.id,
         None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
-    let _release = crate::named_lock(&state, &format!("publish:{selected_id}"), false).await;
+    // Not `publish:{id}`. A function call or an MCP call holds that name shared
+    // for its whole run, and tokio's lock queues every new reader behind a
+    // waiting publisher, so a long call would stall static pages. `serve:{id}`
+    // is held alone by a release only from before it takes the database lock
+    // until the Deployment, `dist/` and routes are replaced. Take it before the
+    // database lock, never after.
+    let _release = crate::named_lock(&state, &format!("serve:{selected_id}"), false).await;
     let deployment = match deployment_for(&state, &headers).await {
         Some(value) if value.id == selected_id => value,
         _ => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),

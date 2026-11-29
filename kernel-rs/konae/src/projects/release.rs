@@ -605,6 +605,7 @@ pub(crate) async fn restore_import_after_release_failure(
         .ok_or_else(|| anyhow::anyhow!("The import backup has no id."))?;
     let path = crate::layout::backups(&state.data_root, &deployment.id).join(format!("{id}.json"));
     let record: crate::DatabaseBackup = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+    let _serve = kernel::named_lock(state, &format!("serve:{}", deployment.id), true).await;
     let _data = database_lock(state, &deployment.id).await;
     crate::import::restore_held(&state.kernel, deployment, &record)
         .await
