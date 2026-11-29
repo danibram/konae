@@ -240,6 +240,32 @@ def upload_private(port, host, cookie, name, contents):
     return file["id"]
 
 
+def upload_private_from_browser(port, host, cookie, other_cookie, name, contents):
+    transfer = runtime_call(port, host, cookie, "transfer_begin", {
+        "name": name, "type": "text/plain", "visibility": "private",
+        "size": len(contents), "sha256": hashlib.sha256(contents).hexdigest(),
+    })
+    url = transfer["uploadUrl"]
+    assert url == "/_konae/transfers/" + transfer["transferId"], transfer
+
+    def put(session, body):
+        raw, _ = app_request(port, host, url, body=body, cookie=session,
+                             method="PUT", content_type="application/octet-stream")
+        return json.loads(raw)["result"]
+
+    for session, payload in ((other_cookie, contents), (cookie, b"x" * len(contents))):
+        try:
+            put(session, payload)
+        except HTTPError as error:
+            assert error.code in (400, 404), error.code
+        else:
+            raise AssertionError("The upload accepted the wrong actor or bytes.")
+
+    file = put(cookie, contents)
+    assert put(cookie, contents) == file, "Retry did not return the same file."
+    return file["id"]
+
+
 def check_app_state(port, host, files, expected_keys):
     _, first_cookie = app_login(port, host, ACCOUNTS[0])
     _, second_cookie = app_login(port, host, ACCOUNTS[1])
@@ -504,9 +530,25 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         binary, dict(initial, KONAE_COPY_DIR=copy_root, KONAE_COPY_INTERVAL_SECONDS="2"),
     ) as (port, first_process):
         check_protected_admission(port, host, owner if binary.name == "konae" else None)
-        first_cookie, _ = check_app_state(port, host, files, {"entry-once"})
-        active_file = upload_private(port, host, first_cookie, "active.txt", ACTIVE_ATTACHMENT)
+        first_cookie, second_cookie = check_app_state(port, host, files, {"entry-once"})
+        upload_start = len(gate.observe())
+        active_file = upload_private_from_browser(
+            port, host, first_cookie, second_cookie, "active.txt", ACTIVE_ATTACHMENT,
+        )
+        seed_digest = hashlib.sha256(SEED_ATTACHMENT).hexdigest()
+        upload_events = gate.observe()[upload_start:]
+        assert not any(
+            urlsplit(event["path"]).path.endswith(f"/app-data/{seed_digest}")
+            for event in upload_events
+        ), "A new upload transferred a file already in the confirmed recovery point."
+        if env.get("KONAE_S3_BUCKET"):
+            local_files = source_root / "apps" / APP_ID / "data" / "files"
+            assert not (local_files / f"{active_file}.blob").exists()
+            assert not list(local_files.glob(f".{active_file}.blob.upload-*"))
         files.append((active_file, ACTIVE_ATTACHMENT))
+        discarded = upload_private(port, host, first_cookie, "discarded.txt", b"discarded before recovery")
+        deleted = runtime_call(port, host, first_cookie, "files_delete", {"fileId": discarded})
+        assert deleted["deleted"] is True, deleted
         initial_event = len(gate.observe())
         write(port, host, first_cookie, {
             "key": "confirmed-before-cut", "fileId": active_file, "body": "confirmed before crash",
@@ -568,6 +610,12 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     recovered_root = lab_root / "recovered-before-pointer"
     with start_after_takeover(binary, durable, recovered_root) as (port, replacement):
         cookie, _ = check_app_state(port, host, files, set(confirmed))
+        try:
+            app_request(port, host, f"/_konae/files/{discarded}", cookie=cookie)
+        except HTTPError as error:
+            assert error.code == 404, error.code
+        else:
+            raise AssertionError("Recovery brought a deleted file back.")
         rows = read(port, host, cookie)
         assert "not-confirmed-before-pointer" not in {row["idempotency_key"] for row in rows}
         confirmed_file = next(row["file_id"] for row in rows

@@ -5,7 +5,7 @@ use aws_sdk_s3::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -88,6 +88,24 @@ pub struct AppCutBlock {
     pub key: String,
     pub size: u32,
     pub sha256: String,
+}
+
+/// Immutable dependencies of the authenticated, previously confirmed app cut.
+pub struct AppCutReuse {
+    scope: String,
+    files: BTreeMap<String, AppCutFile>,
+    blocks: HashSet<String>,
+    file_versions: serde_json::Value,
+}
+
+impl AppCutReuse {
+    pub fn file(&self, path: &str) -> Option<&AppCutFile> {
+        self.files.get(path)
+    }
+
+    pub fn file_version(&self, id: &str) -> Option<&serde_json::Value> {
+        self.file_versions.get(id)
+    }
 }
 
 impl PreparedAppCut {
@@ -483,6 +501,61 @@ impl Repository {
         published_revision: u64,
         permissions_sha256: &str,
     ) -> Result<PreparedAppCut> {
+        self.prepare_app_cut_reusing(
+            staging,
+            metadata,
+            published_revision,
+            permissions_sha256,
+            None,
+        )
+        .await
+    }
+
+    pub async fn app_cut_reuse(&self, reference: &AppCutRef) -> Result<AppCutReuse> {
+        let bytes = self.read_app_cut(reference).await?;
+        let package: AppCutPackage =
+            serde_json::from_slice(&bytes).context("App-cut manifest has an unsupported shape.")?;
+        ensure!(
+            package.version == 1
+                && package.metadata["publishedRevision"].as_u64()
+                    == Some(reference.published_revision)
+                && package.metadata["permissionsSha256"].as_str()
+                    == Some(reference.permissions_sha256.as_str()),
+            "App-cut metadata differs from its head reference."
+        );
+        let mut files = BTreeMap::new();
+        let mut blocks = HashSet::new();
+        for file in package.files {
+            for block in &file.blocks {
+                ensure!(
+                    hex_lower(&block.sha256, 64)
+                        && block.key.strip_prefix("app-data/") == Some(block.sha256.as_str()),
+                    "App-cut file {} has an invalid block reference.",
+                    file.path
+                );
+                blocks.insert(block.sha256.clone());
+            }
+            ensure!(
+                files.insert(file.path.clone(), file).is_none(),
+                "Duplicate app-cut path."
+            );
+        }
+        Ok(AppCutReuse {
+            scope: self.scope.clone(),
+            files,
+            blocks,
+            file_versions: package.metadata["fileStoreVersions"].clone(),
+        })
+    }
+
+    pub async fn prepare_app_cut_reusing(
+        &self,
+        staging: &Path,
+        metadata: serde_json::Value,
+        published_revision: u64,
+        permissions_sha256: &str,
+        reuse: Option<(&AppCutReuse, Vec<String>)>,
+    ) -> Result<PreparedAppCut> {
         ensure!(
             metadata.is_object(),
             "App-cut metadata must be a JSON object."
@@ -496,7 +569,19 @@ impl Repository {
                 && metadata["permissionsSha256"].as_str() == Some(permissions_sha256),
             "App-cut metadata differs from its head reference."
         );
-        let mut files = Vec::new();
+        let mut files = BTreeMap::new();
+        if let Some((previous, paths)) = &reuse {
+            ensure!(
+                previous.scope == self.scope,
+                "App cut belongs to another durable database."
+            );
+            for path in paths {
+                let file = previous
+                    .file(path)
+                    .context("Reused path is missing from its app cut.")?;
+                files.insert(path.clone(), file.clone());
+            }
+        }
         for (relative, path) in app_files(staging)? {
             ensure!(
                 relative != "data/database.sqlite"
@@ -522,24 +607,35 @@ impl Repository {
                     .context("App-cut file size overflow.")?;
                 content_hash.update(&bytes);
                 let block_size = bytes.len() as u32;
-                let object = self.put_app_data(bytes).await?;
+                let sha256 = hex::encode(Sha256::digest(&bytes));
+                let key = format!("app-data/{sha256}");
+                if !reuse
+                    .as_ref()
+                    .is_some_and(|(previous, _)| previous.blocks.contains(&sha256))
+                {
+                    self.put_app_data(&key, &sha256, bytes).await?;
+                }
                 blocks.push(AppCutBlock {
-                    key: object.key,
+                    key,
                     size: block_size,
-                    sha256: object.sha256,
+                    sha256,
                 });
             }
-            files.push(AppCutFile {
-                path: relative,
+            let file = AppCutFile {
+                path: relative.clone(),
                 size,
                 sha256: hex::encode(content_hash.finalize()),
                 blocks,
-            });
+            };
+            ensure!(
+                files.insert(relative, file).is_none(),
+                "Duplicate app-cut path."
+            );
         }
         let package = AppCutPackage {
             version: 1,
             metadata,
-            files,
+            files: files.into_values().collect(),
         };
         let manifest = serde_json::to_vec(&package)?;
         ensure!(
@@ -779,14 +875,8 @@ impl Repository {
         Ok(bytes)
     }
 
-    async fn put_app_data(&self, bytes: Vec<u8>) -> Result<Object> {
-        let sha256 = hex::encode(Sha256::digest(&bytes));
-        let key = format!("app-data/{sha256}");
-        let object = Object {
-            key: key.clone(),
-            sha256: sha256.clone(),
-        };
-        let encrypted = self.key.seal(&self.scope, &key, bytes)?;
+    async fn put_app_data(&self, key: &str, sha256: &str, bytes: Vec<u8>) -> Result<()> {
+        let encrypted = self.key.seal(&self.scope, key, bytes)?;
         let result = self
             .client
             .put_object()
@@ -797,14 +887,18 @@ impl Repository {
             .send()
             .await;
         match result {
-            Ok(_) => Ok(object),
+            Ok(_) => Ok(()),
             Err(failure)
                 if failure
                     .raw_response()
                     .is_some_and(|response| response.status().as_u16() == 412) =>
             {
+                let object = Object {
+                    key: key.to_owned(),
+                    sha256: sha256.to_owned(),
+                };
                 self.get_object(&object, APP_BLOCK_BYTES).await?;
-                Ok(object)
+                Ok(())
             }
             Err(failure) => Err(failure).context("Could not write immutable app-cut block."),
         }

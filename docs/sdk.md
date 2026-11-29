@@ -335,7 +335,7 @@ Owner control: the owner can change this module with module_set. Permission: `pu
 
 - By default, only the uploader can list or read a private file.
 - On a public Deployment a signed-out visitor can list and read public files. On a private Deployment any signed-in user can.
-- files.list returns metadata and the same-origin file path without reading file bytes. files.upload gets a short-lived URL bound to the signed-in actor and Deployment, then sends the bytes in one PUT. The Kernel indexes the file before answering. Each local upload uses one transfer_begin call and one PUT; MCP initialization is shared. S3 storage keeps the earlier transfer flow. The Kernel checks access on every file request, including conditional requests.
+- files.list returns metadata and the same-origin file path without reading file bytes. files.upload gets a short-lived URL bound to the signed-in actor and Deployment, then sends the bytes in one PUT. The Kernel indexes the file before answering. Each upload uses one transfer_begin call and one PUT with disk or S3 storage. Calls share MCP initialization. The Kernel checks access on every file request, including conditional requests.
 - The uploader can delete a file and can change the visibility of an ordinary Files upload. Member FTPS uploads keep their owner-only policy. A deleted file stops counting against the Deployment's file quota and its ID answers File not found.
 - The operator of the installation sets the per-file limit and the Deployment's file quota. The defaults are 2 MiB per file and 20 MiB per Deployment, and a refusal names the limits in force. Do not promise the defaults in an app's text.
 - A visitor without a session on a private Deployment is asked to sign in before any file is looked up: 401 authentication-required. On a public Deployment, a file the visitor may not read answers 404 File not found, the same as a missing one. A signed-in user who may not read a file also gets 404.
@@ -386,8 +386,8 @@ Limits:
 - 1 byte up to the installation's per-file limit
 - the installation's file quota for all files of the Deployment together
 - 2 transfers at a time per user and 32 per Deployment; each expires after 10 minutes
-- local storage uses one transfer_begin call and one PUT. The completed upload needs no follow-up files_upload or transfer_cancel call
-- S3 storage and older SDKs keep the transfer_begin, PUT, files_upload and transfer_cancel flow
+- Disk and S3 storage use one transfer_begin call and one PUT. The completed upload needs no follow-up files_upload or transfer_cancel call
+- Older SDKs keep the transfer_begin, PUT, files_upload and transfer_cancel flow
 - the name is cut to 180 characters with / and \ replaced by -; a type of 128 characters or more, or with a character other than a letter, a digit or one of !#$&^_.+-/, becomes application/octet-stream
 
 Editor preview: Stores the file in browser storage as a data URL.

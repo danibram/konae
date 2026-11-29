@@ -85,8 +85,7 @@ pub(super) async fn sync_index(directory: &Path) -> Result<(), Response> {
     }.await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
 }
 
-/// Streams a runtime upload directly into the local FileStore, then adds its
-/// metadata to the Deployment index.
+/// Checks a streamed runtime upload before adding it to the Deployment index.
 pub async fn upload_body(
     state: &AppState,
     deployment: &Deployment,
@@ -133,18 +132,22 @@ pub async fn upload_body(
             return Err(refused);
         }
     }
-    let local = crate::file_store::LocalFolder::new(&state.data_root);
-    if let Err(failure) = local.receive_upload(&deployment.id, id, body, size, sha256).await {
-        return Err(error(StatusCode::BAD_REQUEST, &failure.to_string()));
-    }
-    if state.files.store.kind() != "local"
-        && let Err(failure) = state.files.store.put(
-            &deployment.id,
-            id,
-            &directory.join(format!("{id}.blob")),
-        ).await
-    {
-        return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The file could not be stored: {failure:#}")));
+    let bad_body = |failure: anyhow::Error| error(StatusCode::BAD_REQUEST, &failure.to_string());
+    if state.files.store.kind() == "local" {
+        crate::file_store::LocalFolder::new(&state.data_root)
+            .receive_upload(&deployment.id, id, body, size, sha256)
+            .await
+            .map_err(bad_body)?;
+    } else {
+        let (staged, output) = crate::file_store::UploadBody::receive(&directory, id, body, size, sha256)
+            .await
+            .map_err(bad_body)?;
+        drop(output);
+        state.files.store.put(&deployment.id, id, staged.path()).await
+            .map_err(|failure| error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("The file could not be stored: {failure:#}"),
+            ))?;
     }
     let metadata = json!({
         "id": id,

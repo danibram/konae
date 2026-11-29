@@ -5,10 +5,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{AppCutPackage, PreparedAppCut, Repository};
+use konae_backup::database_log::{AppCutPackage, AppCutReuse, PreparedAppCut, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncWriteExt;
 
 use crate::{
     Installed, ReleasedSettings, Settings, copies, file_store::FileStore, layout, modules,
@@ -46,6 +47,7 @@ pub async fn prepare(
     root: &Path,
     app_id: &str,
     files: &dyn FileStore,
+    previous: Option<AppCutReuse>,
 ) -> Result<PreparedAppCut> {
     ensure!(crate::runtime::valid_app_id(app_id), "App ID is invalid.");
     let app_folder = layout::folder(root, app_id);
@@ -69,12 +71,13 @@ pub async fn prepare(
         &layout::data(root, app_id),
         &layout::data(&scratch.0, app_id),
     )?;
-    let file_versions = capture_files(
+    let (file_versions, reused_files) = capture_files(
         files,
         app_id,
         &file_refs,
         &layout::files(root, app_id),
         &layout::files(&scratch.0, app_id),
+        previous.as_ref(),
     )
     .await?;
 
@@ -93,7 +96,13 @@ pub async fn prepare(
     });
 
     repository
-        .prepare_app_cut(&scratch.0, metadata, release_at, &permissions_sha256)
+        .prepare_app_cut_reusing(
+            &scratch.0,
+            metadata,
+            release_at,
+            &permissions_sha256,
+            previous.as_ref().map(|cut| (cut, reused_files)),
+        )
         .await
 }
 
@@ -391,7 +400,6 @@ fn copy_directory(source: &Path, target: &Path, relative: &Path) -> Result<()> {
         } else if kind.is_file() {
             if !excluded_database_file(&child_relative) {
                 fs::copy(entry.path(), &child_target)?;
-                fs::File::open(&child_target)?.sync_all()?;
             }
         } else {
             anyhow::bail!("App folder contains a non-regular file.");
@@ -518,24 +526,44 @@ async fn capture_files(
     references: &[modules::BlobReference],
     source_directory: &Path,
     directory: &Path,
-) -> Result<BTreeMap<String, Option<String>>> {
+    previous: Option<&AppCutReuse>,
+) -> Result<(BTreeMap<String, Option<String>>, Vec<String>)> {
     fs::create_dir_all(directory)?;
-    match fs::read(source_directory.join("index.json")) {
+    let index: Vec<Value> = match fs::read(source_directory.join("index.json")) {
         Ok(index) => {
-            serde_json::from_slice::<Vec<Value>>(&index).context("App Files index is invalid.")?;
+            let entries = serde_json::from_slice(&index).context("App Files index is invalid.")?;
             fs::write(directory.join("index.json"), index)?;
+            entries
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             fs::write(directory.join("index.json"), b"[]")?;
+            Vec::new()
         }
         Err(error) => return Err(error.into()),
-    }
+    };
+    let indexed_hashes: HashMap<_, _> = index
+        .iter()
+        .filter_map(|file| Some((file["id"].as_str()?, file["sha256"].as_str()?)))
+        .collect();
+    let mut reused = Vec::new();
     let mut versions = BTreeMap::new();
     for reference in references {
         ensure!(
             crate::files::valid_file_id(&reference.id),
             "Files inventory contains an invalid ID."
         );
+        let relative = format!("apps/{app_id}/data/files/{}.blob", reference.id);
+        if let Some(previous) = previous
+            && let Some(expected) = indexed_hashes.get(reference.id.as_str())
+            && let Some(file) = previous.file(&relative)
+            && file.size == reference.size
+            && file.sha256 == *expected
+            && let Some(version) = previous.file_version(&reference.id)
+        {
+            versions.insert(reference.id.clone(), serde_json::from_value(version.clone())?);
+            reused.push(relative);
+            continue;
+        }
         let (mut blob, version) = files
             .get_for_copy(app_id, &reference.id)
             .await?
@@ -552,7 +580,7 @@ async fn capture_files(
             .open(&path)
             .await?;
         let copied = tokio::io::copy(&mut blob.reader, &mut output).await?;
-        output.sync_all().await?;
+        output.flush().await?;
         ensure!(
             copied == reference.size,
             "App Files blob {} ended early.",
@@ -560,7 +588,7 @@ async fn capture_files(
         );
         versions.insert(reference.id.clone(), version);
     }
-    Ok(versions)
+    Ok((versions, reused))
 }
 
 fn source_digest_sync(source: &Path) -> Result<String> {

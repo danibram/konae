@@ -287,7 +287,7 @@ pub async fn transfer_call(
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
             "Invalid SHA-256 checksum."
         );
-        let direct = runtime && a["name"].is_string() && state.files.store.kind() == "local";
+        let direct = runtime && a["name"].is_string();
         let mut body = json!({"direction":"upload","size":size,"sha256":hash,"complete":false,"projectId":a["projectId"]});
         if direct {
             body["directUpload"] = json!(true);

@@ -256,6 +256,7 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
         &state.data_root,
         &config.app_id,
         state.files.store.as_ref(),
+        None,
     ).await?;
     let staging = state.data_root.join(format!(".s3-app-bootstrap-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&staging)?;

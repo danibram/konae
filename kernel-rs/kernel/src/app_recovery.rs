@@ -204,7 +204,13 @@ impl AppRecovery {
             .cloned();
         let Some(app) = app else { return Ok(()) };
         ensure!(app.is_ready(), "App {app_id} has no valid S3 writer lease.");
-        let cut = match repository::prepare(&app.repository, root, app_id, files).await {
+        let prepared = async {
+            let reference = app.database.app_cut_ref().await?
+                .context("Protected app has no confirmed cut.")?;
+            let previous = app.repository.app_cut_reuse(&reference).await?;
+            repository::prepare(&app.repository, root, app_id, files, Some(previous)).await
+        }.await;
+        let cut = match prepared {
             Ok(cut) => cut,
             Err(failure) => {
                 app.unavailable.store(true, Ordering::Release);
