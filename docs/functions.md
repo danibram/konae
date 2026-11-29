@@ -160,8 +160,9 @@ Hono is optional. Its adapter still exports the same `handle(request, context)` 
 
 ```js
 import { Hono } from "hono";
+import { TrieRouter } from "hono/router/trie-router";
 
-const app = new Hono();
+const app = new Hono({ router: new TrieRouter() });
 
 app.get("/api/hello", (c) => {
   return c.json({ message: "Hello from Konae", userId: c.env.actor.userId });
@@ -172,7 +173,7 @@ export function handle(request, context) {
 }
 ```
 
-The mount path remains in the Request URL. Match it in the handler or use Hono's `basePath` with the full mount. The Kernel does not strip the mount or trim a trailing slash. Hono's `app.fetch` receives the Request and Konae context as its environment argument. `c.env` exposes that context.
+`TrieRouter` builds its routes as they are registered, so they are ready before the first request. Hono's default router waits for the first request and would rebuild on every request. The mount path remains in the Request URL. Match it in the handler or use Hono's `basePath` with the full mount. The Kernel does not strip the mount or trim a trailing slash. Hono's `app.fetch` receives the Request and Konae context as its environment argument. `c.env` exposes that context.
 
 ### With a Server Action
 
@@ -258,7 +259,7 @@ Local development uses RSS polling. For production worker isolation and requirem
 
 Functions expose the Web Request and Response APIs, request-scoped timers and supported Web Crypto operations. WebAssembly and the Cache API are absent. Calling `fetch` or `AbortSignal.timeout()` refuses with `unsupported_runtime_api`. Use a call action for outbound HTTP. Return a Web `Response` or the runner refuses with `invalid_response`. The Kernel owns response framing. Hono routing and ETag with a supplied digest work. Hono streaming helpers that set framing headers need adaptation.
 
-Top-level clock reads use the Unix epoch. Read the clock inside `handle` for request time and use Server Actions for durable state. The Kernel cancels timed-out requests at the runner boundary. The handler's `request.signal` is a Web signal, but Kernel cancellation does not dispatch an abort event to it.
+Every request starts in a fresh instance from the state the function's top-level code leaves, so a value a handler changes does not reach the next request. StarlingMonkey runs the top-level code once, when the Kernel prepares the version. deno_core runs it again for each request. Work a library defers to its first call runs again on every request, and StarlingMonkey runs it without a JIT. Build routers, schemas and lookup tables at the top level. Top-level clock reads use the Unix epoch. Read the clock inside `handle` for request time and use Server Actions for durable state. The Kernel cancels timed-out requests at the runner boundary. The handler's `request.signal` is a Web signal, but Kernel cancellation does not dispatch an abort event to it.
 
 Once `konae dev` reports the app URL, set `APP_URL` to that exact printed URL, including its local hostname, then call the mount:
 
