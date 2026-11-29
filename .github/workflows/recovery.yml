@@ -76,6 +76,12 @@ jobs:
               --binary "$CARGO_TARGET_DIR/release/$profile" \
               --publisher "$CARGO_TARGET_DIR/release/konae" --recovery "${files[@]}"
           done
+      - name: Recover a published app that writes through Functions
+        run: |
+          cargo build --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
+          python3 tests/smoke/with-minio.py python3 tests/smoke/app-recovery.py \
+            --binary "$CARGO_TARGET_DIR/release/konae" --recovery \
+            --functions-runner "$CARGO_TARGET_DIR/release/konae-functions-runner"
       - name: Recover Documents, File Intake and FTPS around the S3 head update
         run: |
           python3 tests/smoke/with-minio.py python3 tests/smoke/protected-modules.py \
