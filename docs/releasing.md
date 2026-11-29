@@ -31,7 +31,7 @@ The compiled CLI downloads the Kernel matching its version and verifies it again
 
 ### How the workflow builds it
 
-For each Linux architecture, the workflow builds both function runners and the Wasm preparer once. It passes them to both image jobs as the `functions-runner` BuildKit context. Each Dockerfile verifies the SHA-256 of all three executables. The Kernel speaks `konae-functions-ipc/3` to the runner and `konae-functions-wasm/1` to the preparer. Published bundles use `konae-functions/1`. Package the Kernel, runners, and preparer from the same build. Restart the service when upgrading so the Kernel retires workers from the previous version.
+For each Linux architecture, the workflow builds both function runners and the Wasm preparer once. It passes them to both image jobs as the `functions-runner` BuildKit context. Each Dockerfile verifies the SHA-256 of all three executables. The Kernel speaks `konae-functions-ipc/4` to the runner and `konae-functions-wasm/1` to the preparer. Published bundles use `konae-functions/1`. Package the Kernel, runners, and preparer from the same build. Restart the service when upgrading so the Kernel retires workers from the previous version.
 
 `prepare` validates the version and extracts the changelog section. `binaries` builds the Kernel and CLI for each configured platform. `images` pushes each product for each architecture by digest. `merge` joins the two digests under `X.Y.Z`, `X.Y`, and `latest`. `release` attaches the eight binaries and `SHA256SUMS` after both images and all binaries are available.
 
