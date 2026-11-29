@@ -36,13 +36,27 @@ Each cell is the HTTP p50 in ms, measured in one window with runners interleaved
 | Alternating, `patients` | 68.6 | 21.6 to 35.1 | 32.4 | 27.4 to 29.0 |
 | Alternating, `dashboard` | 30.0 | 23.7 to 36.4 | 32.0 | 29.6 to 31.6 |
 
-In this window JavaScript before the first action fell from 43 ms to 2.1 to 2.6 ms on StarlingMonkey. The 31.7 ms in the phase table comes from the earlier three-session run. `dashboard` builds no failing router, so it did not change. Alternating requests on StarlingMonkey still pay the function switch described below. The 110 ms spacing roughly doubles every phase on both runners compared with back-to-back requests, which points at CPU frequency and scheduling after idle on this machine. That explanation is an inference.
+In this window JavaScript before the first action fell from 43 ms to 2.1 to 2.6 ms on StarlingMonkey. The 31.7 ms in the phase table comes from the earlier three-session run. `dashboard` builds no failing router, so it did not change. At the time, switching functions on StarlingMonkey took 13 to 21 ms to reload and link each component. The 110 ms spacing roughly doubles every phase on both runners compared with back-to-back requests, which points at CPU frequency and scheduling after idle on this machine. That explanation is an inference.
 
-## What remains
+## Linux measurements
 
-- A StarlingMonkey worker holds one linked component. A request for another function of the same version drops it, reads the 50.9 MB native file, deserializes it and links it again. That switch took 13 to 21 ms and is now most of an alternating request. The Kernel's slot choice does not look at which function a worker holds, and a sequential client never opens the second slot.
-- Every number here comes from macOS. Linux sets `memory_init_cow(false)` because workers run with a zero file-size limit, so its instantiate cost is unmeasured.
-- Protected apps confirm each commit in S3 and verify the head around it. Those round trips are unmeasured.
-- The retained Store for the `shutdown` hook keeps the last request's realm alive until the next request or retirement.
+The first Linux comparison ran release builds from `6fc7f56f` in Docker Desktop's arm64 Linux VM. Kaminando used Hono 4.13.13 with `TrieRouter`. Three interleaved sessions per runner completed without errors. The driver timed a warm Kernel from the HTTP client. For cold samples, it waited for the idle worker to exit after the app had been prepared.
 
-The instrumentation patch, the drivers and the per-sample results are in [spikes/functions-performance](../../spikes/functions-performance/README.md).
+| Case | StarlingMonkey, ms | deno_core, ms |
+| --- | ---: | ---: |
+| Warm GET, 110 ms between requests (session p50) | 13.7 to 17.2 | 21.9 to 23.1 |
+| Warm POST (session p50) | 19.3 to 21.9 | 26.4 to 31.4 |
+| Alternating functions (session p50) | 28.6 to 31.5 | 22.5 to 24.1 |
+| Cold GET (maximum across both routes) | 155.0 | 72.5 |
+
+Warm GET and POST used 200 samples per session. The alternating case used 100 per session. Each cold route used 30 new workers per runner. The slowest paired warm ratio was 1.36. The Linux VM ran a 7.0.14 LinuxKit kernel on nine vCPUs. These measurements do not cover native amd64 or arm64 Ubuntu hosts.
+
+The follow-up [keeps several components linked per worker](https://github.com/danibram/konae/pull/65). On that VM, alternating p50 fell from 37.6–38.6 ms to 17.3–17.6 ms in a separate comparison. Cold p50 went from 139.8–167.3 ms to 35.0–35.2 ms. Worker spawns reuse verified file descriptors and map native code and memory images from them. [IPC/4 removes `shutdown`](https://github.com/danibram/konae/pull/64), so each request ends with its Store.
+
+The Functions runner workflow runs a synthetic Hono fixture on native Ubuntu 24.04 amd64 and arm64. It compares the two packaged runners on HTTP GET, POST and alternating function paths, checks every response against the expected SQLite count, and verifies that the worker retires before each cold sample. The workflow uploads the samples for [ADR-0020](../adr/0020-wasm-functions-runner.md).
+
+## S3 recovery
+
+On the same Linux VM, the protected app sent eight S3 requests per successful POST before receipt prelookup and dispatch checks were consolidated. The MinIO run added about 7 ms to the POST p50. One GET was enough to verify a completed read response. MinIO was local to the VM. The timings do not estimate production S3 latency.
+
+The macOS drivers, Linux VM aggregates and native Linux driver are in [spikes/functions-performance](../../spikes/functions-performance/README.md).
