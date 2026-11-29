@@ -139,9 +139,13 @@ pub async fn upload_body(
             .await
             .map_err(bad_body)?;
     } else {
-        let (staged, output) = crate::file_store::UploadBody::receive(&directory, id, body, size, sha256)
+        let (staged, mut output) =
+            crate::file_store::UploadBody::receive(&directory, id, body, size, sha256)
+                .await
+                .map_err(bad_body)?;
+        tokio::io::AsyncWriteExt::flush(&mut output)
             .await
-            .map_err(bad_body)?;
+            .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
         drop(output);
         state.files.store.put(&deployment.id, id, staged.path()).await
             .map_err(|failure| error(

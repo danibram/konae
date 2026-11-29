@@ -136,7 +136,6 @@ impl UploadBody {
             size == expected_size && hex::encode(hasher.finalize()) == expected_sha256,
             "Upload size or SHA-256 mismatch."
         );
-        output.flush().await?;
         Ok((staged, output))
     }
 }
