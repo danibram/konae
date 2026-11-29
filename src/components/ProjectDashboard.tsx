@@ -31,7 +31,7 @@ type Props = {
 
 const plainClick = (event: MouseEvent) => event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 
-export function ProjectDashboard({ projects, deployments, ownerSession, missing, notice, onDeleteMissing, onDeleteProject, onOpenProject, onCreateProject, modelConnected = false, returnFocusTo }: Props) {
+export function ProjectDashboard({ projects, deployments, ownerSession, missing, notice, onDeleteMissing, onDeleteProject, onOpenProject, onCreateProject, modelConnected, returnFocusTo }: Props) {
   const entries = useMemo(() => projectEntries(projects, missing, deployments), [projects, missing, deployments]);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<ProjectSort>("edited");
@@ -224,7 +224,7 @@ function ProjectCard({ entry, onOpen, onCopy, onDelete, onExport, exporting = fa
 
 function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose, onCreate }: {
   initialTemplate: TemplateId | null;
-  modelConnected: boolean;
+  modelConnected: boolean | undefined;
   takenNames: readonly string[];
   onClose: () => void;
   onCreate: (name: string, template: TemplateId | "scratch", description?: string) => void;
@@ -272,7 +272,7 @@ function NewProjectDialog({ initialTemplate, modelConnected, takenNames, onClose
           maxLength={2000}
         />
       </Field>
-      {!modelConnected && modelNote && <p className="new-project-model" role="note">{modelNote}</p>}
+      {modelConnected === false && modelNote && <p className="new-project-model" role="note">{modelNote}</p>}
       <Field label="Project name" help={finalName && finalName !== baseName ? `${baseName} is taken, so this one is ${finalName}.` : "Optional. Left empty, the name comes from the first words above."}>
         <Input value={name} onChange={(event) => setName(event.target.value)} placeholder={finalName} maxLength={80} />
       </Field>
