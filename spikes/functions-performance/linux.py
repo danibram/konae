@@ -76,7 +76,8 @@ app.on(["GET", "POST"], "{mount}", async (c) => {{
 export function handle(request, context) {{ return app.fetch(request, context); }}
 """)
     write_json(app / "functions.json", {"version": 1, "functions": declarations})
-    run("npm", "install", "--save-exact", "--no-audit", "--no-fund", "hono@4.13.13", cwd=app)
+    write_json(app / "package.json", {"private": True, "dependencies": {"hono": "4.13.13"}})
+    run("npm", "install", "--no-audit", "--no-fund", cwd=app)
     folders = directory / "apps"
     folders.mkdir()
     exported = folders / settings["id"]
