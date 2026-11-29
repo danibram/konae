@@ -224,6 +224,7 @@ pub fn install(stage_app_folder: &Path, app_folder: &Path) -> Result<()> {
         .context("App install destination has no parent.")?;
     fs::create_dir_all(parent)?;
     fs::rename(stage_app_folder, app_folder).context("App folder could not be installed.")?;
+    crate::files::invalidate_file_indexes(app_folder);
     fs::File::open(parent)?.sync_all()?;
     Ok(())
 }

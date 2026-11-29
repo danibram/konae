@@ -148,7 +148,13 @@ async fn serve_deployment(
                 if seo_on { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
                 response
             }
-            Err(_) => error(StatusCode::NOT_FOUND, "Artifact not found."),
+            Err(_) => {
+                let mut response = error(StatusCode::NOT_FOUND, "Artifact not found.");
+                if is_private(&deployment) {
+                    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+                }
+                response
+            }
         },
         artifact::Routing::Pages => match read_artifact(&state, &deployment, "404.html").await {
             Ok(bytes) => {

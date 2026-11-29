@@ -63,7 +63,6 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
     }
     projectsRef.current = [...projectsRef.current, next];
     rememberCreatedDigest(workspaceStorage, next);
-    onNotice("Creating project…");
     const version = navigationVersion.current;
     void sources.save(next).then(() => {
       const entry = template === "scratch" || Boolean(description?.trim()) ? "agent" : "preview";
