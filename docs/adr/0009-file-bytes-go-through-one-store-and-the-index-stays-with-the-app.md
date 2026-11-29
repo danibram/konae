@@ -29,6 +29,7 @@ Apps take uploads: photos, attachments, avatars. Who may read a file is the app'
 - An upload puts the object before the index names it, and a delete removes the index entry before the object. A crash leaves an object no index names, never an entry without bytes. `files-reconcile` removes objects no index names that are older than one hour.
 - `files-store.json` records which store holds the bytes, and a Kernel whose settings name another store refuses to start. `files-migrate --to s3|local` copies every indexed file, reads each back and compares its SHA-256, records the new store, and only then removes the old bytes. It and `files-reconcile` run while the Kernel is stopped.
 - An export reads each file from the store, and an import writes each through the destination's store, so an app moves between an S3 installation and a local one with the same bytes. A scheduled copy carries the bytes too.
+- With S3 app recovery, a Files write waits for the Kernel to publish the new index and its referenced blocks in the app cut. The Kernel can keep block references for files whose ID, size, and SHA-256 match the last confirmed cut. [S3 app recovery decision](./0021-s3-holds-the-confirmed-sqlite-history.md#readers-and-file-blocks)
 
 ## Rejected options
 

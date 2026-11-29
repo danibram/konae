@@ -11,7 +11,9 @@ sequenceDiagram
   participant P as Page in the browser
   participant K as Kernel on the app's host
   participant S as File store
-  P->>K: miniapp.files.upload(file) sends the whole file in one request
+  P->>K: Request an upload URL with transfer_begin
+  K-->>P: Temporary URL on the app's origin
+  P->>K: PUT the whole file to the temporary URL
   K->>K: Check the app session, the size, the SHA-256 and the quota
   K->>S: Write the bytes
   Note over K,S: data/files/index.json in the app folder records the file and who may read it.
@@ -23,7 +25,7 @@ sequenceDiagram
   K-->>P: The bytes with an ETag, or 304
 ```
 
-The page never talks to the file store. The Kernel takes the upload, checks it, and writes the bytes to the store the installation uses, the app folder or a bucket. A read comes back through the Kernel too, which checks the caller on every request, so no bucket address reaches the browser.
+The SDK opens an upload and sends the bytes in a second request. The Kernel checks and stores the bytes on disk or in a bucket, then records the file in the index. If S3 app recovery is on, the Kernel waits for S3 to confirm the new recovery point before it returns the file ID. The Kernel checks access on every file read. The browser uses the app's origin for both uploads and reads. [S3 app recovery](../app-recovery.md)
 
 - 1 byte to 2 MiB per file, and 20 MiB of files per Deployment. An operator can change both with `KONAE_FILE_MAX_BYTES` and `KONAE_FILES_QUOTA_BYTES`, and each refusal names the number in force.
 - An upload needs an app session. A signed-out visitor on a public Deployment can list and read public files only.
@@ -126,7 +128,7 @@ Put it in `konae.json`, or pick "All signed-in app users" under "Who can read up
 - Open the `files.url` path in the app and check the file loads. A visitor without a session on a private Deployment gets 401 `authentication-required`. Anyone else who may not read the file gets 404 `File not found.`
 - Query the row from step 2 to confirm the ID was stored.
 
-The editor preview keeps files in browser storage, refuses a file over 2 MiB and never reaches the 20 MiB quota. A published app sends each file to the Kernel in one request with its SHA-256, so try a real upload on `konae dev` or a Deployment. `konae dev` allows 1 TiB per file and per app unless `KONAE_FILE_MAX_BYTES` or `KONAE_FILES_QUOTA_BYTES` names a lower limit, so try the size refusal on a Deployment. An export carries the files when the app moves.
+The editor preview keeps files in browser storage, refuses a file over 2 MiB and never reaches the 20 MiB quota. Try a real upload on `konae dev` or a Deployment to exercise the upload URL, checksum, and file store. `konae dev` allows 1 TiB per file and per app unless `KONAE_FILE_MAX_BYTES` or `KONAE_FILES_QUOTA_BYTES` names a lower limit, so try the size refusal on a Deployment. An export carries the files when the app moves.
 
 ## Read next
 
