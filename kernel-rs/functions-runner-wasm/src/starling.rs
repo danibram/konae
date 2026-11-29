@@ -8,10 +8,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    os::{
-        fd::FromRawFd,
-        unix::fs::MetadataExt,
-    },
+    os::{fd::FromRawFd, unix::fs::MetadataExt},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, UNIX_EPOCH},
 };
@@ -123,12 +120,17 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     crate::crypto::link(linker)
 }
 
-/// Linked components stay in a worker until their mapped bytes or count pass these bounds.
-const LOADED_BYTES: u64 = 512 * 1024 * 1024;
-const LOADED_COMPONENTS: usize = 16;
+/// Resident memory a worker keeps for itself besides guest memory and component files.
+const WORKER_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
+/// Each loaded component holds a duplicate descriptor. With 32 inherited ones and stdio this
+/// stays under the worker's limit of 64 descriptors.
+const LOADED_COMPONENTS: usize = 8;
 
 pub struct PreparedComponents {
     descriptors: BTreeMap<String, ComponentDescriptor>,
+    /// Most bytes of component files mapped at once. Every mapped page may become resident and count
+    /// against the RSS limit, so the files fit in the room that guest memory leaves.
+    mapped_budget: u64,
     /// Least recently used first.
     loaded: Vec<LoadedComponent>,
 }
@@ -169,18 +171,25 @@ impl ComponentDescriptor {
 }
 
 impl PreparedComponents {
-    pub fn open(components: BTreeMap<String, u32>) -> Result<Self> {
+    pub fn open(components: BTreeMap<String, u32>, limits: &WorkerLimits) -> Result<Self> {
         let descriptors = components
             .into_iter()
             .map(|(name, fd)| Ok((name, ComponentDescriptor::open(fd)?)))
             .collect::<Result<_>>()?;
         Ok(Self {
             descriptors,
+            mapped_budget: (limits.rss_bytes as u64)
+                .saturating_sub(limits.heap_bytes as u64)
+                .saturating_sub(WORKER_RESERVE_BYTES),
             loaded: Vec::new(),
         })
     }
 
-    pub fn load(&mut self, compiler: &Compiler, name: Option<&str>) -> Result<&InstancePre<Bridge>> {
+    pub fn load(
+        &mut self,
+        compiler: &Compiler,
+        name: Option<&str>,
+    ) -> Result<&InstancePre<Bridge>> {
         let (name, descriptor) = match name {
             Some(name) => self
                 .descriptors
@@ -202,7 +211,7 @@ impl PreparedComponents {
         } else {
             let mut mapped = self.loaded.iter().map(|loaded| loaded.size).sum::<u64>();
             while !self.loaded.is_empty()
-                && (mapped + descriptor.size > LOADED_BYTES
+                && (mapped + descriptor.size > self.mapped_budget
                     || self.loaded.len() >= LOADED_COMPONENTS)
             {
                 mapped -= self.loaded.remove(0).size;
@@ -213,9 +222,10 @@ impl PreparedComponents {
             );
             // The Kernel verified this file in its private cache, which it changes only by renaming
             // new files into place, so the mapping keeps the verified bytes.
-            let component =
-                unsafe { Component::deserialize_open_file(&compiler.engine, descriptor.file.try_clone()?) }
-                    .context("Load the prepared StarlingMonkey component")?;
+            let component = unsafe {
+                Component::deserialize_open_file(&compiler.engine, descriptor.file.try_clone()?)
+            }
+            .context("Load the prepared StarlingMonkey component")?;
             let component = Invocation::link(compiler, component)?;
             eprintln!("konae-functions-runner-wasm: loaded {name}");
             self.loaded.push(LoadedComponent {
