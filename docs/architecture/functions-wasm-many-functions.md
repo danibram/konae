@@ -1,8 +1,10 @@
 # StarlingMonkey memory with many functions
 
-A worker keeps one linked native component. Init checks and retains the read-only descriptors for the app version. The first request loads the component named by the invocation. Requests to the same object reuse it, including when two names share a device and inode. A switch drops the previous Store and native image before reading the replacement. Each request still gets a fresh Store, and the worker drops it right after sending the response.
+A worker keeps one linked component per function it has served, least recently used first. Init checks and retains the read-only descriptors for the app version. A request loads the component it names from that descriptor the first time, with a file mapping instead of a copy into anonymous memory. Later requests for any loaded function reuse it, including when two names share a device and inode. Each request still instantiates a fresh Store, and the worker drops it right after sending the response. Nothing of a request survives it.
 
-The Kernel verifies the prepared files before handing their descriptors to the worker. The runner checks native compatibility and links the allowed host imports when it first loads each image. It reads the inherited descriptor at offset zero on every load, so eviction and reload work without opening a path or compiling during a request. The app folder, preparation cache format and IPC/3 messages stay the same.
+The mapped bytes of all loaded components stay within the worker's RSS limit minus its guest memory limit and a 16 MiB reserve, 176 MiB with the default 256 MiB and 64 MiB limits. Every mapped page can become resident and the executor counts resident file pages, so this bound holds whatever pages a handler touches. A load evicts the least recently used components until the new one fits, and at most 8 stay loaded, since each holds a duplicate descriptor under the worker's limit of 64.
+
+The Kernel verifies each prepared file once per release and keeps the verified descriptor in the release pin. A spawn passes duplicates of those descriptors, so it hashes no native file. The runner checks native compatibility and links the allowed host imports when it first loads each image. Eviction and reload work from the inherited descriptor without opening a path or compiling during a request. The app folder, the preparation cache format and the IPC messages stay the same.
 
 ## Baseline
 
@@ -23,26 +25,75 @@ The executor checks RSS in `Worker::receive` while waiting for `Ready`, at least
 
 ## Decision
 
-Use one linked component per worker. The runner already executes requests serially and allocates at most one component instance at a time. One linked image lets the worker reuse it for adjacent requests while keeping the temporary read buffer and its native copy from overlapping with other images. The process RSS cap stays at 256 MiB and the guest limit stays at 64 MiB. Keep native pages in the RSS total, since they occupy memory and the full image plus the read buffer explains the Init failure without a change to either limit. Loading a different function spends part of its request deadline on a read and link.
+Keep one linked component per function in each worker, loaded from a file mapping, and bound the set by mapped bytes. Use copy-on-write memory images on Linux as on macOS. Verify each prepared file once per Kernel process and release.
 
-The first lazy-loading build still needed a median 1,226 ms per switch over 24 direct IPC switches without `vmmap`. A four-second macOS `sample` run attributed 1,345 of 1,560 main-thread samples to `__deregister_frame` under `CodeMemory::drop`. StarlingMonkey on macOS now compiles without native unwind records and includes that setting in the native cache fingerprint. The Kernel builds new native files during preparation. Wasmtime's guest backtraces and JavaScript handler stacks use their existing paths. The Linux compiler keeps its existing native unwind setting.
+### What the switch cost
 
-After recompiling the same portable fixture, the same 24 switches took a median 140 ms and a maximum 394 ms in a run without `vmmap`. All 28 invocations returned 200. The highest sampled RSS was 3.05 MiB at Ready and 107.28 MiB during requests.
+The earlier design kept one image per worker because six or more images read into anonymous memory crossed the 256 MiB RSS cap at Init. That image cost each switch between functions a full read, deserialize and link. I measured it on Linux arm64 with Kaminando, alternating requests to `patients` and `dashboard` 110 ms apart. On `functions/remove-shutdown-hook` every one of 600 alternating requests reloaded, and the reload took a median 27.7 to 28.4 ms per session.
 
-The repeat with `vmmap` measured zero component executable mappings at Ready and one 18.16 MiB component executable mapping after every request, for all four function counts. The guest had 9.06 MiB of accessible linear memory after each request. The native file with unwind records disabled weighed 46.57 MiB.
+Wasmtime 38 can map a native file it opens by path, but the worker runs as another user and the cache files are 0600 and owned by the Kernel user. Reopening an inherited descriptor through `/proc/self/fd/3` as the worker user returned `Permission denied` on Linux, while reading the descriptor itself worked. `Component::deserialize_raw` would accept memory the runner maps itself. It needs a custom code-memory handler to make the text executable, and Wasmtime cannot build memory images from memory it does not know came from a file. `Module::deserialize_open_file` takes an open file, and `kernel-rs/vendor/wasmtime` adds the same method for components, which goes through Wasmtime's own file mapping. [PATCHES.md](../../kernel-rs/vendor/wasmtime/PATCHES.md) records the change.
 
-| Functions | Ready RSS, MiB | RSS range after GETs, MiB |
-| ---: | ---: | ---: |
-| 1 | 3.02 | 105.86 |
-| 3 | 3.05 | 105.81 to 106.25 |
-| 6 | 3.03 | 105.78 to 105.97 |
-| 18 | 3.03 | 105.86 to 106.19 |
+A file-backed load also gives Wasmtime the file for linear memory images, so it maps them from the native file and needs no memfd. The Linux engine had turned copy-on-write images off because Wasmtime wrote them to a memfd and workers run with a zero file-size limit. Copy-on-write is a compile setting, so it changes the native target fingerprint and the Kernel recompiles cached components on first start after an upgrade.
+
+### Measurements on Linux
+
+The host was Docker Desktop's linuxkit 7.0.14 aarch64 VM with 9 vCPUs on a shared Mac, with a load average of 2 to 6. Release builds carried temporary timing marks. The Wasm worker ran under the shipped policy: UID 10002, no capabilities, a file-size limit of 0 and a 24 GiB address-space limit. Kaminando used `new TrieRouter()`. I ran three sessions of each build in the order before, copy-on-write off, copy-on-write on, and repeated that order three times. Each cell is the range of session p50s in ms. All 11,060 requests across this batch and the final one below returned their expected status.
+
+| Case | Before | After, copy-on-write off | After, copy-on-write on |
+| --- | ---: | ---: | ---: |
+| Read, 110 ms apart, 200 per session | 18.3 to 18.4 | 16.9 to 18.6 | 17.4 to 18.0 |
+| Read, back to back, 110 | 4.8 to 5.5 | 4.9 to 5.3 | 4.6 to 5.6 |
+| Write, 200 | 25.1 to 25.7 | 23.9 to 26.3 | 23.8 to 25.8 |
+| Alternating `patients` and `dashboard`, 200 | 37.6 to 38.3 | 17.9 to 18.0 | 17.5 to 17.7 |
+| Cold `patients`, 30 new workers, p50 | 147.8 to 167.3 | 41.2 to 42.0 | 40.2 to 40.8 |
+| Cold `patients`, max | 197.5 to 377.0 | 63.1 to 69.8 | 49.9 to 76.7 |
+
+The before build verified every file on each spawn, as `functions/remove-shutdown-hook` does. Its cold requests spent a median 109 to 114 ms in that verification, 2.7 to 3.3 ms spawning and 23 to 35 ms loading. After the change a cold request spent 9 to 10 ms before the spawn, 5.7 ms spawning and 6.6 to 7.6 ms mapping and linking the component. The 9 to 10 ms was SHA-256 of 1.9 MB of bundle source with the portable `sha2` code, which computes the alias keys. The Kernel now hashes them with `ring`, which uses the CPU's SHA-256 instructions, and the final build below spends 1.5 ms there.
+
+| Worker measure | Before | Copy-on-write off | Copy-on-write on |
+| --- | ---: | ---: | ---: |
+| Instantiate p50, read 110 ms apart | 2.66 to 2.79 ms | 2.21 to 2.81 ms | 0.08 to 0.09 ms |
+| Minor faults during instantiate | 139 | 139 | 1 |
+| Minor faults per request | 157 | 157 | 454 |
+| VmRSS with one function loaded | 76.6 MB | 54.0 MB | 33.6 MB |
+| VmRSS with two functions loaded | 76.9 MB | 84.3 MB | 52.8 MB |
+| VmRSS after requests to all four functions | 62.0 MB | 130.2 MB | 85.5 MB |
+
+With copy-on-write on, each loaded Kaminando function added about 19.5 MB of resident file pages, and anonymous memory stayed at 3.3 MB. With it off, the worker copied the 10 MB memory image into every instance, and four functions reached 130 MB. Copy-on-write trades the copy for more page faults during the handler, which the HTTP times above absorb.
+
+Eighteen functions do not fit without a bound. I gave one worker 18 distinct copies of the four Kaminando images on tmpfs and a bound of 512 MiB, which kept 8 of the 57.3 MB images. RSS rose by about 7.5 MB per image for handlers whose Server Actions returned null and settled at 80.5 to 82.6 MB. At the 19.5 MB per function that full Kaminando requests left resident, 18 loaded functions would need about 360 MB, over the 256 MiB cap. That figure is an inference from the two runs. Requests that had to map and link their component again took 3.8 to 6.4 ms, against 3.2 to 4.3 ms when all four components stayed loaded.
+
+The 176 MiB bound keeps three 57.3 MB images. Two functions alternating never reload, and a request for a fourth function evicts the least recently used one.
+
+### The final build
+
+I ran the final runner and Kernel against the before build twice more, interleaved, under the same policy and app.
+
+| Case | Before | Final |
+| --- | ---: | ---: |
+| Read, 110 ms apart | 16.9 to 18.0 | 17.8 |
+| Read, back to back | 4.9 | 4.7 to 5.3 |
+| Write | 24.4 to 24.8 | 24.8 to 25.2 |
+| Alternating `patients` and `dashboard` | 38.6 | 17.3 to 17.6 |
+| Cold `patients`, p50 | 139.8 to 142.9 | 35.0 to 35.2 |
+| Cold `patients`, max | 160.2 to 168.7 | 46.7 to 50.5 |
+| Round robin over all four functions, 40 requests | 37.1 to 38.9 | 17.7 to 17.9 |
+
+None of the 400 alternating requests on the final build reloaded a component. The round robin over four functions reloaded on 38 of 40 requests in each session, as a three-image bound must, and each reload took a median 1.56 to 1.63 ms. The worker's RSS after it was 56.1 MB, with 53.1 MB of file pages and 2.9 MB anonymous.
+
+A cold request on the final build spent 1.5 ms before the spawn, 6.0 to 6.4 ms spawning and 7.4 to 7.6 ms loading the component. Spawning took 2.1 ms in the before build. The difference follows the descriptors and not the runner: the final runner given freshly verified descriptors spawned in 2.3 ms, and the before runner given pinned duplicates spawned in 6.0 ms. In those runs the Kernel had just spent about 110 ms hashing before a fast spawn and was idle for 1.2 s before a slow one. I infer that CPU frequency or scheduling after idle explains the 4 ms, as it doubles the phases of reads 110 ms apart, but I have not measured it.
+
+### What the earlier decision still says
+
+The baseline below explains why images read into anonymous memory could not share a worker, and why macOS compiles without native unwind records. Both still hold. The file mapping removes the read buffer and the anonymous copy, so the bound now counts mapped file bytes instead.
 
 ## File verification before worker launch
 
 The first `konae dev` run with the fixed worker and all 18 spike functions returned 504 `deadline_exceeded` on every route. Usage recorded zero handler time. The Kernel spent most of the budget before Ready reading and verifying about 846 MiB of native files.
 
 I timed the same 64 KiB file reads and SHA-256 computation as the Kernel against the prepared cache. A single reader took 1,103 ms and 841 ms. Two readers took 487 ms. Four readers took 195 ms and 283 ms. The Kernel now uses up to four readers for apps with more than four functions. It checks each alias and hashes each open file before passing that same read-only descriptor to the worker. Small apps still verify their files in order.
+
+That verification ran on every spawn until the release pin kept the verified descriptors. Preparation at publish, import or startup verifies each file and pins it with a shared lock. A spawn duplicates the pinned descriptor, and only a file missing from the pin is read and hashed, once, before the pin keeps it too. The cache directory is 0700 and owned by the Kernel user, and the Kernel installs objects by renaming new files into place. A later rename or eviction cannot reach a descriptor a release already holds. Whoever could write the bytes of a pinned file in place could also rewrite its alias record next to it, so hashing again on each spawn protected against no writer the pin admits. The cost is that damage to a pinned file after verification, such as an in-place write by another process of the Kernel user, now reaches workers until the next release or Kernel start. No Kernel code writes a cache object in place.
 
 The first two requests in the run with parallel verification timed out before worker initialization. The first request was parsing all JavaScript bundles again. The Kernel now checks their hashes against the metadata it already validated at publish or startup. The release and startup paths still parse every bundle. The request path still checks the manifest, file layout and all bundle digests.
 
