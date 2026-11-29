@@ -33,9 +33,10 @@ Each cell is the HTTP p50 in ms, measured in one window with runners interleaved
 | Read, 110 ms apart | 50.7 | 13.6 to 19.8 | 32.3 | 14.5 to 29.3 |
 | Read, back to back | 31.5 | 5.0 to 5.3 | 10.7 | 9.0 to 9.7 |
 | Write | 52.9 | 9.2 to 23.3 | 35.2 | 25.8 to 32.3 |
-| Two functions alternating | 34.2 | 23.2 to 35.6 | 32.2 | 28.2 to 29.9 |
+| Alternating, `patients` | 68.6 | 21.6 to 35.1 | 32.4 | 27.4 to 29.0 |
+| Alternating, `dashboard` | 30.0 | 23.7 to 36.4 | 32.0 | 29.6 to 31.6 |
 
-JavaScript before the first action fell from 43 ms to 2.1 to 2.6 ms on StarlingMonkey. The 110 ms spacing roughly doubles every phase on both runners compared with back-to-back requests, which points at CPU frequency and scheduling after idle on this machine. That explanation is an inference.
+In this window JavaScript before the first action fell from 43 ms to 2.1 to 2.6 ms on StarlingMonkey. The 31.7 ms in the phase table comes from the earlier three-session run. `dashboard` builds no failing router, so it did not change. Alternating requests on StarlingMonkey still pay the function switch described below. The 110 ms spacing roughly doubles every phase on both runners compared with back-to-back requests, which points at CPU frequency and scheduling after idle on this machine. That explanation is an inference.
 
 ## What remains
 
@@ -44,4 +45,4 @@ JavaScript before the first action fell from 43 ms to 2.1 to 2.6 ms on StarlingM
 - Protected apps confirm each commit in S3 and verify the head around it. Those round trips are unmeasured.
 - The retained Store for the `shutdown` hook keeps the last request's realm alive until the next request or retirement.
 
-The instrumentation patch and the drivers are kept outside the repository with the thread that produced these numbers.
+The instrumentation patch, the drivers and the per-sample results are in [spikes/functions-performance](../../spikes/functions-performance/README.md).
