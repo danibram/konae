@@ -36,7 +36,11 @@ Provision a private S3 bucket that supports conditional writes with ETags. Give 
 
 ## Supported operations
 
-The protected app supports Server Action and Function writes, ordinary Files changes, and password sign-in and sign-out for existing accounts. The Kernel refuses new publications, imports, Owner SQL writes, permanent account changes, changes to applied settings, and signed HTTP deliveries. Scheduled work, notices, Calls, document rendering, and File Intake consumers stay paused.
+The protected app supports Server Action and Function writes, Files, Documents, File Intake, FTPS uploads, and password sign-in and sign-out for existing accounts. The Kernel confirms a document request before the renderer starts. After rendering, it publishes the PDF and its ready state together. File Intake confirms the incoming bytes, version, delivery receipt, and pending jobs together. A consumer confirms its SQL effect in the same transaction that marks its job complete.
+
+FTPS confirms the file and its receipt before sending `226`. A signed-in member can look up a confirmed upload after recovery with its upload ID. Member upload credentials expire on recovery. The encrypted app cut preserves confirmed device credentials and revocations. Configure the FTPS listener and TLS certificate on the replacement before it accepts uploads.
+
+The Kernel refuses new publications, imports, Owner SQL writes, permanent account changes, changes to applied settings, and signed HTTP deliveries. Scheduled work, notices, and Calls stay paused.
 
 ## Keep installation copies
 

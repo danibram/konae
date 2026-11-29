@@ -307,6 +307,9 @@ async fn finish_recovery(
         &package,
         replayed_database,
     )?;
+    crate::app_recovery::repository::invalidate_ftps_tickets(
+        &crate::layout::secrets(&materialized, &config.app_id),
+    )?;
     if state.files.store.kind() == "s3" {
         publish_restore_blobs(state, config, &mut recovery, &materialized, replayed_database, &package).await?;
     }

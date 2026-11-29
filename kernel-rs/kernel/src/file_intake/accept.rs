@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -319,7 +319,7 @@ async fn accept(
     delivery_key: Option<&str>,
     authorize: impl FnOnce() -> Result<()> + Send,
 ) -> Result<AcceptOutcome> {
-    state.app_recovery.reject_cut_change(&deployment.id, "accept a file-intake attachment")?;
+    state.app_recovery.ensure_available(&deployment.id)?;
     let path = normalize_relative_path(relative_path)?;
     let metadata = tokio::fs::metadata(staged_bytes)
         .await
@@ -357,8 +357,8 @@ async fn accept(
     let checksum_path = frozen_path.clone();
     let (size, digest) =
         tokio::task::spawn_blocking(move || crate::copies::checksum_file(&checksum_path)).await??;
-    let _operation = state.copies.operations.read().await;
-    let _write = database_lock(state, &deployment.id).await;
+    let operation = state.copies.operations.clone().read_owned().await;
+    let write = database_lock(state, &deployment.id).await;
     ensure!(
         crate::maintenance::pause(&state.data_root, &deployment.id).is_none(),
         "File intake is paused while the app is in maintenance."
@@ -384,9 +384,27 @@ async fn accept(
         );
     }
     let database = crate::layout::database(&state.data_root, &deployment.id);
-    let connection = Connection::open(&database)
-        .with_context(|| format!("Cannot open app database for {}.", deployment.id))?;
-    ensure_schema(&connection)?;
+    let durable = state.app_recovery.database(&deployment.id);
+    let connection = match durable.as_ref() {
+        Some(durable) => {
+            let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let has_schema: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_versions')",
+                [],
+                |row| row.get(0),
+            )?;
+            if !has_schema {
+                durable.write(|tx| ensure_schema(tx)).await?;
+            }
+            connection
+        }
+        None => {
+            let connection = Connection::open(&database)
+                .with_context(|| format!("Cannot open app database for {}.", deployment.id))?;
+            ensure_schema(&connection)?;
+            connection
+        }
+    };
 
     if let Some(key) = delivery_key {
         let previous: Option<(String, String, String)> = connection.query_row(
@@ -399,6 +417,8 @@ async fn accept(
                 old_digest == digest && old_path == path,
                 "File intake delivery key was reused for different bytes or a different path."
             );
+            drop(connection);
+            state.app_recovery.verify_available(&deployment.id).await?;
             return Ok(AcceptOutcome {
                 version_id,
                 created: false,
@@ -412,6 +432,8 @@ async fn accept(
         if let Some((version_id, old_digest)) = previous {
             if old_digest == digest {
                 authorize()?;
+                drop(connection);
+                state.app_recovery.verify_available(&deployment.id).await?;
                 return Ok(AcceptOutcome {
                     version_id,
                     created: false,
@@ -463,6 +485,7 @@ async fn accept(
             jobs.push((consumer, input, action_json));
         }
     }
+    authorize()?;
     let version_id = uuid::Uuid::new_v4().to_string();
     let store = &state.files.store;
     store
@@ -470,42 +493,76 @@ async fn accept(
         .await
         .context("The intake blob could not be staged.")?;
     let has_jobs = !jobs.is_empty();
-    let committed = (|| -> Result<()> {
-        authorize()?;
-        let transaction = connection.unchecked_transaction()?;
+    let committed_id = version_id.clone();
+    let source_id = source.id;
+    let delivery_key = delivery_key.map(str::to_owned);
+    let commit = move |transaction: &rusqlite::Transaction<'_>| -> Result<()> {
         let now = crate::now_ms() as i64;
         transaction.execute(
             "INSERT INTO __konae_intake_versions(id,source_id,source_version,path,sha256,size,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![version_id, source_id, source.version as i64, path, digest, size as i64, now],
+            params![committed_id, source_id, source.version as i64, path, digest, size as i64, now],
         )?;
         if let Some(key) = delivery_key {
             transaction.execute(
                 "INSERT INTO __konae_intake_deliveries(source_id,delivery_key,version_id,sha256,path) VALUES(?1,?2,?3,?4,?5)",
-                params![source_id, key, version_id, digest, path],
+                params![source_id, key, committed_id, digest, path],
             )?;
         }
         transaction.execute(
             "INSERT INTO __konae_intake_current(source_id,path,version_id,sha256) VALUES(?1,?2,?3,?4) ON CONFLICT(source_id,path) DO UPDATE SET version_id=excluded.version_id,sha256=excluded.sha256",
-            params![source_id, path, version_id, digest],
+            params![source_id, path, committed_id, digest],
         )?;
         for (consumer, input, action) in jobs {
             transaction.execute(
                 "INSERT INTO __konae_intake_jobs(id,version_id,consumer_id,action,input,action_json,state,next_attempt_at,created_at) VALUES(?1,?2,?3,?4,?5,?6,'pending',?7,?7)",
-                params![uuid::Uuid::new_v4().to_string(), version_id, consumer.id, consumer.action, input, action, now],
+                params![uuid::Uuid::new_v4().to_string(), committed_id, consumer.id, consumer.action, input, action, now],
             )?;
         }
-        transaction.commit()?;
         Ok(())
-    })();
+    };
+    let committed: Result<()> = async {
+        if durable.is_some() {
+            drop(connection);
+            let state = state.clone();
+            let app = deployment.id.clone();
+            let blob = crate::modules::BlobReference {
+                id: version_id.clone(),
+                size,
+                module: "file-intake".to_owned(),
+            };
+            tokio::spawn(async move {
+                let (_operation, _write) = (operation, write);
+                state.app_recovery.commit_blob_change(
+                    &state.data_root,
+                    &app,
+                    state.files.store.as_ref(),
+                    crate::app_recovery::repository::BlobChange { new_blob: Some(blob), files_index: None },
+                    commit,
+                ).await?;
+                if has_jobs {
+                    state.dispatcher.wake(crate::execution::WorkResource::FileIntake, app).await;
+                }
+                Ok(())
+            }).await?
+        } else {
+            let (_operation, _write) = (operation, write);
+            let transaction = connection.unchecked_transaction()?;
+            commit(&transaction)?;
+            transaction.commit()?;
+            Ok(())
+        }
+    }.await;
     if let Err(error) = committed {
-        if let Err(failure) = store.delete(&deployment.id, &version_id).await {
+        if durable.is_none()
+            && let Err(failure) = store.delete(&deployment.id, &version_id).await
+        {
             eprintln!(
                 "Uncommitted file intake blob {version_id} could not be deleted: {failure:#}"
             );
         }
         return Err(error).context("The intake version could not be committed.");
     }
-    if has_jobs {
+    if has_jobs && durable.is_none() {
         state
             .dispatcher
             .wake(
