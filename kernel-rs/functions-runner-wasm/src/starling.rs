@@ -10,7 +10,7 @@ use std::{
     fs::File,
     os::{
         fd::FromRawFd,
-        unix::fs::{FileExt, MetadataExt},
+        unix::fs::MetadataExt,
     },
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, UNIX_EPOCH},
@@ -123,9 +123,20 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     crate::crypto::link(linker)
 }
 
+/// Linked components stay in a worker until their mapped bytes or count pass these bounds.
+const LOADED_BYTES: u64 = 512 * 1024 * 1024;
+const LOADED_COMPONENTS: usize = 16;
+
 pub struct PreparedComponents {
     descriptors: BTreeMap<String, ComponentDescriptor>,
-    loaded: Option<((u64, u64), InstancePre<Bridge>)>,
+    /// Least recently used first.
+    loaded: Vec<LoadedComponent>,
+}
+
+struct LoadedComponent {
+    identity: (u64, u64),
+    size: u64,
+    component: InstancePre<Bridge>,
 }
 
 struct ComponentDescriptor {
@@ -155,16 +166,6 @@ impl ComponentDescriptor {
             size,
         })
     }
-
-    fn read(&self) -> Result<Vec<u8>> {
-        let mut bytes = vec![0; self.size as usize];
-        self.file.read_exact_at(&mut bytes, 0)?;
-        ensure!(
-            self.file.metadata()?.len() == self.size,
-            "prepared component size changed"
-        );
-        Ok(bytes)
-    }
 }
 
 impl PreparedComponents {
@@ -175,34 +176,55 @@ impl PreparedComponents {
             .collect::<Result<_>>()?;
         Ok(Self {
             descriptors,
-            loaded: None,
+            loaded: Vec::new(),
         })
     }
 
     pub fn load(&mut self, compiler: &Compiler, name: Option<&str>) -> Result<&InstancePre<Bridge>> {
-        let descriptor = match name {
+        let (name, descriptor) = match name {
             Some(name) => self
                 .descriptors
-                .get(name)
+                .get_key_value(name)
                 .ok_or_else(|| WorkerError::new("invalid_function_name"))?,
             None => self
                 .descriptors
-                .values()
+                .iter()
                 .next()
                 .ok_or_else(|| WorkerError::new("invalid_init"))?,
         };
-        if self
+        if let Some(index) = self
             .loaded
-            .as_ref()
-            .is_none_or(|(identity, _)| *identity != descriptor.identity)
+            .iter()
+            .position(|loaded| loaded.identity == descriptor.identity)
         {
-            // Drop the old image before allocating space to read its replacement.
-            self.loaded = None;
-            let bytes = descriptor.read()?;
-            let component = Invocation::pack_prepared(compiler, &bytes)?;
-            self.loaded = Some((descriptor.identity, component));
+            let loaded = self.loaded.remove(index);
+            self.loaded.push(loaded);
+        } else {
+            let mut mapped = self.loaded.iter().map(|loaded| loaded.size).sum::<u64>();
+            while !self.loaded.is_empty()
+                && (mapped + descriptor.size > LOADED_BYTES
+                    || self.loaded.len() >= LOADED_COMPONENTS)
+            {
+                mapped -= self.loaded.remove(0).size;
+            }
+            ensure!(
+                descriptor.file.metadata()?.len() == descriptor.size,
+                "prepared component size changed"
+            );
+            // The Kernel verified this file in its private cache, which it changes only by renaming
+            // new files into place, so the mapping keeps the verified bytes.
+            let component =
+                unsafe { Component::deserialize_open_file(&compiler.engine, descriptor.file.try_clone()?) }
+                    .context("Load the prepared StarlingMonkey component")?;
+            let component = Invocation::link(compiler, component)?;
+            eprintln!("konae-functions-runner-wasm: loaded {name}");
+            self.loaded.push(LoadedComponent {
+                identity: descriptor.identity,
+                size: descriptor.size,
+                component,
+            });
         }
-        Ok(&self.loaded.as_ref().unwrap().1)
+        Ok(&self.loaded.last().unwrap().component)
     }
 }
 
@@ -212,10 +234,7 @@ pub struct Invocation {
 }
 
 impl Invocation {
-    fn pack_prepared(compiler: &Compiler, bytes: &[u8]) -> Result<InstancePre<Bridge>> {
-        // The Kernel verifies the native file in the operator's cache before passing its descriptor.
-        let component = unsafe { Component::deserialize(&compiler.engine, bytes) }
-            .context("Load the prepared StarlingMonkey component")?;
+    fn link(compiler: &Compiler, component: Component) -> Result<InstancePre<Bridge>> {
         let imports = component
             .component_type()
             .imports(&compiler.engine)
