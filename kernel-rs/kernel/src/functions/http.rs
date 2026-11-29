@@ -632,14 +632,22 @@ pub(super) enum Trigger<'a> {
 pub(super) struct CronSkipped;
 
 /// A function request holds the publication lease until native work and its receipt finish.
-pub(crate) async fn dispatch(state: &AppState, request: Request) -> Result<Response, Request> {
-    let Some(observed) = crate::deployment_for(state, request.headers()).await else {
+pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut request: Request) -> Result<Response, Request> {
+    let Some((observed_name, function)) = declaration(observed, request.uri().path()) else {
         return Err(request);
     };
-    let Some((observed_name, _)) = declaration(&observed, request.uri().path()) else {
-        return Err(request);
-    };
-    invoke(state, &observed, observed_name, request, Trigger::Http).await
+    let verify_read_response = state.app_recovery.protects(&observed.id)
+        && request.method() == Method::GET && !function.actions.is_empty();
+    if verify_read_response {
+        request.extensions_mut().insert(crate::server::DatabaseReadResponse);
+    } else if let Err(failure) = state.app_recovery.verify_available(&observed.id).await {
+        return Ok(crate::error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()));
+    }
+    let mut response = invoke(state, observed, observed_name, request, Trigger::Http).await?;
+    if verify_read_response {
+        response.extensions_mut().insert(crate::server::DatabaseReadResponse);
+    }
+    Ok(response)
 }
 
 pub(super) async fn invoke(
@@ -650,6 +658,7 @@ pub(super) async fn invoke(
     trigger: Trigger<'_>,
 ) -> Result<Response, Request> {
     let started = Instant::now();
+    let verify_read_response = request.extensions().get::<crate::server::DatabaseReadResponse>().is_some();
     let runner_kind = if super::runtime::wasm_selected() {
         "wasm"
     } else {
@@ -1064,7 +1073,7 @@ pub(super) async fn invoke(
                                 }
                             }
                         }
-                        match function_data::admit(config, budget.clone()) {
+                        match function_data::admit_with_response_check(config, budget.clone(), verify_read_response) {
                             Ok(Admission::Replay(error)) => {
                                 let code = error.code.to_owned();
                                 replayed = Some(error);
@@ -1260,7 +1269,7 @@ pub(super) async fn invoke(
                             }
                         }
                     }
-                    match function_data::admit(config, budget.clone()) {
+                    match function_data::admit_with_response_check(config, budget.clone(), verify_read_response) {
                         Ok(Admission::Replay(error)) => replayed = Some(error),
                         Ok(Admission::Run(value)) => invocation = Some(value),
                         Err(error) => {

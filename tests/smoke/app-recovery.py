@@ -10,11 +10,13 @@ import runpy
 import signal
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from contextlib import closing, contextmanager
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
@@ -131,6 +133,7 @@ def publish(port, cookie, function_writes=False):
                "initialModules": modules, "artifact": artifact}
     if function_writes:
         entry = "functions/add.js"
+        read_entry = "functions/read.js"
         bundle = (
             'export async function handle(request, context) {'
             ' const input = await request.json();'
@@ -138,13 +141,22 @@ def publish(port, cookie, function_writes=False):
             ' return new Response(null, { status: 204 });'
             ' }'
         )
-        manifest = {"version": 1, "functions": {"add": {
-            "entry": entry, "mount": "/api/entries", "methods": ["POST"],
-            "access": "authenticated", "actions": ["entries.add"],
-        }}}
-        project["files"].update({"functions.json": json.dumps(manifest), entry: bundle})
+        read_bundle = (
+            'export async function handle(_request, context) {'
+            ' const rows = await context.actions.call("entries.mine", {});'
+            ' return Response.json(rows);'
+            ' }'
+        )
+        manifest = {"version": 1, "functions": {
+            "add": {"entry": entry, "mount": "/api/entries", "methods": ["POST"],
+                    "access": "authenticated", "actions": ["entries.add"]},
+            "read": {"entry": read_entry, "mount": "/api/read-entries", "methods": ["GET"],
+                     "access": "authenticated", "actions": ["entries.mine"]},
+        }}
+        project["files"].update({"functions.json": json.dumps(manifest), entry: bundle,
+                                 read_entry: read_bundle})
         release["serverArtifact"] = {"version": 1, "abi": "konae-functions/1",
-                                     "manifest": manifest, "bundles": {"add": bundle}}
+                                     "manifest": manifest, "bundles": {"add": bundle, "read": read_bundle}}
         modules["functions"] = {"on": True}
     payload = json.dumps(release).encode()
     transfer = upload(port, "localhost", cookie, payload, APP_ID)
@@ -212,12 +224,45 @@ def add_entry(port, host, cookie, arguments, *, function_writes, replay=False):
         assert not replay, "A Function replay ran again after its receipt was committed."
 
 
+def read_entries(port, host, cookie, *, function_reads):
+    if not function_reads:
+        return runtime_call(port, host, cookie, "entries.mine", {})
+    body, _ = app_request(port, host, "/api/read-entries", cookie=cookie)
+    return json.loads(body)
+
+
 def upload_private(port, host, cookie, name, contents):
     transfer = upload(port, host, cookie, contents)
     file = runtime_call(port, host, cookie, "files_upload", {
         "transferId": transfer, "name": name, "type": "text/plain",
         "visibility": "private",
     })
+    return file["id"]
+
+
+def upload_private_from_browser(port, host, cookie, other_cookie, name, contents):
+    transfer = runtime_call(port, host, cookie, "transfer_begin", {
+        "name": name, "type": "text/plain", "visibility": "private",
+        "size": len(contents), "sha256": hashlib.sha256(contents).hexdigest(),
+    })
+    url = transfer["uploadUrl"]
+    assert url == "/_konae/transfers/" + transfer["transferId"], transfer
+
+    def put(session, body):
+        raw, _ = app_request(port, host, url, body=body, cookie=session,
+                             method="PUT", content_type="application/octet-stream")
+        return json.loads(raw)["result"]
+
+    for session, payload in ((other_cookie, contents), (cookie, b"x" * len(contents))):
+        try:
+            put(session, payload)
+        except HTTPError as error:
+            assert error.code in (400, 404), error.code
+        else:
+            raise AssertionError("The upload accepted the wrong actor or bytes.")
+
+    file = put(cookie, contents)
+    assert put(cookie, contents) == file, "Retry did not return the same file."
     return file["id"]
 
 
@@ -251,6 +296,34 @@ def last_confirmed_pointer(events):
     candidates = [event for event in events if conditional_put(event) and event.get("status", 0) in range(200, 300)]
     assert candidates, "No successful conditional S3 publication was observed."
     return candidates[-1]["path"]
+
+
+def verify_read_checks(gate, pointer, read, expected):
+    start = len(gate.observe())
+    assert read() == expected
+    calls = [event["path"] for event in gate.observe()[start:] if event["method"] == "GET"]
+    assert len(calls) == 1 and urlsplit(calls[0]).path == urlsplit(pointer).path, calls
+    head_get = calls[0]
+
+    start = len(gate.observe())
+    gate.arm(head_get, "after", method="GET")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(read)
+        try:
+            assert gate.reached.wait(10), "MinIO did not observe the first read proof."
+            late = executor.submit(read)
+            try:
+                late.result(timeout=0.25)
+                raise AssertionError("A later read used a head GET already in flight.")
+            except FutureTimeout:
+                pass
+        finally:
+            gate.open()
+        assert first.result(timeout=10) == expected
+        assert late.result(timeout=10) == expected
+    calls = [event["path"] for event in gate.observe()[start:] if event["method"] == "GET"]
+    assert calls == [head_get] * 2, calls
+    return head_get
 
 
 def durability_settings(env, app_id=APP_ID, bootstrap=False, endpoint=None):
@@ -448,6 +521,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         raise AssertionError("The recovery drill needs tests/smoke/with-minio.py.")
     gate = S3Gate(env["KONAE_TEST_S3_ENDPOINT"]).start()
     write = partial(add_entry, function_writes=function_writes)
+    read = partial(read_entries, function_reads=function_writes)
     durable = durability_settings(env, endpoint=gate.endpoint)
     lab_root.mkdir()
     initial = dict(durable, KONAE_DATA_DIR=str(source_root), KONAE_DURABILITY_BOOTSTRAP="1")
@@ -456,9 +530,25 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         binary, dict(initial, KONAE_COPY_DIR=copy_root, KONAE_COPY_INTERVAL_SECONDS="2"),
     ) as (port, first_process):
         check_protected_admission(port, host, owner if binary.name == "konae" else None)
-        first_cookie, _ = check_app_state(port, host, files, {"entry-once"})
-        active_file = upload_private(port, host, first_cookie, "active.txt", ACTIVE_ATTACHMENT)
+        first_cookie, second_cookie = check_app_state(port, host, files, {"entry-once"})
+        upload_start = len(gate.observe())
+        active_file = upload_private_from_browser(
+            port, host, first_cookie, second_cookie, "active.txt", ACTIVE_ATTACHMENT,
+        )
+        seed_digest = hashlib.sha256(SEED_ATTACHMENT).hexdigest()
+        upload_events = gate.observe()[upload_start:]
+        assert not any(
+            urlsplit(event["path"]).path.endswith(f"/app-data/{seed_digest}")
+            for event in upload_events
+        ), "A new upload transferred a file already in the confirmed recovery point."
+        if env.get("KONAE_S3_BUCKET"):
+            local_files = source_root / "apps" / APP_ID / "data" / "files"
+            assert not (local_files / f"{active_file}.blob").exists()
+            assert not list(local_files.glob(f".{active_file}.blob.upload-*"))
         files.append((active_file, ACTIVE_ATTACHMENT))
+        discarded = upload_private(port, host, first_cookie, "discarded.txt", b"discarded before recovery")
+        deleted = runtime_call(port, host, first_cookie, "files_delete", {"fileId": discarded})
+        assert deleted["deleted"] is True, deleted
         initial_event = len(gate.observe())
         write(port, host, first_cookie, {
             "key": "confirmed-before-cut", "fileId": active_file, "body": "confirmed before crash",
@@ -466,6 +556,8 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         confirmed = ["entry-once", "confirmed-before-cut"]
         pointer = last_confirmed_pointer(gate.observe()[initial_event:])
         check_installation_copy(port, Path(copy_root))
+        expected_rows = runtime_call(port, host, first_cookie, "entries.mine", {})
+        head_get = verify_read_checks(gate, pointer, lambda: read(port, host, first_cookie), expected_rows)
 
         before_start = len(gate.observe())
         gate.arm(pointer, "before", require_other_put=True)
@@ -487,8 +579,26 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         observed = gate.observe()[before_start:]
         assert any(event["method"] == "PUT" and event["path"] != pointer
                    and event.get("status", 0) in range(200, 300) for event in observed), observed
-        terminate(first_process)
-        gate.abort()
+        database = source_root / "apps" / APP_ID / "data" / "database.sqlite"
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as conn:
+            assert conn.execute("SELECT body FROM entries WHERE idempotency_key=?",
+                                ("not-confirmed-before-pointer",)).fetchone() == ("must not publish",)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            pending = executor.submit(read, port, host, first_cookie)
+            try:
+                pending.result(timeout=0.25)
+                raise AssertionError("A read exposed rows while their CAS was held.")
+            except FutureTimeout:
+                pass
+            finally:
+                terminate(first_process)
+                gate.abort()
+            try:
+                pending.result(timeout=10)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("The interrupted read returned rows.")
         thread.join(timeout=10)
         assert not thread.is_alive(), "The interrupted HTTP request did not finish."
         assert failure and not isinstance(failure[0], AssertionError), failure
@@ -500,7 +610,13 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     recovered_root = lab_root / "recovered-before-pointer"
     with start_after_takeover(binary, durable, recovered_root) as (port, replacement):
         cookie, _ = check_app_state(port, host, files, set(confirmed))
-        rows = runtime_call(port, host, cookie, "entries.mine", {})
+        try:
+            app_request(port, host, f"/_konae/files/{discarded}", cookie=cookie)
+        except HTTPError as error:
+            assert error.code == 404, error.code
+        else:
+            raise AssertionError("Recovery brought a deleted file back.")
+        rows = read(port, host, cookie)
         assert "not-confirmed-before-pointer" not in {row["idempotency_key"] for row in rows}
         confirmed_file = next(row["file_id"] for row in rows
                               if row["idempotency_key"] == "confirmed-before-cut")
@@ -554,7 +670,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
                 os.kill(final_process.pid, signal.SIGCONT)
                 time.sleep(0.3)
                 assert final_process.poll() is None, "The resumed old writer exited before fencing checks."
-                expect_fenced("read", lambda: runtime_call(port, host, old_cookie, "entries.mine", {}))
+                expect_fenced("read", lambda: read(port, host, old_cookie))
                 expect_fenced("write", lambda: write(port, host, old_cookie, {
                     "key": "stale-writer-write", "fileId": file_id, "body": "must be refused",
                 }))
@@ -562,6 +678,17 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
                 keys = {row["idempotency_key"] for row in rows}
                 assert "stale-writer-write" not in keys, rows
                 assert "takeover-writer" in keys, rows
+                start = len(gate.observe())
+                gate.arm(head_get, "unavailable", method="GET")
+                try:
+                    expect_fenced("read during S3 failure",
+                                  lambda: read(takeover_port, host, takeover_cookie))
+                finally:
+                    gate.open()
+                assert any(event.get("status") == 503 and event["method"] == "GET"
+                           and event["path"] == head_get for event in gate.observe()[start:])
+                expect_fenced("read after S3 recovered",
+                              lambda: read(takeover_port, host, takeover_cookie))
                 fetched = [event for event in gate.observe()[final_start:]
                            if event["method"] == "GET" and event.get("status", 0) in range(200, 300)]
         finally:
@@ -603,6 +730,9 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         "fileStore": "s3" if env.get("KONAE_S3_BUCKET") else "local",
         "staleDiskRefused": True, "pausedWriterReadFenced": True,
         "pausedWriterWriteFenced": True, "missingReferenceRefused": True,
+        "readPath": "function" if function_writes else "action",
+        "oneHeadGetPerRead": True, "lateReadRevalidated": True, "pendingWalReadBlocked": True,
+        "runningReaderClosedAfterS3Failure": True,
         "s3UnavailableRefused": True,
     }), flush=True)
 
@@ -668,6 +798,9 @@ def main():
             second_rows = runtime_call(port, host, second_cookie, "entries.mine", {})
             assert len(first_rows) == 1 and first_rows[0]["file_id"] == file_id, first_rows
             assert second_rows == [], second_rows
+            if function_writes:
+                assert read_entries(port, host, first_cookie, function_reads=True) == first_rows
+                assert read_entries(port, host, second_cookie, function_reads=True) == []
             body, _ = app_request(port, host, f"/_konae/files/{file_id}", cookie=first_cookie)
             assert body == SEED_ATTACHMENT
             try:

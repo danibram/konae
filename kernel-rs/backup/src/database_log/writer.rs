@@ -23,6 +23,7 @@ thread_local! {
 
 #[derive(Default)]
 pub(super) struct ExternalState {
+    pub access: Arc<tokio::sync::RwLock<()>>,
     pub active: AtomicBool,
     pub uncertain: AtomicBool,
     lost: AtomicBool,
@@ -237,6 +238,7 @@ impl Writer {
         work: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
         self.maintain().await?;
+        let _access = self.external.access.clone().try_write_owned()?;
 
         self.usable = false;
         COMMITTED_FRAMES.set(0);
@@ -339,7 +341,9 @@ impl Writer {
             || (self.lease.segments_since_snapshot() > 0
                 && self.lease.snapshot_age()? >= SNAPSHOT_AGE)
         {
-            self.snapshot().await?;
+            if let Ok(_access) = self.external.access.clone().try_write_owned() {
+                self.snapshot_locked(None).await?;
+            }
         }
 
         Ok(())
@@ -350,6 +354,11 @@ impl Writer {
     }
 
     pub async fn snapshot_with_app_cut(&mut self, app_cut: Option<PreparedAppCut>) -> Result<()> {
+        let _access = self.external.access.clone().try_write_owned()?;
+        self.snapshot_locked(app_cut).await
+    }
+
+    async fn snapshot_locked(&mut self, app_cut: Option<PreparedAppCut>) -> Result<()> {
         self.require_ready()?;
         ensure!(
             !self.external.active.load(Ordering::Acquire),
@@ -384,6 +393,7 @@ impl Writer {
         app_cut: PreparedAppCut,
     ) -> Result<()> {
         self.require_ready()?;
+        let _access = self.external.access.clone().try_write_owned()?;
         ensure!(
             !self.external.active.load(Ordering::Acquire),
             "Cannot replace SQLite during an external transaction."

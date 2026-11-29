@@ -43,7 +43,7 @@ pub async fn run_action(
     action: &ActionDefinition,
     params: Vec<SqlValue>,
 ) -> Result<Ran> {
-    run_action_holding(path, action, params, None, None).await
+    run_action_holding(path, action, params, None, None, false).await
 }
 
 /// Like `run_action`, for a statement that holds one of the Deployment's
@@ -56,7 +56,16 @@ pub async fn run_action_in_slot(
     params: Vec<SqlValue>,
     permit: crate::limits::StatementPermit,
 ) -> Result<Ran> {
-    run_action_holding(path, action, params, Some(permit), None).await
+    run_action_holding(path, action, params, Some(permit), None, false).await
+}
+
+pub(super) async fn run_query_for_response(
+    path: PathBuf,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+    permit: crate::limits::StatementPermit,
+) -> Result<Ran> {
+    run_action_holding(path, action, params, Some(permit), None, true).await
 }
 
 pub async fn run_action_in_slot_with_notify(
@@ -66,7 +75,7 @@ pub async fn run_action_in_slot_with_notify(
     permit: crate::limits::StatementPermit,
     context: notify::MutationContext,
 ) -> Result<Ran> {
-    run_action_holding(path, action, params, Some(permit), Some(context)).await
+    run_action_holding(path, action, params, Some(permit), Some(context), false).await
 }
 
 async fn run_action_holding(
@@ -75,19 +84,30 @@ async fn run_action_holding(
     params: Vec<SqlValue>,
     permit: Option<crate::limits::StatementPermit>,
     notify_context: Option<notify::MutationContext>,
+    verify_response: bool,
 ) -> Result<Ran> {
     let action = action.clone();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         if action.kind == "query" {
-            let connection = app_db::open(&path)?;
-            let started = std::time::Instant::now();
-            run_query_on_connection(&connection, &action, params).map(|rows| Ran {
-                answer: Value::from(rows),
-                rows: Vec::new(),
-                notify_intent: None,
-                sqlite: started.elapsed(),
-            })
+            let run = |connection: &Connection| {
+                let started = std::time::Instant::now();
+                run_query_on_connection(connection, &action, params).map(|rows| Ran {
+                    answer: Value::from(rows),
+                    rows: Vec::new(),
+                    notify_intent: None,
+                    sqlite: started.elapsed(),
+                })
+            };
+            if verify_response {
+                let connection = crate::app_recovery::open_read_for_response(&path)?;
+                crate::app_data::restrict_app_database(&connection, Default::default())?;
+                crate::app_data::arm_deadline(&connection)?;
+                run(&connection)
+            } else {
+                let connection = app_db::open(&path)?;
+                run(&connection)
+            }
         } else {
             run_mutation(&path, &action, params, notify_context)
         }

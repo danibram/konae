@@ -85,26 +85,43 @@ impl LocalFolder {
         expected_size: u64,
         expected_sha256: &str,
     ) -> Result<()> {
+        let target = self.path(deployment, file);
+        let directory = target.parent().context("A file has no folder.")?;
+        let (staged, output) = UploadBody::receive(directory, file, body, expected_size, expected_sha256).await?;
+        output.sync_all().await?;
+        drop(output);
+        tokio::fs::rename(staged.path(), &target).await?;
+        let directory = directory.to_owned();
+        tokio::task::spawn_blocking(move || std::fs::File::open(directory)?.sync_all()).await??;
+        Ok(())
+    }
+}
+
+pub(crate) struct UploadBody(PathBuf);
+
+impl UploadBody {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) async fn receive(
+        directory: &Path,
+        file: &str,
+        body: axum::body::Body,
+        expected_size: u64,
+        expected_sha256: &str,
+    ) -> Result<(Self, tokio::fs::File)> {
         use futures_util::StreamExt;
         use sha2::Digest;
 
-        let target = self.path(deployment, file);
-        let directory = target.parent().context("A file has no folder.")?;
         tokio::fs::create_dir_all(directory).await?;
-        let temp = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
-        struct RemoveTemporary(PathBuf);
-        impl Drop for RemoveTemporary {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_file(&self.0);
-            }
-        }
-
+        let path = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
         let mut output = tokio::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temp)
+            .open(&path)
             .await?;
-        let _cleanup = RemoveTemporary(temp.clone());
+        let staged = Self(path);
         let mut stream = body.into_data_stream();
         let mut hasher = sha2::Sha256::new();
         let mut size = 0u64;
@@ -115,14 +132,17 @@ impl LocalFolder {
             hasher.update(&chunk);
             output.write_all(&chunk).await?;
         }
-        ensure!(size == expected_size, "Upload size or SHA-256 mismatch.");
-        ensure!(hex::encode(hasher.finalize()) == expected_sha256, "Upload size or SHA-256 mismatch.");
-        output.sync_all().await?;
-        drop(output);
-        tokio::fs::rename(&temp, &target).await?;
-        let directory = directory.to_owned();
-        tokio::task::spawn_blocking(move || std::fs::File::open(directory)?.sync_all()).await??;
-        Ok(())
+        ensure!(
+            size == expected_size && hex::encode(hasher.finalize()) == expected_sha256,
+            "Upload size or SHA-256 mismatch."
+        );
+        Ok((staged, output))
+    }
+}
+
+impl Drop for UploadBody {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
