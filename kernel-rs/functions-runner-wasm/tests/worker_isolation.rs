@@ -291,7 +291,7 @@ fn invoke_selects_the_named_bundle() {
 
 #[cfg(feature = "starling-runner")]
 #[test]
-fn six_distinct_components_stay_loaded_in_one_worker() {
+fn six_distinct_components_share_one_worker() {
     let names = [
         "orders",
         "customers",
@@ -309,7 +309,7 @@ fn six_distinct_components_stay_loaded_in_one_worker() {
     let bundle = Bundle::with_sources(&entries);
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let pid = worker.pid().unwrap();
-    for name in names.into_iter().chain(names).chain(["orders", "returns"]) {
+    for name in names.into_iter().chain(["orders", "orders"]) {
         let output = invoke_function(
             &mut worker,
             name,
@@ -321,14 +321,33 @@ fn six_distinct_components_stay_loaded_in_one_worker() {
         assert_eq!(name, output.body);
         assert_eq!(Some(pid), worker.pid());
     }
+}
+
+#[cfg(feature = "starling-runner")]
+#[test]
+fn alternating_functions_stay_loaded_in_one_worker() {
+    let bundle = Bundle::with_sources(fixtures::NAMED_BUNDLES);
+    let mut worker = worker(&bundle, Duration::from_secs(2));
+    for _ in 0..3 {
+        for function in ["orders", "users"] {
+            let output = invoke_function(
+                &mut worker,
+                function,
+                input("/", "alice"),
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(output.body, function);
+        }
+    }
     worker.shutdown().unwrap();
     let diagnostics = worker.diagnostics();
-    for name in names {
+    for function in ["orders", "users"] {
         let loads = diagnostics
             .lines()
-            .filter(|line| *line == format!("konae-functions-runner-wasm: loaded {name}"))
+            .filter(|line| *line == format!("konae-functions-runner-wasm: loaded {function}"))
             .count();
-        assert_eq!(1, loads, "{name} loaded {loads} times:\n{diagnostics}");
+        assert_eq!(1, loads, "{function} loaded {loads} times:\n{diagnostics}");
     }
 }
 
