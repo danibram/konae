@@ -77,10 +77,6 @@ fn cached_file(path: &Path, version: IndexVersion, id: &str) -> Option<Option<Va
 }
 
 fn cache_index(path: &Path, version: IndexVersion, files: HashMap<String, Value>, bytes: usize) {
-    if bytes > INDEX_CACHE_BYTES {
-        invalidate_file_index_path(path);
-        return;
-    }
     let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(old) = cache.entries.remove(path) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
     cache.recent.retain(|entry| entry != path);
@@ -164,13 +160,16 @@ pub async fn find_file_metadata(state: &AppState, deployment: &str, id: &str) ->
     }
     let path = crate::layout::files(&state.data_root, deployment).join("index.json");
     let mut file = tokio::fs::File::open(&path).await.ok()?;
-    let version = index_version(&file.metadata().await.ok()?);
+    let version = file.metadata().await.ok().and_then(|metadata| index_version(&metadata));
     if let Some(version) = version {
         if let Some(file) = cached_file(&path, version, id) { return file; }
     }
     let mut bytes = Vec::new();
     tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await.ok()?;
     let rows = serde_json::from_slice::<Vec<Value>>(&bytes).ok()?;
+    let Some(version) = version.filter(|_| bytes.len() <= INDEX_CACHE_BYTES) else {
+        return rows.into_iter().find(|row| row["id"].as_str() == Some(id));
+    };
     let mut files = HashMap::with_capacity(rows.len());
     for row in rows {
         if let Some(row_id) = row["id"].as_str() {
@@ -178,7 +177,7 @@ pub async fn find_file_metadata(state: &AppState, deployment: &str, id: &str) ->
         }
     }
     let found = files.get(id).cloned();
-    if let Some(version) = version { cache_index(&path, version, files, bytes.len()); }
+    cache_index(&path, version, files, bytes.len());
     found
 }
 
@@ -233,10 +232,10 @@ mod tests {
         let path = directory.join("index.json");
         assert_eq!(cached_hits(&path), 0);
         assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap()["name"], "warm");
-        assert_eq!(cached_hits(&path), 1);
+        assert_eq!(cached_hits(&path), usize::from(cfg!(unix)));
         let absent = Uuid::new_v4().to_string();
         assert!(find_file_metadata(&state, "app", &absent).await.is_none());
-        assert_eq!(cached_hits(&path), 2);
+        assert_eq!(cached_hits(&path), 2 * usize::from(cfg!(unix)));
         invalidate_file_index(&directory);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
