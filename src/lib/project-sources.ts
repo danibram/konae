@@ -1,4 +1,4 @@
-import { McpClient, platformMcp, type AgentExecution } from "../mcp/client";
+import { McpClient, McpError, platformMcp, type AgentExecution } from "../mcp/client";
 import type { MiniAppProject } from "./types";
 import type { DeploymentReceipt } from "../deployments/client";
 import { checkSourceFiles } from "./source-rules";
@@ -64,7 +64,17 @@ export class ProjectSources {
   }
 
   async load() {
-    const result = await this.client.call<{ projects: { project: { id: string; name: string; slug: string }; sources?: ProjectMetadata | null; sourcesRevision?: number; deployment?: DeploymentReceipt | null }[] }>("projects_list", { includeMetadata: true });
+    type ListedProject = { project: { id: string; name: string; slug: string }; sources?: ProjectMetadata | null; sourcesRevision?: number; deployment?: DeploymentReceipt | null };
+    let result: { projects: ListedProject[] };
+    try {
+      result = await this.client.call<{ projects: ListedProject[] }>("projects_list", { includeMetadata: true });
+    } catch (error) {
+      if (!(error instanceof McpError) || error.message !== "Unknown argument includeMetadata.") throw error;
+      const legacy = await this.client.call<{ projects: ListedProject[] }>("projects_list");
+      return this.loadLegacy(legacy.projects);
+    }
+    if (result.projects.some((entry) => !("sources" in entry))) return this.loadLegacy(result.projects);
+
     const missing: ProjectMetadata[] = [];
     const projects: MiniAppProject[] = [];
     const deployments: Record<string, DeploymentReceipt> = {};
@@ -80,6 +90,26 @@ export class ProjectSources {
         manifest: sources.manifest ?? ({ version: 1, visibility: "private" } as MiniAppProject["manifest"]), updatedAt: sources.updatedAt ?? 0,
       };
       projects.push(stub);
+    }
+    return { projects, missing, deployments };
+  }
+
+  private async loadLegacy(entries: { project: { id: string; name: string; slug: string } }[]) {
+    const missing: ProjectMetadata[] = [];
+    const projects: MiniAppProject[] = [];
+    const deployments: Record<string, DeploymentReceipt> = {};
+    for (const { project } of entries) {
+      const inspected = await this.client.call<{ deployment: DeploymentReceipt | null }>("project_inspect", { projectId: project.id });
+      if (inspected.deployment) deployments[project.id] = inspected.deployment;
+      const saved = await this.client.call<SourceResult>("project_sources_read", { projectId: project.id, metadataOnly: true });
+      this.revisions.set(project.id, saved.revision);
+      if (!saved.project) { missing.push({ ...project, manifest: { version: 1, visibility: "private" } as MiniAppProject["manifest"] }); continue; }
+      this.sourcesExist.add(project.id);
+      projects.push({
+        id: saved.project.id, name: saved.project.name, slug: saved.project.slug,
+        files: {}, encodings: {}, directories: saved.project.directories ?? [],
+        manifest: saved.project.manifest ?? ({ version: 1, visibility: "private" } as MiniAppProject["manifest"]), updatedAt: saved.project.updatedAt ?? 0,
+      });
     }
     return { projects, missing, deployments };
   }

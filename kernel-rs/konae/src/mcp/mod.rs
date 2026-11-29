@@ -1146,6 +1146,80 @@ fn audit_partition(actor: &str) -> (String, String) {
 
 
 
+async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> Result<Value> {
+    owner.require("read", None).or_else(|e| {
+        if owner.scopes.iter().any(|scope| scope == "read") {
+            Ok(())
+        } else {
+            Err(e)
+        }
+    })?;
+    let rows = {
+        let db = store(state)?;
+        let mut query =
+            db.prepare("SELECT id,body,revision FROM projects WHERE owner=?1 ORDER BY id")?;
+        query
+            .query_map([&owner.id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, u64>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let rows = rows
+        .into_iter()
+        .filter(|row| owner.projects.is_empty() || owner.projects.contains(&row.0))
+        .collect::<Vec<_>>();
+    if !include_metadata {
+        let projects = rows
+            .into_iter()
+            .map(|(_, body, revision)| {
+                Ok(json!({"project":serde_json::from_str::<Value>(&body)?,"revision":revision}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        return Ok(json!({"projects":projects}));
+    }
+
+    let visible_ids = rows.iter().map(|row| row.0.as_str()).collect::<std::collections::HashSet<_>>();
+    let deployments = {
+        let guard = state.deployments.read().await;
+        let mut visible = HashMap::new();
+        for deployment in guard.values() {
+            if visible_ids.contains(deployment.project_id.as_str()) {
+                visible.insert(
+                    deployment.project_id.clone(),
+                    serde_json::to_value(deployment)?,
+                );
+            }
+        }
+        visible
+    };
+
+    let mut projects = Vec::with_capacity(rows.len());
+    for (id, body, revision) in rows {
+        let _project_lock = database_lock(state, &format!("project:{id}")).await;
+        let sources_revision = {
+            let db = store(state)?;
+            db.query_row("SELECT sources FROM projects WHERE id=?1", [&id], |row| {
+                row.get::<_, u64>(0)
+            })?
+        };
+        let sources = crate::sources::read_metadata(&state.data_root, &id).await?;
+        let sources_revision = if sources.is_some() { sources_revision } else { 0 };
+        let project = serde_json::from_str::<Value>(&body)?;
+        projects.push(json!({
+            "project": project,
+            "revision": revision,
+            "sources": sources,
+            "sourcesRevision": sources_revision,
+            "deployment": deployments.get(&id)
+        }));
+    }
+    Ok(json!({"projects":projects}))
+}
+
 async fn admin_call(
     state: &Konae,
     owner: &Owner,
@@ -1193,65 +1267,7 @@ async fn admin_call(
             }),
         ),
         "projects_list" => {
-            owner.require("read", None).or_else(|e| {
-                if owner.scopes.iter().any(|s| s == "read") {
-                    Ok(())
-                } else {
-                    Err(e)
-                }
-            })?;
-            let rows = {
-                let db = store(state)?;
-                let mut q = db.prepare(
-                    "SELECT id,body,revision,sources FROM projects WHERE owner=?1 ORDER BY id",
-                )?;
-                q.query_map([&owner.id], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, u64>(2)?,
-                        r.get::<_, u64>(3)?,
-                    ))
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?
-            };
-            let rows = rows
-                .into_iter()
-                .filter(|row| owner.projects.is_empty() || owner.projects.contains(&row.0))
-                .collect::<Vec<_>>();
-            let include_metadata = a["includeMetadata"] == true;
-            let deployments = if include_metadata {
-                let guard = state.deployments.read().await;
-                let mut snapshot = HashMap::new();
-                for (id, _, _, _) in &rows {
-                    if let Some(deployment) = find_project_deployment(&guard, id) {
-                        snapshot.insert(id.clone(), deployment.clone());
-                    }
-                }
-                drop(guard);
-                Some(snapshot)
-            } else {
-                None
-            };
-            let mut projects = Vec::with_capacity(rows.len());
-            for (id, body, revision, stored_sources_revision) in rows {
-                let project = serde_json::from_str::<Value>(&body)?;
-                if let Some(deployments) = deployments.as_ref() {
-                    let sources = crate::sources::read_metadata(&state.data_root, &id).await?;
-                    let sources_revision = if sources.is_some() { stored_sources_revision } else { 0 };
-                    let deployment = deployments.get(&id);
-                    projects.push(json!({
-                        "project": project,
-                        "revision": revision,
-                        "sources": sources,
-                        "sourcesRevision": sources_revision,
-                        "deployment": deployment
-                    }));
-                } else {
-                    projects.push(json!({"project":project,"revision":revision}));
-                }
-            }
-            Ok(json!({"projects":projects}))
+            list_projects(state, owner, a["includeMetadata"] == true).await
         }
         "project_create" => {
             let id = a["projectId"]

@@ -88,4 +88,52 @@ describe("project list metadata batch", () => {
     expect(await sources.loadProject("saved")).toBeNull();
     expect(toolCalls).toEqual(["projects_list", "project_sources_read"]);
   });
+
+  test("falls back when an older server rejects the batch argument", async () => {
+    const toolCalls: string[] = [];
+    const fetcher: typeof fetch = async (_input, init = {}) => {
+      const request = JSON.parse(String(init.body)) as { id: string; method: string; params?: { name?: string; arguments?: Record<string, unknown> } };
+      if (request.method === "initialize") return Response.json({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-11-25" } });
+      if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+      const name = request.params?.name ?? "";
+      toolCalls.push(name);
+      if (name === "projects_list" && request.params?.arguments?.includeMetadata) {
+        return Response.json({ jsonrpc: "2.0", id: request.id, error: { code: -32602, message: "Unknown argument includeMetadata." } });
+      }
+      const result = name === "projects_list" ? { projects: [{ project: { id: "legacy", name: "Registry", slug: "legacy" } }] }
+        : name === "project_inspect" ? { deployment: { id: "deployment-legacy" } }
+          : name === "project_sources_read" ? { revision: 7, transfer: null, project: { id: "legacy", name: "Saved", slug: "legacy", directories: [], manifest: { version: 1, visibility: "private" }, updatedAt: 5 } } : {};
+      return Response.json({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { result } } });
+    };
+    const sources = new (await import("./project-sources")).ProjectSources("owner", "/mcp", fetcher);
+
+    const loaded = await sources.load();
+
+    expect(toolCalls).toEqual(["projects_list", "projects_list", "project_inspect", "project_sources_read"]);
+    expect(loaded.projects[0]).toMatchObject({ id: "legacy", name: "Saved" });
+    expect(loaded.deployments).toEqual({ legacy: { id: "deployment-legacy" } });
+    expect(sources.revision("legacy")).toBe(7);
+  });
+
+  test("falls back when a server accepts the argument but returns the old shape", async () => {
+    const toolCalls: string[] = [];
+    const fetcher: typeof fetch = async (_input, init = {}) => {
+      const request = JSON.parse(String(init.body)) as { id: string; method: string; params?: { name?: string } };
+      if (request.method === "initialize") return Response.json({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-11-25" } });
+      if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+      const name = request.params?.name ?? "";
+      toolCalls.push(name);
+      const result = name === "projects_list" ? { projects: [{ project: { id: "legacy", name: "Registry", slug: "legacy" } }] }
+        : name === "project_inspect" ? { deployment: null }
+          : name === "project_sources_read" ? { revision: 0, transfer: null } : {};
+      return Response.json({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { result } } });
+    };
+    const sources = new (await import("./project-sources")).ProjectSources("owner", "/mcp", fetcher);
+
+    const loaded = await sources.load();
+
+    expect(toolCalls).toEqual(["projects_list", "project_inspect", "project_sources_read"]);
+    expect(loaded.projects).toEqual([]);
+    expect(loaded.missing[0]).toMatchObject({ id: "legacy", name: "Registry" });
+  });
 });
