@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use axum::{Json, Router, ServiceExt};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use tower::ServiceBuilder;
@@ -86,6 +86,12 @@ pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneS
 #[derive(Clone)]
 pub(crate) struct Operation(pub(crate) Arc<tokio::sync::OwnedRwLockReadGuard<()>>);
 
+#[derive(Clone)]
+pub(crate) struct RuntimeAppCheck(pub(crate) String);
+
+#[derive(Clone, Copy)]
+pub(crate) struct DatabaseReadResponse;
+
 async fn logical_request(State(state): State<AppState>, mut request: Request, next: axum::middleware::Next) -> Response {
     let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
     request.extensions_mut().insert(operation);
@@ -93,21 +99,63 @@ async fn logical_request(State(state): State<AppState>, mut request: Request, ne
 }
 
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
-    let request = if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|path| path.as_str() == "/{*path}") {
-        match functions::http::dispatch(&state, request).await {
-            Ok(response) => return response,
+    let deployment = crate::deployment_for(&state, request.headers()).await;
+    let app_id = deployment.as_ref()
+        .map(|app| app.id.as_str())
+        .filter(|id| state.app_recovery.protects(id));
+    if let Some(app_id) = app_id
+        && let Err(failure) = state.app_recovery.ensure_available(app_id)
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
+    let matched = request.extensions().get::<axum::extract::MatchedPath>().map(|path| path.as_str());
+    let runtime = matched == Some("/_konae/mcp") && request.method() == Method::POST;
+    let mut request = if matched == Some("/{*path}") && let Some(deployment) = deployment.as_ref() {
+        match functions::http::dispatch(&state, deployment, request).await {
+            Ok(response) => return verify_response(&state, app_id, response).await,
             Err(request) => request,
         }
     } else {
         request
     };
+    if let Some(app_id) = app_id {
+        if runtime {
+            request.extensions_mut().insert(RuntimeAppCheck(app_id.to_owned()));
+        } else if let Err(failure) = state.app_recovery.verify_available(app_id).await {
+            return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+        }
+    }
+    serve_non_function(&state, request, next, app_id).await
+}
+
+async fn serve_non_function(
+    state: &AppState,
+    request: Request,
+    next: axum::middleware::Next,
+    app_id: Option<&str>,
+) -> Response {
     // The legacy handlers join their SQLite work before releasing the copy gate.
     let operation = request.extensions().get::<Operation>().map(|operation| operation.0.clone());
     let task = tokio::spawn(async move {
         let _operation = operation;
         next.run(request).await
     });
-    task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    let response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    verify_response(state, app_id, response).await
+}
+
+async fn verify_response(state: &AppState, app_id: Option<&str>, response: Response) -> Response {
+    if let Some(app_id) = app_id {
+        let verified = if response.extensions().get::<DatabaseReadResponse>().is_some() {
+            state.app_recovery.verify_read_response(app_id).await
+        } else {
+            state.app_recovery.verify_available(app_id).await
+        };
+        if let Err(failure) = verified {
+            return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+        }
+    }
+    response
 }
 
 pub async fn health(State(state): State<AppState>) -> impl IntoResponse {

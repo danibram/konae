@@ -50,7 +50,7 @@ function stop(code = 0) {
 process.on("SIGINT", () => stop(0));
 process.on("SIGTERM", () => stop(0));
 
-const kernelEnv = {
+const kernelEnv: NodeJS.ProcessEnv = {
   ...process.env,
   KONAE_KERNEL_PORT: kernelPort,
   KONAE_DATA_DIR: dataRoot,
@@ -65,6 +65,10 @@ delete kernelEnv.KONAE_S3_REGION;
 delete kernelEnv.KONAE_S3_BUCKET;
 delete kernelEnv.KONAE_S3_PATH_STYLE;
 delete kernelEnv.KONAE_COPY_S3;
+delete kernelEnv.KONAE_COPY_V3_S3;
+for (const name of Object.keys(kernelEnv)) {
+  if (name.startsWith("KONAE_COPY_S3_")) delete kernelEnv[name];
+}
 const editorEnv = {
   ...process.env,
   KONAE_KERNEL_URL: kernelUrl,

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::Client as S3Client;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 const MIB: u64 = 1024 * 1024;
 pub const DEFAULT_QUOTA_BYTES: u64 = 20 * MIB;
@@ -74,6 +74,75 @@ impl LocalFolder {
 
     fn path(&self, deployment: &str, file: &str) -> PathBuf {
         crate::layout::files(&self.root, deployment).join(format!("{file}.blob"))
+    }
+
+    /// Receives one upload beside its final path and publishes it by rename.
+    pub async fn receive_upload(
+        &self,
+        deployment: &str,
+        file: &str,
+        body: axum::body::Body,
+        expected_size: u64,
+        expected_sha256: &str,
+    ) -> Result<()> {
+        let target = self.path(deployment, file);
+        let directory = target.parent().context("A file has no folder.")?;
+        let (staged, output) = UploadBody::receive(directory, file, body, expected_size, expected_sha256).await?;
+        output.sync_all().await?;
+        drop(output);
+        tokio::fs::rename(staged.path(), &target).await?;
+        let directory = directory.to_owned();
+        tokio::task::spawn_blocking(move || std::fs::File::open(directory)?.sync_all()).await??;
+        Ok(())
+    }
+}
+
+pub(crate) struct UploadBody(PathBuf);
+
+impl UploadBody {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) async fn receive(
+        directory: &Path,
+        file: &str,
+        body: axum::body::Body,
+        expected_size: u64,
+        expected_sha256: &str,
+    ) -> Result<(Self, tokio::fs::File)> {
+        use futures_util::StreamExt;
+        use sha2::Digest;
+
+        tokio::fs::create_dir_all(directory).await?;
+        let path = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
+        let mut output = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await?;
+        let staged = Self(path);
+        let mut stream = body.into_data_stream();
+        let mut hasher = sha2::Sha256::new();
+        let mut size = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            size = size.saturating_add(chunk.len() as u64);
+            ensure!(size <= expected_size, "Upload size or SHA-256 mismatch.");
+            hasher.update(&chunk);
+            output.write_all(&chunk).await?;
+        }
+        ensure!(
+            size == expected_size && hex::encode(hasher.finalize()) == expected_sha256,
+            "Upload size or SHA-256 mismatch."
+        );
+        Ok((staged, output))
+    }
+}
+
+impl Drop for UploadBody {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
@@ -231,10 +300,29 @@ impl S3Settings {
         }))
     }
 
-    /// Copies and the revocation record use `KONAE_S3_BUCKET` with an empty
-    /// prefix. `None` without it.
+    /// Copies and their revocation record use dedicated settings when any
+    /// `KONAE_COPY_S3_*` value is set. Otherwise they retain the legacy
+    /// `KONAE_S3_*` settings. `None` when neither configuration exists.
     pub fn copies(get: Vars<'_>) -> Result<Option<Self>> {
-        Ok(Self::files(get)?.map(|settings| Self { prefix: String::new(), ..settings }))
+        const COPY_NAMES: [&str; 6] = [
+            "KONAE_COPY_S3_BUCKET", "KONAE_COPY_S3_ENDPOINT", "KONAE_COPY_S3_REGION",
+            "KONAE_COPY_S3_ACCESS_KEY", "KONAE_COPY_S3_SECRET_KEY", "KONAE_COPY_S3_PATH_STYLE",
+        ];
+        if !COPY_NAMES.iter().any(|name| get(name).is_some()) {
+            return Ok(Self::files(get)?.map(|settings| Self { prefix: String::new(), ..settings }));
+        }
+        let bucket = get("KONAE_COPY_S3_BUCKET")
+            .context("KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.")?;
+        let required = |name: &str| get(name).with_context(|| format!("KONAE_COPY_S3_BUCKET is set, so {name} is required."));
+        Ok(Some(Self {
+            endpoint: required("KONAE_COPY_S3_ENDPOINT")?,
+            region: get("KONAE_COPY_S3_REGION").unwrap_or_else(|| "us-east-1".into()),
+            bucket,
+            prefix: String::new(),
+            access_key: required("KONAE_COPY_S3_ACCESS_KEY")?,
+            secret_key: required("KONAE_COPY_S3_SECRET_KEY")?,
+            path_style: path_style(get, "KONAE_COPY_S3_PATH_STYLE")?,
+        }))
     }
 }
 
@@ -977,7 +1065,7 @@ pub mod tests {
         move |name| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
     }
 
-    /// One bucket holds file bytes under `files/` and copies at its root.
+    /// Legacy settings share one bucket, while dedicated copy settings remain separate.
     #[test]
     fn the_s3_settings_name_one_bucket() {
         let full = [
@@ -996,6 +1084,23 @@ pub mod tests {
         assert_eq!(missing, "KONAE_S3_BUCKET is set, so KONAE_S3_ENDPOINT is required.");
         let keyless = S3Settings::files(&table(&full[..2])).unwrap_err().to_string();
         assert_eq!(keyless, "KONAE_S3_BUCKET is set, so KONAE_S3_ACCESS_KEY is required.");
+
+        let separate = [
+            ("KONAE_COPY_S3_BUCKET", "copies"), ("KONAE_COPY_S3_ENDPOINT", "https://copy.example"),
+            ("KONAE_COPY_S3_ACCESS_KEY", "copy-a"), ("KONAE_COPY_S3_SECRET_KEY", "copy-s"),
+            ("KONAE_S3_BUCKET", "files"), ("KONAE_S3_ENDPOINT", "https://files.example"),
+            ("KONAE_S3_ACCESS_KEY", "files-a"), ("KONAE_S3_SECRET_KEY", "files-s"),
+        ];
+        let files = S3Settings::files(&table(&separate)).unwrap().unwrap();
+        let copies = S3Settings::copies(&table(&separate)).unwrap().unwrap();
+        assert_eq!((files.bucket.as_str(), files.endpoint.as_str(), files.access_key.as_str()), ("files", "https://files.example", "files-a"));
+        assert_eq!((copies.bucket.as_str(), copies.endpoint.as_str(), copies.access_key.as_str()), ("copies", "https://copy.example", "copy-a"));
+        let partial = [("KONAE_COPY_S3_ENDPOINT", "https://copy.example")];
+        assert_eq!(S3Settings::copies(&table(&partial)).unwrap_err().to_string(), "KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.");
+        let missing_credentials = [
+            ("KONAE_COPY_S3_BUCKET", "copies"), ("KONAE_COPY_S3_ENDPOINT", "https://copy.example"),
+        ];
+        assert_eq!(S3Settings::copies(&table(&missing_credentials)).unwrap_err().to_string(), "KONAE_COPY_S3_BUCKET is set, so KONAE_COPY_S3_ACCESS_KEY is required.");
     }
 
     #[test]
@@ -1334,6 +1439,33 @@ pub mod tests {
     async fn the_local_folder_keeps_the_store_contract() {
         let root = std::env::temp_dir().join(format!("konae-local-store-{}", uuid::Uuid::new_v4()));
         store_contract(&LocalFolder::new(&root), &root.join("scratch")).await;
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn local_upload_stream_checks_bytes_and_leaves_no_partial_file() {
+        use sha2::Digest;
+
+        let root = std::env::temp_dir().join(format!("konae-local-upload-{}", uuid::Uuid::new_v4()));
+        let store = LocalFolder::new(&root);
+        let deployment = "app-test";
+        let id = uuid::Uuid::new_v4().to_string();
+        let bytes = vec![0x5a; 1024 * 1024];
+        let checksum = hex::encode(sha2::Sha256::digest(&bytes));
+        store.receive_upload(deployment, &id, axum::body::Body::from(bytes.clone()), bytes.len() as u64, &checksum).await.unwrap();
+        let path = store.path(deployment, &id);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+        let wrong_id = uuid::Uuid::new_v4().to_string();
+        let refused = store.receive_upload(deployment, &wrong_id, axum::body::Body::from("wrong"), bytes.len() as u64, &checksum).await.unwrap_err();
+        assert!(refused.to_string().contains("Upload size or SHA-256 mismatch."));
+        let wrong_hash_id = uuid::Uuid::new_v4().to_string();
+        let wrong_hash = store.receive_upload(deployment, &wrong_hash_id, axum::body::Body::from(vec![0x33; bytes.len()]), bytes.len() as u64, &checksum).await.unwrap_err();
+        assert!(wrong_hash.to_string().contains("Upload size or SHA-256 mismatch."));
+        let directory = path.parent().unwrap();
+        assert!(!directory.join(format!("{wrong_id}.blob")).exists());
+        assert!(!directory.join(format!("{wrong_hash_id}.blob")).exists());
+        assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 }

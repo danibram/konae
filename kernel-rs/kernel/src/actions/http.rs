@@ -16,7 +16,17 @@ pub async fn invoke_action(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Response {
-    let mut response = invoke_action_inner(state, name, headers.clone(), input, None).await;
+    invoke_action_for_runtime(state, name, headers, input, None).await
+}
+
+pub(crate) async fn invoke_action_for_runtime(
+    state: AppState,
+    name: String,
+    headers: HeaderMap,
+    input: Value,
+    deferred_app: Option<&str>,
+) -> Response {
+    let mut response = invoke_action_inner(state, name, headers.clone(), input, None, deferred_app).await;
     crate::functions::trace::attach_request_response(&headers, &mut response);
     response
 }
@@ -37,7 +47,7 @@ pub(crate) async fn invoke_action_pinned(
     headers: HeaderMap,
     input: Value,
 ) -> Response {
-    let mut response = invoke_action_inner(state, name, headers.clone(), input, Some((deployment, actor))).await;
+    let mut response = invoke_action_inner(state, name, headers.clone(), input, Some((deployment, actor)), None).await;
     crate::functions::trace::attach_request_response(&headers, &mut response);
     response
 }
@@ -48,6 +58,7 @@ async fn invoke_action_inner(
     headers: HeaderMap,
     input: Value,
     pinned: Option<(crate::Deployment, crate::auth::AuthUser)>,
+    deferred_app: Option<&str>,
 ) -> Response {
     let (deployment, pinned_actor) = match pinned {
         Some((deployment, actor)) => (deployment, Some(actor)),
@@ -72,6 +83,13 @@ async fn invoke_action_inner(
         Some(value) => value,
         None => return error(StatusCode::NOT_FOUND, "Server action not declared."),
     };
+    let deferred = deferred_app == Some(deployment.id.as_str());
+    let verify_read_response = deferred && action.kind == "query";
+    if deferred && !verify_read_response
+        && let Err(failure) = state.app_recovery.verify_available(&deployment.id).await
+    {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
     if pinned_actor.is_some() && !pinned_mcp_query(action) {
         return error(StatusCode::FORBIDDEN, "Action is not a published authenticated MCP query.");
     }
@@ -139,6 +157,7 @@ async fn invoke_action_inner(
     };
 
     if action.kind == "call" {
+        let _guard = action_lock(&state, &deployment.id, "call").await;
         let traceparent = state.otlp.as_ref().and_then(|_| (headers.get_all(crate::functions::trace::TRACEPARENT).iter().count() == 1)
             .then(|| headers.get(crate::functions::trace::TRACEPARENT).and_then(|value| value.to_str().ok()))
             .flatten());
@@ -157,7 +176,7 @@ async fn invoke_action_inner(
     }
     let db_path = crate::layout::database(&state.data_root, &deployment.id);
 
-    copies::operation::action(&state, &deployment.id, &name, action, async {
+    let mut response = copies::operation::action(&state, &deployment.id, &name, action, async {
         let result = if action.kind == "signal" {
             Ok(Ran {
                 answer: json!({"recorded": true}),
@@ -168,6 +187,7 @@ async fn invoke_action_inner(
         } else {
             let _guard = action_lock(&state, &deployment.id, &action.kind).await;
             match state.guards.statement_permit(&deployment.id).await {
+                Ok(permit) if verify_read_response => super::execution::run_query_for_response(db_path, action, params, permit).await,
                 Ok(permit) if action.notify.is_some() || action.issue.is_some() => crate::run_action_in_slot_with_notify(db_path, action, params, permit,
                     notify::MutationContext { app: deployment.id.clone(), release: deployment.artifact_version.clone(), action: name.clone(),
                         input: input.clone(), account: actor.as_ref().map(|user| user.user_id.clone()),
@@ -245,7 +265,11 @@ async fn invoke_action_inner(
             }
         }
     })
-    .await
+    .await;
+    if verify_read_response {
+        response.extensions_mut().insert(crate::server::DatabaseReadResponse);
+    }
+    response
 }
 
 #[cfg(test)]

@@ -155,6 +155,7 @@ pub fn signup_policy_value(deployment: &Deployment) -> Value {
 /// in `konae.json`, which a running `kernel` binary follows, and the answer
 /// is `signup_policy_value` with `previousMode`.
 pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, entries: Option<Vec<String>>) -> Result<Value> {
+    state.app_recovery.reject_cut_change(id, "change the app signup policy")?;
     let served = |deployments: &HashMap<String, Deployment>| {
         find_project_deployment(deployments, id).ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))
     };

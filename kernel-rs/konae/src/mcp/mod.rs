@@ -1153,6 +1153,7 @@ async fn admin_call(
     name: &str,
     a: Value,
 ) -> Result<Value> {
+    reject_protected_app_write(state, owner, name, &a).await?;
     match name {
         "platform_guide" => super::guide::topic(a["topic"].as_str().unwrap()),
         "platform_describe" => Ok(
@@ -1612,6 +1613,75 @@ async fn admin_call(
             }
         }
         _ => anyhow::bail!("Unknown tool."),
+    }
+}
+
+async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a: &Value) -> Result<()> {
+    let scope = if name == "module_set" {
+        let registry: Value = serde_json::from_str(include_str!("../../../kernel/src/modules.json"))?;
+        registry["modules"][a["module"].as_str().unwrap_or("")]["permission"]
+            .as_str()
+            .unwrap_or("publish")
+            .to_owned()
+    } else {
+        let Some(scope) = recovery_write_scope(name, a["operation"].as_str()) else { return Ok(()) };
+        scope.to_owned()
+    };
+    let project = if name == "release_apply" {
+        let plan = a["planId"].as_str().unwrap_or_default();
+        let row: Option<String> = store(state)?.query_row(
+            "SELECT project FROM plans WHERE id=?1 AND owner=?2",
+            params![plan, owner.id],
+            |row| row.get(0),
+        ).optional()?;
+        let Some(project) = row else { return Ok(()) };
+        project
+    } else {
+        a["projectId"].as_str().unwrap_or_default().to_owned()
+    };
+    let deployment = find_project_deployment(&*state.deployments.read().await, &project);
+    if let Some(deployment) = deployment
+        && state.kernel.app_recovery.protects(&deployment.id)
+    {
+        owned_project(state, owner, &project, &scope)?;
+        state.kernel.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
+    }
+    Ok(())
+}
+
+fn recovery_write_scope(name: &str, operation: Option<&str>) -> Option<&'static str> {
+    match name {
+        "release_apply" | "project_import" | "module_set" | "secret_set" | "secret_delete"
+        | "api_keys_create" | "api_keys_revoke" | "contact_email_set" | "maintenance_set"
+        | "domain_set" | "domain_clear" | "path_set" | "path_clear" | "hostname_set"
+        | "hostname_clear" => Some("publish"),
+        "project_sources_save" | "project_delete" | "project_create" => Some("write"),
+        "database_execute" if !["inspect", "browse", "list-backups"].contains(&operation.unwrap_or("")) => Some("write"),
+        "app_user_enter"
+        | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
+        | "app_invitation_resend" | "app_invitation_revoke" => Some("manage_users"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod recovery_write_tests {
+    use super::recovery_write_scope;
+
+    #[test]
+    fn protected_apps_reject_unpublished_owner_writes_and_keep_reads_open() {
+        for tool in ["release_apply", "project_import", "module_set", "secret_set", "app_user_suspend"] {
+            assert!(recovery_write_scope(tool, None).is_some(), "{tool}");
+        }
+        assert_eq!(recovery_write_scope("project_sources_save", None), Some("write"));
+        assert_eq!(recovery_write_scope("project_delete", None), Some("write"));
+        assert_eq!(recovery_write_scope("database_execute", Some("sql")), Some("write"));
+        assert_eq!(recovery_write_scope("database_execute", Some("inspect")), None);
+        assert_eq!(recovery_write_scope("project_inspect", None), None);
+        assert_eq!(recovery_write_scope("release_plan", None), None);
+        for tool in ["ftps_device_create", "ftps_device_rotate", "ftps_credential_revoke"] {
+            assert_eq!(recovery_write_scope(tool, None), None, "{tool}");
+        }
     }
 }
 

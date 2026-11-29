@@ -61,6 +61,11 @@ pub async fn auth_request(
     if !modules::is_on(&deployment.modules, "auth") {
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
+    if signup
+        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app accounts")
+    {
+        return error(StatusCode::CONFLICT, &failure.to_string());
+    }
     let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()

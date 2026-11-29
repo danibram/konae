@@ -14,12 +14,13 @@ flowchart TB
   NET["Browsers, agents<br/>and other services"] --> PX["Your proxy<br/>TLS for the domain, its subdomains<br/>and every custom domain"]
   PX -->|"Host unchanged"| KN["konae or kernel<br/>one process"]
   KN --> DD[("KONAE_DATA_DIR<br/>one app folder per app,<br/>the email and call queues,<br/>owners and projects under konae")]
-  KN -.->|"KONAE_S3_BUCKET"| BK[("One private bucket<br/>files/ for uploaded bytes<br/>copies/ for scheduled copies")]
+  KN -.->|"KONAE_S3_BUCKET"| FB[("Private bucket<br/>live files under files/")]
+  KN -.->|"KONAE_COPY_S3_BUCKET"| BK[("Private bucket<br/>scheduled copies")]
   KN -.->|"KONAE_COPY_DIR"| CD[("Another disk<br/>scheduled copies")]
   KN -.->|"KONAE_MAIL_TRANSPORT"| ML["Resend, SMTP<br/>or mailbox.jsonl"]
 ```
 
-One process answers every host of the installation. Every installation has the solid arrows, a proxy in front and the data directory, which is the authority for every app. The dashed arrows are settings an operator may add: a bucket for file bytes and copies, another disk for copies, and a mail transport.
+One process answers every host of the installation. Every installation has the solid arrows, a proxy in front and the data directory, which is the authority for every app. The dashed arrows are settings an operator may add: an S3 bucket for live files, an S3 or disk destination for copies, and a mail transport. The S3 destinations can share a bucket.
 
 ## The local stack
 
@@ -166,20 +167,25 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FILES_QUOTA_BYTES` | `20971520` (20 MiB) | Bytes the files of one Deployment may hold together. An upload past it is refused with the configured number, and so is an import whose files exceed it. |
 | `KONAE_FILE_MAX_BYTES` | `2097152` (2 MiB) | Bytes one file may hold. It must not exceed `KONAE_FILES_QUOTA_BYTES`, or the Kernel refuses to start. A browser upload sends the file in one request. An owner's transfers over MCP, exports among them, move in 4 MiB blocks, and `files.list` and copies read in 64 KiB blocks, so a larger file takes more calls there. The proxy in front of `/mcp` must accept bodies of about 5.4 MiB. |
 | `KONAE_SQLITE_HEAP_BYTES` | Half of available memory, including Linux cgroup limits; 256 MiB when unknown | Ceiling on the memory SQLite may hold across every app of the process. A statement that passes it fails with SQLite's out-of-memory error, and the process keeps running. The figure is one for the whole process, so while one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The installation's own stores, owner sign-in and the mail queue, share the figure. The Kernel refuses to start on a value that is not a whole number of bytes above 0. |
-| `KONAE_S3_BUCKET` | unset | The installation's private bucket. File bytes go under `files/` as `files/<app id>/<file id>`, and copies under `copies/` with `KONAE_COPY_S3=1`. Unset keeps file bytes in each app folder's `data/files/`. The index, databases, accounts, sources and `dist/` stay in the data directory either way. See [File bytes in a bucket](#file-bytes-in-a-bucket). |
+| `KONAE_S3_BUCKET` | unset | The live file bucket. File bytes go under `files/` as `files/<app id>/<file id>`. Unset keeps file bytes in each app folder's `data/files/`. Legacy copy settings also use this bucket when no `KONAE_COPY_S3_*` settings are set. The index, databases, accounts, sources and `dist/` stay in the data directory either way. See [File bytes in a bucket](#file-bytes-in-a-bucket). |
 | `KONAE_S3_ENDPOINT` | unset | S3 endpoint URL of `KONAE_S3_BUCKET`. |
 | `KONAE_S3_REGION` | `us-east-1` | S3 region. |
 | `KONAE_S3_ACCESS_KEY`, `KONAE_S3_SECRET_KEY` | required with `KONAE_S3_BUCKET` | The key pair for the bucket. |
 | `KONAE_S3_PATH_STYLE` | `1` | `1` addresses the bucket as `<endpoint>/<bucket>`, `0` as `<bucket>.<endpoint host>`. |
 | `KONAE_COPY_DIR` | unset | Directory, on another disk, that receives scheduled copies of the data directory. It must be outside `KONAE_DATA_DIR`. |
-| `KONAE_COPY_S3` | unset | `1` sends scheduled copies to `copies/` in `KONAE_S3_BUCKET`. |
+| `KONAE_COPY_S3` | unset | `1` sends scheduled copies to `copies/` in the copy destination bucket. Dedicated `KONAE_COPY_S3_*` settings select that destination. Without them, copies use the legacy `KONAE_S3_*` bucket and credentials. |
+| `KONAE_COPY_S3_BUCKET` | unset | Bucket for remote copies and their revocation records. Set with `KONAE_COPY_S3_ENDPOINT`, `KONAE_COPY_S3_ACCESS_KEY` and `KONAE_COPY_S3_SECRET_KEY`. The live file store still follows `KONAE_S3_BUCKET`. |
+| `KONAE_COPY_S3_ENDPOINT` | unset | Endpoint for the dedicated copy bucket. |
+| `KONAE_COPY_S3_REGION` | `us-east-1` | Region for the dedicated copy bucket. |
+| `KONAE_COPY_S3_ACCESS_KEY`, `KONAE_COPY_S3_SECRET_KEY` | required with `KONAE_COPY_S3_BUCKET` | Credentials for the dedicated copy bucket. |
+| `KONAE_COPY_S3_PATH_STYLE` | `1` | `1` addresses the copy bucket as `<endpoint>/<bucket>`, `0` as `<bucket>.<endpoint host>`. |
 | `KONAE_COPY_INTERVAL_SECONDS` | `3600` | Seconds between copies when a copy target is set. The first copy runs at startup. |
 | `KONAE_COPY_HEALTH_DIR` | `$KONAE_DATA_DIR/.copy-health` | Directory for per-target attempt records and verified restore receipts. |
 | `KONAE_COPY_STAGE_BYTES` | available staging space | Upper bound in bytes for the local staging area of a copy. Available disk space can lower the bound. |
 | `KONAE_COPY_READERS` | `512` | Maximum number of open file readers the Kernel can hold while preparing a copy. |
 | `KONAE_COPY_SECRET` | unset | Secret of at least 32 characters that encrypts every file of a copy sent to S3 with AES-256-GCM. `restore` needs the same secret to open such a copy. The secret also signs each copy's manifest and each revocation entry sent to S3, and `restore` from S3 refuses a copy or an entry whose signature is missing or wrong. Directory copies stay unencrypted and unsigned. |
 | `KONAE_COPY_V3_DIR` | unset | Local block-copy repository outside the data directory. The path ends in `copies-v3/<32 lowercase hex digits>`. Requires `KONAE_COPY_SECRET`. |
-| `KONAE_COPY_V3_S3` | unset | 32-digit lowercase hex ID for a block-copy repository in the configured S3 bucket. Use a different ID for each repository. Requires `KONAE_COPY_SECRET`. |
+| `KONAE_COPY_V3_S3` | unset | 32-digit lowercase hex ID for a block-copy repository in the configured copy bucket. Use a different ID for each repository. Requires `KONAE_COPY_SECRET`. |
 | `KONAE_COPY_V3_SECRET` | derived from `KONAE_COPY_SECRET` | Optional data secret for new v3 blocks. Use at least 32 bytes. |
 | `KONAE_COPY_V3_PREVIOUS_SECRETS` | unset | JSON array of earlier v3 data secrets. Keep the secrets needed to read retained copies. Each secret needs at least 32 bytes. |
 | `KONAE_TRUSTED_PROXIES` | unset | Comma-separated proxy IP addresses whose `X-Forwarded-For` header the Kernel trusts for rate limiting. CIDR ranges are refused. |
@@ -296,7 +302,7 @@ KONAE_DATA_DIR=/data konae restore --from /mnt/copies
 KONAE_DATA_DIR=/data konae restore --from s3://konae/copies/ --copy 2026-11-06T14-00-00.000Z
 ```
 
-Run `kernel restore` the same way on an installation of the `kernel` binary. Restoring from `s3://` reads `KONAE_S3_ENDPOINT`, `KONAE_S3_REGION`, `KONAE_S3_ACCESS_KEY` and `KONAE_S3_SECRET_KEY` from the same shell, and `KONAE_COPY_SECRET` when the copies are encrypted. Without `--copy`, restore takes the newest complete copy. From S3 with `KONAE_COPY_SECRET` set, it takes the newest complete copy whose manifest is encrypted and carries a signature that verifies under the secret. It prints a line for each copy it skips and why, and stops after 50 skipped copies or at the first copy it cannot read, so with a secret set and no `--copy` a copy someone else planted in the bucket neither restores nor hides the genuine ones. A manifest over 4 MiB is refused.
+Run `kernel restore` the same way on an installation of the `kernel` binary. Restoring from `s3://` reads the dedicated `KONAE_COPY_S3_*` connection settings when present. Otherwise it reads the legacy `KONAE_S3_*` settings. Supply `KONAE_COPY_SECRET` when the copies are encrypted. Without `--copy`, restore takes the newest complete copy. From S3 with `KONAE_COPY_SECRET` set, it takes the newest complete copy whose manifest is encrypted and carries a signature that verifies under the secret. It prints a line for each copy it skips and why, and stops after 50 skipped copies or at the first copy it cannot read, so with a secret set and no `--copy` a copy someone else planted in the bucket neither restores nor hides the genuine ones. A manifest over 4 MiB is refused.
 
 Restore holds `kernel.lock` until activation finishes. The destination may contain the lock and the filesystem's `lost+found` directory. Any other entry stops restore. Restore also refuses a missing manifest, a wrong or missing encryption key, and a sealed manifest whose signature fails. With a copy secret set, an explicitly selected S3 copy must be encrypted and signed. A missing or invalid revocation record leaves the recovered installation in maintenance. Before changing account state, restore reads back each staged file and compares its size and SHA-256 with the selected manifest. It checks SQLite integrity and foreign keys, project ownership, app folder IDs, published artifacts, addresses and indexed files. A private upload keeps its original app user. A draft keeps its sources and can have no published artifact.
 
@@ -317,7 +323,11 @@ Stop the Kernel before running `reconcile`. For a held restore of an encrypted S
 
 ### File bytes in a bucket
 
-With `KONAE_S3_BUCKET` set, the installation keeps file bytes under `files/` in that bucket, and copies under `copies/` when `KONAE_COPY_S3=1`. One key pair reaches both. Each app's `data/files/index.json` stays in its folder and still decides which files exist and who may read them ([ADR-0009](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)). The Kernel sends only `PutObject`, `GetObject` with a range, `DeleteObject` and `ListObjectsV2`, and every byte passes through it. The browser never gets a bucket URL.
+With `KONAE_S3_BUCKET` set, the installation keeps live files under `files/` in that bucket. Otherwise it keeps them in each app's `data/files/`. The app's `data/files/index.json` records which files exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
+
+To keep live files on disk and send encrypted copies to S3, leave `KONAE_S3_BUCKET` unset. Set `KONAE_COPY_S3=1`, `KONAE_COPY_SECRET`, and the copy bucket, endpoint and credentials. The copy includes the indexed files. The dedicated S3 connection also applies to v3 repositories and revocation records. Installations without dedicated copy settings use their existing `KONAE_S3_*` connection for copies.
+
+If the live store already uses S3, stop the Kernel and run `files-migrate --to local` with the original `KONAE_S3_*` settings. Once migration succeeds, remove those settings and configure the separate copy destination.
 
 `files-store.json` in the data directory records which store holds the bytes, and a Kernel whose settings name another store refuses to start. `files-migrate` moves the bytes between the data directory and the bucket the settings name:
 
@@ -328,7 +338,7 @@ KONAE_DATA_DIR=/data konae files-migrate --to local
 
 It copies every indexed file, reads each back and compares its SHA-256, records the new store, and only then removes the old copies. A missing file or a mismatch stops it before anything switches. An upload writes its bytes before its index entry and a delete removes the entry first, so a crash can leave bytes no index names. `files-reconcile` removes those once they are an hour old, and `--dry-run` only counts them. A serving Kernel holds `kernel.lock` in the data directory, so both commands refuse while it runs, and a Kernel started while `files-migrate` runs refuses to start.
 
-A copy carries the file bytes, read from the bucket after the app's locks are released, so a restore needs no bucket and lands the bytes in each folder. Run `files-migrate --to s3` after a restore to put them back in the bucket.
+A copy carries each indexed file's bytes from its live store after the app's locks are released, so a restore needs only the copy destination and lands the bytes in each folder. If the installation used live S3 files, run `files-migrate --to s3` after restore to move them back to that live bucket. With live files on disk, the restored folders already contain the live bytes.
 
 ## Verified accounts
 

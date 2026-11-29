@@ -90,13 +90,32 @@ pub fn owned_transfer(state: &AppState, principal: &str, a: &Value) -> Result<Op
 async fn cleanup_transfers(state: &AppState) -> Result<()> {
     let ids = {
         let db = store(state)?;
-        let mut query = db.prepare("SELECT id FROM transfers WHERE expires<=?1")?;
+        let mut query = db.prepare("SELECT id,principal,body FROM transfers WHERE expires<=?1")?;
         query
-            .query_map([now_ms()], |r| r.get::<_, String>(0))?
+            .query_map([now_ms()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
-    for id in ids {
+    for (id, principal, body) in ids {
+        if state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(&format!("transfer:{id}"))
+        {
+            continue;
+        }
         let _ = tokio::fs::remove_file(transfer_path(state, &id)?).await;
+        if serde_json::from_str::<Value>(&body).is_ok_and(|value| value["directUpload"] == true) {
+            if let Some(deployment) = principal.strip_prefix("runtime:").and_then(|rest| rest.split(':').next()) {
+                let directory = crate::layout::files(&state.data_root, deployment);
+                if let Ok(mut entries) = tokio::fs::read_dir(directory).await {
+                    while let Some(entry) = entries.next_entry().await? {
+                        if entry.file_name().to_str().is_some_and(|name| name.starts_with(&format!(".{id}.blob.upload-"))) {
+                            let _ = tokio::fs::remove_file(entry.path()).await;
+                        }
+                    }
+                }
+            }
+        }
         store(state)?.execute(
             "DELETE FROM transfers WHERE id=?1 AND expires<=?2",
             params![id, now_ms()],
@@ -140,7 +159,9 @@ pub async fn new_transfer(state: &AppState, principal: &str, value: Value) -> Re
     let id = Uuid::new_v4().to_string();
     let expires = now_ms() + ttl;
     tokio::fs::create_dir_all(state.data_root.join("transfers")).await?;
-    tokio::fs::write(transfer_path(state, &id)?, []).await?;
+    if value["directUpload"] != true {
+        tokio::fs::write(transfer_path(state, &id)?, []).await?;
+    }
     db.execute(
         "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
         params![id, principal, value.to_string(), expires],
@@ -219,7 +240,7 @@ pub async fn receive_body(state: &AppState, principal: &str, id: &str, body: Bod
     {
         let _guard = database_lock(state, &format!("transfer:{id}")).await;
         let t = transfer(state, principal, &json!({"transferId": id}))?;
-        anyhow::ensure!(t["direction"] == "upload" && t["complete"] != true, "Transfer is immutable.");
+        anyhow::ensure!(t["direction"] == "upload" && t["complete"] != true && t["directUpload"] != true, "Transfer is immutable.");
         let size = t["size"].as_u64().unwrap_or(0);
         let mut file = tokio::fs::File::create(&path).await?;
         let mut written = 0u64;
@@ -266,12 +287,23 @@ pub async fn transfer_call(
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
             "Invalid SHA-256 checksum."
         );
+        let direct = runtime && a["name"].is_string();
         let mut body = json!({"direction":"upload","size":size,"sha256":hash,"complete":false,"projectId":a["projectId"]});
+        if direct {
+            body["directUpload"] = json!(true);
+            body["name"] = a["name"].clone();
+            body["type"] = a.get("type").cloned().unwrap_or(json!("application/octet-stream"));
+            body["visibility"] = a.get("visibility").cloned().unwrap_or(Value::Null);
+        }
         if let Some(component) = component {
             crate::package::ensure_upload_space(state, size)?;
             body["component"] = json!(component);
         }
-        return new_transfer(state, principal, body).await;
+        let mut transfer = new_transfer(state, principal, body).await?;
+        if direct {
+            transfer["uploadUrl"] = json!(format!("/_konae/transfers/{}", transfer["transferId"].as_str().unwrap()));
+        }
+        return Ok(transfer);
     }
     let id = a["transferId"].as_str().unwrap();
     let path = transfer_path(state, id)?;
@@ -292,6 +324,10 @@ pub async fn transfer_call(
         return Ok(json!({"ok":true}));
     }
     let mut t = transfer(state, principal, a)?;
+    anyhow::ensure!(
+        t["directUpload"] != true || name == "transfer_cancel",
+        "This upload uses its temporary PUT URL."
+    );
     match name {
         "transfer_cancel" => {
             store(state)?.execute(

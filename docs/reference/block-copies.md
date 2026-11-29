@@ -16,11 +16,11 @@ Generate a separate random 128-bit ID for each new repository, for example with 
 
 The ordinary `KONAE_COPY_DIR` and `KONAE_COPY_S3` settings still select the original writers. Setting the v3 destinations alongside them writes all configured targets from one capture, including its pending-operation check and blob verification. Each target reports its own result under `/_konae/health`. The v3 names are `directory-v3` and `s3-v3`. After publication the worker prunes expired points and collects unreachable blocks. [Pruning and recovery permissions](../recovery-drill.md#pruning-v3-copies)
 
-On a clean volume, set `KONAE_DATA_DIR`, supply the keys, and select the repository root and the point. For S3 also supply the normal copy bucket connection settings. Both operator binaries use the same reader.
+On a clean volume, set `KONAE_DATA_DIR`, supply the keys, and select the repository root and the point. For S3, supply `KONAE_COPY_S3_BUCKET`, `KONAE_COPY_S3_ENDPOINT` and its keys, or the legacy shared `KONAE_S3_*` settings. The `s3://` URL names the bucket and prefix to read. Both operator binaries use the same reader.
 
 ```sh
 konae restore --from "$KONAE_COPY_V3_DIR" --copy "$point" --require-revocation "$witness"
-konae restore --from "s3://$KONAE_S3_BUCKET/copies-v3/$KONAE_COPY_V3_S3/" --copy "$point" --require-revocation "$witness"
+konae restore --from "s3://${KONAE_COPY_S3_BUCKET:-$KONAE_S3_BUCKET}/copies-v3/$KONAE_COPY_V3_S3/" --copy "$point" --require-revocation "$witness"
 ```
 
 The optional witness is the SHA-256 of a specific signed revocation entry in that repository, held independently after the cut. Restore verifies that the entry is present and that it changes the restored account or API key. Without a witness, restore checks the entries returned by the repository. A valid MAC on one entry cannot detect omission of a different entry.

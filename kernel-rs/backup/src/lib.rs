@@ -1,5 +1,7 @@
 //! Write directory v1 and S3 v2 copies. Read directory and S3 copies in either format.
 pub mod blocks;
+#[cfg(feature = "s3")]
+pub mod database_log;
 mod crypto;
 mod reader;
 mod writer;

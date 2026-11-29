@@ -697,6 +697,7 @@ async fn pin(
                 .file_name()
                 .into_string()
                 .map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
+            state.app_recovery.ensure_copy_safe(&app)?;
             cut.deployment(&entry.path(), &layout::folder(staging, &app))?;
             if !remote {
                 cut.attachments(state, staging, &app, prior).await?;

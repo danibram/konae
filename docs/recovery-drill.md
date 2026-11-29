@@ -2,6 +2,8 @@
 
 Run the primary and independent restores on a clean macOS recovery host. Use a dedicated OS account with FileVault, encrypted swap and no other sessions under that account. Keep the live volume unmounted. The recovery host needs the server binary for the installation, Python 3.9 or later, `hdiutil` and `sandbox-exec`. The permissions probe also needs AWS CLI v2.
 
+To reopen one protected app at its latest confirmed state, follow [Recover a published app from S3](app-recovery.md).
+
 ## Prepare the independent repository
 
 The copy beside the live data disappears with that disk. Have a custodian in another account retain the copy objects, their manifests and the whole `copies/revocations/` prefix on independent storage. Include objects referenced by older home copy IDs. Retain healthy internal backup payloads before the source prunes them. A new replica of a point with missing payloads inherits the loss.

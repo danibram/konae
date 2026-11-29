@@ -72,7 +72,7 @@ The listener stages bytes in a private installation directory. It confirms only 
 
 ## Move an app
 
-The destination declaration travels with the app folder. Use `konae pull` to bring the published app declaration into a local folder, then use `konae export` or the app-folder export to carry it to another installation. The receiving operator configures that installation's listener and TLS settings. Device credentials remain in the installation's private secrets database. Issue new credentials there, or rotate them when a team or device changes.
+The destination declaration travels with the app folder. Use `konae pull` to bring the published app declaration into a local folder, then use `konae export` or the app-folder export to carry it to another installation. The receiving operator configures that installation's listener and TLS settings. A normal app export leaves device credentials in the source installation. Issue new credentials on the destination. When you recover a protected app from S3, the encrypted recovery point restores confirmed device credentials. Reconfigure the listener and TLS files. Member credentials expire, and the app account can look up confirmed receipts after signing in again. [S3 app recovery](./app-recovery.md)
 
 Use a Kernel that supports member FTPS uploads when you move an app with those files. It restores their owner-only access alongside their bytes.
 

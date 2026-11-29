@@ -62,6 +62,7 @@ pub struct AppConnection {
     path: PathBuf,
     file: Option<FileId>,
     kernel_effects: Arc<std::sync::atomic::AtomicBool>,
+    durability: Option<crate::app_recovery::ConnectionGuard>,
 }
 
 impl AppConnection {
@@ -95,6 +96,17 @@ impl std::ops::DerefMut for AppConnection {
 
 impl Drop for AppConnection {
     fn drop(&mut self) {
+        if let Some(durability) = self.durability.take() {
+            let can_finish = self.connection.as_ref().is_some_and(Connection::is_autocommit);
+            if let Some(connection) = self.connection.as_ref() {
+                durability.uninstall_wal_hook(connection);
+            }
+            drop(self.connection.take());
+            if can_finish {
+                durability.finish();
+            }
+            return;
+        }
         let (Some(connection), Some(file)) = (self.connection.take(), self.file) else { return };
         // A transaction left open by a panic is not lent to the next caller.
         if !connection.is_autocommit() {
@@ -107,6 +119,27 @@ impl Drop for AppConnection {
 /// Borrows a kept connection to the Database at `path`, or opens one. Each
 /// borrow starts a fresh 2-second deadline.
 pub fn open(path: &Path) -> anyhow::Result<AppConnection> {
+    if crate::app_recovery::protects_path(path) {
+        let protected = crate::app_recovery::open_read_write(path)?;
+        let (connection, durability) = protected.into_parts();
+        let kernel_effects = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        crate::app_data::restrict_app_database(&connection, kernel_effects.clone())?;
+        connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
+        let borrowed = Kept {
+            connection,
+            file: file_id(path).unwrap_or_default(),
+            kernel_effects: kernel_effects.clone(),
+        };
+        crate::app_data::arm_deadline(&borrowed.connection)?;
+        unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(borrowed.connection.handle(), 0) };
+        return Ok(AppConnection {
+            connection: Some(borrowed.connection),
+            path: path.to_owned(),
+            file: None,
+            kernel_effects,
+            durability,
+        });
+    }
     let borrowed = kept_or_open(path, || {
         let connection = Connection::open(path)?;
         let kernel_effects = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -117,14 +150,14 @@ pub fn open(path: &Path) -> anyhow::Result<AppConnection> {
     crate::app_data::arm_deadline(&borrowed.connection)?;
     // Each mutation starts with a fresh last inserted rowid.
     unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(borrowed.connection.handle(), 0) };
-    Ok(AppConnection { connection: Some(borrowed.connection), path: path.to_owned(), file: file_id(path), kernel_effects: borrowed.kernel_effects })
+    Ok(AppConnection { connection: Some(borrowed.connection), path: path.to_owned(), file: file_id(path), kernel_effects: borrowed.kernel_effects, durability: None })
 }
 
 /// Borrows a read-only connection while the caller holds the app's identity lock.
 pub(crate) fn identity_reader(path: &Path) -> rusqlite::Result<AppConnection> {
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    Ok(AppConnection { connection: Some(connection), path: path.to_owned(), file: None, kernel_effects: Arc::new(std::sync::atomic::AtomicBool::new(false)) })
+    Ok(AppConnection { connection: Some(connection), path: path.to_owned(), file: None, kernel_effects: Arc::new(std::sync::atomic::AtomicBool::new(false)), durability: None })
 }
 
 fn kept_or_open<E>(
