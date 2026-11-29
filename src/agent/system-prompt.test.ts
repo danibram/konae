@@ -62,6 +62,7 @@ describe("system prompt", () => {
       "no fetch",
       "If a declared Server Action with an http route can answer, use that instead",
       "StarlingMonkey is the default production runner",
+      "new Hono({ router: new TrieRouter() })",
     ]) {
       expect(prompt).toContain(fragment);
     }
