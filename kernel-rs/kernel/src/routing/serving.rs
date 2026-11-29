@@ -55,14 +55,14 @@ pub(crate) async fn serve_key_with_routes(
     path: String,
     check_pages: bool,
 ) -> Response {
-    let selected = match deployment_for(&state, &headers).await {
-        Some(value) => value,
+    let selected_id = match deployment_for(&state, &headers).await {
+        Some(deployment) => deployment.id,
         None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
-    let _release = crate::named_lock(&state, &format!("publish:{}", selected.id), false).await;
-    let deployment = match crate::deployment_by_id(&state, &selected.id).await {
-        Some(value) => value,
-        None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
+    let _release = crate::named_lock(&state, &format!("publish:{selected_id}"), false).await;
+    let deployment = match deployment_for(&state, &headers).await {
+        Some(value) if value.id == selected_id => value,
+        _ => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
     let publication_headers = crate::security::PublicationHeaders::from_deployment(&state, &deployment);
     let mut response = serve_deployment(state, deployment, headers, path, check_pages).await;
