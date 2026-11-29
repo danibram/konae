@@ -8,7 +8,6 @@ export type FunctionContext<Name extends string = string> = {
 };
 
 export type FunctionHandler = (request: Request, context: FunctionContext) => Response | Promise<Response>;
-export type FunctionShutdown = (signal: AbortSignal) => void | Promise<void>;
 
 export const ACTIONS_VIRTUAL_MODULE = "konae:actions";
 

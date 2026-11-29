@@ -13,12 +13,12 @@ IMPORT(op_worker_failure) void op_worker_failure(const char *, size_t);
 
 enum {
     OK, EXECUTION_FAILED, IMPORT_FORBIDDEN, HEAP_EXHAUSTED, MISSING_HANDLE,
-    INVALID_RESPONSE, MISSING_SHUTDOWN,
+    INVALID_RESPONSE,
 };
 
 static JSContext *ctx;
 static JSRuntime *runtime;
-static JSValue invoke, shutdown, handler, on_shutdown;
+static JSValue invoke, handler;
 static bool import_denied;
 static const char *reply;
 static size_t reply_length;
@@ -140,7 +140,6 @@ EXPORT(guest_init) int guest_init(char *bootstrap, size_t length, size_t heap) {
     JS_FreeValue(ctx, initialized);
     JSValue api = JS_GetPropertyStr(ctx, global, "__konae");
     invoke = JS_GetPropertyStr(ctx, api, "invoke");
-    shutdown = JS_GetPropertyStr(ctx, api, "shutdown");
     JS_SetPropertyStr(ctx, global, "__konae", JS_UNDEFINED);
     JS_FreeValue(ctx, api);
     JS_FreeValue(ctx, global);
@@ -162,7 +161,6 @@ EXPORT(guest_load) int guest_load(char *bytecode, size_t length) {
     JS_FreeValue(ctx, result);
     JSValue exports = JS_GetModuleNamespace(ctx, module);
     handler = JS_GetPropertyStr(ctx, exports, "handle");
-    on_shutdown = JS_GetPropertyStr(ctx, exports, "shutdown");
     JS_FreeValue(ctx, exports);
     return JS_IsFunction(ctx, handler) ? OK : MISSING_HANDLE;
 }
@@ -188,14 +186,6 @@ EXPORT(guest_end_request) void guest_end_request(void) {
     JS_FreeCString(ctx, reply);
     reply = NULL;
     reply_length = 0;
-}
-
-EXPORT(guest_shutdown) int guest_shutdown(void) {
-    if (!JS_IsFunction(ctx, on_shutdown)) return MISSING_SHUTDOWN;
-    JSValue result;
-    int status = settle(JS_Call(ctx, shutdown, JS_UNDEFINED, 1, &on_shutdown), &result);
-    if (status == OK) JS_FreeValue(ctx, result);
-    return status;
 }
 
 EXPORT(guest_spin) void guest_spin(void) {

@@ -4,7 +4,6 @@ use konae_functions_executor::{
     WorkerError,
     protocol::{Input, Output, WorkerLimits},
 };
-use std::time::{Duration, Instant};
 use wasmtime::{
     Engine, Instance, InstancePre, Linker, Module, Store, StoreLimitsBuilder, Trap, UpdateDeadline,
 };
@@ -123,17 +122,6 @@ impl Invocation {
             .get(ptr as usize..ptr as usize + len as usize)
             .ok_or_else(|| WorkerError::new("invalid_response"))?;
         read(bytes)
-    }
-
-    pub fn shutdown(&mut self, grace_ms: u64) -> (bool, Option<String>) {
-        self.store.data_mut().deadline =
-            Instant::now() + Duration::from_millis(grace_ms.min(1000).saturating_sub(15));
-        self.store.set_epoch_deadline(1);
-        match self.call::<(), u32>("guest_shutdown", ()) {
-            Ok(6) => (false, None),
-            Ok(0) => (true, None),
-            _ => (true, Some("shutdown_failed".into())),
-        }
     }
 
     pub fn spin(&mut self) -> Result<()> {
