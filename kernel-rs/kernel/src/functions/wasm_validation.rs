@@ -208,7 +208,7 @@ pub(crate) fn verify_component(
             "The function component has an import outside the allowed host interface.",
         ));
     }
-    let expected_exports = ["handle", "has-shutdown", "shutdown", "spin"];
+    let expected_exports = ["handle", "spin"];
     if exports.len() != expected_exports.len()
         || expected_exports.iter().any(|name| {
             !exports.iter().any(|(actual, kind)| {
@@ -318,18 +318,6 @@ fn runner_exports_match(types: TypesRef<'_>) -> bool {
         types.component_entity_type_of_export("handle").as_ref(),
         &[(&["input"], "string"), (&["limit"], "u32")],
         Some("string"),
-    ) && function_matches(
-        types,
-        types
-            .component_entity_type_of_export("has-shutdown")
-            .as_ref(),
-        &[],
-        Some("bool"),
-    ) && function_matches(
-        types,
-        types.component_entity_type_of_export("shutdown").as_ref(),
-        &[],
-        None,
     ) && function_matches(
         types,
         types.component_entity_type_of_export("spin").as_ref(),
@@ -658,20 +646,8 @@ mod tests {
             .ty()
             .function()
             .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(Some(EncodedPrimitive::Bool.into()));
-        runner.export("has-shutdown", ComponentTypeRef::Func(1));
-        runner
-            .ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
             .result(None);
-        runner.export("shutdown", ComponentTypeRef::Func(2));
-        runner
-            .ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(None);
-        runner.export("spin", ComponentTypeRef::Func(3));
+        runner.export("spin", ComponentTypeRef::Func(1));
 
         let mut types = ComponentTypeSection::new();
         types.ty().instance(&host);
@@ -700,7 +676,7 @@ mod tests {
         component.section(&imports);
         let mut aliases = ComponentAliasSection::new();
         let instance = runner_instance.unwrap();
-        for name in ["handle", "has-shutdown", "shutdown", "spin"] {
+        for name in ["handle", "spin"] {
             aliases.alias(Alias::InstanceExport {
                 instance,
                 kind: ComponentExportKind::Func,
@@ -709,10 +685,7 @@ mod tests {
         }
         component.section(&aliases);
         let mut exports = ComponentExportSection::new();
-        for (index, name) in ["handle", "has-shutdown", "shutdown", "spin"]
-            .into_iter()
-            .enumerate()
-        {
+        for (index, name) in ["handle", "spin"].into_iter().enumerate() {
             exports.export(name, ComponentExportKind::Func, index as u32, None);
         }
         component.section(&exports);
@@ -811,10 +784,7 @@ mod tests {
         }
         component.section(&aliases);
         let mut exports = ComponentExportSection::new();
-        for (index, name) in ["handle", "has-shutdown", "shutdown", "spin"]
-            .into_iter()
-            .enumerate()
-        {
+        for (index, name) in ["handle", "spin"].into_iter().enumerate() {
             exports.export(name, ComponentExportKind::Func, index as u32, None);
         }
         component.section(&exports);

@@ -15,4 +15,4 @@ delete globalThis.op_worker_call;
 delete globalThis.op_worker_body_read;
 delete globalThis.op_worker_failure;
 
-export const { invoke, shutdown } = dispatch(call, read, failure);
+export const { invoke } = dispatch(call, read, failure);

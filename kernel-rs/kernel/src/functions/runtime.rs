@@ -22,7 +22,6 @@ use super::preparation::{self, PreparedPin};
 const INSTANCES: usize = 8;
 const ADMISSION: usize = 64;
 const DEPLOYMENT_ADMISSION: usize = 8;
-const SHUTDOWN: Duration = Duration::from_millis(10);
 
 #[derive(Clone)]
 struct Config {
@@ -608,7 +607,7 @@ impl Lease {
         });
         if output.is_err() && !reusable_failure {
             if let Some(mut worker) = self.worker.take() {
-                let _ = worker.shutdown(SHUTDOWN);
+                let _ = worker.shutdown();
             }
         }
         RunResult {
@@ -641,7 +640,7 @@ fn env_capacity_result(name: &str, default: usize) -> anyhow::Result<usize> {
 
 fn retire(slot: Arc<Slot>) {
     if let Some(mut worker) = slot.worker.blocking_lock().take() {
-        let _ = worker.shutdown(SHUTDOWN);
+        let _ = worker.shutdown();
     }
 }
 
