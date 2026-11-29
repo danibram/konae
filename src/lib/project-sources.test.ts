@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { sourceSavePayload } from "./project-sources";
+import { projectPurpose } from "../components/project-list";
 import type { MiniAppProject } from "./types";
 
 const project = (files: Record<string, string>): MiniAppProject => ({ id: "p", name: "P", slug: "p", files, directories: [], manifest: { version: 1, visibility: "private" }, updatedAt: 1 });
@@ -67,7 +68,7 @@ describe("project list metadata batch", () => {
       const name = request.params?.name ?? "";
       toolCalls.push(name);
       const result = name === "projects_list" ? { projects: [
-        { project: { id: "saved", name: "Registry name", slug: "registry" }, sources: { id: "saved", name: "Saved name", slug: "saved", directories: ["docs"], manifest: { version: 1, visibility: "public" }, updatedAt: 12 }, sourcesRevision: 4, deployment: { id: "deployment-1" } },
+        { project: { id: "saved", name: "Registry name", slug: "registry" }, sources: { id: "saved", name: "Saved name", slug: "saved", directories: ["docs"], manifest: { version: 1, visibility: "public" }, updatedAt: 12, purpose: "Rota &amp; <b>" }, sourcesRevision: 4, deployment: { id: "deployment-1" } },
         { project: { id: "old", name: "Old project", slug: "old" }, sources: null, sourcesRevision: 0, deployment: null },
       ] } : name === "project_sources_read" ? { revision: 4, transfer: null } : {};
       return Response.json({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { result } } });
@@ -79,8 +80,11 @@ describe("project list metadata batch", () => {
     expect(toolCalls).toEqual(["projects_list"]);
     expect(loaded.projects).toEqual([{
       id: "saved", name: "Saved name", slug: "saved", files: {}, encodings: {}, directories: ["docs"],
-      manifest: { version: 1, visibility: "public" }, updatedAt: 12,
+      manifest: { version: 1, visibility: "public" }, updatedAt: 12, purpose: "Rota &amp; <b>",
     }]);
+    expect(projectPurpose(loaded.projects[0])).toBe("Rota & <b>");
+    expect(projectPurpose({ ...loaded.projects[0], purpose: undefined })).toBe("");
+    expect(projectPurpose({ ...loaded.projects[0], files: { "index.html": '<body data-purpose="Fresh edit">' } })).toBe("Fresh edit");
     expect(loaded.missing).toEqual([{ id: "old", name: "Old project", slug: "old", manifest: { version: 1, visibility: "private" } }]);
     expect(loaded.deployments).toEqual({ saved: { id: "deployment-1" } });
     expect(sources.revision("saved")).toBe(4);

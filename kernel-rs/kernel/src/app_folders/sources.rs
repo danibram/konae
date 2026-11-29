@@ -495,7 +495,21 @@ pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
     Ok(Some(normalize_document(&source)?))
 }
 
-/// Reads the saved source metadata without walking `app/` or opening its files.
+const PURPOSE_READ_BYTES: u64 = 64 * 1024;
+
+/// The raw `data-purpose` attribute of `app/index.html`, still HTML-encoded so the
+/// editor decodes it once. Reads only the first 64 KiB of that one file.
+async fn read_purpose(root: &Path, id: &str) -> String {
+    use tokio::io::AsyncReadExt;
+    let Ok(file) = tokio::fs::File::open(layout::sources(root, id).join("index.html")).await else { return String::new() };
+    let mut head = Vec::new();
+    if file.take(PURPOSE_READ_BYTES).read_to_end(&mut head).await.is_err() { return String::new(); }
+    let text = String::from_utf8_lossy(&head);
+    const MARK: &str = "data-purpose=\"";
+    text.find(MARK).map(|at| &text[at + MARK.len()..]).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_owned()
+}
+
+/// Reads the saved source metadata and the page's purpose without walking `app/` or opening other files.
 pub async fn read_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
     if !tokio::fs::try_exists(layout::sources(root, id)).await? { return Ok(None); }
     let settings = crate::Settings::read(root, id)?;
@@ -506,7 +520,7 @@ pub async fn read_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
     let mut directory_names = settings.directories.iter().map(String::as_str).collect::<Vec<_>>();
     directory_names.extend(legacy.as_ref().and_then(|m| m["directories"].as_array()).into_iter().flatten().filter_map(Value::as_str));
     let directories = canonical_directories(directory_names)?;
-    Ok(Some(json!({ "id": id, "name": legacy.as_ref().and_then(|m| m["name"].as_str()).unwrap_or(&settings.name), "slug": legacy.as_ref().and_then(|m| m["slug"].as_str()).unwrap_or(&settings.slug), "manifest": legacy.as_ref().and_then(|m| m.get("manifest")).unwrap_or(&manifest), "directories": directories, "updatedAt": legacy.as_ref().and_then(|m| m["updatedAt"].as_u64()).unwrap_or(settings.updated_at) })))
+    Ok(Some(json!({ "id": id, "name": legacy.as_ref().and_then(|m| m["name"].as_str()).unwrap_or(&settings.name), "slug": legacy.as_ref().and_then(|m| m["slug"].as_str()).unwrap_or(&settings.slug), "manifest": legacy.as_ref().and_then(|m| m.get("manifest")).unwrap_or(&manifest), "directories": directories, "updatedAt": legacy.as_ref().and_then(|m| m["updatedAt"].as_u64()).unwrap_or(settings.updated_at), "purpose": read_purpose(root, id).await })))
 }
 
 /// Returns settings with any legacy saved-source metadata folded in for export.
@@ -658,6 +672,24 @@ mod tests {
         assert_eq!(metadata["name"], "A");
         assert_eq!(metadata["manifest"]["version"], 1);
         assert!(read_metadata(&root, "missing").await.unwrap().is_none());
+        assert_eq!(metadata["purpose"], "", "an app without index.html has an empty purpose");
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn metadata_carries_the_raw_purpose_of_index_html() {
+        let root = std::env::temp_dir().join(format!("konae-source-purpose-{}", Uuid::new_v4()));
+        let page = "<body data-purpose=\"Chores &amp; &quot;rota&quot;\"><main></main></body>";
+        let source = json!({
+            "id":"app_a", "name":"A", "slug":"a", "files":{"index.html": page},
+            "directories":[], "manifest":{"version":1,"visibility":"private"}, "updatedAt":5
+        });
+        setup_settings(&root, "app_a", &source).await;
+        write(&root, "app_a", &source).await.unwrap();
+        let metadata = read_metadata(&root, "app_a").await.unwrap().unwrap();
+        assert_eq!(metadata["purpose"], "Chores &amp; &quot;rota&quot;");
+        tokio::fs::write(layout::sources(&root, "app_a").join("index.html"), "<main></main>").await.unwrap();
+        assert_eq!(read_metadata(&root, "app_a").await.unwrap().unwrap()["purpose"], "");
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

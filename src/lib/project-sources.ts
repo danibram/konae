@@ -5,7 +5,7 @@ import { checkSourceFiles } from "./source-rules";
 import { checkSourceUpload } from "./size";
 import { isEncoded } from "./source-files";
 
-export type ProjectMetadata = { id: string; name: string; slug: string; manifest?: MiniAppProject["manifest"]; directories?: string[]; updatedAt?: number };
+export type ProjectMetadata = { id: string; name: string; slug: string; manifest?: MiniAppProject["manifest"]; directories?: string[]; updatedAt?: number; purpose?: string };
 type SourceResult = { revision: number; transfer: Parameters<McpClient["download"]>[0] | null; project?: ProjectMetadata; cancelled?: boolean };
 export type ReloadedSources = { revision: number; project: MiniAppProject | null; serverSnapshot?: string };
 export class SaveSupersededError extends Error { constructor() { super("This save was replaced by a newer draft before it reached the server."); } }
@@ -95,6 +95,7 @@ export class ProjectSources {
         id: sources.id, name: sources.name, slug: sources.slug,
         files: {}, encodings: {}, directories: sources.directories ?? [],
         manifest: sources.manifest ?? ({ version: 1, visibility: "private" } as MiniAppProject["manifest"]), updatedAt: sources.updatedAt ?? 0,
+        ...(sources.purpose ? { purpose: sources.purpose } : {}),
       };
       projects.push(stub);
     }

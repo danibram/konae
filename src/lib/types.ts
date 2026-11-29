@@ -12,6 +12,8 @@ export type MiniAppProject = {
   manifest: CapsuleManifest;
   modules?: Record<string, { on: boolean; [option: string]: unknown }>;
   updatedAt: number;
+  /** Raw (HTML-encoded) `data-purpose` of index.html. Only list stubs carry it, because their `files` are empty. */
+  purpose?: string;
 };
 
 export type AgentMessage = {
