@@ -1183,29 +1183,31 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
     }
 
     let visible_ids = rows.iter().map(|row| row.0.as_str()).collect::<std::collections::HashSet<_>>();
-    let deployments = {
+    let hosts = {
         let guard = state.deployments.read().await;
-        let mut visible = HashMap::new();
-        for deployment in guard.values() {
-            if visible_ids.contains(deployment.project_id.as_str()) {
-                visible.insert(
-                    deployment.project_id.clone(),
-                    serde_json::to_value(deployment)?,
-                );
-            }
-        }
-        visible
+        guard.iter()
+            .filter(|(_, deployment)| visible_ids.contains(deployment.project_id.as_str()))
+            .map(|(host, deployment)| (deployment.project_id.clone(), host.clone()))
+            .collect::<HashMap<_, _>>()
     };
 
     let mut projects = Vec::with_capacity(rows.len());
-    for (id, body, revision) in rows {
+    for (id, _, _) in rows {
         let _project_lock = database_lock(state, &format!("project:{id}")).await;
-        let sources_revision = {
+        let record = {
             let db = store(state)?;
-            db.query_row("SELECT sources FROM projects WHERE id=?1", [&id], |row| {
-                row.get::<_, u64>(0)
-            })?
+            db.query_row(
+                "SELECT body,revision,sources FROM projects WHERE id=?1 AND owner=?2",
+                params![id, owner.id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?, row.get::<_, u64>(2)?)),
+            ).optional()?
         };
+        let Some((body, revision, sources_revision)) = record else { continue };
+        let deployment = if let Some(host) = hosts.get(&id) {
+            state.deployments.read().await.get(host)
+                .filter(|deployment| deployment.project_id == id)
+                .map(serde_json::to_value).transpose()?
+        } else { None };
         let sources = crate::sources::read_metadata(&state.data_root, &id).await?;
         let sources_revision = if sources.is_some() { sources_revision } else { 0 };
         let project = serde_json::from_str::<Value>(&body)?;
@@ -1214,7 +1216,7 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
             "revision": revision,
             "sources": sources,
             "sourcesRevision": sources_revision,
-            "deployment": deployments.get(&id)
+            "deployment": deployment
         }));
     }
     Ok(json!({"projects":projects}))
@@ -2118,6 +2120,18 @@ mod tests {
         assert_eq!(item["sources"]["name"], "Saved app_visible");
         assert_eq!(item["sourcesRevision"], 2);
         assert!(item["deployment"].is_null());
+
+        let guard = database_lock(&state, "project:app_visible").await;
+        let pending = list_projects(&state, &owner, true);
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            answer = &mut pending => panic!("list returned before the project lock was released: {answer:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        db.execute("UPDATE projects SET owner='next-owner' WHERE id='app_visible'", []).unwrap();
+        drop(guard);
+        assert_eq!(pending.await.unwrap()["projects"], json!([]));
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
