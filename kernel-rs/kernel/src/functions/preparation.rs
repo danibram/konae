@@ -512,6 +512,21 @@ fn check_cache_directory(cache: &Path) -> Result<()> {
             && metadata.mode() & 0o722 == 0o700,
         "Unsafe Wasm cache directory"
     );
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(cache.as_os_str().as_bytes())?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+        ensure!(
+            unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } == 0,
+            "Read the Wasm cache file system: {}",
+            std::io::Error::last_os_error()
+        );
+        ensure!(
+            unsafe { stat.assume_init() }.f_flag & libc::ST_NOEXEC == 0,
+            "KONAE_FUNCTIONS_WASM_CACHE is on a noexec file system. Workers map native code from it."
+        );
+    }
     Ok(())
 }
 
