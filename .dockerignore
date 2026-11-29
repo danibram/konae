@@ -1,6 +1,7 @@
 .git
 .audit/
 .env*
+.konae-owner.env*
 .konae/
 .konae-export-functions.*/
 data/
