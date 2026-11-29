@@ -459,8 +459,10 @@ fn verified_objects(
         };
         if let Some(pin) = pin {
             let mut pinned = pin.lock().unwrap();
+            // Eviction locks a file exclusively just before removing it. The open descriptor
+            // still serves this request, and the next spawn verifies the object again.
             if !pinned.0.contains_key(&key) {
-                pin_file(&mut pinned, &key, file.try_clone()?)?;
+                let _ = pin_file(&mut pinned, &key, file.try_clone()?);
             }
         }
         files.insert(name, file);
