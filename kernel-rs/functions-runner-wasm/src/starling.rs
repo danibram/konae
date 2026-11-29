@@ -308,31 +308,6 @@ impl Invocation {
         Ok(response)
     }
 
-    pub fn shutdown(&mut self, grace_ms: u64) -> (bool, Option<String>) {
-        self.store.data_mut().clear_pollables();
-        self.store.data_mut().deadline =
-            Instant::now() + Duration::from_millis(grace_ms.min(1000).saturating_sub(15));
-        self.store.set_epoch_deadline(1);
-        let result = self
-            .instance
-            .get_typed_func::<(), (bool,)>(&mut self.store, "has-shutdown")
-            .and_then(|function| {
-                let (invoked,) = function.call(&mut self.store, ())?;
-                function.post_return(&mut self.store)?;
-                Ok(invoked)
-            });
-        match result {
-            Ok(false) => (false, None),
-            Ok(true) => (
-                true,
-                self.call("shutdown")
-                    .err()
-                    .map(|_| "shutdown_failed".into()),
-            ),
-            Err(_) => (true, Some("shutdown_failed".into())),
-        }
-    }
-
     pub fn spin(&mut self) -> Result<()> {
         self.call("spin")
     }

@@ -31,7 +31,6 @@
   }
   const requestClass = Request;
   const responseClass = Response;
-  const controllerClass = AbortController;
   const encode = new TextEncoder().encode.bind(new TextEncoder());
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const decode = decoder.decode.bind(decoder);
@@ -43,12 +42,10 @@
   const transferArrayBuffer = ArrayBuffer.prototype.transfer;
   const timerIds = new Set();
   const stringify = JSON.stringify;
-  let controller;
   let requestActive = false;
-  let retirementActive = false;
   const NativeDate = Date;
   const nativeNow = Date.now;
-  const currentTime = () => requestActive || retirementActive ? nativeNow() : 0;
+  const currentTime = () => requestActive ? nativeNow() : 0;
   function KonaeDate(...args) {
     if (!new.target) return new NativeDate(currentTime()).toString();
     return args.length ? new NativeDate(...args) : new NativeDate(currentTime());
@@ -60,7 +57,7 @@
   globalThis.fetch = () => reject('unsupported_runtime_api');
   const nativeRandom = Math.random;
   Math.random = () => {
-    if (!requestActive && !retirementActive) reject('unsupported_runtime_api');
+    if (!requestActive) reject('unsupported_runtime_api');
     return nativeRandom();
   };
   function reject(code) { failure(code); throw new Error(code); }
@@ -249,25 +246,11 @@
       } finally {
         requestActive = false;
         clearRequestTimers();
-        controller = undefined;
       }
     },
     cancel() {
       requestActive = false;
       clearRequestTimers();
-      controller?.abort(new DOMException('Request cancelled', 'AbortError'));
-    },
-    async shutdown(handler) {
-      requestActive = false;
-      clearRequestTimers();
-      controller = new controllerClass();
-      retirementActive = true;
-      try { if (typeof handler === 'function') await handler(controller.signal); }
-      finally {
-        retirementActive = false;
-        controller = undefined;
-      }
-      return 'null';
     },
   };
 })()

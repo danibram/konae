@@ -400,43 +400,43 @@ fn cooperative_cancellation_reuses_the_runner_worker() {
 }
 
 #[test]
-fn shutdown_hook_runs_on_retirement_and_cannot_fail_the_request() {
-    assert_shutdown_reports_failure(
-        "export function shutdown() { throw new Error('cleanup failed'); }",
+fn no_instance_outlives_its_request() {
+    // V8 frees ArrayBuffer bytes through malloc, which may keep the pages, so the test holds a flat string in the isolate heap.
+    let bundle = bundle(&fixtures::holds_memory(
+        "(s => (s.charCodeAt(s.length - 1), s))('x'.repeat(32 << 20))",
+    ));
+    let mut worker = worker(&bundle, Duration::from_secs(5));
+    let pid = worker.pid().unwrap();
+    let body = |worker: &mut Worker, path| {
+        invoke(worker, input(path, "alice"), Duration::from_secs(5))
+            .unwrap()
+            .body
+    };
+    assert_eq!(body(&mut worker, "/"), "0");
+    let idle_kib = fixtures::resident_kib(pid);
+    assert_eq!(body(&mut worker, "/hold"), fixtures::HELD_BYTES.to_string());
+    let limit_kib = idle_kib + fixtures::HELD_BYTES / 2048;
+    let after_kib = fixtures::resident_kib_within(pid, limit_kib);
+    assert!(
+        after_kib <= limit_kib,
+        "worker kept {after_kib} KiB after the reply; {idle_kib} KiB before it"
     );
+    assert_eq!(body(&mut worker, "/"), "0");
+    assert_eq!(worker.pid(), Some(pid));
 }
 
-fn assert_shutdown_reports_failure(hook: &str) {
-    let bundle = bundle(&format!(
-        "export function handle() {{ return new Response('ok'); }} {hook}"
-    ));
+#[test]
+fn a_shutdown_export_is_an_ordinary_export_that_never_runs() {
+    let bundle = bundle(
+        "export function handle() { return new Response('ok'); } export function shutdown() { while (true) {} }",
+    );
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let output = invoke(&mut worker, input("/", "alice"), Duration::from_secs(2)).unwrap();
     assert_eq!(output.body, "ok");
-    assert!(!worker.shutdown_invoked());
-
-    let error = worker.shutdown(Duration::from_millis(250)).unwrap_err();
-    assert!(
-        worker.shutdown_invoked(),
-        "{error}; {}",
-        worker.diagnostics()
-    );
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "shutdown_failed"
-    );
-}
-
-#[test]
-fn shutdown_watchdog_interrupts_a_synchronous_infinite_loop() {
-    assert_shutdown_reports_failure("export function shutdown() { while (true) {} }");
-}
-
-#[test]
-fn shutdown_deadline_covers_a_pending_hook_that_ignores_cancellation() {
-    assert_shutdown_reports_failure(
-        "export async function shutdown() { await new Promise(() => {}); }",
-    );
+    let started = std::time::Instant::now();
+    worker.shutdown().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert_eq!(worker.pid(), None);
 }
 
 #[test]

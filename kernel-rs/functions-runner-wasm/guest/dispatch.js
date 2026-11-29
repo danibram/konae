@@ -98,9 +98,5 @@ export function dispatch(call, read, writeResponse, failure) {
     }
     return stringify({ status: response.status, headers, body: '' });
   }
-
-  async function shutdown(handler) {
-    await handler(new AbortController().signal);
-  }
-  return { invoke, shutdown };
+  return { invoke };
 }

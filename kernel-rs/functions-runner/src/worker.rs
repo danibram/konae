@@ -428,9 +428,7 @@ pub fn worker_main() -> Result<()> {
                 ParentMessage::Cancel { capability } => {
                     reader_bridge.cancel(&capability);
                 }
-                ParentMessage::Invoke { .. }
-                | ParentMessage::Spin { .. }
-                | ParentMessage::Shutdown { .. } => {
+                ParentMessage::Invoke { .. } | ParentMessage::Spin { .. } => {
                     if command_tx.try_send(message).is_err() {
                         std::process::exit(70);
                     }
@@ -448,7 +446,6 @@ pub fn worker_main() -> Result<()> {
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let mut last_runtime = None;
 
     while let Ok(command) = command_rx.recv() {
         match command {
@@ -468,35 +465,28 @@ pub fn worker_main() -> Result<()> {
                     )?;
                     continue;
                 };
-                drop(last_runtime.take());
                 bridge.begin(capability.clone());
-                let (result, completed_runtime) = match executor.block_on(Runtime::new(
+                let mut runtime = None;
+                let result = match executor.block_on(Runtime::new(
                     &function,
                     source.clone(),
                     &limits,
                     bridge.clone(),
                 )) {
-                    Ok(mut runtime) => {
-                        let result = executor.block_on(runtime.invoke(input, capability.clone()));
-                        let completed = result.is_ok();
-                        (result, completed.then_some(runtime))
+                    Ok(created) => {
+                        executor.block_on(runtime.insert(created).invoke(input, capability.clone()))
                     }
-                    Err(error) => (Err(error), None),
+                    Err(error) => Err(error),
                 };
                 bridge.end();
-                last_runtime = if bridge.error().is_none() {
-                    completed_runtime
-                } else {
-                    None
-                };
                 send_invocation_result(&bridge, capability, result)?;
+                drop(runtime);
             }
             ParentMessage::Spin { capability } => {
                 if capability.generation != generation {
                     return Err(anyhow!("generation_mismatch"));
                 }
                 let (function, source) = bundles.iter().next().expect("validated bundle map");
-                drop(last_runtime.take());
                 bridge.begin(capability.clone());
                 let result = executor.block_on(async {
                     let mut runtime =
@@ -505,22 +495,6 @@ pub fn worker_main() -> Result<()> {
                 });
                 bridge.end();
                 send_invocation_result(&bridge, capability, result)?;
-            }
-            ParentMessage::Shutdown { grace_ms } => {
-                let (invoked, error) = if let Some(mut runtime) = last_runtime.take() {
-                    let invoked = runtime.has_shutdown;
-                    let result = executor
-                        .block_on(runtime.shutdown(Duration::from_millis(grace_ms.min(1000))));
-                    let error = result
-                        .err()
-                        .map(|_| bridge.error().unwrap_or_else(|| "shutdown_failed".into()));
-                    (invoked, error)
-                } else {
-                    (false, None)
-                };
-                bridge.end();
-                bridge.send(&ChildMessage::ShutdownComplete { invoked, error })?;
-                break;
             }
             _ => return Err(anyhow!("invalid_command")),
         }

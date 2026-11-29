@@ -197,7 +197,6 @@ pub struct Worker {
     request: u64,
     busy: bool,
     synchronized: bool,
-    shutdown_invoked: bool,
     containment: Containment,
     oom_kills_at_spawn: Option<u64>,
     require_rss: bool,
@@ -525,7 +524,6 @@ impl Worker {
             request: 0,
             busy: false,
             synchronized: true,
-            shutdown_invoked: false,
             containment,
             oom_kills_at_spawn,
             require_rss: wasm_linux,
@@ -597,9 +595,6 @@ impl Worker {
     }
     pub fn diagnostics(&self) -> String {
         String::from_utf8_lossy(&self.stderr.lock().unwrap()).into_owned()
-    }
-    pub fn shutdown_invoked(&self) -> bool {
-        self.shutdown_invoked
     }
     pub fn is_synchronized(&self) -> bool {
         self.synchronized && self.child.is_some()
@@ -965,35 +960,19 @@ impl Worker {
         self.busy = false;
         result
     }
-    pub fn shutdown(&mut self, grace: Duration) -> Result<()> {
+    pub fn shutdown(&mut self) -> Result<()> {
         if self.child.is_none() {
             return Ok(());
         }
-        if self.busy {
-            self.stop();
+        let busy = self.busy;
+        let stopped = self.stop();
+        if busy {
             return Err(fail("worker_busy"));
         }
-        let grace = grace.min(Duration::from_secs(1));
-        let budget = Until(Instant::now() + grace);
-        let result = (|| {
-            self.send(
-                &ParentMessage::Shutdown {
-                    grace_ms: grace.as_millis() as u64,
-                },
-                &budget,
-            )?;
-            match self.receive(&budget)? {
-                ChildMessage::ShutdownComplete { invoked, error } => {
-                    self.shutdown_invoked = invoked;
-                    error.map_or(Ok(()), |code| Err(fail(&code)))
-                }
-                _ => Err(fail("worker_protocol_error")),
-            }
-        })();
-        if !self.stop() && result.is_ok() {
+        if !stopped {
             return Err(fail("containment_cleanup_failed"));
         }
-        result
+        Ok(())
     }
     fn stop(&mut self) -> bool {
         self.synchronized = false;
@@ -1099,7 +1078,7 @@ fn oom_kill_confirmed(before: Option<u64>, after: Option<u64>) -> bool {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let _ = self.shutdown(Duration::from_millis(10));
+        let _ = self.shutdown();
     }
 }
 
