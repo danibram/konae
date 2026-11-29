@@ -64,21 +64,20 @@ export class ProjectSources {
   }
 
   async load() {
-    const result = await this.client.call<{ projects: { project: { id: string; name: string; slug: string } }[] }>("projects_list");
+    const result = await this.client.call<{ projects: { project: { id: string; name: string; slug: string }; sources?: ProjectMetadata | null; sourcesRevision?: number; deployment?: DeploymentReceipt | null }[] }>("projects_list", { includeMetadata: true });
     const missing: ProjectMetadata[] = [];
     const projects: MiniAppProject[] = [];
     const deployments: Record<string, DeploymentReceipt> = {};
-    for (const { project } of result.projects) {
-      const inspected = await this.client.call<{ deployment: DeploymentReceipt | null }>("project_inspect", { projectId: project.id });
-      if (inspected.deployment) deployments[project.id] = inspected.deployment;
-      const saved = await this.client.call<SourceResult>("project_sources_read", { projectId: project.id, metadataOnly: true });
-      this.revisions.set(project.id, saved.revision);
-      if (!saved.project) { missing.push({ ...project, manifest: { version: 1, visibility: "private" } as MiniAppProject["manifest"] }); continue; }
+    for (const entry of result.projects) {
+      const { project, sources, sourcesRevision, deployment } = entry;
+      if (deployment) deployments[project.id] = deployment;
+      this.revisions.set(project.id, sources ? sourcesRevision ?? 0 : 0);
+      if (!sources) { missing.push({ ...project, manifest: { version: 1, visibility: "private" } as MiniAppProject["manifest"] }); continue; }
       this.sourcesExist.add(project.id);
       const stub: MiniAppProject = {
-        id: saved.project.id, name: saved.project.name, slug: saved.project.slug,
-        files: {}, encodings: {}, directories: saved.project.directories ?? [],
-        manifest: saved.project.manifest ?? ({ version: 1, visibility: "private" } as MiniAppProject["manifest"]), updatedAt: saved.project.updatedAt ?? 0,
+        id: sources.id, name: sources.name, slug: sources.slug,
+        files: {}, encodings: {}, directories: sources.directories ?? [],
+        manifest: sources.manifest ?? ({ version: 1, visibility: "private" } as MiniAppProject["manifest"]), updatedAt: sources.updatedAt ?? 0,
       };
       projects.push(stub);
     }

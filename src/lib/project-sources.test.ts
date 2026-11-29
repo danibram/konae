@@ -56,3 +56,36 @@ describe("pinned recovered source saves", () => {
     expect(saveRevision).toBe(7);
   });
 });
+
+describe("project list metadata batch", () => {
+  test("loads source metadata and deployments with one tool call and keeps missing sources", async () => {
+    const toolCalls: string[] = [];
+    const fetcher: typeof fetch = async (_input, init = {}) => {
+      const request = JSON.parse(String(init.body)) as { id: string; method: string; params?: { name?: string } };
+      if (request.method === "initialize") return Response.json({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-11-25" } });
+      if (request.method === "notifications/initialized") return new Response(null, { status: 202 });
+      const name = request.params?.name ?? "";
+      toolCalls.push(name);
+      const result = name === "projects_list" ? { projects: [
+        { project: { id: "saved", name: "Registry name", slug: "registry" }, sources: { id: "saved", name: "Saved name", slug: "saved", directories: ["docs"], manifest: { version: 1, visibility: "public" }, updatedAt: 12 }, sourcesRevision: 4, deployment: { id: "deployment-1" } },
+        { project: { id: "old", name: "Old project", slug: "old" }, sources: null, sourcesRevision: 0, deployment: null },
+      ] } : name === "project_sources_read" ? { revision: 4, transfer: null } : {};
+      return Response.json({ jsonrpc: "2.0", id: request.id, result: { structuredContent: { result } } });
+    };
+    const sources = new (await import("./project-sources")).ProjectSources("owner", "/mcp", fetcher);
+
+    const loaded = await sources.load();
+
+    expect(toolCalls).toEqual(["projects_list"]);
+    expect(loaded.projects).toEqual([{
+      id: "saved", name: "Saved name", slug: "saved", files: {}, encodings: {}, directories: ["docs"],
+      manifest: { version: 1, visibility: "public" }, updatedAt: 12,
+    }]);
+    expect(loaded.missing).toEqual([{ id: "old", name: "Old project", slug: "old", manifest: { version: 1, visibility: "private" } }]);
+    expect(loaded.deployments).toEqual({ saved: { id: "deployment-1" } });
+    expect(sources.revision("saved")).toBe(4);
+    expect(sources.revision("old")).toBe(0);
+    expect(await sources.loadProject("saved")).toBeNull();
+    expect(toolCalls).toEqual(["projects_list", "project_sources_read"]);
+  });
+});

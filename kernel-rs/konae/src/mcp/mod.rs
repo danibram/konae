@@ -516,8 +516,8 @@ pub(super) fn admin_tools(owner: &Owner) -> Vec<Value> {
         ),
         tool(
             "projects_list",
-            "List projects this credential can access.",
-            json!({}),
+            "List projects this credential can access. Set includeMetadata to include saved source metadata and deployments for a project list in one call.",
+            json!({"includeMetadata":{"type":"boolean"}}),
             &[],
             true,
         ),
@@ -1199,23 +1199,57 @@ async fn admin_call(
                     Err(e)
                 }
             })?;
-            let db = store(state)?;
-            let mut q =
-                db.prepare("SELECT id,body,revision FROM projects WHERE owner=?1 ORDER BY id")?;
-            let rows = q
-                .query_map([&owner.id], |r| {
+            let rows = {
+                let db = store(state)?;
+                let mut q = db.prepare(
+                    "SELECT id,body,revision,sources FROM projects WHERE owner=?1 ORDER BY id",
+                )?;
+                q.query_map([&owner.id], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, u64>(2)?,
+                        r.get::<_, u64>(3)?,
                     ))
                 })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let projects = rows
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            let rows = rows
                 .into_iter()
-                .filter(|r| owner.projects.is_empty() || owner.projects.contains(&r.0))
-                .map(|r| Ok(json!({"project":serde_json::from_str::<Value>(&r.1)?,"revision":r.2})))
-                .collect::<Result<Vec<_>>>()?;
+                .filter(|row| owner.projects.is_empty() || owner.projects.contains(&row.0))
+                .collect::<Vec<_>>();
+            let include_metadata = a["includeMetadata"] == true;
+            let deployments = if include_metadata {
+                let guard = state.deployments.read().await;
+                let mut snapshot = HashMap::new();
+                for (id, _, _, _) in &rows {
+                    if let Some(deployment) = find_project_deployment(&guard, id) {
+                        snapshot.insert(id.clone(), deployment.clone());
+                    }
+                }
+                drop(guard);
+                Some(snapshot)
+            } else {
+                None
+            };
+            let mut projects = Vec::with_capacity(rows.len());
+            for (id, body, revision, stored_sources_revision) in rows {
+                let project = serde_json::from_str::<Value>(&body)?;
+                if let Some(deployments) = deployments.as_ref() {
+                    let sources = crate::sources::read_metadata(&state.data_root, &id).await?;
+                    let sources_revision = if sources.is_some() { stored_sources_revision } else { 0 };
+                    let deployment = deployments.get(&id);
+                    projects.push(json!({
+                        "project": project,
+                        "revision": revision,
+                        "sources": sources,
+                        "sourcesRevision": sources_revision,
+                        "deployment": deployment
+                    }));
+                } else {
+                    projects.push(json!({"project":project,"revision":revision}));
+                }
+            }
             Ok(json!({"projects":projects}))
         }
         "project_create" => {
@@ -1950,6 +1984,54 @@ mod tests {
         assert_eq!(answer["revision"], 0);
         assert!(answer["transfer"].is_object(), "a saved v0.8 source document remains available for the editor to migrate");
         assert_eq!(store(&state).unwrap().query_row("SELECT sources FROM projects WHERE id='app_existing'", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn projects_list_batches_saved_metadata_after_project_scope_filtering() {
+        let root = std::env::temp_dir()
+            .join(format!("konae-project-list-batch-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        let state = Konae::for_test(AppState::for_test(&root));
+        let db = store(&state).unwrap();
+        for id in ["app_visible", "app_hidden"] {
+            db.execute(
+                "INSERT INTO projects(id,owner,body,revision,sources) VALUES(?1,'o',?2,3,2)",
+                params![id, json!({"id":id,"name":"Registry","slug":id}).to_string()],
+            ).unwrap();
+            let source = json!({
+                "id":id,"name":format!("Saved {id}"),"slug":id,
+                "files":{"index.html":"<main></main>"},"directories":[],
+                "manifest":{"version":1,"visibility":"private"},"updatedAt":9
+            });
+            crate::Settings::new(id, "Settings", id, &source["manifest"])
+                .write(&state.data_root).await.unwrap();
+            super::super::sources::write(&state.data_root, id, &source)
+                .await.unwrap();
+        }
+        let owner = Owner {
+            id: "o".into(), display: None, scopes: vec!["read".into()],
+            projects: vec!["app_visible".into()], session: false,
+        };
+
+        let legacy = admin_call(&state, &owner, "owner:o", "projects_list", json!({}))
+            .await.unwrap();
+        assert_eq!(legacy["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(legacy["projects"][0]["project"]["id"], "app_visible");
+        assert_eq!(
+            legacy["projects"][0].as_object().unwrap().len(), 2,
+            "the default response keeps the existing project and revision fields"
+        );
+
+        let batched = admin_call(
+            &state, &owner, "owner:o", "projects_list", json!({"includeMetadata":true}),
+        ).await.unwrap();
+        assert_eq!(batched["projects"].as_array().unwrap().len(), 1);
+        let item = &batched["projects"][0];
+        assert_eq!(item["project"]["id"], "app_visible");
+        assert_eq!(item["sources"]["name"], "Saved app_visible");
+        assert_eq!(item["sourcesRevision"], 2);
+        assert!(item["deployment"].is_null());
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
