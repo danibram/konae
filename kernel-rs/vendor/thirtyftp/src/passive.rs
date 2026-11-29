@@ -204,7 +204,12 @@ mod tests {
         let address = listener.local_addr().unwrap();
         // 127.0.0.2 is not the client (127.0.0.1)
         let stranger = tokio::net::TcpSocket::new_v4().unwrap();
-        stranger.bind("127.0.0.2:0".parse().unwrap()).unwrap();
+        // macOS has only 127.0.0.1 on loopback unless aliased, so the test cannot run there without that alias
+        if let Err(error) = stranger.bind("127.0.0.2:0".parse().unwrap()) {
+            assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable, "unexpected bind error: {error}");
+            eprintln!("skipped: 127.0.0.2 is not available on this loopback ({error})");
+            return;
+        }
         let mut stranger = stranger.connect(address).await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         let accepting = tokio::spawn(async move { accept_from(&listener, LOOPBACK, deadline).await });
@@ -217,6 +222,20 @@ mod tests {
         let client = TcpStream::connect(address).await.unwrap();
         let accepted = accepting.await.unwrap().unwrap();
         assert_eq!(accepted.peer_addr().unwrap(), client.local_addr().unwrap());
+    }
+
+    #[tokio::test]
+    async fn accept_from_closes_a_connection_of_another_address_until_the_deadline() {
+        // The expected client is 192.0.2.1 (TEST-NET-1), so a connection from 127.0.0.1 is the stranger. This needs no second loopback address
+        let listener = bind(LOOPBACK, &(0..=0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut stranger = TcpStream::connect(address).await.unwrap();
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let accepting = tokio::spawn(async move { accept_from(&listener, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), deadline).await });
+        let mut byte = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(5), tokio::io::AsyncReadExt::read(&mut stranger, &mut byte)).await.unwrap();
+        assert!(matches!(read, Ok(0) | Err(_)), "the stranger is closed");
+        assert_eq!(accepting.await.unwrap().unwrap_err().kind(), io::ErrorKind::TimedOut, "the port kept waiting for the client");
     }
 
     #[tokio::test]

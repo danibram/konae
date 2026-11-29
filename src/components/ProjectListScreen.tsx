@@ -39,7 +39,7 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
   useEffect(() => {
     try {
       const pending = sessionStorage.getItem("konae:local-history-attachment:v1");
-      if (pending) setAttachment(JSON.parse(pending));
+      if (pending && !(window as { konaeLocalAttachmentDismissed?: boolean }).konaeLocalAttachmentDismissed) setAttachment(JSON.parse(pending));
     } catch { setAttachmentError("The local attachment handoff could not be read. Nothing was uploaded; return to /local and prepare it again."); }
   }, [ownerSession.ownerId]);
   useEffect(() => {
@@ -92,7 +92,7 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
 
   return <>
     <ProjectDashboard projects={loaded.projects} deployments={loaded.deployments} ownerSession={ownerSession} missing={loaded.missing} notice={attachmentError || notice} onDeleteMissing={deleteProject} onDeleteProject={deleteProject} onOpenProject={openProject} onCreateProject={createProject} modelConnected={modelConnected} />
-    {attachment !== null && <Suspense fallback={null}><LocalHistoryAttachmentDialog attachment={attachment} projects={loaded.projects} sources={sources} ownerId={ownerSession.ownerId} onClose={() => setAttachment(null)} onAttached={(conversationId) => {
+    {attachment !== null && <Suspense fallback={null}><LocalHistoryAttachmentDialog attachment={attachment} projects={loaded.projects} sources={sources} ownerId={ownerSession.ownerId} onClose={() => { (window as { konaeLocalAttachmentDismissed?: boolean }).konaeLocalAttachmentDismissed = true; setAttachment(null); }} onAttached={(conversationId) => {
       sessionStorage.removeItem("konae:local-history-attachment:v1"); setAttachment(null); toast(`Local history attached as conversation ${conversationId}. Its files remain a proposal checkpoint; saved sources were not changed.`);
     }} /></Suspense>}
     <ToastRegion toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((item) => item.id !== id))} />
