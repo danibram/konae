@@ -2,7 +2,9 @@
 
 Use S3 durability to reopen a published app at its latest confirmed state after you lose the Kernel's local volume.
 
-Either Kernel binary can protect one published app with a business SQLite database. The S3 repository holds encrypted database changes, published code, app accounts, applied permissions, secrets, and indexed file bytes. The Kernel confirms Server Action, Function, and Files writes after S3 records the recovery point.
+Either Kernel binary can protect one published app with a business SQLite database. The S3 repository holds encrypted database changes, published code, app accounts, applied permissions, secrets, and indexed file bytes. The Kernel confirms Server Action, Function, and Files writes after S3 records the recovery point. When it prepares a new recovery point, it reuses encrypted blocks from the last confirmed point. An indexed file with the same ID, size and SHA-256 keeps its block references, so the Kernel can confirm the change without retrieving that file from active storage.
+
+Server Action queries and GET Functions with database access read confirmed data from local SQLite. The Kernel checks the current S3 head once before replying. Responses ready before the check starts can share it. If the Kernel cannot verify the head or finds that another Kernel took over, it returns HTTP 503.
 
 ## Configure the repository
 

@@ -24,11 +24,12 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Changed
 
+- Protected Server Action queries and GET Functions read local SQLite and check the S3 head once before responding. Responses ready together can share that check. [App recovery](./docs/app-recovery.md)
+- Browser uploads use one request to open a transfer and one PUT with disk or S3 storage. Apps protected by S3 recovery reuse previously confirmed file blocks when publishing the next recovery point. [File uploads](./docs/guides/upload-files.md) · [App recovery](./docs/app-recovery.md)
 - StarlingMonkey now serves server functions by default. Installations can select deno_core with `KONAE_FUNCTIONS_RUNNER_KIND=deno`.
 - Server Actions and HTTP routes check app sessions on worker threads with read-only SQLite connections. HTTP routes use the same approach for API keys. Requests without a session token skip the session lookup.
 - Usage groups counters for up to 2 ms before writing them in the background. A mutation that declares a Signal still waits for confirmation that the Signal was written.
 - Mutations commit notice intentions with their row changes. Operators moving legacy Calls can rehearse the offline migration and rollback before upgrading the installation. [Queue migration](./docs/architecture.md#migrating-the-legacy-queues)
-- Browser uploads to a disk-backed Kernel use a temporary PUT URL. The Kernel verifies the bytes while streaming them to disk and confirms the upload after saving its index entry. [File uploads](./docs/sdk.md#file-storage-files)
 
 ### Fixed
 

@@ -1,4 +1,4 @@
-"""Forward signed S3 HTTP requests and pause one observed PUT for recovery drills."""
+"""Forward signed S3 requests and interrupt selected requests for recovery drills."""
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Event, Lock, Thread
@@ -16,6 +16,7 @@ class S3Gate:
         self.lock = Lock()
         self.events = []
         self.target = None
+        self.method = None
         self.stage = None
         self.require_other_put = False
         self.other_put_confirmed = False
@@ -55,10 +56,16 @@ class S3Gate:
                          "body": body}
                 with gate.lock:
                     gate.events.append(event)
-                    should_gate = (gate.target == self.path and self.command == "PUT"
+                    should_gate = (gate.target == self.path and self.command == gate.method
                                    and gate.stage is not None
                                    and (not gate.require_other_put or gate.other_put_confirmed))
                     stage = gate.stage if should_gate else None
+                if stage == "unavailable":
+                    event["status"] = 503
+                    self.send_response(503)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if stage == "aborted":
                     event["aborted"] = True
                     self.close_connection = True
@@ -125,11 +132,12 @@ class S3Gate:
         with self.lock:
             return list(self.events)
 
-    def arm(self, observed_path, stage, require_other_put=False):
-        if stage not in {"before", "after"}:
-            raise ValueError("Gate stage must be before or after.")
+    def arm(self, observed_path, stage, require_other_put=False, method="PUT"):
+        if stage not in {"before", "after", "unavailable"}:
+            raise ValueError("Invalid S3 gate stage.")
         with self.lock:
             self.target = observed_path
+            self.method = method
             self.stage = stage
             self.require_other_put = require_other_put
             self.other_put_confirmed = False

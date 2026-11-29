@@ -108,6 +108,7 @@ pub(crate) struct ProtectedConnection {
     connection: Option<Connection>,
     guard: Option<ConnectionGuard>,
     read_fence: Option<Arc<ProtectedApp>>,
+    _local_read: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
 }
 
 impl ProtectedConnection {
@@ -203,7 +204,13 @@ impl AppRecovery {
             .cloned();
         let Some(app) = app else { return Ok(()) };
         ensure!(app.is_ready(), "App {app_id} has no valid S3 writer lease.");
-        let cut = match repository::prepare(&app.repository, root, app_id, files).await {
+        let prepared = async {
+            let reference = app.database.app_cut_ref().await?
+                .context("Protected app has no confirmed cut.")?;
+            let previous = app.repository.app_cut_reuse(&reference).await?;
+            repository::prepare(&app.repository, root, app_id, files, Some(previous)).await
+        }.await;
+        let cut = match prepared {
             Ok(cut) => cut,
             Err(failure) => {
                 app.unavailable.store(true, Ordering::Release);
@@ -222,11 +229,24 @@ impl AppRecovery {
     }
 
     pub async fn verify_available(&self, app_id: &str) -> Result<()> {
+        self.verify(app_id, false).await
+    }
+
+    pub(crate) async fn verify_read_response(&self, app_id: &str) -> Result<()> {
+        self.verify(app_id, true).await
+    }
+
+    async fn verify(&self, app_id: &str, read_response: bool) -> Result<()> {
         self.ensure_available(app_id)?;
         let Some(database) = self.database(app_id) else {
             return Ok(());
         };
-        if let Err(failure) = database.verify_reader().await {
+        let verified = if read_response {
+            database.verify_read_response().await
+        } else {
+            database.verify_reader().await
+        };
+        if let Err(failure) = verified {
             self.mark_unavailable(app_id);
             return Err(failure).with_context(|| {
                 format!("App {app_id} cannot prove its current S3 durability lease.")
@@ -316,12 +336,22 @@ mod tests {
 }
 
 pub(crate) fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedConnection> {
+    open_database_with_fence(path, flags, false)
+}
+
+/// The HTTP caller verifies the response after it has built the body.
+pub(crate) fn open_read_for_response(path: &Path) -> Result<ProtectedConnection> {
+    open_database_with_fence(path, OpenFlags::SQLITE_OPEN_READ_ONLY, true)
+}
+
+fn open_database_with_fence(path: &Path, flags: OpenFlags, verify_response: bool) -> Result<ProtectedConnection> {
     let app = protected_databases()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(path)
         .and_then(Weak::upgrade);
-    let read_fence = app.clone();
+    let mut local_read = None;
+    let read_fence = if verify_response { None } else { app.clone() };
     let mut guard = if let Some(app) = app.as_ref() {
         ensure!(app.is_ready(), "App {} has no valid S3 writer lease.", app.id);
         if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
@@ -336,11 +366,21 @@ pub(crate) fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedCo
                 wal_hook: None,
             })
         } else {
-            blocking_runtime(app.runtime.clone(), {
-                let database = app.database.clone();
-                async move { database.verify_reader().await }
-            })
-            .with_context(|| format!("Could not verify the durable reader for app {}.", app.id))?;
+            let database = app.database.clone();
+            local_read = Some(match database.try_local_read() {
+                Some(guard) => guard,
+                None => blocking_runtime(app.runtime.clone(), async move {
+                    Ok(database.begin_local_read().await)
+                })?,
+            });
+            ensure!(app.is_ready(), "App {} has no valid S3 writer lease.", app.id);
+            if !verify_response {
+                blocking_runtime(app.runtime.clone(), {
+                    let database = app.database.clone();
+                    async move { database.verify_reader().await }
+                })
+                .with_context(|| format!("Could not verify the durable reader for app {}.", app.id))?;
+            }
             None
         }
     } else {
@@ -376,6 +416,7 @@ pub(crate) fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedCo
         connection: Some(connection),
         guard,
         read_fence,
+        _local_read: local_read,
     })
 }
 

@@ -6,9 +6,15 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, Transaction};
 use serde_json::Value;
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
-use tokio::sync::{Mutex, OwnedMutexGuard, mpsc, oneshot};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, mpsc, oneshot};
 
-type Job = Box<dyn for<'a> FnOnce(&'a mut Writer) -> Pin<Box<dyn Future<Output = ()> + 'a>> + Send>;
+type Work = Box<dyn for<'a> FnOnce(&'a mut Writer) -> Pin<Box<dyn Future<Output = ()> + 'a>> + Send>;
+type ReadCheck = oneshot::Sender<std::result::Result<(), Arc<str>>>;
+
+enum Job {
+    Run(Work),
+    VerifyResponse(ReadCheck),
+}
 
 const WAITING_OPERATIONS: usize = 32;
 
@@ -32,13 +38,12 @@ enum Startup {
 pub struct Database {
     requests: mpsc::Sender<Job>,
     external: Arc<ExternalState>,
-    external_gate: Arc<Mutex<()>>,
 }
 
 /// Prevents an automatic WAL snapshot while an external SQLite connection is open.
 pub struct ExternalCommitGuard {
     external: Arc<ExternalState>,
-    _gate: OwnedMutexGuard<()>,
+    _gate: OwnedRwLockWriteGuard<()>,
     resolved: bool,
 }
 
@@ -121,7 +126,6 @@ impl Database {
             Startup::Recovered(recovery) => recovery.heartbeat_interval(),
         };
         let external = Arc::new(ExternalState::default());
-        let external_gate = Arc::new(Mutex::new(()));
         let (requests, receiver) = mpsc::channel(WAITING_OPERATIONS);
         let (ready, waiting) = oneshot::channel();
         std::thread::Builder::new()
@@ -195,7 +199,6 @@ impl Database {
         Ok(Self {
             requests,
             external,
-            external_gate,
         })
     }
 
@@ -221,6 +224,24 @@ impl Database {
             })
         })
         .await
+    }
+
+    /// Checks a completed SQLite response against a fresh authenticated head.
+    pub async fn verify_read_response(&self) -> Result<()> {
+        let (reply, waiting) = oneshot::channel();
+        self.send(Job::VerifyResponse(reply)).await?;
+        waiting
+            .await
+            .context("Durable database stopped before verifying the response.")?
+            .map_err(|failure| anyhow::anyhow!("{failure}"))
+    }
+
+    pub fn try_local_read(&self) -> Option<OwnedRwLockReadGuard<()>> {
+        self.external.access.clone().try_read_owned().ok()
+    }
+
+    pub async fn begin_local_read(&self) -> OwnedRwLockReadGuard<()> {
+        self.external.access.clone().read_owned().await
     }
 
     pub async fn read<T: Send + 'static>(
@@ -329,7 +350,7 @@ impl Database {
         if !self.is_ready_for_read() {
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
-        let gate = self.external_gate.clone().lock_owned().await;
+        let gate = self.external.access.clone().write_owned().await;
         let external = self.external.clone();
         let guard = self
             .run(move |writer, reply| {
@@ -397,15 +418,18 @@ impl Database {
         + 'static,
     ) -> Result<T> {
         let (reply, waiting) = oneshot::channel();
-        let job: Job = Box::new(move |writer| work(writer, reply));
+        self.send(Job::Run(Box::new(move |writer| work(writer, reply)))).await?;
+        waiting
+            .await
+            .context("Durable database stopped before returning a result.")?
+    }
+
+    async fn send(&self, job: Job) -> Result<()> {
         self.requests
             .send(job)
             .await
             .ok()
-            .context("Durable database is unavailable.")?;
-        waiting
-            .await
-            .context("Durable database stopped before returning a result.")?
+            .context("Durable database is unavailable.")
     }
 }
 
@@ -429,6 +453,7 @@ async fn recover_after_takeover(
 async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: Duration) {
     let mut heartbeat = tokio::time::interval(interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut next_job = None;
     loop {
         tokio::select! {
             biased;
@@ -437,8 +462,31 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                     break;
                 }
             }
-            job = requests.recv() => match job {
-                Some(job) => job(&mut writer).await,
+            job = async {
+                match next_job.take() {
+                    Some(job) => Some(job),
+                    None => requests.recv().await,
+                }
+            } => match job {
+                Some(Job::Run(work)) => work(&mut writer).await,
+                Some(Job::VerifyResponse(first)) => {
+                    let mut batch = vec![first];
+                    // Every response in the batch was built before this GET starts.
+                    for _ in 0..WAITING_OPERATIONS {
+                        match requests.try_recv() {
+                            Ok(Job::VerifyResponse(reply)) => batch.push(reply),
+                            Ok(job) => {
+                                next_job = Some(job);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let result = writer.verify_reader().await.map_err(|failure| Arc::from(format!("{failure:#}")));
+                    for reply in batch {
+                        let _ = reply.send(result.clone());
+                    }
+                }
                 None => break,
             }
         }

@@ -129,7 +129,7 @@ pub fn lookup_receipt(
     key: &str,
     budget: &Budget,
 ) -> Result<Option<String>> {
-    let connection = RequestConnection::open(database, true, budget)?;
+    let connection = RequestConnection::open(database, true, false, budget)?;
     let stored: Option<(String, Option<String>)> = connection.internal(|| {
         connection.sql(|| {
             connection
@@ -213,6 +213,7 @@ pub struct Invocation {
     actor: Option<String>,
     actor_scope: String,
     method: String,
+    verify_read_response: bool,
     key: Option<String>,
     fingerprint: String,
     budget: Budget,
@@ -226,6 +227,14 @@ pub struct Invocation {
 
 /// El caller ya comprobó identidad, módulos y permisos actuales y mantiene el bloqueo de publicación.
 pub fn admit(config: InvocationConfig, budget: Budget) -> Result<Admission> {
+    admit_with_response_check(config, budget, false)
+}
+
+pub(super) fn admit_with_response_check(
+    config: InvocationConfig,
+    budget: Budget,
+    verify_read_response: bool,
+) -> Result<Admission> {
     budget.check()?;
     if !matches!(config.method.as_str(), "GET" | "POST")
         || !config.function.methods.contains(&config.method)
@@ -325,6 +334,7 @@ pub fn admit(config: InvocationConfig, budget: Budget) -> Result<Admission> {
         actor: config.actor,
         actor_scope,
         method: config.method,
+        verify_read_response,
         key,
         fingerprint,
         budget,
@@ -568,6 +578,7 @@ impl Invocation {
             self.connection = Some(RequestConnection::open(
                 path,
                 self.method == "GET",
+                self.verify_read_response,
                 &self.budget,
             )?);
         }
@@ -706,14 +717,18 @@ struct RequestConnection {
     budget: Budget,
 }
 impl RequestConnection {
-    fn open(path: &PathBuf, read_only: bool, budget: &Budget) -> Result<Self> {
+    fn open(path: &PathBuf, read_only: bool, verify_read_response: bool, budget: &Budget) -> Result<Self> {
         budget.check()?;
         let flags = if read_only {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         } else {
             OpenFlags::SQLITE_OPEN_READ_WRITE
         };
-        let db = crate::app_recovery::open_database(path, flags).map_err(|_| Failure::storage())?;
+        let db = if read_only && verify_read_response {
+            crate::app_recovery::open_read_for_response(path)
+        } else {
+            crate::app_recovery::open_database(path, flags)
+        }.map_err(|_| Failure::storage())?;
         let progress = budget.clone();
         db.progress_handler(100, Some(move || progress.check().is_err()))
             .map_err(|_| Failure::storage())?;

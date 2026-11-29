@@ -607,7 +607,7 @@ fn trusted_receipt_flag_does_not_authorize_trigger_or_view_access() {
     let raw = Connection::open(&fixture.path).unwrap();
     raw.execute_batch("CREATE VIEW receipt_view AS SELECT response_json FROM __konae_function_receipts;
         CREATE TRIGGER receipt_trigger AFTER INSERT ON __konae_function_receipts BEGIN INSERT INTO leaked(secret) SELECT response_json FROM __konae_function_receipts; END;").unwrap();
-    let conn = RequestConnection::open(&fixture.path, false, &budget()).unwrap();
+    let conn = RequestConnection::open(&fixture.path, false, false, &budget()).unwrap();
     let view: Result<String> = conn.internal(|| {
         conn.sql(|| {
             conn.db
