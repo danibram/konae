@@ -25,6 +25,9 @@ tempfile = "3"
 anyhow = "1.0"
 wasmtime = { version = "=38.0.4", default-features = false, features = ["std", "runtime", "cranelift", "parallel-compilation"] }
 
+[patch.crates-io]
+wasmtime = { path = "../vendor/wasmtime" }
+
 [profile.release.build-override]
 opt-level = 3
 
