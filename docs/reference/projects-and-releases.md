@@ -1,14 +1,50 @@
 # Projects and releases
 
-A project holds an app's sources, and a release publishes them as the Deployment, with its contract, contact email, maintenance state and transfers.
+This page states the owner tools that create a project, publish it, set its contact email, put it in maintenance and move its bytes.
+
+A project holds an app's sources. A release publishes them as the Deployment, and the Action Contract describes its actions.
+
+| Tool | Needs | Read-back | Section |
+| --- | --- | --- | --- |
+| `project_create` | `write` | `project_inspect` | [Projects](#projects) |
+| `project_sources_save` | `write` | `project_sources_read` | [Projects](#projects) |
+| `project_delete` | `write` | `projects_list` | [Projects](#projects) |
+| `release_plan` | `publish` | Its answer is the plan | [Build and publish](#build-and-publish) |
+| `release_apply` | `publish` | `project_inspect` | [Build and publish](#build-and-publish) |
+| `contact_email_set` | `publish` | `contact_email_read` | [Contact email](#contact-email) |
+| `maintenance_set` | `publish` | `maintenance_read` | [Maintenance](#maintenance) |
+| `transfer_begin`, `transfer_write`, `transfer_complete` | `write` or `publish` | `transfer_status` | [Transfers](#transfers) |
+
+Owner tools use `projectId` for the app identifier.
 
 ## Projects
 
-`project_create { name, projectId?, slug?, manifest?, template?, sourcesTransferId? }` needs `write`. Owner tools use `projectId` for the app identifier. It registers a project and returns a template's files, the ones `konae init` writes, because both read `kernel-rs/konae/src/project-templates.json`. The template is `tasks`, `notes` (the default), `members`, `form`, `webhook`, `digest` or `gallery`. Without a `manifest` the project takes the template's visibility. `project_inspect` returns the project, its Deployment and `sourcesRevision`, which advances when Konae accepts source changes through project creation, source saves, releases, imports or a source backup restore.
+### Create a project
 
-The editor uploads a new app's sources without a `projectId`, then calls `project_create` with `sourcesTransferId`. Konae checks the files and saves the project and its sources in one transaction, answering `sourcesRevision: 1`. A failed upload leaves no project. Repeating the same files returns the saved revision, and other files cannot replace a save through `project_create`.
+`project_create { name, projectId?, slug?, manifest?, template?, sourcesTransferId? }` needs `write`. It registers a project and returns a template's files. They are the files `konae init` writes, because both read the same template list.
 
-`project_sources_save { projectId, transferId, expectedRevision }` saves when `expectedRevision` matches the current `sourcesRevision`. Its upload can be a full source document with `id`, `name`, `slug`, `files`, `directories`, `manifest` and `updatedAt`; `encodings` is optional. UTF-8 file contents are strings. Binary contents are base64 strings named by `encodings: { "path": "base64" }`. The owner MCP requires a completed upload bound to the same project. The editor applies shared path, count and decoded-size checks before upload. It sends a full document when needed or a delta against the saved revision:
+The template is `tasks`, `notes` (the default), `members`, `form`, `webhook`, `digest` or `gallery`. Without a `manifest` the project takes the template's visibility.
+
+`project_inspect` returns the project, its Deployment and `sourcesRevision`. The revision advances when Konae accepts source changes through project creation, source saves, releases, imports or a source backup restore.
+
+The editor uploads a new app's sources without a `projectId`, then calls `project_create` with `sourcesTransferId`. Konae checks the files and saves the project and its sources in one transaction, answering `sourcesRevision: 1`. A failed upload leaves no project. Repeating the same files returns the saved revision. Other files cannot replace a save through `project_create`.
+
+### Save sources
+
+`project_sources_save { projectId, transferId, expectedRevision }` saves when `expectedRevision` matches the current `sourcesRevision`. The owner MCP requires a completed upload bound to the same project.
+
+The upload can be a full source document with `id`, `name`, `slug`, `files`, `directories`, `manifest` and `updatedAt`. `encodings` is optional. UTF-8 file contents are strings. Binary contents are base64 strings named by `encodings: { "path": "base64" }`.
+
+```json
+{ "id": "app_notes", "name": "Notes", "slug": "notes", "updatedAt": 1762430000000,
+  "files": { "index.html": "<main id=app></main>", "app.js": "...", "schema.sql": "...", "actions.json": "..." },
+  "directories": [],
+  "manifest": { "version": 1, "visibility": "private" } }
+```
+
+A save without one of these parts is refused with the part and its shape.
+
+The editor applies shared path, count and decoded-size checks before upload. It sends a full document when needed, or a delta against the saved revision:
 
 ```json
 {
@@ -25,20 +61,32 @@ The editor uploads a new app's sources without a `projectId`, then calls `projec
 }
 ```
 
-For binary changes, add an `encodings` object for those changed paths. A delta replaces the named files, removes `removedPaths`, and replaces metadata with the fields under `metadata`. The save answers `{ "revision": 2 }`. In one measured case, opening a project transferred a 705,659-byte document, while changing one CSS file sent a 544-byte delta. Project cards read metadata without downloading sources; opening a project loads that project's files. The editor cancels known transfers after success, errors, replacement or navigation. Full document departure sends a keepalive cancellation keyed by request ID. If the browser stops before sending it and the transfer ID was never received, the owner transfer remains until its one-hour expiry.
+A delta replaces the named files and removes `removedPaths`. It replaces metadata with the fields under `metadata`. For binary changes, add an `encodings` object for those changed paths. The save answers `{ "revision": 2 }`.
 
-```json
-{ "id": "app_notes", "name": "Notes", "slug": "notes", "updatedAt": 1762430000000,
-  "files": { "index.html": "<main id=app></main>", "app.js": "...", "schema.sql": "...", "actions.json": "..." },
-  "directories": [],
-  "manifest": { "version": 1, "visibility": "private" } }
-```
+In one measured case, opening a project transferred a 705,659-byte document, while changing one CSS file sent a 544-byte delta. Project cards read metadata without downloading sources. Opening a project loads that project's files.
 
-A save without one of these parts is refused with the part and its shape. New projects save their files under `app/`; the Kernel does not require `sources.json` or `manifest.runtime` to open an app folder. A publish from a folder updates the same sources the editor opens.
+The editor cancels known transfers after success, errors, replacement or navigation. When the editor leaves a project while it still reads the full source document, it sends a keepalive cancellation keyed by request ID. If the browser stops before sending it and the transfer ID was never received, the owner transfer remains until its one-hour expiry.
 
-`project_delete { projectId, name }` needs `write` and deletes a project for good. `name` must equal the project's name, or the call answers `The name does not match this project. Type the project's name exactly to delete it.` The address stops answering at once. Konae deletes the app folder (database, app accounts, uploaded files, backups, custom domain), the stored artifacts, the saved sources and the signing secrets, and answers with the deleted Deployment IDs. Read back with `projects_list`. An app in maintenance refuses it. Export the app first to keep its data. The build agent does not get this tool.
+New projects save their files under `app/`. The Kernel does not require `sources.json` or `manifest.runtime` to open an app folder. A publish from a folder updates the same sources the editor opens.
+
+### Delete a project
+
+`project_delete { projectId, name }` needs `write` and deletes a project for good. `name` must equal the project's name, or the call answers `The name does not match this project. Type the project's name exactly to delete it.`
+
+The address stops answering at once. Konae deletes:
+
+- the app folder, with its database, app accounts, uploaded files, backups and custom domain;
+- the stored artifacts;
+- the saved sources;
+- the signing secrets.
+
+It answers with the deleted Deployment IDs. Read back with `projects_list`.
+
+An app in maintenance refuses it. Export the app first to keep its data. The build agent does not get this tool.
 
 ## Build and publish
+
+The CLI builds the folder and publishes it with two commands. The editor's Publish runs the same release steps.
 
 ```sh
 bun run konae -- build --dir /tmp/my-app
@@ -65,11 +113,33 @@ sequenceDiagram
   M-->>C: The Deployment and its URL
 ```
 
-`publish` sends the Build Artifact and the sources in separate uploads. The source upload carries every file of `app/`, with binary files encoded as base64. Source paths are checked, dot entries and `node_modules` are omitted, and the decoded sources may total 20 MiB across at most 1000 files, with paths up to 240 bytes. The serialized source upload may not exceed 32 MiB. The Build Artifact has its own 16 MiB decoded limit and 1000-file limit. The CLI and editor send the source revision they observed. `release_plan` and `release_apply` both refuse if the sources changed, including a save made after planning. A stale refusal names `sources.revision-conflict`; pull before publishing again. A successful release advances the revision and stores the files of `app/` beside `dist/`. Repeating an applied plan returns its receipt. A republish keeps the address and the database and stops serving files the new artifact lacks. [The CLI](../cli.md#publish) has the flags, and the `publishing` topic of `platform_guide` the same steps as tool calls.
+`publish` sends the Build Artifact and the sources in separate uploads. [The CLI](../cli.md#publish) has the flags, and the `publishing` topic of `platform_guide` the same steps as tool calls.
 
-A published app runs under the Kernel's Content Security Policy ([the architecture](../architecture.md#isolation-of-hosted-code)). The inline scripts of each HTML page run because the Kernel allows each by its hash. Inline event handler attributes, scripts from other origins and requests to other origins do not.
+The CLI and editor send the source revision they observed. `release_plan` and `release_apply` both refuse if the sources changed, including a save made after planning. A stale refusal names `sources.revision-conflict`. Pull before publishing again.
 
-`signupPolicy` in `konae.json` names who may create an app account on the first release. `init` writes it beside the module state, and private templates turn auth on. Public apps default to Open and private apps default to Closed when they have no policy. Later releases keep the installed policy. The CLI warns when the folder's policy differs, then publishes without changing it. Change the policy in the editor's Users view or call `module_set` on auth with a credential that holds `manage_users`.
+A successful release advances the revision and stores the files of `app/` beside `dist/`. Repeating an applied plan returns its receipt. A republish keeps the address and the database, and stops serving files the new artifact lacks.
+
+### Source and artifact uploads
+
+The source upload carries every file of `app/`, with binary files encoded as base64. Konae checks the source paths and leaves out dot entries and `node_modules`.
+
+| Upload | Limit |
+| --- | --- |
+| Decoded sources | 20 MiB across at most 1000 files, with paths up to 240 bytes |
+| Serialized source upload | 32 MiB |
+| Build Artifact | 16 MiB decoded and 1000 files |
+
+The editor and CLI apply the same source path, file-count and decoded-size rules. Source files may be binary, and base64 encodings keep their bytes.
+
+### Content Security Policy
+
+A published app runs under the Kernel's Content Security Policy ([the architecture](../architecture.md#isolation-of-hosted-code)). The inline scripts of each HTML page run because the Kernel allows each by its hash. Inline event handler attributes, scripts from other origins and requests to other origins do not run.
+
+### Signup Policy on the first release
+
+`signupPolicy` in `konae.json` names who may create an app account on the first release. `init` writes it beside the module state, and private templates turn auth on. Public apps default to Open and private apps default to Closed when they have no policy.
+
+Later releases keep the installed policy. The CLI warns when the folder's policy differs, then publishes without changing it. Change the policy in the editor's Users view, or call `module_set` on auth with a credential that holds `manage_users`.
 
 ### The schema change
 
@@ -81,23 +151,40 @@ A published app runs under the Kernel's Content Security Policy ([the architectu
   "confirmation": "<64 hex characters>" }
 ```
 
-A new table, column or index applies and keeps every row, with `losses` empty and `confirmation` null. A dropped table, a dropped column or a changed column type fills `losses`, and `release_apply` runs it only with `confirmSchema` set to that `confirmation`. Without it, or with another plan's, `release_apply` refuses with `schema.confirmation-required` and changes nothing. Where SQLite cannot change a table in place, the Kernel rebuilds it in one transaction, copying every column that still exists, and checks that no row breaks a foreign key. A copy that a new constraint refuses, such as a NOT NULL column without a default on a table with rows, stops the release. A renamed column is a dropped column and a new one. The editor shows the losses before it publishes, and `publish` and `dev` print them and ask.
+| Change | What happens |
+| --- | --- |
+| A new table, column or index | Applies and keeps every row. `losses` is empty and `confirmation` null |
+| A dropped table, a dropped column or a changed column type | Fills `losses`. `release_apply` runs it only with `confirmSchema` set to that `confirmation` |
+| A renamed column | Counts as a dropped column and a new one |
+
+Without `confirmSchema`, or with another plan's, `release_apply` refuses with `schema.confirmation-required` and changes nothing. The editor shows the losses before it publishes, and `publish` and `dev` print them and ask.
+
+Where SQLite cannot change a table in place, the Kernel rebuilds it in one transaction. It copies every column that still exists and checks that no row breaks a foreign key. A copy that a new constraint refuses stops the release, such as a NOT NULL column without a default on a table with rows.
 
 `schema.sql` may only create tables and indexes and must be safe to run twice. A CHECK constraint, an expression or partial index and a generated column may call SQL functions except `load_extension`, `readfile`, `writefile`, `edit` and `fts3_tokenizer`. Applying it caps each value at 2 MiB and the whole schema at 30 seconds.
 
 ### What the build publishes
 
-`konae build`, the editor's Publish and an app folder's `npm run build` use the shared builder, `src/lib/static-artifact.js`. Exact dependency versions and build rules match, but package resolution uses esm.sh in the editor and `node_modules` locally, so resulting bundles are not byte-identical.
+`konae build`, the editor's Publish and an app folder's `npm run build` use one shared builder. Exact dependency versions and build rules match. Package resolution differs. The editor uses esm.sh and a local build uses `node_modules`, so the bundles are not byte-identical.
 
-- An npm package is imported by name once `package.json` lists it under `dependencies` with an exact version, such as `"preact": "10.24.3"`. The editor's build fetches it from esm.sh; `konae build` and `npm run build` read it from `node_modules`, so run `npm install` first. The package goes into the bundle, and the published app loads nothing from another origin. A version range, a `node:` module or a bare import the list lacks fails the build with a sentence that names the fix.
-- A page is every `.html` file at the Capsule root and under `pages/`. `pages/guide/install.html` answers at `/guide/install.html` and `/guide/install`.
-- Every file under `public/` is served as it is, without the prefix: `public/robots.txt` answers at `/robots.txt`.
-- Any other Capsule file ships only when a page, or a stylesheet a page loads, names it: `<script src>`, `<link href>` with rel `stylesheet`, `icon`, `apple-touch-icon`, `mask-icon`, `manifest`, `preload`, `modulepreload` or `prefetch`, `src`, `srcset` and `poster` on media elements, and `url()` and `@import` in CSS. Links, other origins, `data:` URLs and paths under `/_konae` are not followed. `schema.sql`, `actions.json` and every file no page names stay out.
-- A page with no doctype and no `<html>` is a fragment, which the build puts in the Capsule document with `styles.css`, the app bundled from `src/main.ts` or `app.js`, and the SDK. A page that is a whole document keeps its own head, and the build loads `/runtime.js` first in it. A `<script type="module" src>` is bundled with its imports.
-- A fragment page names its title and icon by opening with a `<title>` and any icon `<link>`, which the build moves into the head.
-- A Capsule without `index.html` gets the fragment `<main id=app></main>`.
-- Package versions are exact in `package.json`. The editor fetches those versions from esm.sh; local builds use installed packages in `node_modules`, so bundles are not byte-identical.
-- Sources and release artifacts use separate uploads and limits. Source files may be binary; base64 encodings preserve their bytes. The editor and CLI apply the same source path, file-count and decoded-size rules.
+**npm packages.** A page imports an npm package by name once `package.json` lists it under `dependencies` with an exact version, such as `"preact": "10.24.3"`. The editor's build fetches it from esm.sh. `konae build` and `npm run build` read it from `node_modules`, so run `npm install` first. The package goes into the bundle, and the published app loads nothing from another origin. A version range, a `node:` module or a bare import the list lacks fails the build with a sentence that names the fix.
+
+**Pages.** A page is every `.html` file at the Capsule root and under `pages/`. `pages/guide/install.html` answers at `/guide/install.html` and `/guide/install`.
+
+**Public files.** Every file under `public/` is served as it is, without the prefix. `public/robots.txt` answers at `/robots.txt`.
+
+**Other files.** Any other Capsule file ships only when a page, or a stylesheet a page loads, names it. The build follows:
+
+- `<script src>`;
+- `<link href>` with rel `stylesheet`, `icon`, `apple-touch-icon`, `mask-icon`, `manifest`, `preload`, `modulepreload` or `prefetch`;
+- `src`, `srcset` and `poster` on media elements;
+- `url()` and `@import` in CSS.
+
+The build does not follow links, other origins, `data:` URLs or paths under `/_konae`. `schema.sql`, `actions.json` and every file no page names stay out.
+
+**Fragments and whole documents.** A page with no doctype and no `<html>` is a fragment. The build puts it in the Capsule document with `styles.css`, the app bundled from `src/main.ts` or `app.js`, and the SDK. A page that is a whole document keeps its own head, and the build loads `/runtime.js` first in it. A `<script type="module" src>` is bundled with its imports.
+
+A fragment page names its title and icon by opening with a `<title>` and any icon `<link>`. The build moves them into the head. A Capsule without `index.html` gets the fragment `<main id=app></main>`.
 
 | Refusal | When |
 | --- | --- |
@@ -112,7 +199,7 @@ A new table, column or index applies and keeps every row, with `losses` empty an
 
 ### How the Kernel answers a path
 
-`manifest.routing` in `konae.json` chooses how a path the artifact does not hold is answered. It is `"pages"` when absent; use `"spa"` for an app that routes in the browser.
+`manifest.routing` in `konae.json` chooses how the Kernel answers a path the artifact does not hold. It is `"pages"` when absent. Use `"spa"` for an app that routes in the browser.
 
 | Request | `"pages"` | `"spa"` |
 | --- | --- | --- |
@@ -122,7 +209,13 @@ A new table, column or index applies and keeps every row, with `losses` empty an
 | Anything else | 404 with the artifact's `404.html`, or a small Kernel page | `index.html` with 200 |
 | A path under `/_konae` | Never an app file | Never an app file |
 
-An HTTP route wins over an artifact file at its path for its method. A file the Kernel does not know the type of is `application/octet-stream`, and every file carries `X-Content-Type-Options: nosniff`. A file sent with 200 carries `Cache-Control: public, no-cache` on a public Deployment and `private, no-cache` on a private one, with an `ETag` of the artifact version, so the Kernel answers 304 until the next publish. Every HTML page gets the Content Security Policy with the hashes of its own inline scripts. The artifact limit counts the bytes stored after base64 is decoded.
+An HTTP route wins over an artifact file at its path for its method.
+
+A file the Kernel does not know the type of is `application/octet-stream`. Every file carries `X-Content-Type-Options: nosniff`. Every HTML page gets the Content Security Policy with the hashes of its own inline scripts.
+
+A file sent with 200 carries `Cache-Control: public, no-cache` on a public Deployment and `private, no-cache` on a private one. It carries an `ETag` of the artifact version, so the Kernel answers 304 until the next publish.
+
+The artifact limit counts the bytes stored after base64 is decoded.
 
 ## Action Contract
 
@@ -131,7 +224,9 @@ bun run konae -- contract --dir /tmp/my-app
 bun run konae -- conform --url http://my-app.localhost:8796 --contract /tmp/my-app/action-contract.json --token <app session token>
 ```
 
-`contract` reads `app/actions.json` and `app/schema.sql` and writes `action-contract.json`, its JSON Schema, `action-contract.md` and `actions.d.ts` beside `konae.json`, or into `--out`. `dev` writes `actions.d.ts` on every start and change, and the editor shows `action-contract.md` in Files, read-only. `actions.d.ts` types `miniapp.actions.call` by action name, input and returned columns, and leaves out actions a page cannot call: scheduled mutations, `then` mutations and actions whose route is their only door.
+`contract` reads `app/actions.json` and `app/schema.sql`. It writes `action-contract.json`, its JSON Schema, `action-contract.md` and `actions.d.ts` beside `konae.json`, or into `--out`. `dev` writes `actions.d.ts` on every start and change. The editor shows `action-contract.md` in Files, read-only.
+
+`actions.d.ts` types `miniapp.actions.call` by action name, input and returned columns. It leaves out actions a page cannot call: scheduled mutations, `then` mutations and actions whose route is their only door.
 
 For each Server Action the contract states:
 
@@ -150,35 +245,104 @@ For each Server Action the contract states:
 
 An expression column without `AS`, such as `count(*)`, is listed under `unnamed`, and `contract` and the Gate warn about it. Types come from `schema.sql`, which SQLite does not enforce.
 
-`conform` is what a replacement backend runs. It calls every action through the runtime endpoint with generated inputs and checks the answer's shape, then probes each refusal the contract lists: undeclared actions and inputs, missing, mistyped, empty or overlong inputs, callers without a session, and on a route every signature, key and body refusal. A guarded mutation must answer its guard when its statement changes no row. A refusal passes only when the contract lists the message and the backend answers with it. `--token` carries an app session token, or `KONAE_APP_EMAIL` and `KONAE_APP_PASSWORD` sign in for one. `--secret <name>=<value>` signs a route and may repeat. `--key` sends an API key. `--inputs <file>` gives real inputs keyed by action name, such as `{ "items.jsonin": { "ids": "[1, 2]" } }`, for a statement that reads a string as more than text. A check that needs a credential it was not given is reported as skipped. `conform` runs every mutation once, so point it at a test Deployment. It exits with 1 when any check fails.
+### Conform
+
+`conform` is what a replacement backend runs. It runs every mutation once, so point it at a test Deployment. It exits with 1 when any check fails.
+
+1. It calls every action through the runtime endpoint with generated inputs and checks the answer's shape.
+2. It probes each refusal the contract lists: undeclared actions and inputs, missing, mistyped, empty or overlong inputs, callers without a session, and on a route every signature, key and body refusal.
+3. A guarded mutation must answer its guard when its statement changes no row.
+
+A refusal passes only when the contract lists the message and the backend answers with it.
+
+| Option | What it gives `conform` |
+| --- | --- |
+| `--token` | An app session token. Without it, `KONAE_APP_EMAIL` and `KONAE_APP_PASSWORD` sign in for one |
+| `--secret <name>=<value>` | A secret that signs a route. It may repeat |
+| `--key` | An API key to send |
+| `--inputs <file>` | Real inputs keyed by action name, such as `{ "items.jsonin": { "ids": "[1, 2]" } }`, for a statement that reads a string as more than text |
+
+`conform` reports a check that needs a credential it was not given as skipped.
 
 ## Contact email
 
-`"notify": { "to": "owner" }` sends to the app's contact email, `contactEmail` in `konae.json`, so an export carries it and a `kernel` binary sends there too. A first publish from Konae takes the folder's address, or fills it with the owner's email when Konae knows it. An owner who signs in through Clerk has none in Konae and sets it. Later publishes keep the Deployment's address and warn when the folder names another one.
+`"notify": { "to": "owner" }` sends to the app's contact email, `contactEmail` in `konae.json`. An export carries it, and a `kernel` binary sends there too.
 
-`contact_email_set { projectId, email }` sets it, or clears it with `email: null`, and needs `publish`. `contact_email_read { projectId }` answers `{ deploymentId, contactEmail, ownerNotices }`, where `ownerNotices` names the actions that send to it. With `contactEmail` null and `ownerNotices` listed, those notices are not sent and Usage counts each as `owner-has-no-email`. App settings in the editor has the same field.
+A first publish from Konae takes the folder's address. When the folder names none, Konae fills in the owner's email if it knows it. An owner who signs in through Clerk has none in Konae and sets it. Later publishes keep the Deployment's address and warn when the folder names another one.
+
+`contact_email_set { projectId, email }` sets it, or clears it with `email: null`, and needs `publish`. App settings in the editor has the same field.
+
+`contact_email_read { projectId }` answers `{ deploymentId, contactEmail, ownerNotices }`, where `ownerNotices` names the actions that send to it. With `contactEmail` null and `ownerNotices` listed, those notices are not sent. Usage counts each as `owner-has-no-email`.
 
 ## Maintenance
 
-An app in maintenance takes no writes. Its host answers a page request, or any `GET` outside `/_konae/`, with a 503 maintenance page, and every other request with 503, `Retry-After: 300` and:
+An app in maintenance takes no writes. Put an app in maintenance before you export it to move it, so no write is lost.
+
+Its host answers a page request, or any `GET` outside `/_konae/`, with a 503 maintenance page. It answers every other request with 503, `Retry-After: 300` and:
 
 ```json
 { "error": "This app is in maintenance. It accepts no writes, signups, recovery, administrative changes or email until it comes out of maintenance.", "maintenance": true }
 ```
 
-That covers actions, uploads, file reads, signup, sign-in, recovery, invitations, HTTP routes and the runtime endpoint. Owner tools that would change the app answer with the same message. Tools ending in `_list` or `_read`, `project_export`, `release_plan`, `database_execute` with `inspect`, `browse` or `list-backups`, `project_import` and `maintenance_set` keep working. The app's email, calls and schedules wait.
+That covers actions, uploads, file reads, signup, sign-in, recovery, invitations, HTTP routes and the runtime endpoint. The app's email, calls and schedules wait.
 
-`maintenance_set { projectId, on }` needs `publish`. `maintenance_read { projectId }` answers `{ maintenance, since, unreadable, installation }`, where `installation` names a hold on the whole installation after a restore, which taking the app out does not lift. The state is `apps/<id>/.konae/maintenance.json`, which a restart and a copy keep. App settings in the editor has the same switch.
+Owner tools that would change the app answer with the same message. These keep working:
 
-An owner moves an app with no lost write in three steps: put it in maintenance, export it, and import the folder on the other installation.
+- tools ending in `_list` or `_read`;
+- `project_export`, `release_plan` and `project_import`;
+- `database_execute` with `inspect`, `browse` or `list-backups`;
+- `maintenance_set`.
 
-`app_user_suspend`, `api_keys_revoke` and `konae owner-account-suspend` write each change to every copy target before they answer, so a restore cannot bring back what was revoked. When a target cannot be written the tool answers `The change holds on this server, but it could not be recorded at the copy target, so a restore could undo it …`, and repeating the request records it. [Operate an installation](../operate.md#data-directory-and-copies) covers copies and restore.
+`maintenance_set { projectId, on }` needs `publish`. App settings in the editor has the same switch.
+
+`maintenance_read { projectId }` answers `{ maintenance, since, unreadable, installation }`. `installation` names a hold on the whole installation after a restore. Taking the app out of maintenance does not lift that hold.
+
+The state is `apps/<id>/.konae/maintenance.json`, which a restart and a copy keep.
+
+An owner moves an app with no lost write in three steps:
+
+1. Put it in maintenance.
+2. Export it.
+3. Import the folder on the other installation.
+
+### Changes a restore cannot undo
+
+`app_user_suspend`, `api_keys_revoke` and `konae owner-account-suspend` write each change to every copy target before they answer. So a restore cannot bring back what was revoked.
+
+When a target cannot be written, the tool answers `The change holds on this server, but it could not be recorded at the copy target, so a restore could undo it …`. Repeating the request records it. [Operate an installation](../operate.md#data-directory-and-copies) covers copies and restore.
 
 ## Transfers
 
-A client starts a transfer by declaring the size and SHA-256, writes blocks of at most `chunkBytes` in base64, and completes it, which checks the size and hash and freezes the bytes. `transfer_begin` answers `chunkBytes`: 4 MiB on the owner's `/mcp` and 64 KiB on an app's runtime endpoint, and `transfer_read` answers blocks of that size. Follow that number, not a constant; a smaller block is accepted. Each `transfer_write` answers `nextOffset`, so a 5 MB release is two writes and needs no `transfer_status` between them. On an app's host, a signed-in app user may instead send the whole file as the body of `PUT /_konae/transfers/<transferId>`, with the page's own origin and session cookie. The Kernel writes it from byte 0, checks the size and SHA-256 and answers `{ "result": { "transferId", "complete": true, "sha256" } }`, or 400 with the reason, and the transfer stays open for a retry. `miniapp.files.upload` uses it. The server accepts an identical retry at the same offset and refuses different content. `transfer_status` lets a client resume from the last offset. Cancel transfers you no longer need; `transfer_status` then answers `Transfer not found or expired.`, which confirms the cancel. [The limits page](../limits.md#sources-transfers-and-publishing) lists how many a caller holds, how long they last and how large they may be.
+A transfer moves bytes to or from Konae in blocks. [The limits page](../limits.md#sources-transfers-and-publishing) lists how many a caller holds, how long they last and how large they may be.
 
-The audit log in Konae's `mcp.sqlite` records each owner tool call with its project or Deployment, and never an email, a token or a secret's value. An export download or a component upload writes one row at its first block, not one per chunk. The log keeps the newest 10,000 rows per owner and drops rows older than 30 days. For app users the Kernel records only an upload that stores a new file and a delete that removes one.
+1. **Begin.** `transfer_begin` declares the size and SHA-256. It answers `chunkBytes`, 4 MiB on the owner's `/mcp` and 64 KiB on an app's runtime endpoint.
+2. **Write.** `transfer_write` sends blocks of at most `chunkBytes`, in base64. Follow that number, not a constant. A smaller block is accepted. Each write answers `nextOffset`, so a 5 MB release is two writes and needs no `transfer_status` between them.
+3. **Complete.** `transfer_complete` checks the size and hash and freezes the bytes.
+
+`transfer_read` answers blocks of `chunkBytes` too.
+
+The server accepts an identical retry at the same offset and refuses different content. `transfer_status` lets a client resume from the last offset.
+
+Cancel transfers you no longer need. `transfer_status` then answers `Transfer not found or expired.`, which confirms the cancel.
+
+### Upload a whole file from a page
+
+On an app's host, a signed-in app user may instead send the whole file as the body of `PUT /_konae/transfers/<transferId>`, with the page's own origin and session cookie. `miniapp.files.upload` uses it.
+
+The Kernel writes it from byte 0 and checks the size and SHA-256. It answers `{ "result": { "transferId", "complete": true, "sha256" } }`, or 400 with the reason. After a 400 the transfer stays open for a retry.
+
+### Audit log
+
+The audit log in Konae's `mcp.sqlite` records each owner tool call with its project or Deployment. It never records an email, a token or a secret's value.
+
+An export download or a component upload writes one row at its first block, not one per chunk. The log keeps the newest 10,000 rows per owner and drops rows older than 30 days.
+
+For app users the Kernel records only an upload that stores a new file and a delete that removes one.
+
+## For people who change Konae
+
+- `project_create` and `konae init` read the same templates, `kernel-rs/konae/src/project-templates.json`.
+- The shared builder is `src/lib/static-artifact.js`.
 
 ## Read next
 

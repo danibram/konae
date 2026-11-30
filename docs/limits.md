@@ -1,8 +1,8 @@
 # Limits
 
-Server function request bodies have a separate 100,000,000-byte limit and an 8 MiB aggregate pending-chunk budget. These do not raise worker memory, action, query, response, or file limits. See [Server functions](./functions.md#separate-limits).
+This page lists the numbers a Capsule and a Deployment run into, for app authors and operators.
 
-A Capsule and a Deployment run into these numbers. The Validation Gate and the Kernel both enforce the declaration limits, and the Kernel alone enforces the runtime ones.
+The Validation Gate and the Kernel both enforce the declaration limits. The Kernel alone enforces the runtime ones.
 
 [The reference](./reference/README.md) states each rule with its refusal. The operator can change the file, email and call limits, and [Operate an installation](./operate.md#environment-variables) lists the variables.
 
@@ -32,15 +32,19 @@ A Capsule and a Deployment run into these numbers. The Validation Gate and the K
 | Limit | Value |
 | --- | --- |
 | Rows | A top-level `LIMIT`, or one row, and a 1000-row cap |
-| Response size | 2 MiB, counted as each column is read, a blob as its hex. The Kernel stops reading the row at the column that passes it. The limit also covers table browsing and notice rows; an oversized notice result rolls back its mutation |
+| Response size | 2 MiB, counted as each column is read, a blob as its hex. The Kernel stops reading the row at the column that passes it. The limit also covers table browsing and notice rows. An oversized notice result rolls back its mutation |
 | Statement time | 2 seconds, checked between SQLite steps |
 | `LIKE` or `GLOB` pattern | 500 bytes |
 | One value | 2 MiB |
-| SQLite memory, all apps together | Half of available memory, including Linux cgroup limits; 256 MiB when unknown, or `KONAE_SQLITE_HEAP_BYTES`. A statement past it fails with SQLite's out-of-memory error. The figure is one for the whole process, so while one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too, and the process stays up. The installation's own stores, owner sign-in and the mail queue, share the figure |
+| SQLite memory, all apps together | Half of available memory, including Linux cgroup limits. 256 MiB when unknown, or `KONAE_SQLITE_HEAP_BYTES`. A statement past it fails with SQLite's out-of-memory error. See [SQLite memory](#sqlite-memory) |
 | App database | 256 MiB |
 | Accounts database, `identity.sqlite` | 64 MiB |
 | Usage store, `usage.sqlite` | 128 MiB |
 | Applying `schema.sql` | 30 seconds |
+
+### SQLite memory
+
+The SQLite memory figure is one for the whole process. While one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The process stays up. The installation's own stores, owner sign-in and the mail queue, share the figure.
 
 ## Requests and rates
 
@@ -49,7 +53,7 @@ A Capsule and a Deployment run into these numbers. The Validation Gate and the K
 | Route request body | 64 KiB |
 | Actions and routes without a session or key | 30 per 10 seconds per client address and Deployment |
 | Actions and routes with a session or key | 120 per 10 seconds per app user or key |
-| Action statements running at once | 4 per Deployment, queries and mutations together. A call that gets no slot within 2 seconds answers `rate-limited` with `Retry-After`, as a call over its address limit does. Scheduled runs and the mutations a call's answer triggers are not counted |
+| Action statements running at once | 4 per Deployment, queries and mutations together. A call that gets no slot within 2 seconds answers `rate-limited` with `Retry-After`, as a call over its address limit does. The count leaves out scheduled runs and the mutations a call's answer triggers |
 | Unknown or revoked API keys | 10 per minute per client address and Deployment |
 | Signature clock window | 300 seconds |
 | Replay window for one signature | 600 seconds |
@@ -64,8 +68,8 @@ An IPv6 client counts as its /64, and as its /48 for OAuth registration.
 
 | Limit | Value |
 | --- | --- |
-| One file | 2 MiB, or `KONAE_FILE_MAX_BYTES`. `konae dev` allows 1 TiB unless that names a lower limit |
-| Deployment file quota | 20 MiB, the sum of the files it holds, or `KONAE_FILES_QUOTA_BYTES`. `konae dev` allows 1 TiB unless that names a lower limit |
+| One file | 2 MiB, or `KONAE_FILE_MAX_BYTES`. `konae dev` applies the same 2 MiB |
+| Deployment file quota | 20 MiB, the sum of the files it holds, or `KONAE_FILES_QUOTA_BYTES`. `konae dev` allows 1 TiB unless that names another |
 | Files per Deployment | 10,000 |
 | File name | First 180 characters kept |
 
@@ -102,9 +106,9 @@ An IPv6 client counts as its /64, and as its /48 for OAuth registration.
 | Emails per `app_invitations_create` | 1 to 50 |
 | API keys per Deployment | 50 live keys |
 | `konae login` token | 24 hours, or one hour on an installation using Clerk |
-| Owner sign-in page token | 1, 7 or 30 days; Clerk caps it at 1 hour. It grants `read`, or `read`, `write` and `publish` |
+| Owner sign-in page token | 1, 7 or 30 days. Clerk caps it at 1 hour. It grants `read`, or `read`, `write` and `publish` |
 | `token_create` | Up to 30 days, or one hour under Clerk |
-| OAuth token | 24 hours for a client that redirects to `127.0.0.1` or `localhost`, one hour otherwise or under Clerk, no refresh token |
+| OAuth token | 24 hours for a client that redirects to `127.0.0.1`, `localhost` or `[::1]`. One hour otherwise or under Clerk. No refresh token |
 | Owner invitation code | 14 days by default, `1h` to `90d` |
 
 ## Sources, transfers and publishing
@@ -118,7 +122,7 @@ An IPv6 client counts as its /64, and as its /48 for OAuth registration.
 | Source transfer blocks | At most `chunkBytes`, 4 MiB on the owner MCP |
 | Release JSON | 26 MB |
 
-The source byte limit counts decoded bytes. JSON escaping can make the upload larger, so the 32 MiB serialized transfer cap is a separate check. The artifact has its own 1000-file and 16 MiB decoded limit. Sources and release artifacts travel in separate uploads.
+The source byte limit counts decoded bytes. JSON escaping can make the upload larger, so the 32 MiB serialized transfer cap is a separate check. Sources and release artifacts travel in separate uploads. The artifact has its own 1000-file and 16 MiB decoded limit.
 
 | Limit | Value |
 | --- | --- |
@@ -134,6 +138,10 @@ The source byte limit counts decoded bytes. JSON escaping can make the upload la
 ## Usage store
 
 The store keeps 400 days and at most 100,000 rows of totals, the newest 50,000 Signals and the newest 10,000 scheduled runs. A string property keeps its first 128 bytes.
+
+## Server functions
+
+Server function request bodies have a separate 100,000,000-byte limit and an 8 MiB aggregate pending-chunk budget. These do not raise worker memory, action, query, response or file limits. See [Server functions](./functions.md#separate-limits).
 
 ## Read next
 

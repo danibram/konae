@@ -1,13 +1,26 @@
 {
   "title": "Konae docs",
-  "summary": "Konae lets a person who does not write code, and a person who does, make the same small app and take it to another machine with its accounts, its data and its rules unchanged. These docs cover the Capsule's files, Server Actions, the Validation Gate and Kernel, accounts, the CLI and MCP tools, with task guides. Start with the overview, then the rules and pieces topics of the MCP tool platform_guide.",
+  "summary": "Konae lets a person who does not write code, and a person who does, make the same small app and take it to another machine with its accounts, its data and its rules unchanged. Start with the overview and one of the two first-app guides. The rest covers the Capsule's files, Server Actions, accounts, the CLI, the MCP tools and running an installation. An agent starts with the rules and pieces topics of the MCP tool platform_guide.",
   "repository": "https://github.com/danibram/konae",
   "nav": [
-    { "section": "Start", "pages": [{ "page": "README.md", "label": "Overview" }, "concepts.md"] },
-    { "section": "Build", "pages": ["capsule.md", "server-actions.md", "documents.md", "functions.md", "file-intake.md", "gate-and-kernel.md", "accounts-and-access.md"] },
+    { "section": "Start", "pages": [
+      { "page": "README.md", "label": "Overview" },
+      "what-konae-offers.md",
+      { "page": "guides/first-app-from-the-editor.md", "label": "First app in the editor" },
+      { "page": "guides/edit-files-with-the-cli.md", "label": "First app with the CLI" },
+      "concepts.md"
+    ] },
+    { "section": "Build an app", "pages": [
+      "capsule.md",
+      "server-actions.md",
+      "accounts-and-access.md",
+      "gate-and-kernel.md",
+      "pieces.md",
+      "functions.md",
+      "documents.md",
+      "file-intake.md"
+    ] },
     { "section": "Guides", "pages": [
-      "guides/first-app-from-the-editor.md",
-      "guides/edit-files-with-the-cli.md",
       "guides/add-a-server-action.md",
       "guides/refuse-a-write-with-guard.md",
       "guides/email-when-a-row-changes.md",
@@ -26,6 +39,7 @@
     ] },
     { "section": "Reference", "pages": [
       "cli.md",
+      { "page": "sdk.md", "label": "SDK" },
       { "page": "mcp-tools.md", "label": "MCP tools and guide topics" },
       { "page": "reference/README.md", "label": "Reference index" },
       "reference/projects-and-releases.md",
@@ -37,22 +51,22 @@
       "reference/addresses.md",
       "reference/export-and-import.md",
       { "page": "mcp-walkthrough.md", "label": "MCP walkthrough" },
-      { "page": "sdk.md", "label": "SDK" },
-      "pieces.md",
       "limits.md",
       "divergences.md",
       "design-system.md"
     ] },
-    { "section": "Operate", "pages": [
+    { "section": "Run an installation", "pages": [
       "operate.md",
       "ftps.md",
       "reference/store-inventory.md",
       "reference/block-copies.md",
       "app-recovery.md",
       "recovery-drill.md",
-      "releasing.md",
+      "clerk-owner-access.md"
+    ] },
+    { "section": "Inside Konae", "pages": [
       { "page": "architecture.md", "label": "Architecture" },
-      "clerk-owner-access.md",
+      "releasing.md",
       { "page": "adr/README.md", "label": "Decision records" }
     ] },
     { "section": "Examples", "pages": ["examples.md"] }

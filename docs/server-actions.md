@@ -1,8 +1,8 @@
 # Server Actions
 
-Server Actions remain the named database operations used by pages and may also be called by a declared [Server function](./functions.md). Functions do not replace their access rules or expose arbitrary SQL.
+A Server Action is a named SQL statement declared in `actions.json`, and the only way a published app reaches its database. The page sends the name and an input. The SQL stays on the Kernel.
 
-A Server Action is a named operation declared in `actions.json`. It is the deployed app's only database interface. The browser sends the action name and its input. The SQL and the typed bindings stay on the Kernel.
+Start here for any read or write. Small declarations on an action add a guard, an email, a timer, a webhook route or an outgoing call. Reach for a [server function](./functions.md) only when you need code between the request and the rows. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose. A function can call the Server Actions its allowlist names. The Kernel still checks each action's access and bindings, and the function cannot run SQL of its own.
 
 ## What happens on a call
 
@@ -28,7 +28,7 @@ The page sends a name and an input, never SQL. The Kernel decides which app and 
 
 ## Shape
 
-This is the `actions` topic of `platform_guide`, as a file.
+This file declares one query and one mutation. It is the example the `actions` topic of `platform_guide` gives, as a file.
 
 ```json
 {
@@ -67,12 +67,14 @@ A fourth form, `{ "source": "literal", "value": ... }`, binds a constant string,
 
 | Kind | Runs | Keys it takes |
 | --- | --- | --- |
-| `query` | One `SELECT` | `kind`, `access`, `statement`, `bindings`, `http` |
-| `mutation` | One `INSERT`, `UPDATE`, `DELETE` or `REPLACE` | The query keys, plus `signal`, `guard`, `notify` and `schedule` |
+| `query` | One `SELECT` | `kind`, `access`, `statement`, `bindings`, `http`, `page`, `mcp` |
+| `mutation` | One `INSERT`, `UPDATE`, `DELETE` or `REPLACE` | `kind`, `access`, `statement`, `bindings`, `http`, plus `signal`, `guard`, `notify`, `schedule` and `issue` |
 | `signal` | No SQL. It records a Signal. | `kind`, `access`, `bindings`, `signal` |
 | `call` | No SQL. The Kernel sends an HTTP request. | `kind`, `access`, `bindings`, `url`, `method`, `body`, `headers`, `auth`, `then` |
 
 A key the kind does not take is refused. A misspelled `notfy` does not pass and do nothing.
+
+Three keys have their own pages. `page` on an anonymous query answers a page path, as [Routes and calls](./reference/routes-and-calls.md#page-paths) shows. `mcp` on an authenticated query lets an app user's MCP client read it, as [App MCP tools](./mcp-app-tools.md) shows. `issue` on a mutation freezes a row into a PDF, as [Issue a PDF document](./documents.md) shows.
 
 ## Statement rules
 
@@ -83,7 +85,14 @@ A key the kind does not take is refused. A misspelled `notfy` does not pass and 
 
 ## Access
 
-`access` is `anonymous` or `authenticated`. An `anonymous` action is open to a signed-out visitor on a Public Deployment. `granted` is refused. On a Private Deployment nothing loads or runs without a signed-in Runtime Actor, apart from an HTTP route that answers its callers.
+`access` is `anonymous` or `authenticated` for an action a page calls.
+
+- An `anonymous` action is open to a signed-out visitor on a Public Deployment.
+- An `authenticated` action needs an app session.
+- `scheduled` reserves a query or mutation for [scheduled Functions](./functions.md#run-a-function-on-a-cron-schedule). Such an action has no actor binding, route or external effect.
+- `granted` is refused.
+
+On a Private Deployment nothing loads or runs without a signed-in Runtime Actor, apart from an HTTP route that answers its callers.
 
 ## guard
 
@@ -132,7 +141,7 @@ A mutation may queue one email when its statement changes a row.
 
 ## schedule
 
-A mutation that takes no input may declare that the Kernel's timer runs it.
+A mutation that takes no input may declare that the Kernel's timer runs it. Work that needs code or a cron expression uses a Function instead. [Run work on a timer](./what-konae-offers.md#run-work-on-a-timer-schedule-or-cron) compares the two.
 
 ```json
 "notes.surface": {
@@ -215,7 +224,7 @@ This is a shortened form of `status.escalate` in `examples/showcase/starter/acti
 
 ## Limits in short
 
-A project declares at most 100 actions. A statement is at most 20,000 bytes with at most 100 bindings. The [limits page](./limits.md) has the rest.
+A project declares at most 100 actions. A statement is at most 20,000 bytes with at most 100 bindings. The [limits page](./limits.md) has the rest, and [Runtime endpoint and action rules](./reference/actions.md) lists every refusal.
 
 ## Read next
 

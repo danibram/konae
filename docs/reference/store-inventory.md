@@ -1,6 +1,8 @@
 # Installation store inventory
 
-Run the server binary's `inventory` command on an installation data root to check that each store has a recovery policy.
+Run `inventory` on a data root to check that each store has a recovery policy. This page also says which recovery to run and how a copy pauses writers.
+
+## Run the inventory
 
 ```sh
 KONAE_DATA_DIR=/mnt/volume/installation /path/to/konae inventory
@@ -9,9 +11,21 @@ KONAE_DATA_DIR=/mnt/volume/standalone /path/to/kernel inventory
 /path/to/kernel inventory --policy
 ```
 
-Use a read-only view of a stable volume for certification. The command reads directory entries and file types. It starts no workers, takes no Kernel lock and opens no SQLite, secret, app file or network connection. Standard output contains the binary name, version, catalogue version and counts by component. An unknown name, unexpected type, unreadable directory or missing required store ends the command with a nonzero status. The diagnostic identifies the path on the operator's machine. Keep those paths local.
+Use a read-only view of a stable volume for certification.
 
-`--policy` prints the matrix for the binary even when the volume is unavailable. Each row gives the scope, component name, writer, required or optional presence, capture rule, restore treatment and test group. A `dir:` row names the scope to inspect next. A `tree` row assigns the whole directory to one writer, such as the app's artifact or transfer scratch. The inventory does not inspect those contents. The `external` rows describe dependencies that the operator checks separately. A successful count certifies classification. The operator still verifies the manifest, object bytes, access rules and recovery of the selected point. [Version 2 policy matrix](../../kernel-rs/kernel/src/inventory.tsv)
+The command reads directory entries and file types. It starts no workers and takes no Kernel lock. It opens no SQLite, secret, app file or network connection.
+
+Standard output contains the binary name, version, catalogue version and counts by component. The command exits with a nonzero status on an unknown name, an unexpected type, an unreadable directory or a missing required store. The diagnostic names the path on the operator's machine. Keep those paths local.
+
+### The policy matrix
+
+`--policy` prints the matrix for the binary even when the volume is unavailable. Each row gives the scope, component name, writer, required or optional presence, capture rule, restore treatment and test group.
+
+- A `dir:` row names the scope to inspect next.
+- A `tree` row assigns the whole directory to one writer, such as the app's artifact or transfer scratch. The inventory does not inspect those contents.
+- An `external` row describes a dependency the operator checks separately.
+
+A successful count certifies classification. The operator still verifies the manifest, object bytes, access rules and recovery of the selected point.
 
 ## Which operation to run
 
@@ -21,27 +35,22 @@ Use a read-only view of a stable volume for certification. The command reads dir
 | Move one published app to another installation | Export the app folder and import its sources and selected data parts. The destination runs the same rules and has its own installation metadata. | The portable identity file carries accounts. Imported session tokens and API keys grant no access. The destination supplies secrets. Import into an existing app preserves its current access under the import rules. |
 | Undo a change in one app | Use the Data panel or `database_execute` with `list-backups` and `restore-backup`. The record names its database snapshot or the data and sources it holds. Restore first saves the state it replaces. | An internal restore keeps the app on its installation. Compound restores preserve current sessions and keys according to the import rules. |
 
-A directory containing a single exported app cannot establish the presence of root databases or their owners. Both profiles recognize the optional `mail-key`. Standalone `kernel` startup and app commands such as `kernel import` create or reuse this file, including on a Konae volume. The operator keeps the file private. Installation copies and app exports omit it. The `konae` server uses `KONAE_MAIL_SECRET` or its setup key to seal mail. The Konae profile recognizes `owners.sqlite` and `mcp.sqlite`. Both profiles expire open Google flows and retain the app's configured Google client in `data/secrets.sqlite`. [Export and import](./export-and-import.md) · [Restore and reconcile](../operate.md#data-directory-and-copies)
+A directory that holds a single exported app cannot show whether root databases or their owners are present.
 
-## Write paths
+The profiles treat a few stores and keys in their own way:
 
-Paths below the crate names are relative to `kernel-rs/<crate>/src/`. The same runtime writes for browser, HTTP and local operator calls. Some apparent reads also write. For example, an export opens download transfers and app page visits can enqueue Usage.
+- Both profiles recognize the optional `mail-key`. Standalone `kernel` startup and app commands such as `kernel import` create or reuse this file, also on a Konae volume. The operator keeps the file private. Installation copies and app exports omit it.
+- The `konae` server uses `KONAE_MAIL_SECRET` or its setup key to seal mail.
+- The Konae profile recognizes `owners.sqlite` and `mcp.sqlite`.
+- Both profiles expire open Google flows and keep the app's configured Google client in `data/secrets.sqlite`.
 
-| Entry point or process | Code and stores it changes |
-| --- | --- |
-| Owner MCP and editor | `konae/mcp/` handles project tools and audit. `konae/projects/` saves source revisions and manages release plans in `mcp.sqlite`. Project deletion parks the folder in `deleted/`, removes addresses, and deletes uploaded bytes. `konae/owners/` writes owner identity, sessions, admission codes, and delegated credentials. |
-| Source edit, publish and start from a folder | `kernel/app_folders/` reads and writes sources and opens app folders. `kernel/deployments/` stages the artifact and database, activates the release, and records applied settings. `kernel/modules/` writes changes to module state. |
-| Server Actions and Functions | `kernel/actions/` executes statements. `kernel/integrations/http.rs` manages API keys and records replay claims. `kernel/functions/invocation.rs` records idempotency receipts alongside the rows it changes. |
-| App account administration | `kernel/app_accounts/` writes identity, expirations, and sign-in challenges. Account and API key administrators also write the revocation ledger. |
-| Upload, replace and delete | `kernel/files/` updates the index and uses `kernel/file_store.rs` to store local or S3 bytes. `kernel/server/transfers.rs` holds upload receipts and temporary transfers. |
-| Data import, export and inner restore | `kernel/app_folders/package.rs` snapshots and checks export parts. `kernel/app_folders/import.rs` backs up the selected parts before replacing live files, identity, Usage, or sources. The Owner's MCP records the result. |
-| Jobs and mail | `kernel/schedule.rs` runs mutations. `kernel/usage.rs` records run outcomes and Signals. `kernel/installation/mail.rs` writes the queue and mailboxes. `kernel/integrations/calls.rs` leases outbox entries and runs continuations. |
-| Addresses and maintenance | `kernel/routing/` writes address records. `kernel/installation/` writes maintenance markers and the installation hold, and reconciles identities. |
-| Offline or outside the server process | `kernel/server/operator.rs` runs SQL, changes accounts, keys, modules, and maintenance, and imports into a stopped Kernel. `kernel/file_store.rs` migrates the blob store and reconciles orphan bytes. `kernel/copies/` snapshots, prunes, and restores. A folder author's build, local reset, or filesystem edit can replace files outside the server's locks. |
+See [Export and import](./export-and-import.md) and [Restore and reconcile](../operate.md#data-directory-and-copies).
 
 ## How a copy admits writers
 
-Both servers hold a shared permit through the HTTP handler, including its blocking database work. The mail, scheduled-action and call workers hold the same permit while they commit their outcomes. A copy takes the exclusive permit, waits for operator commands and drains queued Usage writes. Its cut time is the time after this drain. Directory and S3 targets receive the same staged files.
+Both servers hold a shared permit through the HTTP handler, including its blocking database work. The mail, scheduled-action and call workers hold the same permit while they commit their outcomes.
+
+A copy takes the exclusive permit, waits for operator commands and drains queued Usage writes. Its cut time is the time after this drain. Directory and S3 targets receive the same staged files.
 
 | Writer or storage mode | What protects the cut |
 | --- | --- |
@@ -51,9 +60,22 @@ Both servers hold a shared permit through the HTTP handler, including its blocki
 | SQLite | A read-only connection executes `BEGIN` and reads the schema. The backup API reads pages from that connection. A rollback-journal database is staged during the pause. A WAL reader can keep its view while new transactions commit. |
 | Sources, artifacts, history, file indexes and blobs | The copy stages ordinary files during the pause. It opens local blobs by inode and versioned S3 objects by GET. It stages unversioned S3 bytes before admitting writers. It checks the length and recorded digest before publishing the manifest. |
 
-The pause has one 1,850 ms budget for draining and staging together. Health records a failed attempt if the budget expires. `KONAE_COPY_READERS` caps simultaneous pins (default 512). `KONAE_COPY_STAGE_BYTES` can lower the space budget below available disk space. Once writers resume, the copy has 60 seconds to materialize its readers. The copy compacts the SQLite images, builds the manifest and sends it and the files to each configured target after admission.
+### Budgets
 
-An interrupted owner suspension leaves an intent in `owners.sqlite`. Konae finishes credential and ledger revocation at startup before serving. Keep the same copy destinations configured for that restart. For a release, import, project change, action with declared effects, or delivery whose outcome is uncertain, the copy diagnostic names the subject, the phase and its record in `.copy-operations/`. Keep the record while investigating the app, catalogue or delivery. If the commits cannot be verified, restore the last verified installation point into an empty volume. An ordinary page read holds only the in-memory permit.
+- The pause has one 1,850 ms budget for draining and staging together. Health records a failed attempt if the budget expires.
+- `KONAE_COPY_READERS` caps simultaneous pins (default 512).
+- `KONAE_COPY_STAGE_BYTES` can lower the space budget below available disk space.
+- Once writers resume, the copy has 60 seconds to materialize its readers.
+
+After admission, the copy compacts the SQLite images, builds the manifest and sends it and the files to each configured target.
+
+### Interrupted operations
+
+An interrupted owner suspension leaves an intent in `owners.sqlite`. Konae finishes credential and ledger revocation at startup, before it serves. Keep the same copy destinations configured for that restart.
+
+Some operations can leave an uncertain outcome: a release, an import, a project change, an action with declared effects, or a delivery. For each, the copy diagnostic names the subject, the phase and its record in `.copy-operations/`. Keep the record while you investigate the app, catalogue or delivery. If the commits cannot be verified, restore the last verified installation point into an empty volume.
+
+An ordinary page read holds only the in-memory permit.
 
 ## Read-only observations
 
@@ -68,7 +90,27 @@ The 18 November 2026 sample used v0.10.0 at `af1a897` as its code reference. The
 
 The two supplied samples contain no counts for local mail keys or old source metadata. Disposable tests cover both. The production figures come from the supplied root and manifest survey. They establish neither a fresh production scan nor a successful restore from that point.
 
-## Reproduce the checks
+## For people who change Konae
+
+The [version 2 policy matrix](../../kernel-rs/kernel/src/inventory.tsv) is the source of `--policy`.
+
+### Write paths
+
+Paths below the crate names are relative to `kernel-rs/<crate>/src/`. The same runtime writes for browser, HTTP and local operator calls. Some apparent reads also write. For example, an export opens download transfers, and app page visits can enqueue Usage.
+
+| Entry point or process | Code and stores it changes |
+| --- | --- |
+| Owner MCP and editor | `konae/mcp/` handles project tools and audit. `konae/projects/` saves source revisions and manages release plans in `mcp.sqlite`. Project deletion parks the folder in `deleted/`, removes addresses, and deletes uploaded bytes. `konae/owners/` writes owner identity, sessions, admission codes, and delegated credentials. |
+| Source edit, publish and start from a folder | `kernel/app_folders/` reads and writes sources and opens app folders. `kernel/deployments/` stages the artifact and database, activates the release, and records applied settings. `kernel/modules/` writes changes to module state. |
+| Server Actions and Functions | `kernel/actions/` executes statements. `kernel/integrations/http.rs` manages API keys and records replay claims. `kernel/functions/invocation.rs` records idempotency receipts alongside the rows it changes. |
+| App account administration | `kernel/app_accounts/` writes identity, expirations, and sign-in challenges. Account and API key administrators also write the revocation ledger. |
+| Upload, replace and delete | `kernel/files/` updates the index and uses `kernel/file_store.rs` to store local or S3 bytes. `kernel/server/transfers.rs` holds upload receipts and temporary transfers. |
+| Data import, export and inner restore | `kernel/app_folders/package.rs` snapshots and checks export parts. `kernel/app_folders/import.rs` backs up the selected parts before replacing live files, identity, Usage, or sources. The Owner's MCP records the result. |
+| Jobs and mail | `kernel/schedule.rs` runs mutations. `kernel/usage.rs` records run outcomes and Signals. `kernel/installation/mail.rs` writes the queue and mailboxes. `kernel/integrations/calls.rs` leases outbox entries and runs continuations. |
+| Addresses and maintenance | `kernel/routing/` writes address records. `kernel/installation/` writes maintenance markers and the installation hold, and reconciles identities. |
+| Offline or outside the server process | `kernel/server/operator.rs` runs SQL, changes accounts, keys, modules, and maintenance, and imports into a stopped Kernel. `kernel/file_store.rs` migrates the blob store and reconciles orphan bytes. `kernel/copies/` snapshots, prunes, and restores. A folder author's build, local reset, or filesystem edit can replace files outside the server's locks. |
+
+### Reproduce the checks
 
 Run from the repository root. The storage tests use temporary directories. The aggregate fixtures recreate the observed store shapes and blob count. They do not reproduce private contents or the logical byte total.
 
@@ -90,7 +132,7 @@ cargo test --locked --offline --manifest-path kernel-rs/Cargo.toml --workspace
 | `files` and `addresses` | `a_copy_of_an_s3_installation_carries_the_file_bytes` checks that restored bytes live in the folder. `a_copy_carries_the_custom_domain_with_the_record_and_the_maintenance_state` checks each address marker individually. |
 | `recovery`, `mail` and `calls` | `a_restore_applies_the_revocation_record_or_holds_without_it`, `a_copy_carries_the_mail_queue_and_a_restore_sends_none_of_its_pending_jobs` and `test_calls_are_captured_across_restart_and_replies_run_then_once` check ledger failure, mail invalidation and worker state. The production outcome of an in-flight external call remains part of the #41 drill. |
 
-## Verification on mbpd
+### Verification on mbpd
 
 Both v0.10.0 binaries list 61 rows each with `inventory --policy` in catalogue version 2. On first startup in test mode, each disposable volume acquired `apps/`, `kernel.lock` and the test mail queue. The standalone volume also acquired `mail-key`. The Konae volume acquired `owners.sqlite`. Both answered the health request and passed inventory after shutdown.
 
@@ -107,7 +149,7 @@ python3 ops/tests/inventory-mail-key.py
 | Real installation comparison and optional data | The production survey accounted for the sixth root database and exposed three missing backup payloads. The additional local root refused certification. The fixtures retained their original entries and timestamps. A directory restore reopened the original legacy draft with zero Deployments and no app data directory. Listing keys, secrets and calls on a static app left the optional stores absent. Importing an ownerless file left the app identity database absent. |
 | Refuse a missing policy and distinguish the operations | Removing any one of a registered root store, an app database or the page module policy failed validation. Registering a new account store without a snapshot also failed. The commands returned separate recovery instructions for an installation copy, portable app and internal backup. |
 
-A separate trial on native MinIO on loopback recovered an S3-backed attachment from a directory copy onto an empty volume. The local file contained the original bytes. To repeat with a disposable S3-compatible endpoint, provision an empty bucket and its test credential as defined by `test_s3_store` in `file_store.rs`, set `TEST_PORT` and `TEST_BUCKET` to that endpoint’s port and bucket, then run the file-byte test.
+A separate trial on native MinIO on loopback recovered an S3-backed attachment from a directory copy onto an empty volume. The local file contained the original bytes. To repeat with a disposable S3-compatible endpoint, provision an empty bucket and its test credential as defined by `test_s3_store` in `file_store.rs`, set `TEST_PORT` and `TEST_BUCKET` to that endpoint's port and bucket, then run the file-byte test.
 
 ```sh
 KONAE_TEST_S3_ENDPOINT="http://127.0.0.1:${TEST_PORT}" KONAE_TEST_S3_BUCKET="${TEST_BUCKET}" \
@@ -117,3 +159,10 @@ KONAE_TEST_S3_ENDPOINT="http://127.0.0.1:${TEST_PORT}" KONAE_TEST_S3_BUCKET="${T
 The Rust workspace passed 635 tests and skipped the opt-in SQLite benchmark. Both binary inventory suites and the missing-policy regression passed again after the account-store and orphan-journal checks landed. The documentation and filename-policy suites passed 12 tests.
 
 The three incomplete historical points still need the nested-restore check in #35. The additional mbpd root needs an operator policy for its unclassified directory.
+
+## Read next
+
+- [Operate an installation](../operate.md#data-directory-and-copies)
+- [Export and import](./export-and-import.md)
+- [Installation copy format v3](./block-copies.md)
+- [Rehearse loss of the installation volume](../recovery-drill.md)

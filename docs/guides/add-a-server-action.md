@@ -2,13 +2,16 @@
 
 Declare a named query or mutation in `actions.json`, call it from the page with `miniapp.actions.call`, and keep the SQL on the Kernel.
 
-## How it works
+Start with a Server Action whenever the work is one SQL statement per call. Write a Function only when you need code between the request and the rows. [Server Actions or Functions](../what-konae-offers.md#server-actions-or-functions) compares the two.
 
-A Server Action is the only way a page reaches the database. It runs one SQL statement. A query starts with `SELECT` and a mutation starts with `INSERT`, `UPDATE`, `DELETE` or `REPLACE`. The browser sends only the action's name and its input. The SQL and the typed bindings stay in `actions.json`, and the Kernel runs them.
+## Before you start
+
+- **An app with a `schema.sql`.** Open it in the editor, or keep it as an app folder for `konae dev`.
+- **The `actions` module on.** App settings lists it under **Modules**, and `modules_read` reads it.
 
 ## Steps
 
-1. Declare the table in `schema.sql`. This one is from the starter app.
+1. **Declare the table.** Put it in `schema.sql`. This one is from the starter app.
 
     ```sql
     CREATE TABLE IF NOT EXISTS notes (
@@ -20,7 +23,7 @@ A Server Action is the only way a page reaches the database. It runs one SQL sta
     );
     ```
 
-2. Add a mutation to `actions.json`. Each `?n` in the statement takes the binding at position n. A binding comes from the caller's `input`, from the `actor` (its `id`) or from the `kernel` (`now`). Mark an input `nullable` to bind a missing value as SQL NULL.
+2. **Add a mutation.** Put it in `actions.json`. Each `?n` in the statement takes the binding at position n. A binding comes from the caller's `input`, from the `actor` (its `id`) or from the `kernel` (`now`). Mark an input `nullable` to bind a missing value as SQL NULL.
 
     ```json
     "notes.add": {
@@ -36,7 +39,7 @@ A Server Action is the only way a page reaches the database. It runs one SQL sta
     }
     ```
 
-3. Add a query that reads the rows back. A query that reads rows names a top-level `LIMIT`. A total with `count`, `sum`, `avg`, `min` or `max` and no `GROUP BY` does not need one.
+3. **Add a query that reads the rows back.** A query that reads rows names a top-level `LIMIT`. A total with `count`, `sum`, `avg`, `min` or `max` and no `GROUP BY` does not need one.
 
     ```json
     "notes.list": {
@@ -49,15 +52,15 @@ A Server Action is the only way a page reaches the database. It runs one SQL sta
     }
     ```
 
-4. Choose the `access`. `authenticated` needs an app session. `anonymous` also runs for a signed-out visitor on a public Deployment, and the statement still decides which rows that visitor reaches.
-5. Call the actions from the page. A mutation answers `{ changes, lastInsertId }`. Read the changed rows with a query, because the Gate and the Kernel refuse `RETURNING` on a mutation.
+4. **Choose the `access`.** `authenticated` needs an app session. `anonymous` also runs for a signed-out visitor on a public Deployment, and the statement still decides which rows that visitor reaches.
+5. **Call the actions from the page.** A mutation answers `{ changes, lastInsertId }`. Read the changed rows with a query, because the Gate and the Kernel refuse `RETURNING` on a mutation.
 
     ```js
     await miniapp.actions.call("notes.add", { title: "Buy milk" });
     const rows = await miniapp.actions.call("notes.list");
     ```
 
-6. Apply the change in the editor, or save the files and run `bun run konae -- dev --dir <folder>`. The Validation Gate and the Kernel refuse a bad statement, name, access, kind or binding with the same words. A project declares at most 100 actions. When `app/src/` holds TypeScript, the folder's build checks each `miniapp.actions.call` against `actions.d.ts`, which `dev` and `contract` write, and stops on a name or input the action does not have.
+6. **Apply or run the change.** Apply it in the editor, or save the files and run `bun run konae -- dev --dir <folder>`. The Validation Gate and the Kernel refuse a bad statement, name, access, kind or binding with the same words.
 
 ## Check it worked
 
@@ -72,6 +75,15 @@ A Server Action is the only way a page reaches the database. It runs one SQL sta
     It writes `action-contract.json`, its schema, `action-contract.md` and `actions.d.ts` from `actions.json` and `schema.sql`.
 
 The editor preview runs actions against its own test rows, not the Deployment's database. It has no Usage store, so read Usage on `konae dev` or a Deployment.
+
+## How it works
+
+A Server Action is the only way a page reaches the database. It runs one SQL statement. A query starts with `SELECT` and a mutation starts with `INSERT`, `UPDATE`, `DELETE` or `REPLACE`. The browser sends only the action's name and its input. The SQL and the typed bindings stay in `actions.json`, and the Kernel runs them.
+
+## Limits and type checks
+
+- A project declares at most 100 actions.
+- When `app/src/` holds TypeScript, the folder's build checks each `miniapp.actions.call` against `actions.d.ts`, which `dev` and `contract` write. The build stops on a name or input the action does not have.
 
 ## Read next
 
