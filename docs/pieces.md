@@ -49,6 +49,7 @@ The app folder is the app: `konae.json`, `app/`, `dist/` and `data/` with its da
 
 ## Read next
 
+- [What Konae offers](./what-konae-offers.md), the same pieces with diagrams and examples
 - [Server Actions](./server-actions.md)
 - [Concepts](./concepts.md)
 - [MCP tools and guide topics](./mcp-tools.md)

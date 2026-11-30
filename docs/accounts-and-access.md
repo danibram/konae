@@ -1,6 +1,6 @@
 # Accounts and access
 
-Three questions stay separate: who edits the app, who may open it and who may read a row. Each has its own mechanism, and the app decides the last two, never the host.
+Who edits an app, who may open it and who may read a row are three separate settings. The owner edits the app. The app itself decides who opens it and who reads each row, and the host never overrides that.
 
 ```mermaid
 flowchart TB

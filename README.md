@@ -44,7 +44,7 @@ flowchart TB
 | Docker Compose, or an export in a container | Docker with Compose. |
 | The tests | Google Chrome for the Playwright suites, which run with `channel: "chrome"`, and Docker for the S3 store. |
 
-`bun run dev:local` compiles Konae with Cargo. Build the CLI with Bun and install the resulting `out/konae-<version>-<os>-<arch>` binary on PATH. It then runs without Bun or Rust. Its `dev` command downloads the Kernel matching the CLI version and checks the binary against that release's `SHA256SUMS`; set `KONAE_KERNEL_BIN` to use a local Kernel instead. The published v0.8.0 release has the four Kernel binaries and `SHA256SUMS`, but no CLI assets. Only macOS arm64 CLI execution was verified. The inspected binary requires macOS 13.0; the other CLI platforms and release workflow remain unverified.
+`bun run dev:local` compiles Konae with Cargo. Build the CLI with Bun and install the resulting `out/konae-<version>-<os>-<arch>` binary on PATH. It then runs without Bun or Rust. Its `dev` command downloads the Kernel matching the CLI version and checks the binary against that release's `SHA256SUMS`; set `KONAE_KERNEL_BIN` to use a local Kernel instead. A release carries the CLI for macOS and Linux, on arm64 and x64, beside the Kernel binaries and `SHA256SUMS`. The macOS arm64 CLI requires macOS 13.0.
 
 ## Run it locally
 

@@ -1,6 +1,6 @@
 # The Capsule
 
-A Capsule is the app's editable sources, the `app/` folder of its [app folder](./architecture.md#the-app-folder). The editor, the build agent and the CLI all read and write this shape.
+The Capsule is the part of an app you edit: the `app/` folder inside its [app folder](./architecture.md#the-app-folder). The editor, the build agent and the CLI all read and write these same files.
 
 ## Layout
 
@@ -59,7 +59,11 @@ A published app runs under the Kernel's Content Security Policy. Its own inline 
 
 ## Where the sources live
 
-The editor and CLI use the same `app/` sources. The editor saves hand edits through autosave; the Validation Gate checks proposals and release declarations, while the Kernel checks them at publish. Binary assets travel in a separate sources upload with base64 encoding. The project list reads metadata without asset bytes, and opening a project fetches its own files. Apps made by `konae init` open in the editor without `sources.json`, `manifest.runtime` or a separate folder-edited mode. When the server has sources, older browser backups cannot replace them.
+The editor and the CLI edit the same `app/` files. The editor saves your hand edits as you type. The Validation Gate checks the build agent's proposals and the release declarations, and the Kernel checks them again at publish.
+
+An app made with `konae init` opens in the editor as it is. It needs no `sources.json`, no `manifest.runtime` and no separate mode for folder edits. Once the server holds an app's sources, an older backup in the browser cannot replace them.
+
+Binary files such as images travel in a separate upload, encoded as base64. The project list reads only each project's metadata. Opening a project fetches its files.
 
 ## Read next
 

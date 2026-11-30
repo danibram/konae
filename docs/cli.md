@@ -2,7 +2,7 @@
 
 The compiled `konae` command creates app folders, runs them locally, publishes them, and moves them between installations.
 
-Download the CLI for your platform from a [Konae release](https://github.com/danibram/konae/releases) and copy it to a directory on PATH. To build it from a checkout, run `bun run scripts/build-konae-binary.ts`. The script writes `out/konae-<version>-<os>-<arch>`. The CLI downloads the Kernel matching its version and checks its SHA-256 against `SHA256SUMS`.
+Download the CLI for your platform from a [Konae release](https://github.com/danibram/konae/releases) and copy it to a directory on PATH. To build it from a checkout, run `bun run scripts/build-konae-binary.ts`. The script writes `out/konae-<version>-<os>-<arch>`. The CLI downloads the Kernel matching its version and checks its SHA-256 against `SHA256SUMS`. The macOS arm64 CLI requires macOS 13.0.
 
 Three things carry the name `konae`.
 

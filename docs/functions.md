@@ -1,6 +1,6 @@
 # Server functions
 
-Server functions let an app handle HTTP requests and cron jobs with bundled JavaScript. The Kernel owns authentication, app data, and the declared Server Actions a handler may call. Functions are experimental. The [operator guide](./operate.md#typescript-function-workers) describes runner setup and Linux requirements.
+Server functions let an app handle HTTP requests and cron jobs with bundled JavaScript. The Kernel owns authentication, app data, and the declared Server Actions a handler may call. Functions are experimental. Start with a [Server Action](./server-actions.md), and use a Function only for code between the request and the rows. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose. The [operator guide](./operate.md#typescript-function-workers) describes runner setup and Linux requirements.
 
 `konae build` and the exported folder's `npm run build` check declared TypeScript entries and the files they import. The check includes these entries even if `tsconfig.json` omits them. A folder without `tsconfig.json` uses Konae's compiler defaults.
 
