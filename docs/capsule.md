@@ -22,7 +22,17 @@ app/
 
 `konae.json` sits beside `app/` in the app folder. It holds the app's ID, name, visibility, Signup Policy, sign-in methods, contact email, module state and manifest. The manifest sets routing and the origins a page may fetch (`connects`).
 
-Apps that declare server functions also keep `app/functions.json` and source files under `app/functions/`. Apps with cron jobs declare their timing and targets in `app/crons.json`. The build puts the Function bundles and active cron declarations in the private `server/` directory. See [Server functions](./functions.md).
+An app that uses more pieces keeps their declarations in `app/` too.
+
+| File | What it declares | Read |
+| --- | --- | --- |
+| `functions.json` and source files under `functions/` | Server functions | [Server functions](./functions.md) |
+| `crons.json` | The timing and targets of cron jobs | [Run a function on a cron schedule](./functions.md#run-a-function-on-a-cron-schedule) |
+| `file-intake.json` | File intake sources and consumers | [File intake](./file-intake.md) |
+| `ftps.json` | FTPS destinations | [Receive files over FTPS](./ftps.md) |
+| `schema-transforms.json` | Steps that carry existing rows through a rename or backfill | [Carry data through schema changes](./guides/schema-transformations.md) |
+
+The build puts the Function bundles and active cron declarations in the private `server/` directory.
 
 ## What each file does
 
@@ -31,11 +41,13 @@ Apps that declare server functions also keep `app/functions.json` and source fil
 | `app.js`, `src/main.ts` or `src/main.tsx` | The entrypoint, the first of `src/main.tsx`, `src/main.ts` and `app.js` held. The build bundles its relative imports and the npm packages it imports by name. |
 | `index.html`, other `.html` | Pages. Every `.html` at the root and under `pages/` is a page. Pages under `pages/` publish without the prefix. A page without a doctype or `<html>` is a fragment, and the build puts the entrypoint into it. A whole document keeps its own body and runs only the scripts it names. |
 | `styles.css` | Styles the pages load. |
-| `schema.sql` | The only model of the database. It states what the database should be. It may only create tables and indexes, and it must be safe to run twice, because the editor preview runs it again each time it opens. At publish, at import and when the `kernel` binary starts the folder, the Kernel compares it with the live database and derives the schema change. A new table, column or index applies. A dropped table, a dropped column or a changed column type shows the owner what it deletes and applies only once the owner confirms. |
+| `schema.sql` | The only model of the database. It states what the database should be. It may only create tables and indexes, and it must be safe to run twice, because the editor preview runs it again each time it opens. |
 | `package.json` | The npm packages the app imports, under `dependencies` with exact versions. A version range is refused. The editor's build reads them from esm.sh, and `konae build` reads them from `node_modules`. The published app holds their code and loads nothing from another origin. |
 | `actions.json` | The Server Action declarations. See [Server Actions](./server-actions.md). |
 | `404.html` | The page answered for a path the Deployment does not hold, under the default routing mode. |
 | `public/` | Files published as they are. |
+
+At publish, at import and when the `kernel` binary starts the folder, the Kernel compares `schema.sql` with the live database and derives the schema change. A new table, column or index applies. A dropped table, a dropped column or a changed column type shows the owner what it deletes and applies only once the owner confirms. [The Gate and the Kernel](./gate-and-kernel.md#schema-changes-at-publish) has the details.
 
 ## From Capsule to Build Artifact
 

@@ -1,10 +1,25 @@
 # Konae design system
 
-The editor and the apps it makes share one set of tokens and components. The default variant has square corners, 2px ink strokes, Bricolage Grotesque and one lime accent. Primary buttons and dialogs keep hard offset shadows. Fields, secondary buttons and panel content stay flat. The clean variant swaps in system type with Inter, hairline borders, rounded corners and a black primary on the same tokens. The theme follows the system, light or dark.
+The editor and the apps it makes share one set of tokens and components. This page lists them for people who style an app's pages or change the editor.
+
+To style an app, read [Variants](#variants), [Foundations](#foundations), [In published apps](#in-published-apps) and [Gallery](#gallery). [For people who change Konae](#for-people-who-change-konae) covers the editor's components and the files behind them.
+
+## Variants
+
+The design system has two variants on the same tokens. The theme follows the system, light or dark, in both.
+
+| | Default variant | Clean variant |
+| --- | --- | --- |
+| Corners | Square | Rounded |
+| Lines | 2px ink strokes | Hairline borders |
+| Type | Bricolage Grotesque | System type with Inter |
+| Primary color | One lime accent | A black primary |
+
+In the default variant, primary buttons and dialogs keep hard offset shadows. Fields, secondary buttons and panel content stay flat.
 
 ## Foundations
 
-`src/design-system.css` defines the tokens and the shared rules. `src/components/ui/variant-clean.css` overrides them inside any element with `data-ds="clean"`.
+Every color, font, corner, shadow and space is a `--ds-*` token.
 
 | Role | Token |
 | --- | --- |
@@ -22,13 +37,37 @@ The editor and the apps it makes share one set of tokens and components. The def
 | Shadows | `--ds-shadow-sm`, `--ds-shadow`, `--ds-shadow-lg`, `--ds-shadow-dialog` |
 | Spacing | `--ds-space-1`, `--ds-space-2`, `--ds-space-3`, `--ds-space-4`, `--ds-space-6`, `--ds-space-8` |
 
-Body text is 14px. Controls and secondary text use 11 to 13px. Source code uses JetBrains Mono in the default variant. The spacing scale is 4, 8, 12, 16, 24 and 32px. Corners are 0 in the default variant and 4, 6 and 10px in the clean one.
+- Body text is 14px. Controls and secondary text use 11 to 13px.
+- Source code uses JetBrains Mono in the default variant.
+- The spacing scale is 4, 8, 12, 16, 24 and 32px.
+- Corners are 0 in the default variant and 4, 6 and 10px in the clean one.
 
 Use the accent for primary actions and selection, and `--ds-blue` for the focus outline. Status colors describe an actual state. Keep decorative color off toolbars and table controls.
 
-## Components
+## In published apps
 
-Import shared controls from `src/components/ui`. The ones a form or a dialog needs:
+A published app gets the design system as one stylesheet, with the components as `.ui-*` classes, such as `.ui-actions` for `Actions` and `.ui-list.ui-steps` for `Steps`.
+
+A page that stands on its own, such as the installation's home in `examples/site`, also uses these classes:
+
+- `.ui-skip` for its skip link.
+- `.ui-bar` for a top bar with the name and a few links.
+- `.ui-page-wide` on the bar and the page when it needs room beside its text.
+- `.ui-pre`, a `figure` with an optional `figcaption` and a `pre`, for code or a message the reader should see whole.
+
+## Gallery
+
+Open `/design-system` in the editor to see the tokens, type, the components with their variants, loading and disabled states, validation and an interactive dialog, in either variant. The sidebar links to it while no owner is signed in.
+
+The gallery creates no project, uploads no file and deletes no data. Its dialog and success-state demo change only local component state.
+
+## For people who change Konae
+
+`src/design-system.css` defines the tokens and the shared rules. `src/components/ui/variant-clean.css` overrides them inside any element with `data-ds="clean"`.
+
+### Components
+
+Import shared controls from `src/components/ui`. A form or a dialog needs these:
 
 | Component | Options and behavior |
 | --- | --- |
@@ -43,7 +82,11 @@ Import shared controls from `src/components/ui`. The ones a form or a dialog nee
 | `LoadingBlock` | One loading surface with `role="status"`, one label for screen readers and skeleton shapes that hold the layout. Use `rows` or your own children. Fades in after 250 ms. `sinceNavigation` counts that from the page load, for boot stages. |
 | `Dialog` | Title, optional description and footer, `open`, `onClose`, optional `initialFocus`. Traps focus, handles Escape and restores focus when closed. |
 
-The same module exports `Tabs`, `Switch`, `Checkbox`, `Radio`, `Segmented`, `Alert`, `ToastRegion`, `Progress`, `Avatar`, `Kbd`, `Breadcrumb`, `Disclosure`, `StatStrip`, `Table`, `Tooltip` and `Menu`, the charts in `charts.tsx` (`BarChart`, `BarList`, `LineChart`, `DonutChart`, `Sparkline`, `ChartLegend`), and the page patterns an app uses: `Page`, `PageHeader`, `Lede`, `Actions`, `Steps`, `Identity`, `SectionHead`, `List`, `ListItem`, `Composer`, `Tiles`, `Tile` and `Tick`. The gallery shows them.
+The same module exports more, and the gallery shows them all:
+
+- Controls: `Tabs`, `Switch`, `Checkbox`, `Radio`, `Segmented`, `Alert`, `ToastRegion`, `Progress`, `Avatar`, `Kbd`, `Breadcrumb`, `Disclosure`, `StatStrip`, `Table`, `Tooltip` and `Menu`.
+- Charts in `charts.tsx`: `BarChart`, `BarList`, `LineChart`, `DonutChart`, `Sparkline` and `ChartLegend`.
+- The page patterns an app uses: `Page`, `PageHeader`, `Lede`, `Actions`, `Steps`, `Identity`, `SectionHead`, `List`, `ListItem`, `Composer`, `Tiles`, `Tile` and `Tick`.
 
 ```tsx
 import { Button, Dialog, Field, Input } from "./components/ui";
@@ -62,26 +105,41 @@ import { Button, Dialog, Field, Input } from "./components/ui";
 </Dialog>
 ```
 
-Use links for navigation and buttons for actions. Set `type="submit"` explicitly for form submission. Icon-only actions need `IconButton` or an accessible name. Give error fields `aria-invalid="true"` and explain the error in the field help.
+- Use links for navigation and buttons for actions.
+- Set `type="submit"` explicitly for form submission.
+- Icon-only actions need `IconButton` or an accessible name.
+- Give error fields `aria-invalid="true"` and explain the error in the field help.
 
-## In published apps
+### Where the editor uses it
 
-A published app gets the design system as one stylesheet, with the components as `.ui-*` classes, such as `.ui-actions` for `Actions` and `.ui-list.ui-steps` for `Steps`. A page that stands on its own, such as the installation's home in `examples/site`, also uses `.ui-skip` for its skip link, `.ui-bar` for a top bar with the name and a few links, `.ui-page-wide` on the bar and the page when it needs room beside its text, and `.ui-pre`, a `figure` with an optional `figcaption` and a `pre`, for code or a message the reader should see whole.
+The project list, the deploy dialog, the build agent's message box and the Data panel use the shared buttons, inputs, selects, badges, cards, dialogs, empty states and loading blocks.
 
-`bun run ui:render` writes those stylesheets from `src/design-system.css` and `src/components/ui`: `src/lib/templates/app-ui.generated.ts`, with one stylesheet per variant for the templates, and `examples/site/styles.css` in the default variant. It also copies `query-bound.ts` and `sql-tokens.ts` into `examples/site`. `src/lib/templates/app-ui.test.ts` fails when a written file drifts from its source, so run it after changing a token or a component's CSS.
-
-## Where the editor uses it
-
-The project list, the deploy dialog, the build agent's message box and the Data panel use the shared buttons, inputs, selects, badges, cards, dialogs, empty states and loading blocks. Access > Users and Access > Integrations use cards, fields, selects, badges, buttons and confirmation dialogs from the same set. Their layout rules live in `src/components/app-access.css` and use only `--ds-*` tokens, so the system theme carries light and dark.
+Access > Users and Access > Integrations use cards, fields, selects, badges, buttons and confirmation dialogs from the same set. Their layout rules live in `src/components/app-access.css` and use only `--ds-*` tokens, so the system theme carries light and dark.
 
 The other panels keep their own layout selectors with token-based rules in `src/design-system.css`. New controls use the shared components.
 
-## Loading
+### Loading
 
-A screen renders its navigation, header and title on the first paint and keeps them. Whatever is still loading sits inside that frame as skeleton shapes the size of the content that replaces them. Use `LoadingBlock` for a surface and `Skeleton` for a single shape. Never swap one sentence for another, and never show a loader for work that ends in under 250 ms. `useLoadingHold` in `src/components/loading-hold.ts` keeps a skeleton that did show on screen for at least 400 ms. `heldLazy` in `src/components/held-lazy.tsx` applies the same delay and hold when a panel's module loads. It counts the hold from the fallback's CSS animation so a late first paint cannot shorten it. `BootShell` draws the page and editor chrome while the session check, the code chunk and the project load run.
+A screen renders its navigation, header and title on the first paint and keeps them. Whatever is still loading sits inside that frame as skeleton shapes the size of the content that replaces them.
 
-## Gallery
+- Use `LoadingBlock` for a surface and `Skeleton` for a single shape.
+- Never swap one sentence for another.
+- Never show a loader for work that ends in under 250 ms.
+- `useLoadingHold` in `src/components/loading-hold.ts` keeps a skeleton that did show on screen for at least 400 ms.
+- `heldLazy` in `src/components/held-lazy.tsx` applies the same delay and hold when a panel's module loads. It counts the hold from the fallback's CSS animation, so a late first paint cannot shorten it.
+- `BootShell` draws the page and editor chrome while the session check, the code chunk and the project load run.
 
-Open `/design-system` to see the tokens, type, the components with their variants, loading and disabled states, validation and an interactive dialog, in either variant. The sidebar links to it while no owner is signed in.
+### Write the published stylesheets
 
-The gallery creates no project, uploads no file and deletes no data. Its dialog and success-state demo change only local component state.
+`bun run ui:render` writes the stylesheets published apps get, from `src/design-system.css` and `src/components/ui`:
+
+- `src/lib/templates/app-ui.generated.ts`, with one stylesheet per variant for the templates.
+- `examples/site/styles.css`, in the default variant.
+
+It also copies `query-bound.ts` and `sql-tokens.ts` into `examples/site`. `src/lib/templates/app-ui.test.ts` fails when a written file drifts from its source, so run it after changing a token or a component's CSS.
+
+## Read next
+
+- [The Capsule](./capsule.md), the files of an app, its styles among them
+- [Example apps](./examples.md)
+- [Konae architecture](./architecture.md)

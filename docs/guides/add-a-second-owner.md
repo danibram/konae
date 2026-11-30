@@ -1,18 +1,15 @@
 # Add a second owner
 
-The operator issues an invitation code with the server binary, and the new person creates their owner account with it.
+The operator issues an invitation code with the server binary. The new person creates their owner account with that code.
 
 ## Before you start
 
-Only the operator can issue a code, because the owners of an installation are the operator's decision ([ADR-0003](../adr/0003-an-account-proves-its-email-before-it-holds-a-session.md)). No owner tool and no editor button does it. The setup key creates the first owner only. After the first code is issued, it creates no account, and revoking every code does not bring it back.
-
-The commands are `owner-code-create`, `owner-code-list` and `owner-code-revoke`. They belong to the `konae` server binary, the one that runs Konae. The TypeScript CLI, `bun run konae --`, directs these commands to the server binary. They need the `KONAE_DATA_DIR` of the running installation and work while Konae runs.
-
-The editor's origin is `http://localhost:4173` under `bun run dev:local`, `http://app.localhost:8080` under Compose, and `https://app.<domain>` on an installation with `KONAE_DOMAIN` set.
+- **Operator access.** Only the operator can issue a code. You need a shell on the machine that holds the installation's `KONAE_DATA_DIR`. The commands work while Konae runs.
+- **The editor's origin.** It is `http://localhost:4173` under `bun run dev:local`, `http://app.localhost:8080` under Compose, and `https://app.<domain>` on an installation with `KONAE_DOMAIN` set.
 
 ## Steps
 
-1. The operator issues the code on the machine that holds the data directory.
+1. **Issue the code.** Run `owner-code-create` with the server binary, the `konae` binary that runs Konae. Pick the line for your installation.
 
     Under `bun run dev:local`, from the repository root:
 
@@ -32,17 +29,18 @@ The editor's origin is `http://localhost:4173` under `bun run dev:local`, `http:
     docker exec --user konae konae konae owner-code-create --expires-in 14d --note "For Ada"
     ```
 
-    The command prints the code once, with its ID and expiry. Send the code to the person over a channel you trust. It works once, and `--expires-in` takes `1h` to `90d`.
-2. The person opens `<editor origin>/_konae/owner/login`, presses **Create owner account**, and enters their email, a password and the code.
+    The command prints the code once, with its ID and expiry.
+2. **Send the code.** Send it to the person over a channel you trust. It creates one account.
+3. **Create the account.** The person opens `<editor origin>/_konae/owner/login`, presses **Create owner account**, and enters their email, a password and the code.
 
-    From a terminal, the same step is `konae login` with the code. It saves a 24-hour token in the folder. Replace `--url` with your editor's origin, such as `http://app.localhost:8080` under Compose or `http://localhost:8787` for the Docker quick start.
+    From a terminal, the same step is `konae login` with the code. Replace `--url` with your editor's origin, such as `http://app.localhost:8080` under Compose or `http://localhost:8787` for the Docker quick start.
 
     ```sh
     KONAE_INVITATION_CODE='<code>' KONAE_EMAIL=ada@example.com KONAE_PASSWORD=... \
     bun run konae -- login --dir ./my-app --url http://localhost:4173
     ```
 
-3. Under `KONAE_ACCOUNT_VERIFICATION=required`, the account stays pending until the person opens the verification link in their email. On a local Konae, add `--verify-from data/kernel-local/mailbox.jsonl` to `login` to answer that link in the same run.
+4. **Verify the email, if the installation asks.** Under `KONAE_ACCOUNT_VERIFICATION=required`, the account stays pending until the person opens the verification link in their email.
 
 ## Check it worked
 
@@ -52,9 +50,23 @@ Read the code back with `owner-code-list`, run the way step 1 ran `owner-code-cr
 docker compose exec --user konae kernel konae owner-code-list
 ```
 
-The row for the code moves from `open` to `used` and shows the new owner's email with that account's state. Under verification the state is `pending` until the link is opened. A code that stays `open` was never entered. Revoke it with `owner-code-revoke <id>`, and suspend an owner of a used code with `owner-account-suspend <email>`.
+The row for the code moves from `open` to `used` and shows the new owner's email with that account's state. Under verification the state is `pending` until the link is opened. A code that stays `open` was never entered.
 
 The new owner signs in at the same page, and `session_inspect` shows what their credential may do.
+
+## More on each step
+
+**Why only the operator.** The owners of an installation are the operator's decision ([ADR-0003](../adr/0003-an-account-proves-its-email-before-it-holds-a-session.md)). No owner tool and no editor button issues a code.
+
+**The setup key.** It creates the first owner only. After the first code is issued, it creates no account, and revoking every code does not bring it back.
+
+**The commands.** `owner-code-create`, `owner-code-list` and `owner-code-revoke` belong to the `konae` server binary and need the `KONAE_DATA_DIR` of the running installation. The TypeScript CLI does not run them. `bun run konae -- owner-code-create` refuses and prints the server-binary command to run instead.
+
+**Expiry.** `--expires-in` takes hours or days, from `1h` to `90d`. The code works once.
+
+**Login from a terminal.** `login` saves a 24-hour token in the folder. On a local Konae, add `--verify-from data/kernel-local/mailbox.jsonl` to `login` to answer the verification link in the same run.
+
+**Undo.** Revoke a code that was never used with `owner-code-revoke <id>`. Suspend the owner of a used code with `owner-account-suspend <email>`.
 
 ## Read next
 

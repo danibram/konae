@@ -2,6 +2,86 @@
 
 Use `miniapp.files` for the bytes and a mutation for the row that remembers the file's ID.
 
+Files fit a person who uploads from the app's page. A device or a tool that only speaks FTP uses FTPS, and a source whose every new version must become a row uses File intake. [Get files into the app](../what-konae-offers.md#get-files-into-the-app) compares the three.
+
+## Before you start
+
+- **The `files` module on.** It needs `auth` on, and the row needs `actions`. App settings lists all three under **Modules**, and `module_set` turns each on. Both the Gate and the Kernel refuse a Capsule that uses `miniapp.files` while `files` is off.
+- **A signed-in app user to try it.** An upload needs an app session.
+
+## Steps
+
+1. **Add a table that holds the file's ID.** This is from the starter app.
+
+    ```sql
+    CREATE TABLE IF NOT EXISTS attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL,
+      file_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      size INTEGER NOT NULL CHECK (size >= 0),
+      public INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
+      created_at INTEGER NOT NULL
+    );
+    ```
+
+2. **Add a mutation that stores the ID next to the actor.**
+
+    ```json
+    "attachments.add": {
+      "kind": "mutation",
+      "access": "authenticated",
+      "statement": "INSERT INTO attachments (user_id, file_id, name, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+      "bindings": [
+        { "source": "actor", "field": "id" },
+        { "source": "input", "key": "fileId", "type": "string", "maxLength": 64 },
+        { "source": "input", "key": "name", "type": "string", "maxLength": 180 },
+        { "source": "input", "key": "size", "type": "number" },
+        { "source": "kernel", "field": "now" }
+      ]
+    }
+    ```
+
+3. **Upload from the page, then record the file.** Attach the listener in JavaScript, because a published app refuses inline handler attributes.
+
+    ```js
+    const stored = await miniapp.files.upload(file);   // private to the signed-in user
+    await miniapp.actions.call("attachments.add", { fileId: stored.id, name: stored.name, size: stored.size });
+    ```
+
+    Pass `{ visibility: "public" }` only when every visitor of a public app may read the bytes.
+4. **Show a file with `files.url`.** It returns the path `/_konae/files/<id>` on the app's own origin, which `img`, `fetch` and a link all reach. `files.upload` returns the same path as `url`. `files.list` returns the same path as `url` for each file, without reading the bytes.
+
+    ```js
+    image.src = await miniapp.files.url(photo.file_id);
+    ```
+
+5. **Publish or remove a file later.** Use the uploader's session. The ID and the `files.url` path stay the same.
+
+    ```js
+    await miniapp.files.update(draft.id, { visibility: "public" });
+    await miniapp.files.delete(note.file_id);   // { id, deleted: true }
+    ```
+
+6. **Clean up when the row fails.** If the row's mutation fails after the upload, delete the file so it does not keep counting against the quota.
+
+    ```js
+    try {
+      await miniapp.actions.call("attachments.add", { fileId: stored.id, name: stored.name, size: stored.size });
+    } catch (error) {
+      await miniapp.files.delete(stored.id).catch(() => {});
+      throw error;
+    }
+    ```
+
+## Check it worked
+
+- After `files_upload`, `files_update` or `files_delete`, read the files back with `files_list`. In the page, that is `miniapp.files.list()`.
+- Open the `files.url` path in the app and check the file loads. A visitor without a session on a private Deployment gets 401 `authentication-required`. Anyone else who may not read the file gets 404 `File not found.`
+- Query the row from step 2 to confirm the ID was stored.
+
+The editor preview keeps files in browser storage, refuses a file over 2 MiB and never reaches the 20 MiB quota. Try a real upload on `konae dev` or a Deployment to exercise the upload URL, checksum, and file store. `konae dev` refuses a file over 2 MiB, as a Deployment does, unless `KONAE_FILE_MAX_BYTES` raises it. Its quota for all files is 1 TiB unless `KONAE_FILES_QUOTA_BYTES` names a lower one, so try the quota refusal on a Deployment. An export carries the files when the app moves.
+
 ## How it works
 
 The Kernel stores small files for one Deployment, in its file store. A file is private to the person who uploaded it unless the upload asks for `"public"`. The `files` module option `fileAccess` can let every signed-in app user read every file. Large bytes do not belong in a SQLite column. Keep the file's ID in a row and let the Kernel keep the bytes.
@@ -25,76 +105,11 @@ sequenceDiagram
   K-->>P: The bytes with an ETag, or 304
 ```
 
-The SDK opens an upload and sends the bytes in a second request. The Kernel checks and stores the bytes on disk or in a bucket, then records the file in the index. If S3 app recovery is on, the Kernel waits for S3 to confirm the new recovery point before it returns the file ID. The Kernel checks access on every file read. The browser uses the app's origin for both uploads and reads. [S3 app recovery](../app-recovery.md)
+The SDK opens an upload and sends the bytes in a second request. The Kernel checks and stores the bytes on disk or in a bucket, then records the file in the index. If S3 app recovery is on, the Kernel waits for S3 to confirm the new recovery point before it returns the file ID. The Kernel checks access on every file read. The browser uses the app's origin for both uploads and reads. [S3 app recovery](../app-recovery.md) explains the recovery point.
 
 - 1 byte to 2 MiB per file, and 20 MiB of files per Deployment. An operator can change both with `KONAE_FILE_MAX_BYTES` and `KONAE_FILES_QUOTA_BYTES`, and each refusal names the number in force.
 - An upload needs an app session. A signed-out visitor on a public Deployment can list and read public files only.
 - Only the uploader changes a file's visibility or deletes it. A deleted file stops counting against the quota.
-
-## Steps
-
-1. Add a table that holds the file's ID. This is from the starter app.
-
-    ```sql
-    CREATE TABLE IF NOT EXISTS attachments (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id TEXT NOT NULL,
-      file_id TEXT NOT NULL,
-      name TEXT NOT NULL,
-      size INTEGER NOT NULL CHECK (size >= 0),
-      public INTEGER NOT NULL DEFAULT 0 CHECK (public IN (0, 1)),
-      created_at INTEGER NOT NULL
-    );
-    ```
-
-2. Add a mutation that stores the ID next to the actor.
-
-    ```json
-    "attachments.add": {
-      "kind": "mutation",
-      "access": "authenticated",
-      "statement": "INSERT INTO attachments (user_id, file_id, name, size, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-      "bindings": [
-        { "source": "actor", "field": "id" },
-        { "source": "input", "key": "fileId", "type": "string", "maxLength": 64 },
-        { "source": "input", "key": "name", "type": "string", "maxLength": 180 },
-        { "source": "input", "key": "size", "type": "number" },
-        { "source": "kernel", "field": "now" }
-      ]
-    }
-    ```
-
-3. Upload from the page, then record the file. Attach the listener in JavaScript, because a published app refuses inline handler attributes.
-
-    ```js
-    const stored = await miniapp.files.upload(file);   // private to the signed-in user
-    await miniapp.actions.call("attachments.add", { fileId: stored.id, name: stored.name, size: stored.size });
-    ```
-
-    Pass `{ visibility: "public" }` only when every visitor of a public app may read the bytes.
-4. Show a file with `files.url`. It returns the path `/_konae/files/<id>` on the app's own origin, which `img`, `fetch` and a link all reach. `files.upload` returns the same path as `url`. `files.list` returns the same path as `url` for each file, without reading the bytes.
-
-    ```js
-    image.src = await miniapp.files.url(photo.file_id);
-    ```
-
-5. Publish or remove a file later with the uploader's session. The ID and the `files.url` path stay the same.
-
-    ```js
-    await miniapp.files.update(draft.id, { visibility: "public" });
-    await miniapp.files.delete(note.file_id);   // { id, deleted: true }
-    ```
-
-6. If the row's mutation fails after the upload, delete the file so it does not keep counting against the quota.
-
-    ```js
-    try {
-      await miniapp.actions.call("attachments.add", { fileId: stored.id, name: stored.name, size: stored.size });
-    } catch (error) {
-      await miniapp.files.delete(stored.id).catch(() => {});
-      throw error;
-    }
-    ```
 
 ## Share every file with the app's users
 
@@ -104,7 +119,7 @@ The `files` module option `fileAccess` decides who reads files across the whole 
 { "module": "files", "options": { "fileAccess": "app-users" } }
 ```
 
-Put it in `konae.json`, or pick "All signed-in app users" under "Who can read uploaded files" in the editor's Users view. It takes effect at the next publish.
+In the editor, open App settings > **Modules** on a published app, find **File storage** and set **Who can read Files uploads** to **All signed-in users**. That saves through `module_set` too. You can also put the option in `konae.json`, where it takes effect at the next publish.
 
 - Every person signed in to this app lists and reads every file, including files uploaded before the policy. A signed-out visitor reads none, even on a public app.
 - An API key reads no file of the app.
@@ -121,14 +136,6 @@ Put it in `konae.json`, or pick "All signed-in app users" under "Who can read up
 - `Only the person who uploaded this file may change or delete it.`
 - `File visibility is fixed to app-users by this app.` when the app sets `fileAccess` and the upload or change asks for `"private"` or `"public"`.
 - `File visibility must be private or public.` when the visibility is unknown, or asks for `"app-users"` in an app without the policy.
-
-## Check it worked
-
-- After `files_upload`, `files_update` or `files_delete`, read the files back with `files_list`. In the page, that is `miniapp.files.list()`.
-- Open the `files.url` path in the app and check the file loads. A visitor without a session on a private Deployment gets 401 `authentication-required`. Anyone else who may not read the file gets 404 `File not found.`
-- Query the row from step 2 to confirm the ID was stored.
-
-The editor preview keeps files in browser storage, refuses a file over 2 MiB and never reaches the 20 MiB quota. Try a real upload on `konae dev` or a Deployment to exercise the upload URL, checksum, and file store. `konae dev` allows 1 TiB per file and per app unless `KONAE_FILE_MAX_BYTES` or `KONAE_FILES_QUOTA_BYTES` names a lower limit, so try the size refusal on a Deployment. An export carries the files when the app moves.
 
 ## Read next
 

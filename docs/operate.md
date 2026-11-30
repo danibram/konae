@@ -1,13 +1,11 @@
 # Operate an installation
 
-An installation is one running Kernel and its data directory. It runs as one of two binaries, both built from `kernel-rs`:
+An installation is one running Kernel and its data directory. This page lists what an operator sets up, in order, and every setting the Kernel reads.
 
-- `konae` is Konae, the Kernel with owner accounts, the owner's MCP on `/mcp`, OAuth, the project list and, when `KONAE_EDITOR_DIR` names it, the built editor. `bun run dev:local`, `bun run kernel` and `Dockerfile.konae` run it. It prints `Konae listening on <port>`, and `Serving the editor at <origin>` when it serves the editor.
+An installation runs as one of two binaries, both built from `kernel-rs`:
+
+- `konae` is Konae. It is the Kernel with owner accounts, the owner's MCP on `/mcp`, OAuth and the project list. When `KONAE_EDITOR_DIR` names a folder, it also serves the built editor. `bun run dev:local`, `bun run kernel` and `Dockerfile.konae` run it. It prints `Konae listening on <port>`, and `Serving the editor at <origin>` when it serves the editor.
 - `kernel` is the Kernel alone. It serves the app folders under `apps/` of its data directory and reads no owner, credential or project list. `konae dev`, `Dockerfile.kernel` and an exported folder's `compose.yaml` run it. It prints `Kernel listening on <port>`.
-
-This page is for the operator of either one. It covers the settings each reads, where the data lives, copies and restores, email, the file store, and how owners are admitted to Konae.
-
-The operator commands on this page, such as `owner-code-create` and `restore`, are commands of these binaries. `bun run konae --` is another program, the TypeScript CLI an app's author uses, and it directs operator commands to the server binary. Under `bun run dev:local` the `konae` binary is `kernel-rs/target/debug/konae`, run with `KONAE_DATA_DIR=data/kernel-local`, the running server's data directory. Under Compose it is `/usr/local/bin/konae` in the service named `kernel`, whose environment sets `KONAE_DATA_DIR=/data`, so a command runs as `docker compose exec --user konae kernel konae <command>`. The commands and the mail limit name an owner `creator`, as in `owner-code-create` and `KONAE_MAIL_LIMIT_OWNER_PER_DAY`.
 
 ```mermaid
 flowchart TB
@@ -20,7 +18,526 @@ flowchart TB
   KN -.->|"KONAE_MAIL_TRANSPORT"| ML["Resend, SMTP<br/>or mailbox.jsonl"]
 ```
 
-One process answers every host of the installation. Every installation has the solid arrows, a proxy in front and the data directory, which is the authority for every app. The dashed arrows are settings an operator may add: an S3 bucket for live files, an S3 or disk destination for copies, and a mail transport. The S3 destinations can share a bucket.
+One process answers every host of the installation. Every installation has the two solid arrows, a proxy in front and the data directory. The data directory is the authority for every app. The dashed arrows are settings an operator may add. They are an S3 bucket for live files, an S3 or disk destination for copies, and a mail transport. The S3 destinations can share a bucket.
+
+## Set up an installation
+
+1. **Pick the binary.** Run `konae` when owners make and manage apps on this installation. Run `kernel` to serve exported app folders with no owners. Each release publishes both as images. See [Use a published image](./releasing.md#use-a-published-image).
+2. **Set the data directory.** Set `KONAE_DATA_DIR`. Every app folder lives there, and it is the only place the apps live. See [Data directory and copies](#data-directory-and-copies).
+3. **Make it reachable.** Set the setup key, the domain, the proxy and the trusted proxies. See [Before a Kernel is reachable](#before-a-kernel-is-reachable).
+4. **Set up email.** Pick a mail transport and require verified accounts. [The first email](#the-first-email) gives the order.
+5. **Turn on copies.** Set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both. See [Data directory and copies](#data-directory-and-copies).
+6. **Choose where file bytes live.** Leave them in each app folder, or set `KONAE_S3_BUCKET`. See [File bytes in a bucket](#file-bytes-in-a-bucket).
+7. **Admit owners.** On `konae`, the setup key creates the first owner. Every later owner needs an invitation code you issue. See [Owner admission](#owner-admission).
+8. **Add what the apps need.** Documents, FTPS, App MCP and Functions each need operator setup. See [Configure Documents, FTPS and App MCP](#configure-documents-ftps-and-app-mcp) and [Function workers](#function-workers). [Owner sign-in with Clerk](./clerk-owner-access.md) and [S3 app recovery](./app-recovery.md) are optional.
+
+## Check it worked
+
+- The server prints `Konae listening on <port>` or `Kernel listening on <port>`.
+- `/_konae/health` reports the mail transport, whether it is sending, the queue depth, and the result of each copy target under `copies.targets`.
+- On `konae`, the owner tool `mail_status` with `refresh: true` answers `sending: true` once the sender preflight passes.
+- On `konae`, the first owner signs in at `/_konae/owner/login`.
+
+## Run operator commands
+
+The operator commands on this page, such as `owner-code-create` and `restore`, are commands of these binaries. `bun run konae --` is a different program. It is the TypeScript CLI an app's author uses, and it directs operator commands to the server binary.
+
+- Under `bun run dev:local`, the `konae` binary is `kernel-rs/target/debug/konae`. It runs with `KONAE_DATA_DIR=data/kernel-local`, the running server's data directory.
+- Under Compose, it is `/usr/local/bin/konae` in the service named `kernel`, whose environment sets `KONAE_DATA_DIR=/data`. A command runs as `docker compose exec --user konae kernel konae <command>`.
+
+The commands once named an owner a creator. An old name such as `creator-code-create` now prints `creator-code-create is now owner-code-create.` and exits with status 1. The old mail limit names are refused at startup, as [Environment variables](#environment-variables) says.
+
+## Before a Kernel is reachable
+
+The defaults suit one machine. Do these before another machine can reach the installation.
+
+- **Set the setup key.** On `konae`, set `KONAE_SETUP_KEY` to a long random value. It creates the first owner and nothing else. Konae refuses to start on a non-loopback address while the setup key is unset or the development default. The `kernel` binary has no setup key.
+- **Set the domain.** Set `KONAE_DOMAIN` to the installation's domain, such as `example.com`. Both binaries read it. Apps then answer under `example.com`, at `<slug>.example.com`, or at `<slug>-<six random characters>.example.com` when another app holds the slug. Path addresses answer at `example.com/p/<name>`. On `konae`, the editor and the owner's MCP answer at `app.example.com`.
+- **Give apps their own domain, if you want.** To keep apps off the editor's domain, put them on a domain of their own. With `KONAE_DOMAIN=example.app` and `KONAE_PUBLIC_ORIGIN=https://app.example.com`, apps and path addresses answer under `example.app`. The editor and the owner's MCP stay at `app.example.com`. An app can then take `example.com` itself as its custom domain. konae.es runs this way, with konae.app for apps.
+- **Put a proxy in front.** The proxy terminates TLS for the domain, for `*.<domain>` and for every custom domain, and forwards `Host` unchanged. The Kernel issues no certificate. `ops/nginx.local.conf` is the local stack's proxy, without TLS.
+- **Trust the proxy.** List the proxy's address in `KONAE_TRUSTED_PROXIES`. Otherwise every visitor shares one rate-limit bucket.
+- **Require verified email.** Set `KONAE_ACCOUNT_VERIFICATION=required` and a mail transport, so nobody holds an account for an email they did not prove. On `konae`, set `KONAE_MAIL_SECRET` as well.
+- **Turn on copies.** Set `KONAE_COPY_DIR` or `KONAE_COPY_S3=1`, with `KONAE_COPY_SECRET` for S3. The data directory is the only place the apps live.
+- **Pick a home app.** To serve an app at the domain's root, give its path address the name `konae-home`. Without an app on that name, the root answers not found. [`examples/site`](../examples/site/README.md) is a home ready to publish, with the docs inside it.
+
+## Data directory and copies
+
+Each app is one app folder in the data directory. `kernel-rs/kernel/src/app_folders/layout.rs` names every path, and [the architecture](./architecture.md#the-app-folder) describes each file.
+
+```text
+<KONAE_DATA_DIR>/
+├── mail.sqlite             # the email queue
+├── calls.sqlite            # legacy Calls rows awaiting migration
+├── transfers.sqlite        # unfinished MCP transfers and the receipts of file uploads
+├── transfers/              # the bytes of unfinished MCP uploads and downloads
+├── owners.sqlite           # konae only: owner accounts, sessions and invitation codes
+├── mcp.sqlite              # konae only: projects, agent credentials, OAuth and the audit log
+├── mail-key                # private fallback for kernel mail, created by kernel startup or app commands
+└── apps/<id>/              # one app folder (ADR-0001)
+    ├── konae.json          # name, visibility, Signup Policy, sign-in methods, contact email
+    ├── app/                # the Capsule
+    ├── dist/               # the Build Artifact the Deployment serves
+    ├── data/               # database.sqlite, identity.sqlite, usage.sqlite, files/, secrets.sqlite
+    └── .konae/             # the installation's part: the Deployment record, addresses, maintenance and backups
+```
+
+The data root may also hold these:
+
+- `mailbox.jsonl`, with the development transport
+- `files-store.json`, once the file store is recorded
+- `.copy-state.json`, for the previous copy's file hashes and cached S3 manifests
+- `kernel.lock`, while a Kernel serves
+- `.copy-staging/`, while a copy runs
+
+Restore leaves the copy cache and attempt records on the original installation. [Who owns which store](./architecture.md#who-owns-which-store) says which of them an export carries.
+
+Run `inventory` with the installation's server binary to classify a volume in read-only mode. `inventory --policy` shows what each writer persists and how restore treats it. See [Installation store inventory](./reference/store-inventory.md).
+
+### Scheduled copies
+
+Set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default. Each copy does this:
+
+1. It takes every app's data and identity locks in turn.
+2. It snapshots the app's SQLite files with `VACUUM INTO`.
+3. It copies the app's folder.
+4. It writes `manifest.json` with the size and SHA-256 of every file.
+
+A directory copy appears under its final name only when it is complete. An S3 copy is complete once its manifest is uploaded.
+
+The Kernel keeps the 24 newest copies, and the newest copy of each day for 30 days, on each target. It stages each copy under `.copy-staging/` in the data directory, so the volume needs room for one more copy.
+
+Directory copies stay complete folders. The Kernel hard-links unchanged files to the preceding copy when it can, and writes a separate file when linking fails.
+
+S3 copies can refer to file objects stored under an earlier copy ID. Restore reads each object from its recorded home copy and checks it against the current signed manifest. A home copy's manifest may expire while its objects remain in use.
+
+Do not delete S3 copy objects by hand. Removing an object that a retained manifest names makes that copy unrestorable. Pruning removes expired manifests first. Then it deletes only objects that no retained manifest references. It keeps an object's group, even when that group has no manifest, if a retained manifest still names an object there.
+
+### What a copy checks
+
+The Kernel reads each blob the captured file index names. It checks the store inventory, the number of bytes read and the SHA-256 recorded at upload or import.
+
+Older indexes carry only a size. For those files the Kernel compares the bytes with the previous copy cache, and with the preceding manifest on each target when available. The first capture without a recorded hash sets a baseline. It cannot detect a same-size substitution that predates that baseline.
+
+Removing an entry before capture excludes the blob, even if its bytes still await deletion.
+
+Before publishing, the Kernel checks each directory file and downloads each referenced S3 object, reused objects included. An encrypted target also has to decrypt each object. S3 still uploads only changed files. Budget for a full read from each target on every copy. The writer checks the final manifest against the reader's 4 MiB limit, including S3 references, encryption fields and the signature.
+
+### Copy health
+
+A copy failure leaves the Kernel serving. Read `copies.targets` on `/_konae/health` for the result on each target. Dates use Unix milliseconds.
+
+| Field | Meaning |
+| --- | --- |
+| `lastAttemptAt`, `inProgress`, `lastError` | Start of the latest attempt, whether the worker is still running it, and the last recorded error. A restart reports an interrupted attempt. |
+| `lastCopyId`, `lastCutAt`, `lastSuccessAt` | Last complete point, start of its capture and time of publication. A failed send preserves these values. |
+| `cutAgeMs`, `stale`, `alert` | Health measures age at request time. It alerts when there is no recorded complete point or its cut is older than the copy interval plus five minutes. An hourly copy goes stale after 65 minutes, including upload time. |
+| `lastVerifiedRestoreAt`, `lastVerifiedRestoreCopyId` | Completion time and point of the last restore that checked the files and SQLite databases, installed the copy and applied the revocation record. Both fields are null until a receipt is available. |
+
+The top-level `copies.alert` includes each target's alert. With no targets, `copies.targets` is empty. Keep the status directory across restarts. A directory path, or an S3 endpoint, bucket and prefix, identifies each target. On upgrade, the first attempt starts the record for that target.
+
+A restore writes its receipt under `KONAE_COPY_HEALTH_DIR`, which defaults to `.copy-health/` in the restored data directory. A drill may read its copy with read-only credentials.
+
+To report the drill on the running Kernel, copy the new `*.restore.json` receipt into its status directory. Or give both commands the same operator-controlled status directory. Use the same absolute directory path or S3 address in both environments. A failed restore, or a restore held in maintenance, leaves the last verified result in place.
+
+### Copies, exports and drills
+
+- A copy moves an installation. To move one app, export it and import it. See [Export and import an app](./reference/export-and-import.md#export-and-import-an-app).
+- Operators can rehearse a retained restore with a post-cut revocation on an isolated host. See [Rehearse loss of the installation volume](./recovery-drill.md).
+- For an upgrade with legacy Calls or pending notices, stop the server and follow the [queue migration procedure](./architecture.md#migrating-the-legacy-queues). Set `KONAE_QUEUE_CONSUMERS_PAUSED` to `1` for the offline queue commands.
+
+### Verify internal backups
+
+An installation copy includes each app's internal backup records. A manual backup has a database beside its record. An import backup has a directory named by its ID.
+
+For data, the Kernel copies the database, identity, usage and file archive the record covers. For saved sources, it copies `sources.json`. A module can be off, so a data backup can hold fewer files. The Kernel checks their combined length against `sizeBytes`. It writes a zero-byte `.empty-data` entry for an empty data snapshot.
+
+A missing folder, a missing required file, an unexpected size or an unreadable record stops the capture before either target gets a manifest.
+
+Earlier installation copies could include a record but omit its directory. Check all retained manifests on each target with a read-only account. Both server binaries accept the command. The optional `--copy` selects one ID. Keep the report in a directory only the recovery operator can read.
+
+```sh
+umask 077
+konae verify-history --from /mnt/copies > directory-history.jsonl
+konae verify-history --from s3://konae/copies/ --copy "$copy_id" > s3-history.jsonl
+```
+
+Each JSON line names the installation copy. Each internal backup entry names the app, backup ID and scope, and one of these results:
+
+- `recovered` means the verifier read the recorded contents and checked their sizes and SHA-256 hashes against the manifest.
+- `missing` identifies omitted or missing payload.
+- `unchecked` means the verifier could not establish integrity, for example after a read error, a wrong key or a checksum failure. A manifest the verifier cannot open gets a copy-level `unchecked`.
+
+Any of these failures gives the command a nonzero exit status. `currentApp` stays `unchecked`, because this command reads only history. Use a restore drill to check the app.
+
+If an old copy omitted payload, `restore` reports the affected app, backup ID and scope when it installs the app's current state. The incomplete internal backup cannot be applied. If the manifest listed a file whose bytes are now missing or damaged, the installation restore fails its file check.
+
+To repair the history:
+
+1. **Preserve the evidence.** Keep the original copy, its report and any S3 objects its manifest references. Within the installation's recovery perimeter, take a read-only snapshot of the surviving source. Preserve the matching records and their components in restricted storage, under a separate credential and failure domain. They can contain account data and private uploads. Keep the revocation record with the installation recovery material.
+2. **Recover into an isolated volume.** Restore the old installation into an isolated, empty volume. With the Kernel stopped, compare the app ID, backup ID and original record bytes on both sides. Recover only the files declared for that backup into its directory on the isolated volume. Keep the provenance and checksums of the recovered files. Older internal records have only a total size. If the source or its provenance is unavailable, record the history as missing or unchecked.
+3. **Copy and check the repaired installation.** Use a separate copy destination for the isolated installation. Record both the original copy ID and the new `lastCopyId` from health. Run `verify-history` on the new point, restore it into a second empty volume and sign in again. In Konae, use the owner's `database_execute` with `list-backups`, then `restore-backup` with the selected `backupId`. Read back the rows, a private file as its owner, and the saved files with `project_sources_read`. Restoring sources writes their contents as a new source revision. Keep these results with the two copy IDs.
+
+### Restore
+
+To move to a new volume or machine, restore a copy into an empty data directory, then start the Kernel.
+
+```sh
+KONAE_DATA_DIR=/data konae restore --from /mnt/copies
+KONAE_DATA_DIR=/data konae restore --from s3://konae/copies/ --copy 2026-11-06T14-00-00.000Z
+```
+
+Run `kernel restore` the same way on an installation of the `kernel` binary.
+
+- Restoring from `s3://` reads the dedicated `KONAE_COPY_S3_*` connection settings when present. Otherwise it reads the legacy `KONAE_S3_*` settings.
+- Supply `KONAE_COPY_SECRET` when the copies are encrypted.
+- Without `--copy`, restore takes the newest complete copy.
+
+From S3 with `KONAE_COPY_SECRET` set, restore takes the newest complete copy whose manifest is encrypted and carries a signature that verifies under the secret. It prints a line for each copy it skips and why. It stops after 50 skipped copies, or at the first copy it cannot read. So with a secret set and no `--copy`, a copy someone else planted in the bucket neither restores nor hides the genuine ones. A manifest over 4 MiB is refused.
+
+#### What restore refuses and checks
+
+Restore holds `kernel.lock` until activation finishes. The destination may contain the lock and the filesystem's `lost+found` directory. Any other entry stops restore.
+
+Restore also refuses these:
+
+- a missing manifest
+- a wrong or missing encryption key
+- a sealed manifest whose signature fails
+- with a copy secret set, an explicitly selected S3 copy that is not encrypted and signed
+
+A missing or invalid revocation record leaves the recovered installation in maintenance.
+
+Before it changes account state, restore reads back each staged file and compares its size and SHA-256 with the selected manifest. It checks SQLite integrity and foreign keys, project ownership, app folder IDs, published artifacts, addresses and indexed files. A private upload keeps its original app user. A draft keeps its sources and can have no published artifact.
+
+#### What restore clears
+
+Restore clears owner and app sessions, entry links, account challenges, MCP credentials, OAuth codes, release plans and unfinished transfers. The operator can inspect completed mail and call history.
+
+- Pending mail ends with `error_kind=restored`.
+- Pending calls end with `state=failed` and `error=restored-outcome-unknown`, including jobs that had zero attempts at the cut. The receiver might have accepted one after the cut. Check its records before you issue a replacement.
+- A continuation that was processing stays interrupted.
+- Scheduled run history survives. At its first tick the timer records the current slot and waits for the next occurrence.
+
+During activation the Kernel syncs the staged files and their directories before it moves them into place. A `.restore-*` directory keeps both binaries closed during an interrupted activation. Leave the incomplete tree in place for inspection, and repeat restore into a fresh empty directory.
+
+#### Signatures and the revocation record
+
+The signatures detect forged or altered manifests and revocation entries. A manifest signature covers each S3 object's home copy, path, size and SHA-256. Restore checks the object's sealed bytes against those signed values, even if the home manifest has expired.
+
+Signatures do not detect removal of an object, removal of a signed entry or replay of a complete older signed copy. Keep the copy bucket and its revocation record protected against deletion and rollback.
+
+A copy can be up to an hour old, so each copy target also keeps a revocation record. The Kernel writes every suspension of an app account or an owner, and every API key revocation, to `revocations/` on each target before the tool answers. Restore applies the available record before installing, so recorded suspensions and revocations survive the restore.
+
+If restore cannot read the record, because the target is unreachable or has no `revocations/started.json`, it still installs. But every app starts in maintenance. Each app shows its maintenance page, and owner changes are refused. Then either apply the record once it is reachable, or reopen without it after you check suspensions and keys by hand.
+
+```sh
+KONAE_DATA_DIR=/data konae reconcile --from /mnt/copies
+KONAE_DATA_DIR=/data konae reconcile --without-record
+```
+
+Stop the Kernel before you run `reconcile`. For a held restore of an encrypted S3 copy, supply the same copy key and the signed S3 record. Start the Kernel after the command finishes.
+
+An app that was in maintenance before the copy stays in maintenance after a restore, because its state travels in the copy.
+
+### File bytes in a bucket
+
+With `KONAE_S3_BUCKET` set, the installation keeps live files under `files/` in that bucket. Otherwise it keeps them in each app's `data/files/`. The app's `data/files/index.json` records which files exist and who may read them. The browser transfers files through the Kernel. See the [file store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md).
+
+To keep live files on disk and send encrypted copies to S3:
+
+1. **Leave the live bucket unset.** Leave `KONAE_S3_BUCKET` unset.
+2. **Set the copy bucket.** Set `KONAE_COPY_S3=1`, `KONAE_COPY_SECRET`, and the copy bucket, endpoint and credentials.
+
+The copy includes the indexed files. The dedicated S3 connection also applies to v3 repositories and revocation records. Installations without dedicated copy settings use their existing `KONAE_S3_*` connection for copies.
+
+If the live store already uses S3, stop the Kernel and run `files-migrate --to local` with the original `KONAE_S3_*` settings. Once migration succeeds, remove those settings and configure the separate copy destination.
+
+`files-store.json` in the data directory records which store holds the bytes. A Kernel whose settings name another store refuses to start. `files-migrate` moves the bytes between the data directory and the bucket the settings name.
+
+```sh
+KONAE_DATA_DIR=/data konae files-migrate --to s3
+KONAE_DATA_DIR=/data konae files-migrate --to local
+```
+
+`files-migrate` copies every indexed file, reads each back and compares its SHA-256, and records the new store. Only then does it remove the old copies. A missing file or a mismatch stops it before anything switches.
+
+An upload writes its bytes before its index entry, and a delete removes the entry first. So a crash can leave bytes that no index names. `files-reconcile` removes those once they are an hour old, and `--dry-run` only counts them.
+
+A serving Kernel holds `kernel.lock` in the data directory, so both commands refuse while it runs. A Kernel started while `files-migrate` runs refuses to start.
+
+A copy carries each indexed file's bytes from its live store after the app's locks are released. So a restore needs only the copy destination, and it lands the bytes in each folder. If the installation used live S3 files, run `files-migrate --to s3` after restore to move them back to that live bucket. With live files on disk, the restored folders already contain the live bytes.
+
+## Verified accounts
+
+Owner accounts and app accounts share one account core in the Kernel. An account is pending, active or suspended, and only an active account gets a session. Every session check reads the state, so suspension ends the sessions an account already holds.
+
+`KONAE_ACCOUNT_VERIFICATION` chooses the mode for the whole installation:
+
+- `local`, the default, creates an active, unverified account at signup and signs it in. Local development works without email.
+- `required` creates a pending account with no password at signup and sends a verification link. The person opens the link, chooses the password and becomes active. Recovery sends a 30-minute link that sets a new password and ends every earlier session.
+
+Switching an installation to `required` moves every account that never verified, owners and app users alike, to pending, and revokes its sessions. IDs, rows and file owners stay. Those people enter again through **Forgot your password?**, which sends them a verification link.
+
+The Kernel makes the switch the first time it opens each identity database in the new mode, so no account whose email nobody proved stays active. Switching back to `local`, and later to `required` again, moves the accounts created unverified in between.
+
+`required` needs a mail transport. Without one, signup and recovery answer 503 with an explanation, and active accounts still sign in. `KONAE_MAIL_TRANSPORT=development` writes each link to `mailbox.jsonl` in the data directory with `0600` permissions. That file holds live links, so use it only on a machine you control.
+
+## Account email
+
+Signup, recovery and invitation links, and notices, leave through a queue in `mail.sqlite` in the data directory. The Kernel stores the job in the same transaction as the link's challenge, so a request stores both or neither. A worker inside the Kernel sends due jobs every few seconds and whenever a job arrives. A request never waits for the provider.
+
+Choose a transport with `KONAE_MAIL_TRANSPORT`:
+
+- `resend` sends through Resend's HTTP API. Set `KONAE_RESEND_API_KEY` and a `KONAE_MAIL_FROM` on a domain verified in Resend. Each request carries the job ID as its `Idempotency-Key`, so a retry after a restart is the same email to Resend.
+- `smtp` sends through any SMTP server with STARTTLS, the default, or implicit TLS. Set `KONAE_SMTP_HOST`, the credentials and `KONAE_MAIL_FROM`. SMTP has no idempotency key. A Kernel stopped between the server's answer and the queue's record sends that one email twice.
+- `development` writes to `mailbox.jsonl`, as above, and sends nothing. `/_konae/health` and `mail_status` then answer `delivery: "local-mailbox"` with a warning that no email leaves the server, and `mail_status` names the file. A Kernel whose public origin or MCP origin is `https://` still starts with this transport, and prints a warning at startup that names the mailbox file.
+
+With `development`, an app invitation answers `delivery: "local-mailbox"` with its `acceptUrl`, which works once, so the owner can send the link by hand. A retry with the same idempotency key answers `queued` without the link.
+
+### Sender preflight
+
+Before it sends anything, the Kernel runs the sender preflight.
+
+- For Resend, the sender's domain must be `verified` in the account. A key with `sending_access` cannot read domains, so set `KONAE_RESEND_DOMAINS_KEY` to a full-access key or the preflight refuses.
+- For SMTP, the preflight connects, negotiates TLS and authenticates. Whether the server lets that account send as the sender address is the provider's rule. A refusal there shows as failed jobs.
+
+While the preflight refuses, signup and recovery answer 503 and nothing is queued. A refused preflight runs again every 10 minutes. On Konae, the owner tool `mail_status` with `refresh: true` runs it at once. `/_konae/health` reports the transport, whether it is sending, the queue depth and the kind of the last failure.
+
+### Job states and keys
+
+A job is `pending` until the provider takes it. Then it is `accepted`, and `delivered` when the provider reports delivery to the recipient's server, or `failed`.
+
+- A provider outage keeps jobs pending, with up to nine attempts. The first wait is 30 seconds, and each wait doubles up to an hour.
+- A job whose link was replaced, used or expired before sending fails without being sent.
+- Delivery says the recipient's server took the email, not that a person read it. It never activates an account.
+
+The Kernel encrypts each queued link with AES-256-GCM under a key derived from `KONAE_MAIL_SECRET`. When that is unset, the key comes from `KONAE_SETUP_KEY` on `konae` and from `mail-key` on `kernel`. The Kernel deletes the link once the provider accepts the email.
+
+When both binaries enqueue mail on the same volume, give both processes the same `KONAE_MAIL_SECRET`. Changing the secret leaves pending links unreadable, so those jobs fail and people ask for a new link.
+
+To record delivery, add a webhook in Resend that posts `email.sent`, `email.delivered`, `email.bounced`, `email.failed` and `email.suppressed` to `<KONAE_PUBLIC_ORIGIN>/_konae/mail/resend-events`. Set `KONAE_RESEND_WEBHOOK_SECRET` to its signing secret. The Kernel rejects an event without a valid signature, records each event ID once, and only moves a job forward.
+
+### Mail limits
+
+The limits refuse a request with 429 and queue nothing. Account email has these limits:
+
+- 3 a minute and 10 a day for each address
+- 20 requests an hour from one client address
+- 100 a day for the apps of one owner
+- 100 a day for one app
+- 1,000 a day for the installation
+
+Notices from a mutation's `notify` count apart, with 200 a day per app, 500 per owner and 50 per address from one app. So a busy app never uses up the account email that signup and recovery need. Every email counts toward the installation's 1,000.
+
+The address and client limits count requests, including those for addresses with no account, so a refusal never tells who has one. The `KONAE_MAIL_LIMIT_*` variables change the limits.
+
+`mail.sqlite` travels in copies with its links still encrypted. A restore ends every pending job, because the restore invalidates the challenges their links carry. An export does not carry the queue.
+
+### The first email
+
+To send the first real email through Resend, do these in order:
+
+1. **Verify the sender's domain.** Verify it in Resend, and set `KONAE_MAIL_FROM` to an address on it.
+2. **Set the transport.** Set `KONAE_MAIL_TRANSPORT=resend` and `KONAE_RESEND_API_KEY`. When that key has `sending_access` only, also set `KONAE_RESEND_DOMAINS_KEY` to a key that can list domains.
+3. **Set the mail secret.** On `konae`, set `KONAE_MAIL_SECRET` to 32 or more characters, and keep it. A new value leaves pending links unreadable.
+4. **Require verification.** Set `KONAE_ACCOUNT_VERIFICATION=required`.
+5. **Add the webhook.** In Resend, add a webhook to `<KONAE_PUBLIC_ORIGIN>/_konae/mail/resend-events` and set `KONAE_RESEND_WEBHOOK_SECRET` to its signing secret, so jobs move past `accepted`.
+6. **Start the Kernel.** While the sender preflight fails, signup and recovery answer 503.
+7. **Check the sender.** Call `mail_status` with `refresh: true`, for example `bun run konae -- tool mail_status '{"refresh":true}' --dir ./my-app`. `sending: true` means the preflight passed.
+
+### Suspending an owner
+
+The operator suspends or resumes an owner account from the server.
+
+```sh
+konae owner-account-suspend owner@example.com
+konae owner-account-resume owner@example.com
+```
+
+Suspension ends the owner's sessions, open links, agent credentials and OAuth codes. Projects and app accounts stay. A resumed account is active if it ever verified, and pending otherwise. [Verified accounts in the reference](./reference/accounts.md#verified-accounts) lists the routes and tools.
+
+## Owner admission
+
+This section applies to `konae`. A new owner account needs an invitation code the operator issues on the server. The setup key creates only the first owner.
+
+Run these with the same `KONAE_DATA_DIR` as Konae. They work while it runs. [Add a second owner](./guides/add-a-second-owner.md) walks through them under `bun run dev:local` and Compose.
+
+```sh
+konae owner-code-create --expires-in 14d --note "For Ada"
+konae owner-code-list
+konae owner-code-revoke code_1a2b3c4d5e6f
+```
+
+`owner-code-create` prints the code once, with its ID and expiry. Konae stores only a SHA-256 hash of it in `owners.sqlite`.
+
+- A code has 25 characters from Crockford's base32 alphabet, about 125 random bits. Case, dashes and spaces do not matter.
+- A code expires after 14 days by default. `--expires-in` takes hours or days from `1h` to `90d`.
+- `owner-code-list` shows every code with its state (open, used, revoked or expired), its note, and the owner it produced with that account's state.
+- `owner-code-revoke` stops an open code. A used code cannot be revoked, so suspend its owner instead.
+
+The person enters the code on either sign-in page under **Create owner account**. One transaction consumes the code and creates the account, so two people racing with one code produce one account. Under `KONAE_ACCOUNT_VERIFICATION=required` that account is pending until its email is verified, as in [Verified accounts](#verified-accounts). In `local` mode it is active at once.
+
+A code presented for an email whose account is active or suspended is consumed and creates nothing. The answer is the same as for a new email, so a code holder cannot test which owners exist. A signup that started from an MCP client's OAuth consent carries the consent path in the verification link, and returns there after the password is set.
+
+### Sign-in and tokens
+
+Owners sign in at `/_konae/owner/login`. The editor opens that page directly. `/platform-access` serves Clerk sign-in only, and Clerk OAuth returns there.
+
+Browser sign-in establishes the owner's session. From that session, the owner can create a delegated token for 1, 7 or 30 days. Clerk caps it at one hour. CLI `konae login` creates its own delegated token, usually for 24 hours, and for one hour when the installation uses Clerk.
+
+### The setup key
+
+The setup key creates an account only while `owners.sqlite` holds no account and no code has ever been issued. A first owner whose verification link was lost can sign up again with the key for a new link, or use **Forgot your password?**.
+
+Once a second account exists or the first code is issued, the key creates no account. Revoking every code does not bring it back, so a leaked key does not open owner signup. The owner sign-in page asks for the key only while it can still create an account, and asks for a code otherwise.
+
+Local development keeps one allowance. With the default `local-development-key`, which Konae accepts only on loopback unless `KONAE_ALLOW_DEFAULT_KEY=1`, the key keeps creating owners until the first code is issued.
+
+## Rate limits and trusted proxies
+
+| Who | Limit |
+| --- | --- |
+| Signed-out visitors calling anonymous actions | 30 calls per 10 seconds per client address and Deployment. Further calls return `rate-limited` until the bucket refills |
+| Each signed-in app user | 120 action calls per 10 seconds |
+| App login and signup | 10 attempts per minute per client address, and 5 per minute for one email address from one client address, counted separately for each Deployment |
+
+IPv6 clients share one bucket per /64. Further login and signup attempts get HTTP 429 with `Retry-After`.
+
+After 100 wrong passwords for one email in an hour, logins for that email wait, correct ones included. Each client address adds at most 20 failures per hour to that count, so it takes at least five addresses to pause an account. Owner login and signup have the same limits.
+
+The Kernel counts the socket peer address. It reads `X-Forwarded-For` only when the peer is listed in `KONAE_TRUSTED_PROXIES`. Then it takes the rightmost entry that is not itself a listed proxy.
+
+A trusted proxy must append the address it received the request from to `X-Forwarded-For`. It must never pass the client's header through unchanged, or clients choose their own bucket. The bundled Nginx configuration appends it with `$proxy_add_x_forwarded_for`. List the Nginx address in `KONAE_TRUSTED_PROXIES` to count visitors separately behind it.
+
+Each app database is capped at 256 MiB and each identity database at 64 MiB. Writes past that fail with "database or disk is full".
+
+## Configure Documents, FTPS and App MCP
+
+- [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
+- [FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftps.json`. The operator exposes the control port and the full passive range. Publish the app to apply destinations in `app/ftps.json`. Credential changes take effect on the running listener. Existing credentials bound to File intake also work.
+- [App MCP](./mcp-app-tools.md#connect-an-external-client) reads public client registrations from `mcp-app-clients.json` in `KONAE_DATA_DIR`. Each app user signs in and grants specific Action tools.
+
+## Function workers
+
+### TypeScript function workers
+
+The product images package both runners and the matching Wasm preparer. StarlingMonkey is the default. Set `KONAE_FUNCTIONS_RUNNER_KIND=deno` to select deno_core. If the installation sets `KONAE_FUNCTIONS_RUNNER` explicitly, update that path when you switch engines.
+
+`scripts/build-functions-runner.sh <amd64|arm64> <output-directory>` builds all three executables. Image builds check each SHA-256 before they install them. The release workflow stores them in one architecture-specific artifact, then uses that artifact to build both images.
+
+The Kernel and runner speak `konae-functions-ipc/4`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep all three binaries from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading, to retire hot workers and load the matching binaries.
+
+The images set the preparer path and put the Wasm cache at `$KONAE_DATA_DIR/.konae/wasm-cache`. The entrypoint creates the cache before it drops to the Kernel UID. The cache holds validated native components outside the portable app files.
+
+On a manual installation:
+
+- Set `KONAE_FUNCTIONS_PREPARER` to the matching binary.
+- Set `KONAE_FUNCTIONS_WASM_CACHE` to an existing directory with mode `0700`, owned by the Kernel user.
+- Keep that directory off a `noexec` file system, because workers map native code from it. On Linux the Kernel refuses such a cache.
+
+Function-free installations can start without a runner, preparer or cache.
+
+Startup checks each published function app. An installed app that fails preparation keeps its pages and other routes. Its functions return 503, and the Kernel logs the preparation refusal. If a native cache entry goes missing after startup, the first cold request returns 503 and queues repair. Retry after the cache is ready.
+
+The Wasm worker uses Docker's default seccomp and AppArmor profiles.
+
+- The Kernel keeps `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL`. The worker clears supplementary groups and capabilities, sets `no_new_privs`, and receives finite rlimits.
+- The 24 GiB address-space limit covers four 4 GiB Wasmtime pool reservations, four 32 MiB guard regions and process headroom.
+- Wasmtime enforces linear memory and epoch interruption.
+- The Kernel polls worker RSS, and refuses the worker if it cannot read a live worker's RSS.
+- Deadline handling kills and reaps the process group before it reuses its slot.
+- Wasm does not require cgroup delegation or a private cgroup namespace.
+
+The deno_core path keeps its strict Linux cgroup, Landlock and seccomp policy. It requires cgroup v2 with `memory` and `pids`, a separate worker UID/GID, and the Kernel capabilities needed to create, kill and reap workers. Set `KONAE_FUNCTIONS_CGROUP` to the operator-delegated subtree. Do not share it with another service.
+
+### Strict Linux deployment check
+
+The deno_core strict deployment check requires Linux x86-64 or ARM64, cgroup v2, Landlock ABI 2 or later, and seccomp. Its service manager must provide an isolated writable subtree, private cgroup and PID namespaces, and the required Kernel capabilities.
+
+Wasm uses the default container security profiles and does not require delegated cgroups. Both policies require the architecture-matched packaged runner and a separate non-root worker UID/GID. Do not set `KONAE_FUNCTIONS_DEVELOPMENT=1` in production.
+
+Before serving traffic, run an exported app through the final image with an empty Wasm cache. Record these:
+
+- health, authenticated GET and POST results, and SQLite read-back
+- worker PID and UID/GID, `CapEff`, `NoNewPrivs` and `Seccomp`
+- host kernel, image digest and Docker security options
+
+Exercise deadline and RSS kills, and confirm the worker exits before its slot is reused. Cold start after preparation must stay below 250 ms. Paired warm GET, POST and the slowest repeated Hono case must stay at or below 1.5 times the deno_core snapshot result.
+
+On Ubuntu 24.04 amd64 and arm64, the `export-compose` CI job runs the Wasm export under Docker defaults. The same job checks the packaged deno_core runner with development polling. The `strict-linux` job checks deno_core with delegated cgroups, Landlock and seccomp.
+
+The Wasm worker policy differs from the deno_core containment contract. `konae dev` remains a local development path and does not prove Linux worker isolation.
+
+Set `KONAE_FUNCTIONS_DEVELOPMENT=1` only for local development. That mode uses RSS polling and does not apply Linux identity, Landlock or seccomp isolation. macOS development also lacks equivalent OS isolation. Neither mode is a production boundary.
+
+## Security status
+
+- The Kernel binds each runtime request to the Deployment its hostname resolves to. The browser cannot select another database.
+- A Private Deployment requires an app session before it serves the shell. The Signup Policy decides who can create that account.
+- Set the `files` module option `fileAccess` to `"app-users"` with `module_set` to let signed-in users read all uploads, including existing files. The Kernel checks the session on each file read and keeps deletion with the uploader.
+- By default a file is private to its uploader unless it is made public. Only the uploader changes its visibility or deletes it. Uploads need an app session. A signed-out visitor of a Public Deployment may read public files, and an API key reads only the visibilities it names.
+- Public HTML is readable by anyone. Data is reachable only through declared actions, and a signed-out visitor reaches only the actions declared `anonymous`. An HTTP route answers only the callers it takes. An action whose route does not answer anyone is not callable through the runtime endpoint.
+- The Kernel stores API keys as hashes. A key names the actions and file visibilities it may use, and the runtime endpoint refuses it. Route signatures cover the method, path, query string, body, time and a nonce, and the Kernel refuses a replay across restarts.
+- Sessions are opaque, and only token hashes are stored. Cookies are `HttpOnly` and host-only. Under HTTPS the owner and app cookies carry the `__Host-` prefix, so a cookie an app sets with `Domain=<suffix>` never authenticates the editor or another app.
+- Every app response carries a Content Security Policy. [Content Security Policy](#content-security-policy) below gives the rules.
+- Pending and suspended accounts get no session. Verification and recovery links are single use, expire, answer only their own purpose and scope, and are stored as hashes. Opening a link changes nothing until the person posts the form.
+- Every Deployment has its own SQLite files. The Kernel writes mutations in transactions. It keeps a backup in `.konae/backups` on request, before an import and before it restores an earlier backup.
+- Action inputs are typed, parameterized and limited in size, and runtime actions cannot run `CREATE`, `ALTER` or `DROP`.
+- Owners use first-party sessions and delegated credentials. `KONAE_SETUP_KEY` creates the first owner and never enters the editor bundle, and later owners need an operator-issued invitation code. The Kernel binds to `127.0.0.1` by default. A reachable installation needs its public origin, TLS and, on `konae`, a setup key of its own.
+- Both Docker images run the Kernel as an unprivileged user.
+
+### Content Security Policy
+
+Every app response carries a Content Security Policy. Scripts run only from the app's origin, or as the exact inline scripts of each HTML page, matched by SHA-256 hash. So inline event handler attributes and foreign scripts do not run.
+
+`script-src` names neither `'wasm-unsafe-eval'` nor `'unsafe-eval'`, so WebAssembly, `eval` and `new Function` do not run either. The browser reports `Compiling or instantiating WebAssembly module violates the following Content Security policy directive`.
+
+Requests reach only the app's own origin and the origins its `connects` lists. No host can be framed by another origin, and every host sends HSTS when the public origin is HTTPS. The owner's MCP and owner sign-in refuse a request whose `Origin` is an app host before they read any credential. [Isolation of hosted code](./architecture.md#isolation-of-hosted-code) lists the policy.
+
+## The kernel binary on its own
+
+`kernel` serves every folder under `<KONAE_DATA_DIR>/apps/<id>/`. At startup it checks each folder as Konae checks a release: `konae.json`, `app/` and `dist/`. It applies the schema change that `app/schema.sql` asks of `data/database.sqlite`, writes the folder's `.konae/`, and prints `Serving <name> at <url>`.
+
+- A folder that fails a check is not served. The Kernel prints why as `Not serving apps/<id>: ...` and serves the others.
+- A schema change that loses data needs `KONAE_CONFIRM_SCHEMA` set to the confirmation it prints.
+- A folder that has no `.konae/` record yet answers at `<slug>.<KONAE_HOST_SUFFIX>`, or at `<slug>-<six characters>.<KONAE_HOST_SUFFIX>` when another app holds that address.
+
+While it serves, the Kernel reads an app's `konae.json` again when the file changes.
+
+### App commands
+
+`kernel` also runs commands on one app instead of serving: `users`, `invite`, `suspend`, `resume`, `signup-policy`, `api-key`, `secret`, `sql`, `events`, `maintenance`, `enter` and `import`. Each calls the function that Konae's owner tool calls, refuses with the same words and prints its answer as JSON. Add `--app <id>` when the data directory holds more than one app. `kernel help` lists them with their options, and so does an exported folder's `AGENTS.md`.
+
+All of them work beside a serving Kernel except `import`. `import` replaces the app's data with the `data/` of an exported folder, after a backup, and needs the Kernel stopped.
+
+Both binaries also run the installation commands `restore`, `reconcile`, `files-migrate` and `files-reconcile`.
+
+### Images
+
+`Dockerfile.kernel` builds an image that holds only `kernel`, with `KONAE_DATA_DIR=/kernel`. An exported folder's `compose.yaml` mounts the folder at `/kernel/apps/<id>` and runs the image that `KONAE_KERNEL_IMAGE` names in the folder's `.env`. The image runs the Kernel and each command as the owner of the app folder, so the files it writes there stay that person's. Under Compose, run a command as `docker compose exec kernel kernel <command>`.
+
+Each release publishes it as `ghcr.io/danibram/konae-kernel:<version>`, and Konae itself as `ghcr.io/danibram/konae:<version>`. The `konae` image also holds the built editor and serves it on the editor host. So one container answers the editor, the owner's MCP and the apps. [Releasing](./releasing.md) covers the tag and the changelog.
+
+To build locally, run `scripts/build-functions-runner.sh <amd64|arm64> .konae/functions-runner` and `scripts/build-functions-images.sh .konae/functions-runner <tag-prefix>`. The Dockerfiles verify the Wasm runner, deno_core runner and preparer against their SHA-256 values.
+
+### konae dev
+
+`konae dev` runs `kernel` on one app folder for its author. It builds the binary unless `KONAE_KERNEL_BIN` names one.
+
+- It binds `127.0.0.1` on port `8796`. It keeps its data directory at `<folder>/.konae/kernel`, where `apps/<id>` links back to the folder, and uses the folder's own `data/`.
+- Test mode writes email to `<folder>/.konae/kernel/mail-testbox.jsonl`, captures outbound calls, pauses schedule timers, refuses Google sign-in and blocks browser connections to other origins.
+- npm scripts and shell commands run as the current OS user.
+- It sets local signing secrets for `actions.json`, prints a `kernel invite` command for a test account, and serves the event and control page on port `8797`.
+
+It drops every `VITE_` variable, and every other `KONAE_` variable except these:
+
+- `KONAE_SCHEDULE_MIN_SECONDS`
+- `KONAE_FUNCTIONS_RUNNER`, `KONAE_FUNCTIONS_RUNNER_KIND`, `KONAE_FUNCTIONS_DEVELOPMENT`, `KONAE_FUNCTIONS_CGROUP`, `KONAE_FUNCTIONS_UID`, `KONAE_FUNCTIONS_GID`, `KONAE_FUNCTIONS_PREPARER`, `KONAE_FUNCTIONS_WASM_CACHE` and `KONAE_FUNCTIONS_WASM_CACHE_BYTES`
+- `KONAE_OTLP_TRACES_ENDPOINT`, `KONAE_OTLP_TRACES_HEADERS` and `KONAE_OTLP_TRACES_SAMPLE_RATE`
+
+Wasm development needs the runner, the Rust preparer, and a private cache directory that stays out of app exports.
+
+`dev --reset` takes a lifecycle lock, backs up data and local queues, imports the latest pulled snapshot or empties local data, then retires unfinished effects. It prints reset IDs, the backup path and retirement counts, and restores the backup if reset fails. Stop the server before you reset.
 
 ## The local stack
 
@@ -39,76 +556,23 @@ One process answers every host of the installation. Every installation has the s
 | An exported folder's `compose.yaml` | The Kernel | `127.0.0.1:8787`, or `KONAE_PORT` |
 | `bun run test:e2e:local` | The editor, then Konae | `127.0.0.1:4176`, then `127.0.0.1:8794` |
 
-`bun run dev` alone starts only the editor, which proxies `/mcp` to `http://127.0.0.1:8787` unless `KONAE_KERNEL_URL` says otherwise. `konae dev` takes `--port` and `--events-port`, and the end-to-end suite reads `KONAE_EDITOR_URL` and `KONAE_TEST_KERNEL_PORT`.
+`bun run dev` alone starts only the editor. It proxies `/mcp` to `http://127.0.0.1:8787` unless `KONAE_KERNEL_URL` says otherwise. `konae dev` takes `--port` and `--events-port`. The end-to-end suite reads `KONAE_EDITOR_URL` and `KONAE_TEST_KERNEL_PORT`.
 
-The complete stack, with an Nginx gateway and an S3 store, runs under Compose:
+The complete stack, with an Nginx gateway and an S3 store, runs under Compose.
 
 ```bash
 scripts/dev-compose.sh up --build
 ```
 
-Open [http://app.localhost:8080](http://app.localhost:8080). The gateway sends `/mcp`, `/_konae`, `/oauth` and `/.well-known` on that host to Konae and every other path to the Vite editor in the `builder` service, so an editor change under `src/` shows without a rebuild. Published apps get addresses such as `http://tiny-tasks.localhost:8080` (or `http://tiny-tasks-a1b2c3.localhost:8080` when that slug is already taken), and `*.localhost` resolves to this machine in current browsers without editing `/etc/hosts`.
+Open [http://app.localhost:8080](http://app.localhost:8080). The gateway sends `/mcp`, `/_konae`, `/oauth` and `/.well-known` on that host to Konae. It sends every other path to the Vite editor in the `builder` service, so an editor change under `src/` shows without a rebuild.
+
+Published apps get addresses such as `http://tiny-tasks.localhost:8080`, or `http://tiny-tasks-a1b2c3.localhost:8080` when that slug is already taken. `*.localhost` resolves to this machine in current browsers without editing `/etc/hosts`.
 
 Compose publishes the gateway and the S3 API on `127.0.0.1` only. The Konae container binds `0.0.0.0` inside the Compose network with the development setup key, so the Compose file sets `KONAE_ALLOW_DEFAULT_KEY=1`. Do not copy that setting to a reachable installation.
 
 The S3 store is RustFS, in the Compose service named `minio`. Its API answers at [http://localhost:9000](http://localhost:9000) with the development credentials `konae` and `konae-secret`. Compose creates one private `konae` bucket and names it in `KONAE_S3_BUCKET`, so file bytes go under `files/`. Set `KONAE_COPY_S3=1` to send copies under `copies/` as well. The bucket must exist before the Kernel starts. `docker compose down -v` starts the stack with empty volumes.
 
 The Kernel's volume stays the authority. Every app folder lives there, and mutations run against the live database. A Kernel started on an empty volume serves nothing until `restore` installs a copy. See [Data directory and copies](#data-directory-and-copies).
-
-## The kernel binary on its own
-
-`kernel` serves every folder under `<KONAE_DATA_DIR>/apps/<id>/`. At startup it checks each folder as Konae checks a release: `konae.json`, `app/` and `dist/`. It applies the schema change `app/schema.sql` asks of `data/database.sqlite`, writes the folder's `.konae/`, and prints `Serving <name> at <url>`. A folder that fails a check is not served. The Kernel prints why as `Not serving apps/<id>: ...` and serves the others. A schema change that loses data needs `KONAE_CONFIRM_SCHEMA` set to the confirmation it prints. A folder that has no `.konae/` record yet answers at `<slug>.<KONAE_HOST_SUFFIX>`, or at `<slug>-<six characters>.<KONAE_HOST_SUFFIX>` when another app holds that address. While it serves, the Kernel reads an app's `konae.json` again when the file changes.
-
-`kernel` also runs commands on one app instead of serving: `users`, `invite`, `suspend`, `resume`, `signup-policy`, `api-key`, `secret`, `sql`, `events`, `maintenance`, `enter` and `import`. Each calls the function Konae's owner tool calls, refuses with the same words and prints its answer as JSON. Add `--app <id>` when the data directory holds more than one app. All of them work beside a serving Kernel except `import`, which replaces the app's data with the `data/` of an exported folder after a backup and needs the Kernel stopped. `kernel help` lists them with their options, and so does an exported folder's `AGENTS.md`. Both binaries also run the installation commands `restore`, `reconcile`, `files-migrate` and `files-reconcile`.
-
-`Dockerfile.kernel` builds an image that holds only `kernel`, with `KONAE_DATA_DIR=/kernel`. An exported folder's `compose.yaml` mounts the folder at `/kernel/apps/<id>` and runs the image that `KONAE_KERNEL_IMAGE` names in the folder's `.env`. The image runs the Kernel and each command as the owner of the app folder, so the files it writes there stay that person's. Each release publishes it as `ghcr.io/danibram/konae-kernel:<version>`, and Konae itself as `ghcr.io/danibram/konae:<version>`. The `konae` image also holds the built editor and serves it on the editor host, so one container answers the editor, the owner's MCP and the apps. [Releasing](./releasing.md) covers the tag and the changelog. To build locally, run `scripts/build-functions-runner.sh <amd64|arm64> .konae/functions-runner` and `scripts/build-functions-images.sh .konae/functions-runner <tag-prefix>`. The Dockerfiles verify the Wasm runner, deno_core runner and preparer against their SHA-256 values. Under Compose, run a command as `docker compose exec kernel kernel <command>`.
-
-`konae dev` runs `kernel` on one app folder for its author. It builds the binary unless `KONAE_KERNEL_BIN` names one. It drops every `VITE_` variable and every other `KONAE_` variable except `KONAE_SCHEDULE_MIN_SECONDS`, `KONAE_FUNCTIONS_RUNNER`, `KONAE_FUNCTIONS_RUNNER_KIND`, `KONAE_FUNCTIONS_DEVELOPMENT`, `KONAE_FUNCTIONS_CGROUP`, `KONAE_FUNCTIONS_UID`, `KONAE_FUNCTIONS_GID`, `KONAE_FUNCTIONS_PREPARER`, `KONAE_FUNCTIONS_WASM_CACHE` and `KONAE_FUNCTIONS_WASM_CACHE_BYTES`, `KONAE_OTLP_TRACES_ENDPOINT`, `KONAE_OTLP_TRACES_HEADERS` and `KONAE_OTLP_TRACES_SAMPLE_RATE`. Wasm development needs the runner, the Rust preparer, and a private cache directory that stays out of app exports. It binds `127.0.0.1` on port `8796`, keeps its data directory at `<folder>/.konae/kernel`, where `apps/<id>` links back to the folder, and uses the folder's own `data/`. Test mode writes email to `<folder>/.konae/kernel/mail-testbox.jsonl`, captures outbound calls, pauses schedule timers, refuses Google sign-in and blocks browser connections to other origins. npm scripts and shell commands run as the current OS user. `dev --reset` takes a lifecycle lock, backs up data and local queues, imports the latest pulled snapshot or empties local data, then retires unfinished effects. It prints reset IDs, backup path and retirement counts, and restores the backup if reset fails. Stop the server before resetting. The command sets local signing secrets for `actions.json`, prints a `kernel invite` command for a test account, and serves the event and control page on port `8797`.
-
-## Before a Kernel is reachable
-
-The defaults suit one machine. Before another machine can reach the installation:
-
-- On `konae`, set `KONAE_SETUP_KEY` to a long random value. It creates the first owner and nothing else. Konae refuses to start on a non-loopback address while the setup key is unset or the development default. The `kernel` binary has no setup key.
-- Set `KONAE_DOMAIN` to the installation's domain, such as `example.com`. Both binaries read it. Apps then answer under `example.com`, at `<slug>.example.com`, or `<slug>-<six random characters>.example.com` when another app holds the slug, and path addresses at `example.com/p/<name>`. On `konae`, the editor and the owner's MCP answer at `app.example.com`.
-- To keep apps off the domain of the editor, put them on a domain of their own. With `KONAE_DOMAIN=example.app` and `KONAE_PUBLIC_ORIGIN=https://app.example.com`, apps and path addresses answer under `example.app`, while the editor and the owner's MCP stay at `app.example.com`. An app can then take `example.com` itself as its custom domain. konae.es runs this way, with konae.app for apps.
-- Put a proxy in front that terminates TLS for the domain, for `*.<domain>` and for every custom domain, and forwards `Host` unchanged. The Kernel issues no certificate. `ops/nginx.local.conf` is the local stack's proxy, without TLS.
-- List the proxy's address in `KONAE_TRUSTED_PROXIES`, or every visitor shares one rate-limit bucket.
-- Set `KONAE_ACCOUNT_VERIFICATION=required` and a mail transport, so nobody holds an account for an email they did not prove. On `konae`, set `KONAE_MAIL_SECRET` as well.
-- Set `KONAE_COPY_DIR` or `KONAE_COPY_S3=1`, with `KONAE_COPY_SECRET` for S3. The data directory is the only place the apps live.
-- To serve an app at the domain's root, give its path address the name `konae-home`. Without an app on that name, the root answers not found. [`examples/site`](../examples/site/README.md) is a home ready to publish, with the docs inside it.
-
-## Configure Documents, FTPS and App MCP
-
-- [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
-- [FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftps.json`. The operator exposes the control port and full passive range. Publish the app to apply destinations in `app/ftps.json`. Credential changes take effect on the running listener. Existing credentials bound to File intake also work.
-- [App MCP](./mcp-app-tools.md#connect-an-external-client) reads public client registrations from `mcp-app-clients.json` in `KONAE_DATA_DIR`. Each app user signs in and grants specific Action tools.
-
-## Function workers
-
-### TypeScript function workers
-
-The product images package both runners and the matching Wasm preparer. StarlingMonkey is the default. Set `KONAE_FUNCTIONS_RUNNER_KIND=deno` to select deno_core. If the installation sets `KONAE_FUNCTIONS_RUNNER` explicitly, update that path when you switch engines. `scripts/build-functions-runner.sh <amd64|arm64> <output-directory>` builds all three executables; image builds check each SHA-256 before installing them. The release workflow stores them in one architecture-specific artifact, then uses that artifact to build both images.
-
-The Kernel and runner speak `konae-functions-ipc/4`. The Kernel and preparer use the `konae-functions-wasm/1` preparation ABI. Keep all three binaries from the same image build. The runner handshake rejects an engine or protocol mismatch before Invoke. The Kernel latches a mismatch as `worker_protocol_mismatch`. Restart the service after upgrading to retire hot workers and load the matching binaries.
-
-The images set the preparer path and put the Wasm cache at `$KONAE_DATA_DIR/.konae/wasm-cache`. The entrypoint creates the cache before dropping to the Kernel UID. The cache holds validated native components outside the portable app files. On a manual installation, set `KONAE_FUNCTIONS_PREPARER` to the matching binary. Set `KONAE_FUNCTIONS_WASM_CACHE` to an existing directory with mode `0700` owned by the Kernel user. Workers map native code from that directory, so it must not be on a `noexec` file system. On Linux the Kernel refuses such a cache. Function-free installations can start without a runner, preparer, or cache.
-
-Startup checks each published function app. An installed app that fails preparation keeps its pages and other routes. Its functions return 503 and the Kernel logs the preparation refusal. If a native cache entry goes missing after startup, the first cold request returns 503 and queues repair. Retry after the cache is ready.
-
-The Wasm worker uses Docker's default seccomp and AppArmor profiles. The Kernel retains `CAP_SETUID`, `CAP_SETGID` and `CAP_KILL`; the worker clears supplementary groups and capabilities, sets `no_new_privs`, and receives finite rlimits. The 24 GiB address-space limit covers four 4 GiB Wasmtime pool reservations, four 32 MiB guard regions and process headroom. Wasmtime enforces linear memory and epoch interruption. The Kernel polls worker RSS and refuses the worker if it cannot read a live worker's RSS. Deadline handling kills and reaps the process group before reusing its slot. Wasm does not require cgroup delegation or a private cgroup namespace.
-
-The deno_core path keeps its strict Linux cgroup, Landlock and seccomp policy. It requires cgroup v2 with `memory` and `pids`, a separate worker UID/GID and the Kernel capabilities needed to create, kill and reap workers. Set `KONAE_FUNCTIONS_CGROUP` to the operator-delegated subtree. Do not share it with another service.
-
-### Strict Linux deployment check
-
-The deno_core strict deployment check requires Linux x86-64 or ARM64, cgroup v2, Landlock ABI 2 or later and seccomp. Its service manager must provide an isolated writable subtree, private cgroup and PID namespaces, and the required Kernel capabilities. Wasm uses the default container security profiles and does not require delegated cgroups. Both policies require the architecture-matched packaged runner and a separate non-root worker UID/GID. Do not set `KONAE_FUNCTIONS_DEVELOPMENT=1` in production.
-
-Before serving traffic, run an exported app through the final image with an empty Wasm cache. Record health, authenticated GET and POST results, SQLite read-back, worker PID and UID/GID, `CapEff`, `NoNewPrivs`, `Seccomp`, host kernel, image digest and Docker security options. Exercise deadline and RSS kills and confirm the worker exits before its slot is reused. Cold start after preparation must stay below 250 ms. Paired warm GET, POST and the slowest repeated Hono case must stay at or below 1.5 times the deno_core snapshot result. On Ubuntu 24.04 amd64 and arm64, the `export-compose` CI job runs the Wasm export under Docker defaults. The same job checks the packaged deno_core runner with development polling. The `strict-linux` job checks deno_core with delegated cgroups, Landlock and seccomp.
-
-The Wasm worker policy differs from the deno_core containment contract. `konae dev` remains a local development path and does not prove Linux worker isolation.
-
-Set `KONAE_FUNCTIONS_DEVELOPMENT=1` only for local development. That mode uses RSS polling and does not apply Linux identity, Landlock or seccomp isolation. macOS development also lacks equivalent OS isolation. Neither mode is a production boundary. The `konae dev` command remains a development path.
 
 ## Environment variables
 
@@ -208,7 +672,10 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_GOOGLE_CLIENT_ID`, `KONAE_GOOGLE_CLIENT_SECRET` | unset | Not read. A Kernel that finds either set prints a warning and starts. Each app's owner sets the app's own Google client in Access > Users or with `secret_set` and `use: "google"`. |
 | `KONAE_GOOGLE_TEST_ISSUER` | unset | Points Google sign-in at a local fake issuer (`<base>/authorize`, `/token`, `/jwks`) for development; `bun run scripts/fake-google.ts` is one. Only a development build with a local HTTP public origin reads it, and a release build refuses to start with it set. |
 
-Konae refuses to start when `KONAE_SETUP_KEY` is unset or equal to `local-development-key` and either `KONAE_BIND` is not a loopback address (`localhost`, `127.0.0.1`, `::1` or another loopback IP) or the host in `KONAE_PUBLIC_ORIGIN` or `KONAE_MCP_ORIGIN` is not `localhost`, a `*.localhost` name or a loopback IP, unless `KONAE_ALLOW_DEFAULT_KEY=1`.
+Konae refuses to start when `KONAE_SETUP_KEY` is unset or equal to `local-development-key` and either of these holds, unless `KONAE_ALLOW_DEFAULT_KEY=1`:
+
+- `KONAE_BIND` is not a loopback address (`localhost`, `127.0.0.1`, `::1` or another loopback IP).
+- The host in `KONAE_PUBLIC_ORIGIN` or `KONAE_MCP_ORIGIN` is not `localhost`, a `*.localhost` name or a loopback IP.
 
 The editor, the `konae` CLI, the test configurations and an exported folder read these:
 
@@ -228,223 +695,10 @@ The editor, the `konae` CLI, the test configurations and an exported folder read
 | `KONAE_PORT` | an exported folder's `compose.yaml` | `8787` | Port on `127.0.0.1` the folder's Kernel publishes, read from its `.env`. |
 | `KONAE_KERNEL_IMAGE` | an exported folder's `compose.yaml` | unset | The Kernel image to run, such as `ghcr.io/danibram/konae-kernel:<version>`. Compose refuses to start without it. |
 
-## Data directory and copies
-
-For an upgrade with legacy Calls or pending notices, stop the server and follow the [queue migration procedure](./architecture.md#migrating-the-legacy-queues). Set `KONAE_QUEUE_CONSUMERS_PAUSED` to `1` for the offline queue commands.
-
-Operators can rehearse a retained restore with a post-cut revocation on an isolated host. [Rehearse loss of the installation volume](./recovery-drill.md).
-
-Each app is one app folder in the data directory. `kernel-rs/kernel/src/app_folders/layout.rs` names every path, and [the architecture](./architecture.md#the-app-folder) describes each file.
-
-```text
-<KONAE_DATA_DIR>/
-├── mail.sqlite             # the email queue
-├── calls.sqlite            # legacy Calls rows awaiting migration
-├── transfers.sqlite        # unfinished MCP transfers and the receipts of file uploads
-├── transfers/              # the bytes of unfinished MCP uploads and downloads
-├── owners.sqlite           # konae only: owner accounts, sessions and invitation codes
-├── mcp.sqlite              # konae only: projects, agent credentials, OAuth and the audit log
-├── mail-key                # private fallback for kernel mail, created by kernel startup or app commands
-└── apps/<id>/              # one app folder (ADR-0001)
-    ├── konae.json          # name, visibility, Signup Policy, sign-in methods, contact email
-    ├── app/                # the Capsule
-    ├── dist/               # the Build Artifact the Deployment serves
-    ├── data/               # database.sqlite, identity.sqlite, usage.sqlite, files/, secrets.sqlite
-    └── .konae/             # the installation's part: the Deployment record, addresses, maintenance and backups
-```
-
-The data root may also hold `mailbox.jsonl` with the development transport, `files-store.json` once the file store is recorded, `.copy-state.json` for the previous copy's file hashes and cached S3 manifests, `kernel.lock` while a Kernel serves, and `.copy-staging/` while a copy runs. Restore leaves the copy cache and attempt records on the original installation. [Who owns which store](./architecture.md#who-owns-which-store) says which of them an export carries.
-
-Run `inventory` with the installation’s server binary to classify a volume in read-only mode. Use `inventory --policy` to see what each writer persists and how restore treats it. [Installation store inventory](./reference/store-inventory.md)
-
-Set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume, every hour by default. Each copy takes every app's data and identity locks in turn, snapshots its SQLite files with `VACUUM INTO`, copies its folder, then writes `manifest.json` with the size and SHA-256 of every file. A directory copy appears under its final name only when it is complete, and an S3 copy is complete once its manifest is uploaded. The Kernel keeps the 24 newest copies and the newest copy of each day for 30 days on each target. It stages each copy under `.copy-staging/` in the data directory, so the volume needs room for one more copy.
-
-Directory copies stay complete folders. The Kernel hard-links unchanged files to the preceding copy when possible and writes a separate file when linking fails. S3 copies can refer to file objects stored under an earlier copy ID. Restore reads each object from its recorded home copy and checks it against the current signed manifest. A home copy's manifest may expire while its objects remain in use. Do not delete S3 copy objects by hand. Removing an object that a retained manifest names makes that copy unrestorable. Pruning removes expired manifests first, then deletes only objects that no retained manifest references. It keeps an object's group even when that group has no manifest if a retained manifest still names an object there.
-
-The Kernel reads each blob the captured file index names. It checks the store inventory, the number of bytes read and the SHA-256 recorded at upload or import. Older indexes carry only a size. For those files the Kernel compares the bytes with the previous copy cache and the preceding manifest on each target when available. The first capture without a recorded hash establishes a baseline. It cannot detect a same-size substitution that predates that baseline. Removing an entry before capture excludes the blob even if its bytes still await deletion.
-
-Before publishing, the Kernel checks each directory file and downloads each referenced S3 object, including reused objects. An encrypted target also has to decrypt each object. S3 still uploads only changed files. Budget for a full read from each target on every copy. The writer checks the final manifest against the reader's 4 MiB limit, including S3 references, encryption fields and the signature.
-
-A copy failure leaves the Kernel serving. Read `copies.targets` on `/_konae/health` for the result on each target. Dates use Unix milliseconds.
-
-| Field | Meaning |
-| --- | --- |
-| `lastAttemptAt`, `inProgress`, `lastError` | Start of the latest attempt, whether the worker is still running it, and the last recorded error. A restart reports an interrupted attempt. |
-| `lastCopyId`, `lastCutAt`, `lastSuccessAt` | Last complete point, start of its capture and time of publication. A failed send preserves these values. |
-| `cutAgeMs`, `stale`, `alert` | Health measures age at request time. It alerts when there is no recorded complete point or its cut is older than the copy interval plus five minutes. An hourly copy goes stale after 65 minutes, including upload time. |
-| `lastVerifiedRestoreAt`, `lastVerifiedRestoreCopyId` | Completion time and point of the last restore that checked the files and SQLite databases, installed the copy and applied the revocation record. Both fields are null until a receipt is available. |
-
-The top-level `copies.alert` includes each target's alert. With no targets, `copies.targets` is empty. Keep the status directory across restarts. A directory path or S3 endpoint, bucket and prefix identify each target. On upgrade, the first attempt starts the record for that target.
-
-A restore writes its receipt under `KONAE_COPY_HEALTH_DIR`, which defaults to `.copy-health/` in the restored data directory. A drill may read its copy with read-only credentials. To report the drill on the running Kernel, copy the new `*.restore.json` receipt into its status directory or give both commands the same operator-controlled status directory. Use the same absolute directory path or S3 address in both environments. A failed restore or a restore held in maintenance leaves the last verified result in place.
-
-A copy moves an installation. To move one app, export it and import it ([Export and import an app](./reference/export-and-import.md#export-and-import-an-app)).
-
-### Verify internal backups
-
-An installation copy includes each app's internal backup records. A manual backup has a database beside its record. An import backup has a directory named by its ID. For data, the Kernel copies the database, identity, usage and file archive covered by the record. For saved sources, it copies `sources.json`. A module can be off, so a data backup can contain fewer files. The Kernel checks their combined length against `sizeBytes`. It writes a zero-byte `.empty-data` entry for an empty data snapshot. A missing folder, missing required file, unexpected size or unreadable record stops the capture before either target gets a manifest.
-
-Earlier installation copies could include a record but omit its directory. Check all retained manifests on each target using a read-only account. The optional `--copy` selects one ID. Both server binaries accept the command. Keep the report in a directory accessible only to the recovery operator.
-
-```sh
-umask 077
-konae verify-history --from /mnt/copies > directory-history.jsonl
-konae verify-history --from s3://konae/copies/ --copy "$copy_id" > s3-history.jsonl
-```
-
-Each JSON line names the installation copy. Each internal backup entry names the app, backup ID and scope. `recovered` means the verifier read the recorded contents and checked their sizes and SHA-256 hashes against the manifest. `missing` identifies omitted or missing payload. `unchecked` means the verifier could not establish integrity, for example after a read error, wrong key or checksum failure. A manifest the verifier cannot open gets a copy-level `unchecked`. Any of these failures gives the command a nonzero exit status. `currentApp` stays `unchecked` because this command reads only history. Use a restore drill to check the app.
-
-If an old copy omitted payload, `restore` reports the affected app, backup ID and scope when it installs the app's current state. The incomplete internal backup cannot be applied. If the manifest listed a file whose bytes are now missing or damaged, the installation restore fails its file check.
-
-1. Keep the original copy, its report and any S3 objects its manifest references. Within the installation's recovery perimeter, take a read-only snapshot of the surviving source. Preserve the matching records and their components in restricted storage under a separate credential and failure domain. They can contain account data and private uploads. Keep the revocation record with the installation recovery material.
-2. Restore the old installation into an isolated, empty volume. With the Kernel stopped, compare the app ID, backup ID and original record bytes on both sides. Recover only the files declared for that backup into its directory on the isolated volume. Retain the provenance and checksums of the recovered files. Older internal records have only a total size. If the source or its provenance is unavailable, record the history as missing or unchecked.
-3. Use a separate copy destination for the isolated installation. Record both the original copy ID and the new `lastCopyId` from health. Run `verify-history` on the new point, restore it into a second empty volume and sign in again. In Konae, use the owner's `database_execute` with `list-backups`, then `restore-backup` with the selected `backupId`. Read back the rows, a private file as its owner, and the saved files with `project_sources_read`. Restoring sources writes their contents as a new source revision. Keep these results with the two copy IDs.
-
-### Restore
-
-To move to a new volume or machine, restore a copy into an empty data directory, then start the Kernel:
-
-```sh
-KONAE_DATA_DIR=/data konae restore --from /mnt/copies
-KONAE_DATA_DIR=/data konae restore --from s3://konae/copies/ --copy 2026-11-06T14-00-00.000Z
-```
-
-Run `kernel restore` the same way on an installation of the `kernel` binary. Restoring from `s3://` reads the dedicated `KONAE_COPY_S3_*` connection settings when present. Otherwise it reads the legacy `KONAE_S3_*` settings. Supply `KONAE_COPY_SECRET` when the copies are encrypted. Without `--copy`, restore takes the newest complete copy. From S3 with `KONAE_COPY_SECRET` set, it takes the newest complete copy whose manifest is encrypted and carries a signature that verifies under the secret. It prints a line for each copy it skips and why, and stops after 50 skipped copies or at the first copy it cannot read, so with a secret set and no `--copy` a copy someone else planted in the bucket neither restores nor hides the genuine ones. A manifest over 4 MiB is refused.
-
-Restore holds `kernel.lock` until activation finishes. The destination may contain the lock and the filesystem's `lost+found` directory. Any other entry stops restore. Restore also refuses a missing manifest, a wrong or missing encryption key, and a sealed manifest whose signature fails. With a copy secret set, an explicitly selected S3 copy must be encrypted and signed. A missing or invalid revocation record leaves the recovered installation in maintenance. Before changing account state, restore reads back each staged file and compares its size and SHA-256 with the selected manifest. It checks SQLite integrity and foreign keys, project ownership, app folder IDs, published artifacts, addresses and indexed files. A private upload keeps its original app user. A draft keeps its sources and can have no published artifact.
-
-Restore clears owner and app sessions, entry links, account challenges, MCP credentials, OAuth codes, release plans and unfinished transfers. The operator can inspect completed mail and call history. Pending mail ends with `error_kind=restored`. Pending calls end with `state=failed` and `error=restored-outcome-unknown`, including jobs that had zero attempts at the cut. The receiver might have accepted one after the cut. Check its records before issuing a replacement. A continuation that was processing stays interrupted. Scheduled run history survives. At its first tick the timer records the current slot and waits for the next occurrence.
-
-During activation the Kernel syncs the staged files and their directories before moving them into place. A `.restore-*` directory keeps both binaries closed during an interrupted activation. Leave the incomplete tree in place for inspection and repeat restore into a fresh empty directory.
-
-The signatures detect forged or altered manifests and revocation entries. A manifest signature covers each S3 object's home copy, path, size and SHA-256. Restore checks the object's sealed bytes against those signed values, even if the home manifest has expired. Signatures do not detect removal of an object, removal of a signed entry or replay of a complete older signed copy. Keep the copy bucket and its revocation record protected against deletion and rollback.
-
-A copy can be up to an hour old, so each copy target also keeps a revocation record. The Kernel writes every suspension of an app account or an owner, and every API key revocation, to `revocations/` on each target before the tool answers. Restore applies the available record before installing, so recorded suspensions and revocations survive the restore. If the record cannot be read, because the target is unreachable or has no `revocations/started.json`, restore still installs, but every app starts in maintenance: each shows its maintenance page and owner changes are refused. Then either apply the record once it is reachable, or reopen without it after checking suspensions and keys by hand:
-
-```sh
-KONAE_DATA_DIR=/data konae reconcile --from /mnt/copies
-KONAE_DATA_DIR=/data konae reconcile --without-record
-```
-
-Stop the Kernel before running `reconcile`. For a held restore of an encrypted S3 copy, supply the same copy key and the signed S3 record. Start the Kernel after the command finishes. An app that was in maintenance before the copy stays in maintenance after a restore, because its state travels in the copy.
-
-### File bytes in a bucket
-
-With `KONAE_S3_BUCKET` set, the installation keeps live files under `files/` in that bucket. Otherwise it keeps them in each app's `data/files/`. The app's `data/files/index.json` records which files exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
-
-To keep live files on disk and send encrypted copies to S3, leave `KONAE_S3_BUCKET` unset. Set `KONAE_COPY_S3=1`, `KONAE_COPY_SECRET`, and the copy bucket, endpoint and credentials. The copy includes the indexed files. The dedicated S3 connection also applies to v3 repositories and revocation records. Installations without dedicated copy settings use their existing `KONAE_S3_*` connection for copies.
-
-If the live store already uses S3, stop the Kernel and run `files-migrate --to local` with the original `KONAE_S3_*` settings. Once migration succeeds, remove those settings and configure the separate copy destination.
-
-`files-store.json` in the data directory records which store holds the bytes, and a Kernel whose settings name another store refuses to start. `files-migrate` moves the bytes between the data directory and the bucket the settings name:
-
-```sh
-KONAE_DATA_DIR=/data konae files-migrate --to s3
-KONAE_DATA_DIR=/data konae files-migrate --to local
-```
-
-It copies every indexed file, reads each back and compares its SHA-256, records the new store, and only then removes the old copies. A missing file or a mismatch stops it before anything switches. An upload writes its bytes before its index entry and a delete removes the entry first, so a crash can leave bytes no index names. `files-reconcile` removes those once they are an hour old, and `--dry-run` only counts them. A serving Kernel holds `kernel.lock` in the data directory, so both commands refuse while it runs, and a Kernel started while `files-migrate` runs refuses to start.
-
-A copy carries each indexed file's bytes from its live store after the app's locks are released, so a restore needs only the copy destination and lands the bytes in each folder. If the installation used live S3 files, run `files-migrate --to s3` after restore to move them back to that live bucket. With live files on disk, the restored folders already contain the live bytes.
-
-## Verified accounts
-
-Owner accounts and app accounts share one account core in the Kernel. An account is pending, active or suspended, and only an active account gets a session. Every session check reads the state, so suspension ends the sessions an account already holds.
-
-`KONAE_ACCOUNT_VERIFICATION` chooses the mode for the whole installation:
-
-- `local`, the default, creates an active, unverified account at signup and signs it in, so local development works without email.
-- `required` creates a pending account with no password at signup and sends a verification link. The person opens the link, chooses the password and becomes active. Recovery sends a 30-minute link that sets a new password and ends every earlier session.
-
-Switching an installation to `required` moves every account that never verified, owners and app users alike, to pending and revokes its sessions. IDs, rows and file owners stay. Those people enter again through **Forgot your password?**, which sends them a verification link. The Kernel makes the switch the first time it opens each identity database in the new mode, so no account whose email nobody proved stays active. Switching back to `local` and later to `required` again moves the accounts created unverified in between.
-
-`required` needs a mail transport. Without one, signup and recovery answer 503 with an explanation, and active accounts still sign in. `KONAE_MAIL_TRANSPORT=development` writes each link to `mailbox.jsonl` in the data directory with `0600` permissions. That file holds live links, so use it only on a machine you control.
-
-## Account email
-
-Signup, recovery and invitation links, and notices, leave through a queue in `mail.sqlite` in the data directory. The Kernel stores the job in the same transaction as the link's challenge, so a request stores both or neither. A worker inside the Kernel sends due jobs every few seconds and whenever a job arrives, and a request never waits for the provider.
-
-Choose a transport with `KONAE_MAIL_TRANSPORT`:
-
-- `resend` sends through Resend's HTTP API. Set `KONAE_RESEND_API_KEY` and a `KONAE_MAIL_FROM` on a domain verified in Resend. Each request carries the job ID as its `Idempotency-Key`, so a retry after a restart is the same email to Resend.
-- `smtp` sends through any SMTP server with STARTTLS, the default, or implicit TLS. Set `KONAE_SMTP_HOST`, the credentials and `KONAE_MAIL_FROM`. SMTP has no idempotency key, so a Kernel stopped between the server's answer and the queue's record sends that one email twice.
-- `development` writes to `mailbox.jsonl`, as above, and sends nothing. `/_konae/health` and `mail_status` then answer `delivery: "local-mailbox"` with a warning that no email leaves the server, and `mail_status` names the file. An app invitation answers `delivery: "local-mailbox"` with its `acceptUrl`, which works once, so the owner can send the link by hand. A retry with the same idempotency key answers `queued` without the link. A Kernel whose public origin or MCP origin is `https://` still starts with this transport, and prints a warning at startup that names the mailbox file.
-
-Before it sends anything, the Kernel runs the sender preflight. For Resend the sender's domain must be `verified` in the account. A key with `sending_access` cannot read domains, so set `KONAE_RESEND_DOMAINS_KEY` to a full-access key or the preflight refuses. For SMTP the preflight connects, negotiates TLS and authenticates. Whether the server lets that account send as the sender address is the provider's rule, and a refusal there shows as failed jobs. While the preflight refuses, signup and recovery answer 503 and nothing is queued. A refused preflight runs again every 10 minutes, and on Konae the owner tool `mail_status` with `refresh: true` runs it at once. `/_konae/health` reports the transport, whether it is sending, the queue depth and the kind of the last failure.
-
-A job is `pending` until the provider takes it, then `accepted`, then `delivered` when the provider reports delivery to the recipient's server, or `failed`. A provider outage keeps jobs pending, with up to nine attempts that wait 30 seconds at first and double up to an hour. A job whose link was replaced, used or expired before sending fails without being sent. Delivery says the recipient's server took the email, not that a person read it, and it never activates an account.
-
-The Kernel encrypts each queued link with AES-256-GCM under a key derived from `KONAE_MAIL_SECRET`, or, when that is unset, from `KONAE_SETUP_KEY` on `konae` and from `mail-key` on `kernel`. It deletes the link once the provider accepts the email. When both binaries enqueue mail on the same volume, give both processes the same `KONAE_MAIL_SECRET`. Changing the secret leaves pending links unreadable, so those jobs fail and people ask for a new link.
-
-To record delivery, add a webhook in Resend that posts `email.sent`, `email.delivered`, `email.bounced`, `email.failed` and `email.suppressed` to `<KONAE_PUBLIC_ORIGIN>/_konae/mail/resend-events`, and set `KONAE_RESEND_WEBHOOK_SECRET` to its signing secret. The Kernel rejects an event without a valid signature, records each event ID once, and only moves a job forward.
-
-The limits refuse a request with 429 and queue nothing. Each address takes at most 3 account emails a minute and 10 a day, one client address may ask for 20 an hour, the apps of one owner 100 a day, one app 100 a day and the installation 1,000 a day. Notices from a mutation's `notify` count apart: 200 a day per app, 500 per owner and 50 per address from one app, so a busy app never uses up the account email that signup and recovery need. Every email counts toward the installation's 1,000. The address and client limits count requests, including those for addresses with no account, so a refusal never tells who has one. The `KONAE_MAIL_LIMIT_*` variables change them.
-
-`mail.sqlite` travels in copies with its links still encrypted. A restore ends every pending job, because the restore invalidates the challenges their links carry. An export does not carry the queue.
-
-### The first email
-
-To send the first real email through Resend, do these in order:
-
-1. Verify the sender's domain in Resend, and set `KONAE_MAIL_FROM` to an address on it.
-2. Set `KONAE_MAIL_TRANSPORT=resend` and `KONAE_RESEND_API_KEY`. When that key has `sending_access` only, also set `KONAE_RESEND_DOMAINS_KEY` to a key that can list domains.
-3. On `konae`, set `KONAE_MAIL_SECRET` to 32 or more characters, and keep it. A new value leaves pending links unreadable.
-4. Set `KONAE_ACCOUNT_VERIFICATION=required`.
-5. In Resend, add a webhook to `<KONAE_PUBLIC_ORIGIN>/_konae/mail/resend-events` and set `KONAE_RESEND_WEBHOOK_SECRET` to its signing secret, so jobs move past `accepted`.
-6. Start the Kernel. While the sender preflight fails, signup and recovery answer 503.
-7. Call `mail_status` with `refresh: true`, for example `bun run konae -- tool mail_status '{"refresh":true}' --dir ./my-app`. `sending: true` means the preflight passed.
-
-### Suspending an owner
-
-The operator suspends or resumes an owner account from the server:
-
-```sh
-konae owner-account-suspend owner@example.com
-konae owner-account-resume owner@example.com
-```
-
-Suspension ends the owner's sessions, open links, agent credentials and OAuth codes. Projects and app accounts stay. A resumed account is active if it ever verified, and pending otherwise. [Verified accounts in the reference](./reference/accounts.md#verified-accounts) lists the routes and tools.
-
-## Owner admission
-
-This section applies to `konae`. A new owner account needs an invitation code the operator issues on the server. The setup key creates only the first owner.
-
-Run these with the same `KONAE_DATA_DIR` as Konae. They work while it runs. [Add a second owner](./guides/add-a-second-owner.md) walks through them under `bun run dev:local` and Compose.
-
-```sh
-konae owner-code-create --expires-in 14d --note "For Ada"
-konae owner-code-list
-konae owner-code-revoke code_1a2b3c4d5e6f
-```
-
-`owner-code-create` prints the code once, with its ID and expiry. Konae stores only a SHA-256 hash of it in `owners.sqlite`. A code has 25 characters from Crockford's base32 alphabet, about 125 random bits, and case, dashes and spaces do not matter. It expires after 14 days by default, and `--expires-in` takes hours or days from `1h` to `90d`. `owner-code-list` shows every code with its state (open, used, revoked or expired), its note and the owner it produced with that account's state. `owner-code-revoke` stops an open code. A used code cannot be revoked, so suspend its owner instead.
-
-Owners sign in at `/_konae/owner/login`. The editor opens that page directly. `/platform-access` serves Clerk sign-in only, and Clerk OAuth returns there. Browser sign-in establishes the owner's session. From that session, the owner can create a delegated token for 1, 7 or 30 days; Clerk caps it at one hour. CLI `konae login` creates its own delegated token, usually for 24 hours and for one hour when the installation uses Clerk.
-
-The person enters the code on either sign-in page under **Create owner account**. One transaction consumes the code and creates the account, so two people racing with one code produce one account. Under `KONAE_ACCOUNT_VERIFICATION=required` that account is pending until its email is verified, as in [Verified accounts](#verified-accounts). In `local` mode it is active at once. A code presented for an email whose account is active or suspended is consumed and creates nothing, with the same answer as for a new email, so a code holder cannot test which owners exist. A signup that started from an MCP client's OAuth consent carries the consent path in the verification link and returns there after the password is set.
-
-The setup key creates an account only while `owners.sqlite` holds no account and no code has ever been issued. A first owner whose verification link was lost can sign up again with the key for a new link, or use **Forgot your password?**. Once a second account exists or the first code is issued, the key creates no account, and revoking every code does not bring it back, so a leaked key does not open owner signup. Local development keeps one allowance. With the default `local-development-key`, which Konae accepts only on loopback unless `KONAE_ALLOW_DEFAULT_KEY=1`, the key keeps creating owners until the first code is issued. The owner sign-in page asks for the key only while it can still create an account, and asks for a code otherwise.
-
-## Rate limits and trusted proxies
-
-Signed-out visitors may call anonymous actions 30 times per 10 seconds per client address and Deployment, and further calls return `rate-limited` until the bucket refills. Each signed-in app user may call actions 120 times per 10 seconds. IPv6 clients share one bucket per /64. App login and signup allow 10 attempts per minute per client address and 5 per minute for one email address from one client address, counted separately for each Deployment. After 100 wrong passwords for one email in an hour, logins for that email wait, correct ones included. Each client address adds at most 20 failures per hour to that count, so it takes at least five addresses to pause an account. Owner login and signup have the same limits. Further attempts get HTTP 429 with `Retry-After`.
-
-The Kernel counts the socket peer address. It reads `X-Forwarded-For` only when the peer is listed in `KONAE_TRUSTED_PROXIES`, and then takes the rightmost entry that is not itself a listed proxy. A trusted proxy must append the address it received the request from to `X-Forwarded-For` and never pass the client's header through unchanged, or clients choose their own bucket. The bundled Nginx configuration appends it with `$proxy_add_x_forwarded_for`. List the Nginx address in `KONAE_TRUSTED_PROXIES` to count visitors separately behind it.
-
-Each app database is capped at 256 MiB and each identity database at 64 MiB. Writes past that fail with "database or disk is full".
-
-## Security status
-
-- The Kernel binds each runtime request to the Deployment its hostname resolves to, and the browser cannot select another database.
-- A Private Deployment requires an app session before it serves the shell. The Signup Policy decides who can create that account.
-- Set the `files` module option `fileAccess` to `"app-users"` with `module_set` to let signed-in users read all uploads, including existing files. The Kernel checks the session on each file read and keeps deletion with the uploader.
-- By default a file is private to its uploader unless it is made public, and only the uploader changes its visibility or deletes it. Uploads need an app session. A signed-out visitor of a Public Deployment may read public files, and an API key reads only the visibilities it names.
-- Public HTML is readable by anyone. Data is reachable only through declared actions, and a signed-out visitor reaches only the actions declared `anonymous`. An HTTP route answers only the callers it takes, and an action whose route does not answer anyone is not callable through the runtime endpoint.
-- The Kernel stores API keys as hashes. A key names the actions and file visibilities it may use, and the runtime endpoint refuses it. Route signatures cover the method, path, query string, body, time and a nonce, and the Kernel refuses a replay across restarts.
-- Sessions are opaque, and only token hashes are stored. Cookies are `HttpOnly` and host-only. Under HTTPS the owner and app cookies carry the `__Host-` prefix, so a cookie an app sets with `Domain=<suffix>` never authenticates the editor or another app.
-- Every app response carries a Content Security Policy. Scripts run only from the app's origin or as the exact inline scripts of each HTML page, matched by SHA-256 hash, so inline event handler attributes and foreign scripts do not run. `script-src` names neither `'wasm-unsafe-eval'` nor `'unsafe-eval'`, so WebAssembly, `eval` and `new Function` do not run either; the browser reports `Compiling or instantiating WebAssembly module violates the following Content Security policy directive`. Requests reach only the app's own origin and the origins its `connects` lists. No host can be framed by another origin, and every host sends HSTS when the public origin is HTTPS. The owner's MCP and owner sign-in refuse a request whose `Origin` is an app host before they read any credential. [Isolation of hosted code](./architecture.md#isolation-of-hosted-code) lists the policy.
-- Pending and suspended accounts get no session. Verification and recovery links are single use, expire, answer only their own purpose and scope, and are stored as hashes. Opening a link changes nothing until the person posts the form.
-- Every Deployment has its own SQLite files. The Kernel writes mutations in transactions, and keeps a backup in `.konae/backups` on request, before an import and before it restores an earlier backup.
-- Action inputs are typed, parameterized and limited in size, and runtime actions cannot run `CREATE`, `ALTER` or `DROP`.
-- Owners use first-party sessions and delegated credentials. `KONAE_SETUP_KEY` creates the first owner and never enters the editor bundle, and later owners need an operator-issued invitation code. The Kernel binds to `127.0.0.1` by default. A reachable installation needs its public origin, TLS and, on `konae`, a setup key of its own.
-- Both Docker images run the Kernel as an unprivileged user.
+## Read next
+
+- [Receive files over FTPS](./ftps.md)
+- [Installation store inventory](./reference/store-inventory.md)
+- [Recover a published app from S3](./app-recovery.md)
+- [Owner sign-in with Clerk](./clerk-owner-access.md)
+- [Konae architecture](./architecture.md)

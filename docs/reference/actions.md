@@ -1,22 +1,44 @@
 # Runtime endpoint and action rules
 
-An app's pages call the runtime endpoint, and each Server Action's statement and declaration must meet the rules the Gate and the Kernel share.
+This page states what an app's pages may call on the runtime endpoint, and the rules each Server Action's statement and declaration must meet.
+
+The Validation Gate and the Kernel share these rules and refuse with the same words. Topic `refusals` of `platform_guide` lists every refusal code with its fix.
 
 ## Runtime endpoint
 
-The SDK calls `/_konae/mcp` on the app's host with the app session. [The miniapp SDK](../sdk.md) lists every call with its answer, its refusals and its limits. That page, the `sdk` topic of `platform_guide` and the build agent's prompt come from one contract, `src/sdk/contract.ts`.
+The SDK calls `/_konae/mcp` on the app's host with the app session. [The miniapp SDK](../sdk.md) lists every call with its answer, its refusals and its limits.
 
 On a public app a visitor may call actions declared `anonymous` and read files uploaded as `public`. Uploads, private files and `authenticated` actions need a session. On a private app nothing loads or runs without one.
 
-A signed-out visitor may call `actions_invoke` 30 times per 10 seconds per client address and Deployment, and each app user 120 times per 10 seconds. Past that the call answers `rate-limited` with `Retry-After`, and so does a call that finds four statements of its Deployment already running and no slot free within 2 seconds. The Kernel counts the socket's peer address and reads `X-Forwarded-For` only from peers in `KONAE_TRUSTED_PROXIES`.
+### Rate limits
 
-Set the `files` module option `fileAccess` to `"app-users"` to let every signed-in app user read every file, including existing uploads. The option applies at once. The uploader keeps deletion rights. New uploads under the option use app-user access.
+| Caller | `actions_invoke` calls |
+| --- | --- |
+| A signed-out visitor | 30 per 10 seconds per client address and Deployment |
+| An app user | 120 per 10 seconds |
 
-By default, a file is private to the app user who uploaded it unless the upload set `visibility` to `public`. `files_update { fileId, visibility }` and `files_delete { fileId }` work only for the uploader. A user who may not read the file gets `File not found.`, as for a missing one, and a user who reads it but did not upload it gets `Only the person who uploaded this file may change or delete it.` A deleted file stops counting against the quota. A row that still names it keeps the ID, and the app removes that row with its own action.
+Past that, the call answers `rate-limited` with `Retry-After`. A call answers the same when it finds four statements of its Deployment already running and no slot frees within 2 seconds.
 
-### Statement rules
+The Kernel counts the socket's peer address. It reads `X-Forwarded-For` only from peers in `KONAE_TRUSTED_PROXIES`.
 
-An action runs one SQL statement. A query starts with `SELECT` and a mutation with `INSERT`, `UPDATE`, `DELETE` or `REPLACE`, after any leading comment. Each refusal carries a code from `kernel-rs/kernel/src/refusal-codes.json`, and topic `refusals` of `platform_guide` lists them with their fix. The Gate and the Kernel run the cases in `kernel-rs/kernel/src/sql-rule-cases.json`.
+### File access
+
+By default, a file is private to the app user who uploaded it, unless the upload set `visibility` to `public`.
+
+Set the `files` module option `fileAccess` to `"app-users"` to let every signed-in app user read every file, including existing uploads. The option applies at once. New uploads under the option use app-user access. The uploader keeps deletion rights.
+
+`files_update { fileId, visibility }` and `files_delete { fileId }` work only for the uploader.
+
+| Caller | Answer |
+| --- | --- |
+| A user who may not read the file | `File not found.`, as for a missing file |
+| A user who reads the file but did not upload it | `Only the person who uploaded this file may change or delete it.` |
+
+A deleted file stops counting against the quota. A row that still names it keeps the ID, and the app removes that row with its own action.
+
+## Statement rules
+
+An action runs one SQL statement. A query starts with `SELECT`. A mutation starts with `INSERT`, `UPDATE`, `DELETE` or `REPLACE`. A leading comment does not count. Each refusal carries a code.
 
 | Statement | Message |
 | --- | --- |
@@ -29,11 +51,11 @@ An action runs one SQL statement. A query starts with `SELECT` and a mutation wi
 | A query that reads rows with no top-level `LIMIT` | `Action <name> reads rows and has no LIMIT. Add a LIMIT. ...`, with the reason, such as `uses OVER, which keeps one result row per stored row`. See [The Gate and the Kernel](../gate-and-kernel.md) |
 | A trigger, a view or a row in `schema.sql` | `schema.sql may only create tables and indexes, but it contains CREATE TRIGGER.`, naming each refused statement |
 
-A `WITH` clause may sit inside the statement: `INSERT INTO bookings (room_id, slot) WITH span(slot) AS (...) SELECT ...` passes. A keyword or a `;` inside a string, a quoted name or a comment does not count.
+A `WITH` clause may sit inside the statement. `INSERT INTO bookings (room_id, slot) WITH span(slot) AS (...) SELECT ...` passes. A keyword or a `;` inside a string, a quoted name or a comment does not count.
 
-### Action shape
+## Action shape
 
-Before it reads a statement, each door checks the number of actions, then each action in sorted name order: its name, access, kind, bindings and size. `kernel-rs/kernel/src/action-cases.json` holds the cases.
+Each door checks the declaration before it reads a statement. It checks the number of actions first. Then it checks each action in sorted name order: its name, access, kind, bindings and size.
 
 | Declaration | Message |
 | --- | --- |
@@ -49,6 +71,8 @@ Before it reads a statement, each door checks the number of actions, then each a
 | A statement over 20,000 bytes, or more than 100 bindings | `Action <name> exceeds statement or binding limits.` |
 | A top-level key the kind does not take, checked last | `Action <name> has a key <key> that a <kind> action does not take.` |
 
+Each kind takes these top-level keys.
+
 | Kind | Keys |
 | --- | --- |
 | `query` | `kind`, `access`, `statement`, `bindings`, `http` |
@@ -56,7 +80,16 @@ Before it reads a statement, each door checks the number of actions, then each a
 | `signal` | `kind`, `access`, `bindings`, `signal`, and `statement` only when it is empty |
 | `call` | `kind`, `access`, `bindings`, `url`, `method`, `body`, `headers`, `auth`, `then`, and `statement` only when it is empty |
 
-A key set to `null` counts as absent. A key with its own refusal keeps it, so a `guard` on a query gets the guard's sentence. A field of the wrong JSON type, such as `"bindings": {}`, is refused by both doors, but the Kernel answers with its JSON reader's message, `Invalid actions.json: ...`.
+A key set to `null` counts as absent. A key with its own refusal keeps it, so a `guard` on a query gets the guard's sentence.
+
+Both doors refuse a field of the wrong JSON type, such as `"bindings": {}`. The Kernel answers with its JSON reader's message, `Invalid actions.json: ...`.
+
+## For people who change Konae
+
+- The SDK page, the `sdk` topic of `platform_guide` and the build agent's prompt come from one contract, `src/sdk/contract.ts`.
+- Refusal codes live in `kernel-rs/kernel/src/refusal-codes.json`.
+- The Gate and the Kernel run the statement cases in `kernel-rs/kernel/src/sql-rule-cases.json`.
+- `kernel-rs/kernel/src/action-cases.json` holds the action shape cases.
 
 ## Read next
 
