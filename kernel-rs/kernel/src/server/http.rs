@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use tower::ServiceBuilder;
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     AppState, Startup, accounts, bind, enter, error, functions, google, hostname, http,
@@ -87,6 +88,16 @@ pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneS
 pub(crate) struct Operation(pub(crate) Arc<tokio::sync::OwnedRwLockReadGuard<()>>);
 
 #[derive(Clone)]
+pub(crate) struct ActionRequest {
+    pub(crate) _operation: Operation,
+    pub(crate) cancellation: CancellationToken,
+}
+
+tokio::task_local! {
+    pub(crate) static ACTION_REQUEST: ActionRequest;
+}
+
+#[derive(Clone)]
 pub(crate) struct RuntimeAppCheck(pub(crate) String);
 
 #[derive(Clone, Copy)]
@@ -135,10 +146,19 @@ async fn serve_non_function(
     app_id: Option<&str>,
 ) -> Response {
     // The legacy handlers join their SQLite work before releasing the copy gate.
-    let operation = request.extensions().get::<Operation>().map(|operation| operation.0.clone());
+    let operation = request.extensions().get::<Operation>().cloned();
+    let cancellation = app_id.map(|_| CancellationToken::new());
+    let _cancel_on_drop = cancellation.clone().map(CancellationToken::drop_guard);
     let task = tokio::spawn(async move {
-        let _operation = operation;
-        next.run(request).await
+        match (operation, cancellation) {
+            (Some(operation), Some(cancellation)) => {
+                ACTION_REQUEST.scope(ActionRequest { _operation: operation, cancellation }, next.run(request)).await
+            }
+            (operation, _) => {
+                let _operation = operation;
+                next.run(request).await
+            }
+        }
     });
     let response = task.await.unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     verify_response(state, app_id, response).await
