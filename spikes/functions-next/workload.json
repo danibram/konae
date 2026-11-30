@@ -1,0 +1,41 @@
+{
+  "id": "functions-reference/v1",
+  "accounts": 48,
+  "rowsPerScope": 256,
+  "rowsPerRead": 20,
+  "valuePadding": 96,
+  "fileSizes": [16384, 524288, 2097152],
+  "profiles": {
+    "reference": {
+      "recordConcurrency": [1, 8],
+      "recordRequests": 144,
+      "fileConcurrency": [1, 8],
+      "fileRequests": 12,
+      "triplets": 24
+    },
+    "tuned": {
+      "recordConcurrency": [24],
+      "recordRequests": 144,
+      "slots": 4,
+      "admissions": 32
+    },
+    "smoke": {
+      "recordConcurrency": [1, 8],
+      "recordRequests": 16,
+      "fileConcurrency": [1],
+      "fileRequests": 2,
+      "triplets": 2
+    },
+    "trace": {
+      "recordConcurrency": [8],
+      "recordRequests": 80,
+      "captureTraces": true
+    },
+    "trace-warm": {
+      "recordConcurrency": [8],
+      "recordRequests": 80,
+      "captureTraces": true,
+      "warmReads": 8
+    }
+  }
+}
