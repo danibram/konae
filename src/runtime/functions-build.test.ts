@@ -61,7 +61,7 @@ test("local and refreshed folder builds validate candidate server bundles", asyn
   expect(await readFile(path.join(root, "server/orders.mjs"), "utf8")).toContain("SERVER_PRIVATE_BYTES");
   expect(await readFile(path.join(root, "server/orders.mjs"), "utf8")).toMatch(/return \w+\.actions/);
   expect(JSON.stringify(local.artifact.files)).not.toContain("SERVER_PRIVATE_BYTES");
-  const generated = generatedFiles({ settings: { id: project.id, name: project.name, slug: project.slug, visibility: "public", kernel: "0.12.1", manifest: {}, modules: project.modules }, actionsSource: '{"version":1,"actions":{}}', schemaSource: "", functionsSource: source, runtime: "", staticArtifact: await readFile("src/lib/static-artifact.js", "utf8"), localBuilder: await readFile("src/lib/local-builder.js", "utf8"), nodeCompat: await readFile("src/lib/node-compat.js", "utf8"), nodeCompatProviders: await readFile("src/lib/node-compat-providers.js", "utf8"), parserSource: await readFile("node_modules/@babel/parser/lib/index.js", "utf8"), parserLicense: await readFile("node_modules/@babel/parser/LICENSE", "utf8") });
+  const generated = generatedFiles({ settings: { id: project.id, name: project.name, slug: project.slug, visibility: "public", kernel: "0.12.1", manifest: {}, modules: project.modules }, actionsSource: '{"version":1,"actions":{}}', schemaSource: "", functionsSource: source, runtime: "", staticArtifact: await readFile("src/lib/static-artifact.js", "utf8"), localBuilder: await readFile("src/lib/local-builder.js", "utf8"), typecheckApp: await readFile("src/lib/typecheck-app.mjs", "utf8"), nodeCompat: await readFile("src/lib/node-compat.js", "utf8"), nodeCompatProviders: await readFile("src/lib/node-compat-providers.js", "utf8"), parserSource: await readFile("node_modules/@babel/parser/lib/index.js", "utf8"), parserLicense: await readFile("node_modules/@babel/parser/LICENSE", "utf8") });
   const generatedBuilder = generated.find((entry) => entry.path === "scripts/local-builder.mjs")?.contents as string;
   for (const entry of generated) { await mkdir(path.dirname(path.join(root, entry.path)), { recursive: true }); await writeFile(path.join(root, entry.path), entry.contents); }
   expect(generated.find((entry) => entry.path === "scripts/build.mjs")?.contents).toContain("babel-parser.cjs");
@@ -96,6 +96,35 @@ export async function bundleFunctions(app, manifest) { return { version: 1, abi:
   expect(code).not.toBe(0);
   expect(error).toContain("Function orders bundle must be a self-contained ESM module exporting handle.");
   expect(await readFile(path.join(root, "server/orders.mjs"), "utf8")).toContain("listenerCount");
+});
+
+test("CLI and folder builds check imports of a declared Function without relying on tsconfig includes", async () => {
+  const root = await folder();
+  const helper = path.join(root, "app/functions/score.ts");
+  await writeFile(path.join(root, "app/functions/orders.ts"), 'import { score } from "./score.ts"; export const handle = () => new Response(String(score));');
+  await writeFile(helper, "export const score: number = 'wrong';");
+  await expect(buildLocal(root)).rejects.toThrow("TS2322");
+
+  await writeFile(helper, "export const score: number = 42;");
+  const output = path.join(root, "export");
+  await exportLocal(root, output);
+  await symlink(path.resolve("node_modules"), path.join(output, "node_modules"));
+  await rm(path.join(output, "tsconfig.json"));
+  const build = async () => {
+    const run = Bun.spawn(["node", "scripts/build.mjs"], { cwd: output, stdout: "pipe", stderr: "pipe" });
+    const [code, stderr] = await Promise.all([run.exited, new Response(run.stderr).text()]);
+    return { code, stderr };
+  };
+  expect(await build()).toEqual({ code: 0, stderr: "" });
+  await writeFile(path.join(output, "app/functions/score.ts"), "export const score: number = 'wrong';");
+  const missingConfig = await build();
+  expect(missingConfig.code).toBe(1);
+  expect(missingConfig.stderr).toContain("TS2322");
+
+  await writeFile(path.join(output, "tsconfig.json"), JSON.stringify({ include: ["app/src"] }));
+  const narrowConfig = await build();
+  expect(narrowConfig.code).toBe(1);
+  expect(narrowConfig.stderr).toContain("TS2322");
 });
 
 test("browser entries cannot import server sources", async () => {

@@ -21,6 +21,7 @@ import { readTar } from "./tar";
 import { version } from "../../package.json";
 import { sdkContract } from "../sdk/contract";
 import { sdkRequired } from "./module-use";
+import { appTypeScriptConfig } from "./typecheck-app.mjs";
 
 export type FolderEntry = { path: string; contents: string | Uint8Array };
 
@@ -105,7 +106,7 @@ export function secretNames(actionsSource: string): string[] {
  * (src/lib/static-artifact.js), and `localBuilder` holds the esbuild call
  * both local build doors run.
  */
-export function generatedFiles(input: { settings: AppSettings; actionsSource: string; schemaSource: string; functionsSource?: string; actionsModuleSource?: string; runtime: string; staticArtifact: string; localBuilder: string; nodeCompat: string; nodeCompatProviders: string; parserSource: string; parserLicense: string; hasFunctions?: boolean }): FolderEntry[] {
+export function generatedFiles(input: { settings: AppSettings; actionsSource: string; schemaSource: string; functionsSource?: string; actionsModuleSource?: string; runtime: string; staticArtifact: string; localBuilder: string; typecheckApp: string; nodeCompat: string; nodeCompatProviders: string; parserSource: string; parserLicense: string; hasFunctions?: boolean }): FolderEntry[] {
   const { settings } = input;
   const { contract } = generateActionContract({ actionsSource: input.actionsSource, schemaSource: input.schemaSource, project: { id: settings.id, name: settings.name } });
   const functions = input.functionsSource === undefined ? undefined : parseFunctions(input.functionsSource);
@@ -120,6 +121,7 @@ export function generatedFiles(input: { settings: AppSettings; actionsSource: st
     { path: "package.json", contents: packageManifest(settings) },
     { path: "tsconfig.json", contents: tsconfig },
     { path: "scripts/build.mjs", contents: buildScript.replace("__ACTIONS_MODULE_SOURCE__", JSON.stringify(input.actionsModuleSource ?? actionsModuleBody())) },
+    { path: "scripts/typecheck-app.mjs", contents: input.typecheckApp },
     { path: "scripts/static-artifact.mjs", contents: input.staticArtifact },
     { path: "scripts/local-builder.mjs", contents: input.localBuilder },
     { path: "scripts/node-compat.js", contents: input.nodeCompat },
@@ -210,27 +212,7 @@ function packageManifest(settings: AppSettings) {
   }, null, 2)}\n`;
 }
 
-/**
- * What `npm run build` type-checks a TypeScript app against: app/src/, the
- * files it imports, and actions.d.ts. A script beside the app, such as a
- * replay script at the root of app/, stays out. Not strict, so a type that is only implicit passes; a call
- * to an action that does not exist, or with an input it does not take, fails.
- */
-const tsconfig = `${JSON.stringify({
-  compilerOptions: {
-    target: "ES2022",
-    lib: ["ES2022", "DOM", "DOM.Iterable"],
-    module: "ESNext",
-    moduleResolution: "Bundler",
-    jsx: "react-jsx",
-    allowImportingTsExtensions: true,
-    resolveJsonModule: true,
-    isolatedModules: true,
-    skipLibCheck: true,
-    noEmit: true,
-  },
-  include: ["app/src", "app/functions", ACTION_TYPES_FILE, "functions.d.ts"],
-}, null, 2)}\n`;
+const tsconfig = `${JSON.stringify(appTypeScriptConfig, null, 2)}\n`;
 
 function agentsGuide(settings: AppSettings, secrets: string[]) {
   return `# ${settings.name}
@@ -314,13 +296,13 @@ Add \`--app ${settings.id}\` when the Kernel serves more than one app.
 
 
 
-const buildScript = `import { spawnSync } from 'node:child_process';
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+const buildScript = `import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appEntries, appEntry, assembleStaticArtifact } from './static-artifact.mjs';
 import { bundleModule, bundleFunctions } from './local-builder.mjs';
+import { checkAppTypes, needsTypeCheck } from './typecheck-app.mjs';
 import { createHash } from 'node:crypto';
 
 const sdkRequired = ${sdkRequired.toString()};
@@ -344,7 +326,8 @@ const functionContext = { files: paths, modules: withCronModules(functions, sett
 const sdk = sdkRequired(functionContext.modules, functionSources, settings.visibility);
 if (functions) validateFunctions(functions, functionContext);
 if (functions) validateFunctionSources(functions, functionSources);
-if (paths.some((file) => (file.startsWith('src/') || file.startsWith('functions/')) && /\\.(?:ts|tsx|mts|cts)$/.test(file) && !/\\.d\\.[mc]?ts$/.test(file))) typecheck();
+const functionEntries = Object.values(functions?.functions ?? {}).map(({ entry }) => entry);
+if (needsTypeCheck(paths, functionEntries)) typecheck(functionEntries);
 const artifact = await assembleStaticArtifact({
   paths,
   read: async (file) => {
@@ -389,13 +372,17 @@ for (const [file, contents] of Object.entries(artifact.files)) {
 }
 console.log('Built dist/');
 
-// tsconfig.json includes app/src/ and actions.d.ts, which types miniapp.actions.call for each action.
-function typecheck() {
-  let tsc;
-  try { tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc'); }
+function typecheck(functionEntries) {
+  let ts;
+  try { ts = createRequire(import.meta.url)('typescript'); }
   catch { throw new Error('app/ holds TypeScript, and the build checks its types with the typescript package, which is not installed. Run npm install, then build again.'); }
-  const checked = spawnSync(process.execPath, [tsc, '--noEmit', '--pretty', 'false', '-p', path.join(root, 'tsconfig.json')], { cwd: root, stdio: 'inherit' });
-  if (checked.status !== 0) {
+  const diagnostics = checkAppTypes(ts, root, functionEntries);
+  if (diagnostics.length > 0) {
+    console.error(ts.formatDiagnostics(diagnostics, {
+      getCurrentDirectory: ts.sys.getCurrentDirectory,
+      getCanonicalFileName: (file) => file,
+      getNewLine: () => ts.sys.newLine,
+    }));
     console.error('The type check failed, so dist/ is unchanged. Fix the errors above. A call to miniapp.actions.call must match an action in actions.d.ts, which konae dev and konae contract write from app/actions.json.');
     process.exit(1);
   }
