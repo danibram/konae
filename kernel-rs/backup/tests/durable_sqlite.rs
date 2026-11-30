@@ -33,7 +33,9 @@ use uuid::Uuid;
 const LEASE: Duration = Duration::from_secs(2);
 static HALT_ID: AtomicI64 = AtomicI64::new(0);
 static UPLOADING_SEGMENT: AtomicBool = AtomicBool::new(false);
-static EXTERNAL_COMMIT_FRAMES: AtomicU32 = AtomicU32::new(0);
+thread_local! {
+    static EXTERNAL_COMMIT_FRAMES: Cell<u32> = const { Cell::new(0) };
+}
 
 #[derive(Debug)]
 struct StopBeforePublishing;
@@ -112,6 +114,35 @@ impl Intercept for AfterPublish {
     }
 }
 
+#[derive(Debug, Default)]
+struct StopLaterHead(AtomicU32);
+
+impl Intercept for StopLaterHead {
+    fn name(&self) -> &'static str {
+        "durable SQLite later head failure"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let request = context.request();
+        let path = request.uri().split('?').next().unwrap_or_default();
+        if request.method() == "PUT" {
+            if path.contains("/segments/") {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            } else if path.ends_with("/head") && self.0.load(Ordering::Relaxed) >= 2 {
+                return Err(
+                    std::io::Error::other("Blocked the second segment's head update.").into(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 fn store() -> Result<(Client, String)> {
     let (config, bucket) = s3_config()?;
     Ok((Client::from_conf(config.build()), bucket))
@@ -158,6 +189,16 @@ fn repository(name: &str) -> Result<Repository> {
 fn seed(path: &Path) -> Result<()> {
     Connection::open(path)?.execute_batch("CREATE TABLE writes(id INTEGER PRIMARY KEY);")?;
     Ok(())
+}
+
+fn external_connection(path: &Path) -> Result<Connection> {
+    let connection = Connection::open(path)?;
+    EXTERNAL_COMMIT_FRAMES.set(0);
+    connection.wal_hook(Some(|_, frames| {
+        EXTERNAL_COMMIT_FRAMES.set(frames as u32);
+        Ok(())
+    }));
+    Ok(connection)
 }
 
 fn rows(writer: &Writer) -> Result<Vec<i64>> {
@@ -680,16 +721,11 @@ async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publicat
         .await?;
     let guard = database.begin_external_commit().await?;
 
-    let external = Connection::open(&database_path)?;
-    EXTERNAL_COMMIT_FRAMES.store(0, Ordering::Relaxed);
-    external.wal_hook(Some(|_, frames| {
-        EXTERNAL_COMMIT_FRAMES.store(frames as u32, Ordering::Relaxed);
-        Ok(())
-    }));
+    let external = external_connection(&database_path)?;
     external.execute_batch("BEGIN IMMEDIATE;")?;
     external.execute("INSERT INTO large(payload) VALUES (zeroblob(4096))", [])?;
     external.execute_batch("COMMIT;")?;
-    let frames = EXTERNAL_COMMIT_FRAMES.load(Ordering::Relaxed);
+    let frames = EXTERNAL_COMMIT_FRAMES.get();
     ensure!(frames > 0, "External commit did not report WAL frames.");
 
     database.maintain().await?;
@@ -704,6 +740,13 @@ async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publicat
             .is_err()
     );
     let sequence = database.confirm_external_commit(frames, None).await?;
+    assert_eq!(database.confirm_external_commits(vec![]).await?, sequence);
+    let mut followup = Vec::new();
+    for _ in 0..2 {
+        external.execute("INSERT INTO large(payload) VALUES (zeroblob(128))", [])?;
+        followup.push(EXTERNAL_COMMIT_FRAMES.get());
+    }
+    assert_eq!(database.confirm_external_commits(followup).await?, 4);
     drop(external);
     guard.finish();
     assert_eq!(sequence, 2);
@@ -715,8 +758,82 @@ async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publicat
                 |row| row.get::<_, i64>(0),
             )?))
             .await?,
-        2
+        4
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn external_commits_restore_across_wal_segments() -> Result<()> {
+    verify_external_commit_batch(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn external_commits_recover_the_published_prefix_after_a_later_head_failure() -> Result<()> {
+    verify_external_commit_batch(true).await
+}
+
+async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
+    let root = Scratch::new()?;
+    let id = Uuid::new_v4().simple().to_string();
+    let (client, bucket) = store()?;
+    let writer_client = if fail_later_head {
+        let (config, _) = s3_config()?;
+        Client::from_conf(config.interceptor(StopLaterHead::default()).build())
+    } else {
+        client.clone()
+    };
+    let key = Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret"));
+    let lease = Duration::from_secs(8);
+    let repository = Repository::new(writer_client, bucket.clone(), &id, key.clone(), lease)?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    Connection::open(&seed_path)?.execute_batch("ALTER TABLE writes ADD COLUMN payload BLOB;")?;
+    let path = root.0.join("database.sqlite");
+    let database = Database::create(repository, seed_path, path.clone()).await?;
+    assert!(database.confirm_external_commits(vec![]).await.is_err());
+    let guard = database.begin_external_commit().await?;
+    assert_eq!(database.confirm_external_commits(vec![]).await?, 0);
+
+    let external = external_connection(&path)?;
+    let mut boundaries = Vec::new();
+    for size in [128, 34 * 1024 * 1024, 34 * 1024 * 1024] {
+        external.execute("INSERT INTO writes(payload) VALUES (zeroblob(?1))", [size])?;
+        boundaries.push(EXTERNAL_COMMIT_FRAMES.get());
+    }
+    let result = database.confirm_external_commits(boundaries).await;
+    let expected_rows: &[i64] = if fail_later_head {
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Durable database head was not published by this writer."
+        );
+        assert!(!database.is_ready_for_read());
+        assert!(database.sequence().await.is_err());
+        &[1, 2]
+    } else {
+        assert_eq!(result?, 3);
+        &[1, 2, 3]
+    };
+    drop(external);
+    drop(database);
+
+    let listed = client
+        .list_objects_v2()
+        .bucket(&bucket)
+        .prefix(format!("sqlite-wal/v1/{id}/segments/"))
+        .send()
+        .await?;
+    assert_eq!(listed.contents().len(), 2);
+
+    tokio::time::sleep(lease + Duration::from_millis(100)).await;
+    let recovery = Repository::new(client, bucket, &id, key, lease)?;
+    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite")).await?;
+    assert_eq!(recovered.sequence(), expected_rows.len() as u64);
+    assert_eq!(rows(&recovered)?, expected_rows);
+    drop(guard);
     Ok(())
 }
 
