@@ -11,12 +11,21 @@ impl<B: Backend> Session<B> {
         if self.signed_in() {
             return self.reply(503, "Already logged in.").await;
         }
+        self.login = Login::New;
         if self.config.require_tls && !self.stream.is_encrypted() {
             return self.reply(530, "Login needs an encrypted connection. Use AUTH TLS.").await;
         }
         // The name goes to the backend, the log and the host's events: no control characters in it
         if name.chars().any(char::is_control) {
             return self.reply(501, "Invalid user name.").await;
+        }
+        if !self.stream.is_encrypted() {
+            match tokio::time::timeout(self.config.limits.backend_timeout, self.backend.login_requires_tls(&name)).await {
+                Ok(Ok(false)) => {},
+                Ok(Ok(true)) => return self.reply(530, "This destination requires TLS. Use AUTH TLS before USER.").await,
+                Ok(Err(error)) => return self.login_failure(&name, error).await,
+                Err(_) => return self.login_failure(&name, LoginError::Unavailable).await,
+            }
         }
         self.login = Login::UserGiven(name);
         self.reply(331, text::NEED_PASSWORD).await
@@ -41,23 +50,25 @@ impl<B: Backend> Session<B> {
                 self.login = Login::SignedIn { name, user: Arc::new(user) };
                 self.reply(230, text::LOGGED_IN).await
             }
-            Err(LoginError::Unavailable) => {
-                self.reply(421, text::UNAVAILABLE).await?;
-                Ok(Some(SessionEnd::LoginUnavailable))
-            }
-            Err(error) => {
-                info!(user = %name, %error, "sign-in failed");
-                self.events.login_failed(self.peer, &name);
-                self.failed_logins += 1;
-                if self.failed_logins >= self.config.limits.max_login_attempts {
-                    self.reply(421, "Too many failed login attempts.").await?;
-                    return Ok(Some(SessionEnd::TooManyLoginFailures));
-                }
-                match error {
-                    LoginError::Refused(reason) => self.reply(530, &reason).await,
-                    _ => self.reply(530, "Login incorrect.").await,
-                }
-            }
+            Err(error) => self.login_failure(&name, error).await,
+        }
+    }
+
+    async fn login_failure(&mut self, name: &str, error: LoginError) -> Outcome {
+        if matches!(error, LoginError::Unavailable) {
+            self.reply(421, text::UNAVAILABLE).await?;
+            return Ok(Some(SessionEnd::LoginUnavailable));
+        }
+        info!(user = %name, %error, "sign-in failed");
+        self.events.login_failed(self.peer, name);
+        self.failed_logins += 1;
+        if self.failed_logins >= self.config.limits.max_login_attempts {
+            self.reply(421, "Too many failed login attempts.").await?;
+            return Ok(Some(SessionEnd::TooManyLoginFailures));
+        }
+        match error {
+            LoginError::Refused(reason) => self.reply(530, &reason).await,
+            _ => self.reply(530, "Login incorrect.").await,
         }
     }
 
@@ -106,6 +117,9 @@ impl<B: Backend> Session<B> {
                 self.data_private = true;
                 self.reply(200, "PROT now Private.").await
             }
+            "C" if self.requires_tls() => {
+                self.reply(534, "Data connections must be encrypted. Use PROT P.").await
+            }
             "C" => {
                 self.data_private = false;
                 self.reply(200, "PROT now Clear.").await
@@ -115,9 +129,16 @@ impl<B: Backend> Session<B> {
         }
     }
 
-    /// The policy for data connections: a host that requires TLS has them encrypted. It is checked whenever a data connection is about to be used, not
-    /// only when it is announced: the level can change in between, and `PROT C` after `PASV` must not give a transfer in plain text
+    /// Both the installation and the authenticated user can require TLS.
+    fn requires_tls(&self) -> bool {
+        self.config.require_tls || match &self.login {
+            Login::SignedIn { user, .. } => self.backend.user_requires_tls(user),
+            _ => false,
+        }
+    }
+
+    /// Checks protection at passive setup and again before each transfer.
     pub(super) fn data_policy(&self) -> Option<Reply> {
-        (self.config.require_tls && !self.data_private).then(|| Reply::new(534, "Data connections must be encrypted. Use PROT P."))
+        (self.requires_tls() && !self.data_private).then(|| Reply::new(534, "Data connections must be encrypted. Use PROT P."))
     }
 }

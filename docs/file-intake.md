@@ -2,7 +2,7 @@
 
 File intake stores each new version of a file that a declared source sends. A mutation you name can then record each version in a row, once.
 
-Pick File intake when a source, such as a camera, sends new versions of the same path and each new version must become a row exactly once, even after a crash or a retry. A person on the app's page uses Files, and a device that only speaks FTP uses FTPS. [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
+Pick File intake when a source, such as a camera, sends new versions of the same path and each new version must become a row exactly once, even after a crash or a retry. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
 
 The Kernel stores each accepted version in the app's shared blob store. File intake works with the Files, Functions and Calls modules turned off. It adds no `miniapp.files` SDK method, and it defines no transport or network listener. This page describes version 1 of the declaration.
 
@@ -78,7 +78,7 @@ The `file-intake` module registers its reserved app tables and its blob inventor
 
 ## FTPS and File intake
 
-New FTPS destinations use `app/ftps.json` and do not require the `file-intake` module. The legacy FTPS adapter can bind installation credentials to a published File intake source, and the operator binds it to the [listener](./ftps.md) only after the source is published. [Receive files over FTPS](./ftps.md) covers both paths.
+New FTPS destinations use `app/ftp.json` and do not require the `file-intake` module. The legacy FTPS adapter can bind installation credentials to a published File intake source, and the operator binds it to the [listener](./ftps.md) only after the source is published. [Receive files over FTPS](./ftps.md) covers both paths.
 
 ## Read next
 

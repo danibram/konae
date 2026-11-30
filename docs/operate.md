@@ -414,7 +414,7 @@ Each app database is capped at 256 MiB and each identity database at 64 MiB. Wri
 ## Configure Documents, FTPS and App MCP
 
 - [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
-- [FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftps.json`. The operator exposes the control port and the full passive range. Publish the app to apply destinations in `app/ftps.json`. Credential changes take effect on the running listener. Existing credentials bound to File intake also work.
+- [FTP / FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftp.json`. The operator exposes the control port and the full passive range. Publish the app to apply destinations in `app/ftp.json`. Credential changes take effect on the running listener. Enable `allowPlainFtp` only for destinations that declare `transport: "plain-allowed"`. Omit both TLS files for an FTP-only listener, or configure both for FTPS. Existing credentials bound to File intake still require TLS.
 - [App MCP](./mcp-app-tools.md#connect-an-external-client) reads public client registrations from `mcp-app-clients.json` in `KONAE_DATA_DIR`. Each app user signs in and grants specific Action tools.
 
 ## Function workers

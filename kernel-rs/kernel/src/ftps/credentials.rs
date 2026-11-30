@@ -308,6 +308,13 @@ fn map_credential(row: &rusqlite::Row<'_>) -> rusqlite::Result<Credential> {
     })
 }
 
+pub(super) fn destination_for_login(root: &Path, app_id: &str, username: &str) -> Result<Option<String>> {
+    database(root, app_id)?.query_row(
+        "SELECT destination FROM __konae_ftps_credentials WHERE app_id=?1 AND username=?2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?3)",
+        params![app_id, username, now_ms()], |row| row.get(0),
+    ).optional().map_err(Into::into)
+}
+
 pub(super) fn verify(
     root: &Path,
     app_id: &str,
@@ -518,6 +525,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn login_lookup_is_scoped_and_excludes_expired_or_revoked_credentials() {
+        let root = temp_root();
+        let issued = issue_member(&root, "app", "app", "photos", "alice").unwrap();
+        let username = &issued.credential.username;
+        assert_eq!(destination_for_login(&root, "app", username).unwrap().as_deref(), Some("photos"));
+        assert!(destination_for_login(&root, "other-app", username).unwrap().is_none());
+        assert!(verify(&root, "other-app", username, &issued.password).unwrap().is_none());
+        database(&root, "app").unwrap().execute("UPDATE __konae_ftps_credentials SET expires_at=0 WHERE id=?1", [&issued.credential.id]).unwrap();
+        assert!(destination_for_login(&root, "app", username).unwrap().is_none());
+        assert!(verify(&root, "app", username, &issued.password).unwrap().is_none());
+        let device = create_device(&root, "app", "app", "meters", "fixture").unwrap();
+        revoke(&root, "app", &device.credential.id).unwrap();
+        assert!(destination_for_login(&root, "app", &device.credential.username).unwrap().is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 

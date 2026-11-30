@@ -1278,7 +1278,7 @@ mod tests {
         settings.write(&root).await.unwrap();
         let sources = crate::layout::sources(&root, "app");
         std::fs::create_dir_all(&sources).unwrap();
-        std::fs::write(sources.join("ftps.json"), r#"{"version":1,"destinations":{"meters":{"kind":"device"}}}"#).unwrap();
+        std::fs::write(sources.join("ftp.json"), r#"{"version":1,"destinations":{"meters":{"kind":"device"}}}"#).unwrap();
         std::fs::create_dir_all(crate::layout::dist(&root, "app")).unwrap();
         let error = set(&root, "app", "files", Some(false), None, None).await.unwrap_err();
         assert!(error.to_string().contains("Module files is in use by the published app. Remove its use before turning it off."));

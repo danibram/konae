@@ -38,7 +38,7 @@ The editor preview writes no canonical, card, `robots.txt` or sitemap. `konae de
 
 ## Receive files over FTPS
 
-FTPS has no module switch. The installation operator configures the FTPS listener and TLS files in `$KONAE_DATA_DIR/ftps.json`. The app declares destinations in `app/ftps.json`. [Get files into the app](../what-konae-offers.md#get-files-into-the-app) compares FTPS with Files and File intake.
+FTP / FTPS has no module switch. The installation operator configures the listener and optional TLS files in `$KONAE_DATA_DIR/ftp.json`. The app declares destinations in `app/ftp.json`. Each destination defaults to `transport: "tls-required"`. To accept unencrypted FTP, set `transport: "plain-allowed"` and ask the operator to enable `allowPlainFtp`. A listener without certificates accepts only these destinations. [Get files into the app](../what-konae-offers.md#get-files-into-the-app) compares FTPS with Files and File intake.
 
 | Destination | For | Needs | Credential |
 | --- | --- | --- | --- |
