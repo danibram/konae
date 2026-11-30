@@ -1,43 +1,50 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
-const [root, sessionsArg, profile = "default"] = process.argv.slice(2);
+const [root, sessionsArg, profile = "reference"] = process.argv.slice(2);
 const sessions = Number(sessionsArg);
 const fixture = JSON.parse(readFileSync(join(root, "fixture.json")));
+const workload = fixture.workload;
+const plan = workload.profiles[profile];
 const origin = `http://${fixture.host}`;
 const agent = new http.Agent({ keepAlive: true, maxSockets: 24 });
-const sizes = [16 * 1024, 512 * 1024, 2 * 1024 * 1024];
+const sizes = workload.fileSizes;
 const uploads = new Map(sizes.map((size) => {
-  const bytes = randomBytes(size);
+  const bytes = Buffer.alloc(size, createHash("sha256").update(`functions-reference:${size}`).digest());
   return [size, { bytes, sha256: createHash("sha256").update(bytes).digest("hex") }];
 }));
 const records = new Map(["public", ...fixture.tokens.map((token) => token.actor)].map((scope) => [
-  scope, Array.from({ length: 20 }, (_, index) => {
+  scope, Array.from({ length: workload.rowsPerRead }, (_, index) => {
     const number = String(index).padStart(4, "0");
-    return { id: `seed-${number}`, value: `value-${number}-${scope.slice(0, 4)}-` + "a".repeat(96) };
+    return { id: `seed-${number}`, value: `value-${number}-${scope.slice(0, 4)}-` + "a".repeat(workload.valuePadding) };
   }),
 ]));
 const cases = [];
-for (const concurrency of [1, 8, 24]) {
+for (const concurrency of plan.recordConcurrency) {
   for (const mode of ["read", "write"]) {
     for (const scope of ["public", "member"]) {
-      cases.push({ mode, scope, concurrency, requests: 144 });
+      if (!plan.captureTraces || (mode === "read" && scope === "public")) {
+        cases.push({ mode, scope, concurrency, requests: plan.recordRequests });
+      }
     }
   }
 }
 for (const size of sizes) {
-  for (const concurrency of [1, 8]) {
-    cases.push({ mode: "upload", concurrency, size, requests: 12 });
-    cases.push({ mode: "upload-open", concurrency, size, requests: 12 });
+  for (const concurrency of plan.fileConcurrency ?? []) {
+    cases.push({ mode: "upload", scope: "member", concurrency, size, requests: plan.fileRequests });
+    for (const scope of ["public", "member"]) {
+      cases.push({ mode: "ingress", scope, concurrency, size, requests: plan.fileRequests });
+    }
   }
 }
-for (const concurrency of [1, 8]) {
-  cases.push({ mode: "upload-refused", concurrency, requests: 64 });
+for (const concurrency of plan.fileConcurrency ?? []) {
+  cases.push({ mode: "upload-refused", scope: "public", concurrency, requests: 64 });
 }
+if (plan.triplets) cases.push({ mode: "read-triplet", scope: "member", concurrency: 1, requests: plan.triplets });
 const datasets = Object.fromEntries(["konae", "next"].map((name) => [name, {
   port: fixture[name], name, writes: [], files: [], results: [], serial: 0,
 }]));
@@ -62,7 +69,10 @@ function request(side, actor, method, path, body, headers = {}) {
       res.on("error", reject);
       res.on("end", () => {
         const text = Buffer.concat(parts).toString("utf8");
-        try { resolve({ status: res.statusCode, body: JSON.parse(text) }); }
+        try {
+          resolve({ status: res.statusCode, body: JSON.parse(text),
+            traceId: res.headers.traceparent?.split("-")[1] });
+        }
         catch { reject(new Error(`${side.name} ${method} ${path}: HTTP ${res.statusCode} ${text.slice(0, 200)}`)); }
       });
     });
@@ -89,18 +99,26 @@ function denied(result) {
     (result.status === 200 && (Boolean(result.body.error) || result.body.result?.isError === true));
 }
 
-async function perform(side, item, index) {
+async function read(side, scope, actor, concurrency) {
+  const result = await request(side, scope === "member" ? actor : null, "GET", `/api/records/${scope}`);
+  if (concurrency === 24 && result.status === 503 && result.body.code === "queue_full") return "queue_full";
+  assert.equal(result.status, 200, JSON.stringify(result));
+  assert.deepEqual(result.body, records.get(scope === "member" ? actor.actor : "public"));
+  return result.traceId;
+}
+
+async function perform(side, item, index, writeId) {
   const actor = fixture.tokens[index % fixture.tokens.length];
   if (item.mode === "read") {
-    const result = await request(side, item.scope === "member" ? actor : null, "GET", `/api/records/${item.scope}`);
-    if (item.concurrency === 24 && result.status === 503 && result.body.code === "queue_full") return "queue_full";
-    assert.equal(result.status, 200, JSON.stringify(result));
-    assert.deepEqual(result.body, records.get(item.scope === "member" ? actor.actor : "public"));
+    return read(side, item.scope, actor, item.concurrency);
+  }
+  if (item.mode === "read-triplet") {
+    await Promise.all(Array.from({ length: 3 }, () => read(side, item.scope, actor, item.concurrency)));
     return;
   }
   if (item.mode === "write") {
-    const id = randomUUID();
-    const input = { id, value: "value-" + "a".repeat(96) };
+    const id = writeId ?? randomUUID();
+    const input = { id, value: "value-" + "a".repeat(workload.valuePadding) };
     const result = await request(side, item.scope === "member" ? actor : null, "POST",
       `/api/records/${item.scope}`, input, { "Idempotency-Key": id });
     if (item.concurrency === 24 && result.status === 503 && result.body.code === "queue_full") return "queue_full";
@@ -115,18 +133,18 @@ async function perform(side, item, index) {
     return;
   }
   const { bytes, sha256 } = uploads.get(item.size);
-  let result;
-  if (item.mode === "upload-open") {
-    result = await request(side, null, "PUT", "/api/uploads/public", bytes, {
-      "Content-Type": "application/octet-stream", "X-Bench-Sha256": sha256,
-    });
-  } else {
-    const begun = await begin(side, actor, bytes.length, sha256);
-    assert.equal(begun.status, 200, JSON.stringify(begun));
-    const uploadUrl = side.name === "konae" ? begun.body.result?.structuredContent?.result?.uploadUrl : begun.body.uploadUrl;
-    assert.ok(uploadUrl?.startsWith("/"), JSON.stringify(begun));
-    result = await request(side, actor, "PUT", uploadUrl, bytes, { "Content-Type": "application/octet-stream" });
+  if (item.mode === "ingress") {
+    const result = await request(side, item.scope === "member" ? actor : null, "POST", `/api/ingress/${item.scope}`,
+      bytes, { "Content-Type": "application/octet-stream" });
+    assert.equal(result.status, 200, JSON.stringify(result));
+    assert.deepEqual(result.body, { size: bytes.length, sha256 });
+    return;
   }
+  const begun = await begin(side, actor, bytes.length, sha256);
+  assert.equal(begun.status, 200, JSON.stringify(begun));
+  const uploadUrl = side.name === "konae" ? begun.body.result?.structuredContent?.result?.uploadUrl : begun.body.uploadUrl;
+  assert.ok(uploadUrl?.startsWith("/"), JSON.stringify(begun));
+  const result = await request(side, actor, "PUT", uploadUrl, bytes, { "Content-Type": "application/octet-stream" });
   assert.equal(result.status, 200, JSON.stringify(result));
   const stored = side.name === "konae" ? result.body.result : result.body;
   assert.ok(typeof stored?.id === "string" && stored.id, JSON.stringify(result));
@@ -141,6 +159,7 @@ async function proveRules(side) {
   const path = "/api/records/member";
   assert.equal((await request(side, null, "GET", path)).status, 401);
   assert.equal((await request(side, null, "POST", path, input, { "Idempotency-Key": id })).status, 401);
+  assert.equal((await request(side, null, "POST", "/api/ingress/member", Buffer.from("test"))).status, 401);
   const original = await request(side, actor, "POST", path, input, { "Idempotency-Key": id });
   assert.equal(original.status, 201, JSON.stringify(original));
   for (const [body, expected] of [[input, "idempotency_replay"], [{ ...input, value: "other" }, "idempotency_conflict"]]) {
@@ -151,11 +170,16 @@ async function proveRules(side) {
   side.probe = [actor.actor, id, input.value];
 }
 
-async function batch(side, item, round) {
+async function batch(side, item, round, caseIndex) {
   const samples = [];
   const rejected = [];
+  const traces = [];
   let errors = 0;
   let firstError;
+  const writeIds = item.mode === "write" ? Array.from({ length: item.requests }, (_, index) => {
+    const hex = createHash("sha256").update(`${workload.id}:${round}:${caseIndex}:${index}`).digest("hex");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+  }) : [];
   const cpu = process.cpuUsage();
   const start = performance.now();
   let cursor = 0;
@@ -163,9 +187,14 @@ async function batch(side, item, round) {
     for (let index = cursor++; index < item.requests; index = cursor++) {
       const before = performance.now();
       try {
-        const outcome = await perform(side, item, index + round * 13);
+        const outcome = await perform(side, item, index + round * 13, writeIds[index]);
         const target = outcome === "queue_full" ? rejected : samples;
-        target.push(Number((performance.now() - before).toFixed(3)));
+        const elapsed = Number((performance.now() - before).toFixed(3));
+        target.push(elapsed);
+        if (plan.captureTraces && side.name === "konae" && target === samples) {
+          assert.match(outcome, /^[a-f0-9]{32}$/);
+          traces.push({ traceId: outcome, elapsed });
+        }
       } catch (error) {
         errors++;
         firstError ??= error.message;
@@ -175,7 +204,7 @@ async function batch(side, item, round) {
   const wallMs = performance.now() - start;
   const used = process.cpuUsage(cpu);
   side.results.push({ ...item, round, samples, rejected, errors, firstError, wallMs,
-    clientCpuMs: (used.user + used.system) / 1000 });
+    clientCpuMs: (used.user + used.system) / 1000, ...(traces.length ? { traces } : {}) });
   if (errors) throw new Error(`${side.name} ${JSON.stringify(item)}: ${errors} errors, first: ${firstError}`);
 }
 
@@ -187,24 +216,29 @@ try {
         for (let index = 0; index < 6; index++) await perform(side, { mode, scope }, index);
       }
     }
-    await perform(side, { mode: "upload", size: sizes[0] }, 0);
-    await perform(side, { mode: "upload-refused" }, 0);
-    if (side.name === "next") await perform(side, { mode: "upload-open", size: sizes[0] }, 0);
+    if (plan.fileConcurrency) {
+      await perform(side, { mode: "upload", size: sizes[0] }, 0);
+      await perform(side, { mode: "upload-refused" }, 0);
+      for (const scope of ["public", "member"]) {
+        await perform(side, { mode: "ingress", scope, size: sizes[0] }, 0);
+      }
+    }
+    if (plan.warmReads) {
+      await Promise.all(Array.from({ length: plan.warmReads }, () => read(side, "public", null, 1)));
+    }
   }
   for (let round = 0; round < sessions; round++) {
-    const selected = profile === "tuned" ? cases.filter((item) => item.concurrency === 24) : cases;
-    for (const [index, item] of selected.entries()) {
+    for (const [index, item] of cases.entries()) {
       const order = (round + index) % 2 === 0 ? ["konae", "next"] : ["next", "konae"];
       for (const name of order) {
-        if (name === "konae" && item.mode === "upload-open") continue;
-        await batch(datasets[name], item, round);
+        await batch(datasets[name], item, round, index);
       }
     }
     console.log(`Completed paired round ${round + 1}/${sessions}`);
   }
   const named = (callback) => Object.fromEntries(Object.values(datasets).map((side) => [side.name, callback(side)]));
   writeFileSync(join(root, "report.json"), JSON.stringify({ node: process.version,
-    sessions, profile, results: named((side) => side.results) }));
+    scenario: workload.id, sessions, profile, results: named((side) => side.results) }));
   writeFileSync(join(root, "verify.json"), JSON.stringify(named(({ writes, files, probe }) => ({ writes, files, probe }))));
 } finally {
   agent.destroy();
