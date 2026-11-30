@@ -4,7 +4,28 @@ Konae lets a person who does not write code, and a person who does, make the sam
 
 ## What you get
 
-A Konae app is a small web app with a database and accounts, kept in one folder. It holds the pages, the database, the app's accounts and its uploaded files. You can make it two ways and end up with the same folder:
+A Konae app is a small web app kept in one folder. The folder holds the pages, the database, the app's accounts, and its files.
+
+## How the pieces fit
+
+A page uses [Server Actions](./server-actions.md) to read or change rows. Each Action has a name, inputs, and rules about who can call it. The Kernel applies those rules when an Action runs.
+
+| When you need to | Use | How it fits |
+| --- | --- | --- |
+| Run code for an HTTP request or cron job | [Functions](./functions.md) | A JavaScript or TypeScript handler can parse input or run several steps. It reads and writes rows through the Server Actions you allow it to call. |
+| Let an app user's assistant read their rows | [App MCP](./mcp-app-tools.md) | Expose a chosen authenticated query Action as a read-only MCP tool. The query runs as the signed-in app user. |
+| Issue an invoice or certificate as a private PDF | [Documents](./documents.md) | A mutation freezes the row values for the PDF. A query decides who can download it. |
+| Accept an upload from someone using the app | [Files](./guides/upload-files.md) | The page uploads to the app's file store and can save the returned file ID in a row with an Action. |
+| Receive files from a scanner or another FTPS client | [FTPS](./ftps.md) | The installation's TLS listener accepts uploads at destinations the app declares and stores the files in the app's file store. |
+| Keep each new version a source sends for the same path | [File intake](./file-intake.md) | The app stores each accepted version and can run a named mutation once per version. A legacy FTPS binding or a local test supplies the file. |
+
+The [owner's MCP](./mcp-tools.md) manages the project and publishes it. App MCP exposes the app's chosen queries to its users.
+
+[What Konae offers](./what-konae-offers.md) shows the paths between callers, Actions, and data, with examples for each choice.
+
+## Make an app
+
+Both ways to make an app end up with the same folder.
 
 - **In the editor.** Describe the app in plain words. A build agent writes the files, and you press Deploy.
 - **In a folder.** Write the files yourself with the `konae` CLI, run them on your machine, and publish them.
@@ -42,7 +63,7 @@ Both paths end at the same app folder. The editor's Validation Gate checks a cha
 - **The [Capsule](./capsule.md)** is the part you edit, `app/`: pages, scripts, `schema.sql` and `actions.json`.
 - **A [Server Action](./server-actions.md)** is how a page reads or writes the database. It is a named SQL statement in `actions.json`. The page sends the name and the input, and the SQL stays on the server.
 
-[Concepts](./concepts.md) has the rest of the words. [What Konae offers](./what-konae-offers.md) shows every piece an app can add, when to pick each one, and when to use a Function instead of a Server Action.
+[Concepts](./concepts.md) has the rest of the words.
 
 ## Start
 
