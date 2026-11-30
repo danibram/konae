@@ -22,7 +22,7 @@ Pick the smallest piece that does the job. Prefer a declaration inside the Capsu
 | Issue a private PDF | Documents, an `issue` mutation and a named download query | A public Files upload |
 | Give an external MCP client read access to app rows | App MCP and an authenticated query with an `mcp` declaration | Owner MCP credentials |
 | Accept file versions from a device or test fixture | File intake with a declared source and optional Actions consumer | A browser Files upload |
-| Receive files over FTPS | `app/ftps.json` destinations and the installation's FTPS listener | A File intake source for the new device path |
+| Receive files over FTPS | `app/ftp.json` destinations and the installation's FTPS listener | A File intake source for the new device path |
 | Keep a legacy FTPS intake binding | An existing installation credential bound to a published File intake source | A new app destination |
 | Every signed-in user reads every uploaded file | `files.fileAccess` set to `app-users` | Each upload as public |
 | Who may create an app account | Signup Policy and invitations | A homemade users table that bypasses Runtime Actor |

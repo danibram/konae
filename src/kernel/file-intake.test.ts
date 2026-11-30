@@ -60,12 +60,12 @@ describe("FTPS declaration shared cases", () => {
 
 test("the Validation Gate requires auth and files only for member destinations", async () => {
   const gate = createCapsuleValidator(() => initSqlJs());
-  const files = { "index.html": "<!doctype html><title>FTPS</title>", "schema.sql": "", "ftps.json": JSON.stringify({ version: 1, destinations: { photos: { kind: "member" } } }) };
+  const files = { "index.html": "<!doctype html><title>FTPS</title>", "schema.sql": "", "ftp.json": JSON.stringify({ version: 1, destinations: { photos: { kind: "member" } } }) };
   const off = await gate.validate(files, { state: "absent" }, { modules: { auth: { on: true }, files: { on: false } } });
   expect(off.errors[0]?.message).toContain("Module files is off.");
   const authOff = await gate.validate(files, { state: "absent" }, { modules: { auth: { on: false }, files: { on: true } } });
   expect(authOff.errors[0]?.message).toContain("Module files requires auth, which is off.");
-  const device = await gate.validate({ ...files, "ftps.json": JSON.stringify({ version: 1, destinations: { meters: { kind: "device", folder: "readings" } } }) }, { state: "absent" }, { modules: { auth: { on: false }, files: { on: false }, actions: { on: false }, "file-intake": { on: false } } });
+  const device = await gate.validate({ ...files, "ftp.json": JSON.stringify({ version: 1, destinations: { meters: { kind: "device", folder: "readings" } } }) }, { state: "absent" }, { modules: { auth: { on: false }, files: { on: false }, actions: { on: false }, "file-intake": { on: false } } });
   expect(device.errors.some((error) => error.message.includes("Module files is off.") || error.message.includes("Module auth is off."))).toBe(false);
 });
 
@@ -75,10 +75,19 @@ test("the Validation Gate applies every shared FTPS refusal", async () => {
     const result = await gate.validate({
       "index.html": "<!doctype html><title>FTPS</title>",
       "schema.sql": "",
-      "ftps.json": JSON.stringify(item.value),
+      "ftp.json": JSON.stringify(item.value),
     }, { state: "absent" }, { modules: { auth: { on: true }, files: { on: true } } });
     const refusal = result.errors.find((error) => error.code === "ftps.invalid");
     if (item.valid) expect(refusal, item.case).toBeUndefined();
     else expect(refusal, item.case).toMatchObject({ code: item.code, message: item.error });
   }
+});
+
+test("FTPS defaults to TLS and preserves explicit transport policies", () => {
+  const parsed = validateFtpsDeclaration({ version: 1, destinations: {
+    existing: { kind: "device" },
+    legacy: { kind: "device", transport: "plain-allowed" },
+  } });
+  expect(parsed.destinations.existing.transport).toBe("tls-required");
+  expect(parsed.destinations.legacy.transport).toBe("plain-allowed");
 });

@@ -575,8 +575,8 @@ pub(super) fn admin_tools(owner: &Owner) -> Vec<Value> {
     if owner.scopes.iter().any(|s| s == "manage_users") {
         tools.extend(invitations_tools());
         tools.extend([
-            tool("ftps_credentials_list", "List this deployment's FTPS destinations and credentials without passwords.", json!({"projectId":text}), &["projectId"], true),
-            tool("ftps_device_create", "Issue a permanent FTPS credential for one device destination. The password appears once in this answer. Read back with ftps_credentials_list.", json!({"projectId":text,"destination":{"type":"string","minLength":1,"maxLength":100},"label":{"type":"string","minLength":1,"maxLength":80}}), &["projectId","destination","label"], false),
+            tool("ftps_credentials_list", "List this deployment's FTP / FTPS destinations and credentials without passwords.", json!({"projectId":text}), &["projectId"], true),
+            tool("ftps_device_create", "Issue a permanent FTP / FTPS credential for one device destination. The password appears once in this answer. transport names the destination policy; tlsAvailable and plainFtpAvailable name usable transports. Read back with ftps_credentials_list.", json!({"projectId":text,"destination":{"type":"string","minLength":1,"maxLength":100},"label":{"type":"string","minLength":1,"maxLength":80}}), &["projectId","destination","label"], false),
             tool("ftps_device_rotate", "Replace a device FTPS password. The new password appears once in this answer. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
             tool("ftps_credential_revoke", "Revoke an FTPS credential. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
         ]);
@@ -2355,7 +2355,7 @@ mod tests {
         let project = json!({"projectId":"app_modules"});
         let guide = admin_call(&state, &publisher, "owner:o", "platform_guide", json!({"topic":"pieces"})).await.unwrap();
         let setup = &guide["moduleSetup"];
-        assert!(setup["ftps"]["operator"].as_str().unwrap().contains("ftps.json"));
+        assert!(setup["ftps"]["operator"].as_str().unwrap().contains("ftp.json"));
         assert!(setup["ftps"]["declare"].as_str().unwrap().contains("kind device"));
         assert!(setup["ftps"]["credentials"].as_str().unwrap().contains("ftps_device_rotate"));
         assert!(setup["ftps"]["portable"].as_str().unwrap().contains("konae pull and export"));

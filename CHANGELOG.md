@@ -6,6 +6,19 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- Apps can share one FTP / FTPS listener while choosing transport per destination. `transport: "plain-allowed"` accepts unencrypted FTP when the operator enables `allowPlainFtp`; `tls-required` remains the default. FTP-only installations need no certificate. Connection details show the destination policy and available transports. [Receive files over FTP or FTPS](./docs/ftps.md)
+
+### Changed
+
+- App destinations and installation listener settings now use `ftp.json`. Rename existing `ftps.json` files before publishing or restarting. The previous filename is no longer read.
+
+### Fixed
+
+- TLS-required destinations and legacy credentials require encryption for authentication and data transfers, including after PASV or EPSV. `PROT C` cannot downgrade those sessions.
+- App imports preserve the published FTP destination declaration and each destination's transport policy.
+
 ## [0.13.0] - 2026-11-30
 
 ### Added

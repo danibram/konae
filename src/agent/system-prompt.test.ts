@@ -30,7 +30,7 @@ describe("system prompt", () => {
       "mutation statements using RETURNING fail validation",
       "top-level LIMIT",
       "name each new action as personal or shared",
-      "app/ftps.json",
+      "app/ftp.json",
       "Member destinations require auth and files",
       "Never ask for an FTPS password in chat",
       "ftps_device_rotate",

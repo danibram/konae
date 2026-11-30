@@ -44,7 +44,7 @@ integration("a member can upload once through FTPS and only that member can read
       files: { on: true, fileAccess: "app-users" },
     };
     await writeFile(path.join(folder, "konae.json"), JSON.stringify(settings));
-    await writeFile(path.join(folder, "app/ftps.json"), JSON.stringify({
+    await writeFile(path.join(folder, "app/ftp.json"), JSON.stringify({
       version: 1, destinations: { photos: { kind: "member" } },
     }));
     await buildLocal(folder);
@@ -61,14 +61,14 @@ integration("a member can upload once through FTPS and only that member can read
       "-days", "1", "-config", certificateConfig, "-keyout", key, "-out", certificate]);
     expect(generated.exitCode, generated.stderr.toString()).toBe(0);
     await chmod(key, 0o600);
-    await writeFile(path.join(installation, "ftps.json"), JSON.stringify({
+    await writeFile(path.join(installation, "ftp.json"), JSON.stringify({
       bind: `127.0.0.1:${ftpsPort}`, passivePorts: [passivePort, passivePort],
       advertisedHost: "127.0.0.1", advertisedPort: ftpsPort,
       certificate: "cert.pem", privateKey: "key.pem",
     }), { mode: 0o600 });
     const origin = `http://${settings.slug}.localhost:${httpPort}`;
     const log = Bun.file(path.join(root, "kernel.log"));
-    server = Bun.spawn([binary!], { stdout: log, stderr: log, env: {
+    server = Bun.spawn([binary!], { stdout: "ignore", stderr: log, env: {
       ...process.env,
       KONAE_DATA_DIR: installation, KONAE_BIND: "127.0.0.1",
       KONAE_KERNEL_PORT: String(httpPort), KONAE_HOST_SUFFIX: "localhost",
@@ -87,7 +87,7 @@ integration("a member can upload once through FTPS and only that member can read
     });
     const join = async (email: string) => {
       const response = await post("/_konae/auth/signup", { email, password: "integration test password" });
-      expect(response.status, await response.clone().text()).toBe(200);
+      expect(response.status, `${await response.clone().text()}\n${await log.text()}`).toBe(200);
       return requiredText(response.headers.get("set-cookie")).split(";", 1)[0];
     };
     const call = async (cookie: string, name: string, args: object) => {
@@ -105,6 +105,9 @@ integration("a member can upload once through FTPS and only that member can read
     const alice = await join("alice@example.test");
     const bob = await join("bob@example.test");
     const credential = object(await result(alice, "ftps_upload_create", { destination: "photos" }));
+    expect(credential.transport).toBe("tls-required");
+    expect(credential.tlsAvailable).toBe(true);
+    expect(credential.plainFtpAvailable).toBe(false);
     const uploadId = requiredText(credential.uploadId);
     const username = requiredText(credential.username);
     const password = requiredText(credential.password);
