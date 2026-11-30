@@ -14,6 +14,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Exported apps with server functions can start on a matching Kernel image under Docker's default security profile. The app folder carries the published bundles, accounts, data, and rules. The destination prepares the bundles in its own cache. [Server functions](./docs/functions.md)
 - The `konae:actions` helper types each function's named Server Actions from its allowlist and Action Contract. Both runners support request-scoped timers and Web Crypto, and the builders include a documented subset of Node.js modules.
 - Function timing includes individual Server Actions. `konae events` shows local function traces, and operators can send sampled traces to an OTLP/HTTP collector.
+- Function traces show how long a request waits for a worker, the blocking pool, and SQLite resources. The [reference workload](./spikes/functions-next/README.md) runs the same synthetic reads, writes, and uploads in Konae and Next.js.
 - App exports carry pending Calls and notice intents alongside their database rows. The destination can resume them after import. [Export and import](./docs/reference/export-and-import.md)
 - Usage shows daily Function calls and successful Server Actions by name. Function counts start after the Kernel update and survive pruning of the latency samples. [Usage and Signals](./docs/reference/usage-and-signals.md)
 - Server Actions can issue private PDFs with Documents. The Kernel runs up to two local Typst renders at once, with one per app. An export carries the PDF and the app's download rule. [Documents](./docs/documents.md)
@@ -40,6 +41,9 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - The Kernel bundles SQLite 3.51.3, which fixes the WAL reset race.
 - Static responses keep the body and ETag on the same revision while publishing or rolling back.
 - App imports check the file quota across modules and retain owner-only access for personal FTPS files. Installation copies include private Documents and File intake blobs, even when the app has no Files index. [Export and import](./docs/reference/export-and-import.md)
+- Usage counts the first outcome of each durable notice and recipient. Retries and later delivery updates do not add another count.
+- The CLI and exported app builds check the TypeScript entries declared by Functions and the files they import, including in folders without a `tsconfig.json`.
+- A temporary HTTP upload computes its checksum as it writes and holds the transfer lock until completion. Concurrent requests cannot both complete the same transfer.
 
 ## [0.12.1] - 2026-11-19
 
