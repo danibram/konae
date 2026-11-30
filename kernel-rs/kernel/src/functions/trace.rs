@@ -305,6 +305,18 @@ impl Recorder {
 #[derive(Clone)]
 pub(crate) struct TraceBuffer(Arc<Inner>);
 
+pub(super) struct TracePhase<'a> {
+    trace: &'a TraceBuffer,
+    name: &'static str,
+    start_us: u64,
+}
+
+impl Drop for TracePhase<'_> {
+    fn drop(&mut self) {
+        self.trace.record_phase(self.name, self.start_us);
+    }
+}
+
 struct Inner {
     started: Instant,
     context: TraceContext,
@@ -371,6 +383,27 @@ impl TraceBuffer {
     }
     pub fn elapsed_us(&self) -> u64 {
         self.0.started.elapsed().as_micros().min(u64::MAX as u128) as u64
+    }
+
+    pub(super) fn phase(&self, name: &'static str) -> TracePhase<'_> {
+        TracePhase { trace: self, name, start_us: self.elapsed_us() }
+    }
+
+    pub(super) fn record_phase(&self, name: &'static str, start_us: u64) {
+        self.push(TraceRecord {
+            parent: Some(0),
+            name,
+            start_us,
+            duration_us: self.elapsed_us().saturating_sub(start_us),
+            action_name: None,
+            origin: None,
+            sequence: None,
+            rows_read: None,
+            rows_written: None,
+            reply_bytes: None,
+            sqlite_us: None,
+            error_code: None,
+        });
     }
     pub fn set_root_error(&self, code: Option<&str>) {
         let mut records = self

@@ -229,13 +229,14 @@ pub struct Invocation {
 
 /// El caller ya comprobó identidad, módulos y permisos actuales y mantiene el bloqueo de publicación.
 pub fn admit(config: InvocationConfig, budget: Budget) -> Result<Admission> {
-    admit_with_response_check(config, budget, false)
+    admit_with_response_check(config, budget, false, None)
 }
 
 pub(super) fn admit_with_response_check(
     config: InvocationConfig,
     budget: Budget,
     verify_read_response: bool,
+    trace: Option<&TraceBuffer>,
 ) -> Result<Admission> {
     budget.check()?;
     if !matches!(config.method.as_str(), "GET" | "POST")
@@ -348,9 +349,12 @@ pub(super) fn admit_with_response_check(
         transaction_recorded: false,
     };
     if invocation.key.is_some() {
-        invocation.open_connection()?;
+        invocation.open_connection(trace)?;
         let conn = invocation.connection.as_ref().unwrap();
-        conn.sql(|| conn.db.execute_batch("BEGIN IMMEDIATE"))?;
+        {
+            let _phase = trace.map(|trace| trace.phase("konae.function.sqlite_write_begin"));
+            conn.sql(|| conn.db.execute_batch("BEGIN IMMEDIATE"))?;
+        }
         conn.ensure_receipt_schema()?;
         let receipt: Option<String> = conn.internal(|| conn.sql(|| conn.db.query_row(
             "SELECT fingerprint FROM __konae_function_receipts WHERE actor_scope=?1 AND function_name=?2 AND idempotency_key=?3 LIMIT 1",
@@ -539,7 +543,7 @@ impl Invocation {
             })?;
         let params = crate::resolve_bindings(&action, input, self.actor.as_deref())
             .map_err(|message| Failure::new("function.input-invalid", 400, message))?;
-        self.open_connection()?;
+        self.open_connection(trace)?;
         let conn = self.connection.as_ref().unwrap();
         let sqlite_started = std::time::Instant::now();
         let result = if action.kind == "query" {
@@ -574,8 +578,9 @@ impl Invocation {
         }
         Ok(answer)
     }
-    fn open_connection(&mut self) -> Result<()> {
+    fn open_connection(&mut self, trace: Option<&TraceBuffer>) -> Result<()> {
         if self.connection.is_none() {
+            let _phase = trace.map(|trace| trace.phase("konae.function.sqlite_open"));
             let path = self.database.as_ref().ok_or_else(Failure::storage)?;
             self.connection = Some(RequestConnection::open(
                 path,
