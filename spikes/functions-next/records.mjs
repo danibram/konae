@@ -17,3 +17,14 @@ export function records(scope) {
   });
   return (request, context) => app.fetch(request, context);
 }
+
+export function ingress(scope) {
+  const app = new Hono({ router: new TrieRouter() });
+  app.post(`/api/ingress/${scope}`, async (c) => {
+    const bytes = await c.req.arrayBuffer();
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    const sha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return c.json({ size: bytes.byteLength, sha256 });
+  });
+  return (request) => app.fetch(request);
+}

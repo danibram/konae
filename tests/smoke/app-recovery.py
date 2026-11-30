@@ -503,10 +503,15 @@ def check_protected_admission(port, host, owner):
 
 def check_installation_copy(port, copy_root):
     def copy_has_confirmed_row():
-        reports = cut["complete"](port)
-        if not reports:
+        report, = cut["targets"](port)
+        if report["lastError"] == "the snapshot failed: The copy exceeded its staging pause.":
+            # A scheduled cut can spend its pause budget while the fixture writes files.
+            # The next cut must still include the confirmed row.
             return False
-        copy = copy_root / reports[0]["lastCopyId"]
+        assert not report["lastError"], report["lastError"]
+        if report["inProgress"] or not report["lastCopyId"]:
+            return False
+        copy = copy_root / report["lastCopyId"]
         database = copy / "apps" / APP_ID / "data" / "database.sqlite"
         return database.is_file() and cut["number"](
             database, "SELECT COUNT(*) FROM entries WHERE idempotency_key='confirmed-before-cut'",

@@ -241,7 +241,12 @@ def run_case(args, env, root, source, host, owner, kind, phase, typst):
                     deadline = time.monotonic() + 35
                     while not gate.reached.wait(.1):
                         if reply.done():
-                            outcome = reply.result()
+                            try:
+                                outcome = reply.result()
+                            except Exception as error:
+                                events = [(event["method"], event["path"]) for event in gate.observe()[-20:]]
+                                error.add_note(f"{kind} {phase} stopped before the S3 cut. Recent requests {events}")
+                                raise
                             assert kind == "documents", ("FTPS acknowledged before S3 confirmation", outcome)
                         assert time.monotonic() < deadline, [(event["method"], event["path"]) for event in gate.observe()[-20:]]
                     if kind != "documents":

@@ -11,7 +11,8 @@ The Kernel does not use `tracing` directly today. A `tracing` subscriber and Ope
 ```text
 GET /api/orders                         SERVER, matched function mount
   konae.function.admission              publication, access, rate and admission checks
-  konae.function.worker_wait            app, installation and execution slots
+  konae.function.worker_wait            reserve a worker slot and lock its worker
+  konae.function.blocking_wait          wait for a thread in the blocking pool
   konae.function.prepare                pin or load verified app artifacts
   konae.function.worker                 process start or warm reuse
     konae.function.init                 IPC Init to Ready, cold only
@@ -22,7 +23,7 @@ GET /api/orders                         SERVER, matched function mount
   konae.transaction.commit | rollback    actual transaction end, when attempted
 ```
 
-Wait spans can occur at more than one point in the request. Count resource acquisition separately from SQL. Init on a warm worker is absent. The handler duration includes isolate or realm setup and IPC. IPC/3 has no timestamp for entry into JavaScript. Time release or startup preparation at `prepare_artifact` as a separate trace when it runs before any request. The warm handler span includes its action children, so the waterfall uses offsets from the request and never sums nested durations. Late rollback can end after the HTTP span. Replay has an HTTP span and its actual receipt work, with no handler span.
+Wait spans can occur at more than one point in the request. The data path records `konae.function.statement_wait` for the statement permit, `konae.function.action_lock_wait` for the app lock, `konae.function.sqlite_open` for opening a connection, and `konae.function.sqlite_write_begin` for `BEGIN IMMEDIATE`. Count resource acquisition separately from SQL. Init on a warm worker is absent. The handler duration includes isolate or realm setup and IPC. IPC/3 has no timestamp for entry into JavaScript. Time release or startup preparation at `prepare_artifact` as a separate trace when it runs before any request. The warm handler span includes its action children, so the waterfall uses offsets from the request and never sums nested durations. Late rollback can end after the HTTP span. Replay has an HTTP span and its actual receipt work, with no handler span.
 
 The supervisor checks capabilities and sequence numbers before recording an action attempt. An operation that reaches the supervisor after an invocation has a native error still gets the existing refusal code and a count, with no SQLite child. Count actions by the resolved declaration. Group unknown names under a fixed sentinel and never store the worker's proposed name for a missing declaration. Protocol-invalid requests use a fixed executor failure on the handler span. Cap the request at 160 records, with room reserved for the HTTP result and final transaction. Mark truncation on the root. Capture matching function refusals even when a worker never starts. Carry codes from the existing refusal constructors. Never parse response text for a code.
 

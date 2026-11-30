@@ -1,5 +1,7 @@
 # Functions performance
 
+Use the [Konae and Next.js reference workload](../../spikes/functions-next/README.md) to compare HTTP reads, writes and uploads against the same app and data. The reference also runs with one Wasm component shared across the same Function declarations.
+
 The [Next.js comparison](functions-next-comparison.md) measures public and authenticated data operations, admission under load, and Files uploads on local storage.
 
 A warm StarlingMonkey request for a Kaminando read took 35 to 50 ms, against 11 to 29 ms on deno_core. Almost all of it was Hono rebuilding its router in every request. Building the router at the top level of the module removes that work. Each request still starts in a fresh instance and keeps durable state in SQLite.

@@ -31,6 +31,24 @@ def measure(batches):
     }
 
 
+def summarize_traces(traces):
+    cutoff = percentile([sample["elapsed"] for sample in traces], .95)
+    tail = [sample for sample in traces if sample["elapsed"] >= cutoff]
+
+    def times(samples):
+        phases = defaultdict(list)
+        for sample in samples:
+            for span in sample["spans"]:
+                phases[span["name"]].append(span["durationUs"] / 1000)
+        return phases
+
+    all_phases, tail_phases = times(traces), times(tail)
+    return {"samples": len(traces), "slowSamples": len(tail), "cutoffMs": cutoff,
+            "phases": {name: {"p50Ms": round(median(values), 3), "p95Ms": round(percentile(values, .95), 3),
+                              "slowP50Ms": round(median(tail_phases[name]), 3) if tail_phases[name] else None}
+                       for name, values in sorted(all_phases.items())}}
+
+
 def summarise(report):
     groups = defaultdict(dict)
     for server, batches in report["results"].items():
@@ -48,7 +66,10 @@ def summarise(report):
                 measurement["denialsPerSecond"] = measurement.pop("successfulPerSecond")
         cases.append({"mode": mode, "scope": scope, "size": size, "concurrency": concurrency,
                       **measurements})
-    return {key: value for key, value in report.items() if key != "results"} | {"cases": cases}
+    summary = {key: value for key, value in report.items() if key not in ("results", "tracePhases")}
+    if report.get("tracePhases"):
+        summary["traceSummary"] = summarize_traces(report["tracePhases"])
+    return summary | {"cases": cases}
 
 
 def main():
