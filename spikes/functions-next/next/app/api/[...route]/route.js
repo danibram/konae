@@ -2,12 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { records } from "../../../records.mjs";
+import { ingress, records } from "../../../records.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const handlers = { public: records("public"), member: records("member") };
+const receivers = { public: ingress("public"), member: ingress("member") };
 const limit = 2 * 1024 * 1024;
 const fileError = (status, error) => Response.json({ error }, { status });
 let storage;
@@ -147,9 +148,9 @@ async function route(request) {
   const actor = actorFor(request, data);
   const [, , resource, scope] = new URL(request.url).pathname.split("/");
   if (resource === "records" && Object.hasOwn(handlers, scope)) return record(request, data, scope, actor);
-  if (resource === "uploads" && scope === "public" && request.method === "PUT") {
-    const reservation = reserve(data, "public", Number(request.headers.get("content-length")), request.headers.get("x-bench-sha256"));
-    return reservation ? storeFile(request, data, reservation) : fileError(400, "invalid-upload");
+  if (resource === "ingress" && request.method === "POST" && Object.hasOwn(receivers, scope)) {
+    if (scope === "member" && !actor) return fileError(401, "authentication-required");
+    return receivers[scope](request);
   }
   if (resource !== "uploads") return fileError(404, "not-found");
   if (!actor) return fileError(401, "authentication-required");
