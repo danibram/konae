@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-11-30
+
 ### Added
 
 - Apps can handle HTTP GET and POST with experimental TypeScript or JavaScript Server Functions. The Kernel checks the caller and limits each handler to its declared Server Actions. It streams request bodies up to 100 MB. [Server functions](./docs/functions.md#add-a-function)
