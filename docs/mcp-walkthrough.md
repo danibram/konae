@@ -1,16 +1,30 @@
 # Owner MCP walkthrough: operate an app
 
-This page follows an outside agent as it operates Konae through the owner's MCP: get an Agent Credential, create a project, run it on this machine, give it a second page, a signed webhook, an API key, a guarded mutation, a Signal and a private file, invite an app user, check it against its Action Contract, read its Usage and Signals, then export and import it on another installation. Publishing uses `konae publish`, the CLI release path.
+This walkthrough follows an outside agent that operates one app through the owner's MCP, from its first credential to an import on a second installation.
 
-The command and answer blocks come from `tests/mcp-walkthrough.integration.test.ts`, which records two local Konae installations and a local `dev` app. Set `KONAE_WALKTHROUGH_WRITE=1` to regenerate the blocks; a normal test run compares them with this page. Angle-bracket values mark changing data. Do not edit the recorded blocks by hand.
+The agent gets an Agent Credential and creates a project. It runs the project on this machine and gives it a second page, a signed webhook, an API key, a guarded mutation, a Signal and a private file. Then it invites an app user, checks the app against its Action Contract and reads its Usage and Signals. Last, it exports the app and imports it on another installation. Publishing uses `konae publish`, the CLI release path. Every command and answer on this page comes from a recorded run.
 
-The walkthrough uses ports 4173 and 4174 for the installations and 8796 for local `dev`; the events page uses the next port. App addresses use `<slug>.localhost` on the installation or local `dev` port. The owner MCP is at `<installation URL>/mcp`. An app's runtime MCP is at `/_konae/mcp` on its app host. The owner MCP handles operations. `konae publish` uses the same release checks as the editor.
+The owner's MCP manages the app and is never for the app's users. An app user's agent reads rows through App MCP instead, as [Send things out of the app](what-konae-offers.md#send-things-out-of-the-app) shows.
 
-A tool call is shown as the `params` of a JSON-RPC `tools/call` request to `<Kernel URL>/mcp` with `Authorization: Bearer <token>`, followed by its answer. The answer is the tool's `structuredContent` as `{ "result": ... }`, a tool error as `{ "refused": "<text>" }`, or a JSON-RPC error as `{ "error": "<message>"}`. Some long answers show only the fields the step needs. [The reference](reference/README.md) explains every tool, and [the miniapp SDK](sdk.md) every call an app makes.
+## How to read this page
+
+- The walkthrough uses ports 4173 and 4174 for the two installations and 8796 for local `dev`. The events page uses the next port.
+- App addresses use `<slug>.localhost` on the installation or local `dev` port.
+- The owner MCP is at `<installation URL>/mcp`. The owner MCP handles operations.
+- An app's runtime MCP is at `/_konae/mcp` on its app host.
+- `konae publish` uses the same release checks as the editor.
+
+A tool call is shown as the `params` of a JSON-RPC `tools/call` request to `<Kernel URL>/mcp` with `Authorization: Bearer <token>`. Its answer follows in one of three shapes:
+
+- The tool's `structuredContent`, as `{ "result": ... }`.
+- A tool error, as `{ "refused": "<text>" }`.
+- A JSON-RPC error, as `{ "error": "<message>"}`.
+
+Some long answers show only the fields the step needs. Angle-bracket values mark changing data. [The reference](reference/README.md) explains every tool, and [the miniapp SDK](sdk.md) explains every call an app makes.
 
 ## 1. Get an Agent Credential with an invitation code
 
-A new owner needs an invitation code from the installation's operator. The operator issues one on the server, with the server binary `konae` (not the `bun run konae` CLI) and the `KONAE_DATA_DIR` of the running installation:
+A new owner needs an invitation code from the installation's operator. The operator issues one on the server with the server binary `konae`, which is not the `bun run konae` CLI, and the `KONAE_DATA_DIR` of the running installation:
 
 <!-- walkthrough:operator -->
 ```sh
@@ -25,7 +39,7 @@ It creates one owner account. The setup key no longer creates accounts on this i
 ```
 <!-- /walkthrough:operator -->
 
-`konae login` creates the account with that code and saves a 24-hour token in the folder. It always asks for `read`, `write` and `publish`. A delegated token cannot add a permission to itself later, so ask now for every permission the work needs: `--manage-users` to invite people, and `--export-data` to export.
+`konae login` creates the account with that code and saves a 24-hour token in the folder. It always asks for `read`, `write` and `publish`. A delegated token cannot add a permission to itself later, so ask now for every permission the work needs. Add `--manage-users` to invite people and `--export-data` to export.
 
 <!-- walkthrough:login -->
 ```sh
@@ -37,7 +51,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
 ```
 <!-- /walkthrough:login -->
 
-`session_inspect` shows what the token holds, and its `can` map is what to decide from. The token is in `/tmp/orders/.konae/credentials.json`, with the installation's address. `publish`, `pull`, `export --with-data`, and `sql` and `events` with `--prod` read it from there, and `KONAE_MCP_TOKEN` overrides it.
+`session_inspect` shows what the token holds. Decide what the token may do from its `can` map. The token is in `/tmp/orders/.konae/credentials.json`, with the installation's address. `publish`, `pull`, `export --with-data`, and `sql` and `events` with `--prod` read it from there. `KONAE_MCP_TOKEN` overrides it.
 
 <!-- walkthrough:session -->
 ```json
@@ -76,7 +90,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
 
 ## 2. Read what the platform says about itself
 
-`platform_describe` lists the yardstick, first run, workflow and guide topics. `platform_guide` returns one topic; start with `rules`, then `pieces`, then `credentials` for permissions.
+`platform_describe` lists the yardstick, first run, workflow and guide topics. `platform_guide` returns one topic. Start with `rules`, then `pieces`, then `credentials` for permissions.
 
 <!-- walkthrough:describe -->
 ```json
@@ -218,7 +232,7 @@ content-type: application/json
 ```
 <!-- /walkthrough:oauth-register -->
 
-A signed-out owner is sent to sign in first, and `returnTo` brings them back. Signed in, the consent screen names the client and what the token grants, and approving redirects to the client with a code:
+A signed-out owner is sent to sign in first, and `returnTo` brings them back. A signed-in owner sees a consent screen that names the client and what the token grants. Approving redirects to the client with a code:
 
 <!-- walkthrough:oauth-authorize -->
 ```sh
@@ -320,7 +334,7 @@ content-type: application/json
 
 ## 4. Create the project
 
-`init` writes an app folder, with a template in `app/` and `konae.json`, into an empty folder. It makes the project ID itself and calls no installation, so it needs no credential. The first `publish` registers the project on the installation. Dotfiles, such as the `.konae` folder `login` wrote, do not count. The project starts private, and its `signupPolicy` admits only people the owner invites.
+`init` writes an app folder into an empty folder, with a template in `app/` and `konae.json`. Dotfiles, such as the `.konae` folder `login` wrote, do not count, so the folder still counts as empty. `init` makes the project ID itself and calls no installation, so it needs no credential. The first `publish` registers the project on the installation. The project starts private, and its `signupPolicy` admits only people the owner invites.
 
 <!-- walkthrough:init -->
 ```sh
@@ -381,7 +395,7 @@ styles.css
 
 ## 5. Run it on this machine
 
-`dev` builds `dist/` and runs the `kernel` binary on the folder, with the folder's `data/` and no owner. It prints the app's URL, and on an app that is not Open the `kernel` binary's `invite` command for a test account. It starts the Kernel again when a file in `app/` changes. Stop it with Ctrl-C.
+`dev` builds `dist/` and runs the `kernel` binary on the folder, with the folder's `data/` and no owner. It prints the app's URL. On an app that is not Open, it also prints the `kernel` binary's `invite` command for a test account. It starts the Kernel again when a file in `app/` changes. Stop it with Ctrl-C.
 
 <!-- walkthrough:dev -->
 ```sh
@@ -571,7 +585,11 @@ cat /tmp/orders/app/actions.json
 ```
 <!-- /walkthrough:files -->
 
-`contract` writes the Action Contract beside `konae.json`: `action-contract.json`, its JSON Schema, `action-contract.md` to read, and `actions.d.ts`, which types `miniapp.actions.call`.
+`contract` writes the Action Contract beside `konae.json`:
+
+- `action-contract.json` and its JSON Schema.
+- `action-contract.md`, to read.
+- `actions.d.ts`, which types `miniapp.actions.call`.
 
 <!-- walkthrough:contract -->
 ```sh
@@ -717,7 +735,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
 ```
 <!-- /walkthrough:invite-refused -->
 
-Check that the installation sends email, then invite. Call `app_invitations_create` only when the owner asked for those invitations, because each one sends a message. The same `idempotencyKey` on a retry returns the first answer and sends nothing.
+Check that the installation sends email, then invite. Call `app_invitations_create` only when the owner asked for those invitations, because each one sends a message. A retry with the same `idempotencyKey` returns the first answer and sends nothing.
 
 <!-- walkthrough:invite -->
 ```json
@@ -771,7 +789,7 @@ Check that the installation sends email, then invite. Call `app_invitations_crea
 ```
 <!-- /walkthrough:invite -->
 
-The invited person opens the link from the email. This installation uses the development mailbox, which writes each message to `mailbox.jsonl` in its data directory. The page the link opens reads the invitation, then posts the chosen password, which creates the account and signs the new app user in. `auth_session` answers `role: "member"` for every signed-in account; the Kernel keeps no other role.
+The invited person opens the link from the email. This installation uses the development mailbox, which writes each message to `mailbox.jsonl` in its data directory. The page the link opens reads the invitation, then posts the chosen password. That post creates the account and signs the new app user in. `auth_session` answers `role: "member"` for every signed-in account. The Kernel keeps no other role.
 
 <!-- walkthrough:accept -->
 ```sh
@@ -865,7 +883,7 @@ content-type: text/html; charset=utf-8
 ```
 <!-- /walkthrough:runtime -->
 
-The shop signs each webhook with the secret over the timestamp, a fresh nonce, the method, the path, the query and the body. `src/lib/route-signature.ts` signs, and [HTTP routes](reference/routes-and-calls.md#signatures) gives the same in shell. The same signature twice is a replay, and an unsigned request is refused:
+The shop signs each webhook with the secret over the timestamp, a fresh nonce, the method, the path, the query and the body. [Signatures](reference/routes-and-calls.md#signatures) shows the same signing in shell. The same signature twice is a replay, and an unsigned request is refused:
 
 <!-- walkthrough:signed-route -->
 ```sh
@@ -945,7 +963,7 @@ The app user claims order 1. The second claim changes no row, so the Kernel answ
 ```
 <!-- /walkthrough:guard -->
 
-An upload is a transfer of at most the installation's per-file limit, 2 MiB by default, then `files_upload`. In a page, `miniapp.files.upload` sends the bytes in one `PUT /_konae/transfers/<id>` in place of the `transfer_write` blocks shown here. The file is private to the app user who uploaded it. `miniapp.files.url(fileId)` returns its path, `/_konae/files/<id>`, which that app user reads with the session cookie; a visitor of a private app gets 401 before any file is looked up.
+An upload is a transfer of at most the installation's per-file limit, 2 MiB by default, then `files_upload`. In a page, `miniapp.files.upload` sends the bytes in one `PUT /_konae/transfers/<id>` in place of the `transfer_write` blocks shown here. The file is private to the app user who uploaded it. `miniapp.files.url(fileId)` returns its path, `/_konae/files/<id>`, which that app user reads with the session cookie. A visitor of a private app gets 401 before any file is looked up.
 
 <!-- walkthrough:file -->
 ```json
@@ -1251,7 +1269,7 @@ content-type: application/json
 
 ## 11. Check the app against its contract
 
-`conform` calls every action through the runtime endpoint and the routes, and checks each answer and each refusal against `action-contract.json`. `--token` is the value of the app session cookie, `--key` an API key, and `--secret` signs the webhook. It runs each mutation once, so point it at a test Deployment.
+`conform` calls every action through the runtime endpoint and the routes. It checks each answer and each refusal against `action-contract.json`. `--token` is the value of the app session cookie, `--key` is an API key, and `--secret` signs the webhook. It runs each mutation once, so point it at a test Deployment.
 
 <!-- walkthrough:conform -->
 ```sh
@@ -1427,7 +1445,7 @@ Exporting needs `export_data`, which OAuth does not grant, so the OAuth token fr
 ```
 <!-- /walkthrough:export-refused -->
 
-`project_export` hands over the app folder: `konae.json`, `app/` and `dist/` in the `folder` download, and the database, the accounts, the files and the Usage store, captured under the app's locks, with a manifest and one download per part of `data/`. Read each with `transfer_read` from offset 0 until `nextOffset` equals `size`, check the SHA-256, then `transfer_cancel` it.
+`project_export` hands over the app folder. The `folder` download holds `konae.json`, `app/` and `dist/`. The database, the accounts, the files and the Usage store come with a manifest and one download per part of `data/`, captured under the app's locks. Read each download with `transfer_read` from offset 0 until `nextOffset` equals `size`, check the SHA-256, then `transfer_cancel` it.
 
 <!-- walkthrough:export -->
 ```json
@@ -1686,7 +1704,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
 ```
 <!-- /walkthrough:second-kernel -->
 
-Upload each component with `transfer_begin` and its `component` name, so the upload may be as large as that component's limit. `McpClient.upload(bytes, projectId, component)` in `src/mcp/client.ts` does the three calls; the database is shown here, and the identity, files and usage components go the same way.
+Upload each component with `transfer_begin` and its `component` name, so the upload may be as large as that component's limit. The database is shown here. The identity, files and usage components go the same way.
 
 <!-- walkthrough:import-upload -->
 ```json
@@ -1752,7 +1770,7 @@ Upload each component with `transfer_begin` and its `component` name, so the upl
 ```
 <!-- /walkthrough:import-upload -->
 
-Build the folder, then upload a release payload: the project, its visibility, the built files of `dist/`, and `initialPackage` with the manifest and the component uploads. `release_plan` checks every component before anything is created, and `release_apply` installs them. The Signup Policy comes from the export's manifest.
+Build the folder, then upload a release payload. It holds the project, its visibility, the built files of `dist/`, and `initialPackage` with the manifest and the component uploads. `release_plan` checks every component before anything is created, and `release_apply` installs them. The Signup Policy comes from the export's manifest.
 
 <!-- walkthrough:import-release -->
 ```sh
@@ -1917,3 +1935,18 @@ content-type: application/json
 }
 ```
 <!-- /walkthrough:import-check -->
+
+## For people who change Konae
+
+The command and answer blocks come from `tests/mcp-walkthrough.integration.test.ts`, which records two local Konae installations and a local `dev` app. A normal test run compares them with this page. Set `KONAE_WALKTHROUGH_WRITE=1` to regenerate the blocks. Do not edit the recorded blocks by hand.
+
+- `src/lib/route-signature.ts` signs the webhook in step 9.
+- `McpClient.upload(bytes, projectId, component)` in `src/mcp/client.ts` does the three calls of one component upload in step 14.
+
+## Read next
+
+- [MCP tools and guide topics](mcp-tools.md)
+- [Routes and calls](reference/routes-and-calls.md)
+- [Export and import](reference/export-and-import.md)
+- [Edit the app's files with the CLI](guides/edit-files-with-the-cli.md)
+- [Take the app elsewhere](guides/take-the-app-elsewhere.md)

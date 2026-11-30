@@ -1,6 +1,8 @@
 # Routes and calls
 
-Declare an HTTP route to receive a request or a call action to send one, and read here who may use each and what the Kernel refuses.
+This page lists how an app answers and sends HTTP: page paths, routes, API keys, the file read path and call actions.
+
+It is for app authors and agents who declare them, and gives each refusal word for word. To pick between an HTTP route on a Server Action and a Function, see [Server Actions or Functions](../what-konae-offers.md#server-actions-or-functions). [Receive a webhook](../guides/receive-a-webhook.md) and [Call another service](../guides/call-another-service.md) walk through the steps.
 
 ## Page paths
 
@@ -16,15 +18,20 @@ An anonymous query may answer an app-defined page path. The query binds each `:p
 }
 ```
 
-The query returns a `title` column. The Kernel escapes its value before writing `<title>` and, when `seo` is on, the social card and canonical address. The page's script reads its path values from `miniapp.page.params`. A missing row answers the app's `404.html` or the Kernel's 404 page. HTTP routes win first, then artifact files, then page paths, then the routing mode's fallback.
+- The query returns a `title` column. The Kernel escapes its value before it writes `<title>`. When `seo` is on, it also writes the social card and canonical address.
+- The page's script reads its path values from `miniapp.page.params`.
+- A missing row answers the app's `404.html` or the Kernel's 404 page.
+- HTTP routes win first, then artifact files, then page paths, then the routing mode's fallback.
 
-An optional `list` names an anonymous query with no input bindings. Its columns match the path parameters, with optional `updated`, and its rows add addresses to the sitemap. A page query uses a statement slot and the query budget. It does not use the anonymous action limit by client address.
+An optional `list` names an anonymous query with no input bindings. Its columns match the path parameters, with an optional `updated`. Its rows add addresses to the sitemap.
+
+A page query uses a statement slot and the query budget. It does not use the anonymous action limit by client address.
 
 The editor preview opens one `srcDoc` document without an app URL or page history. It cannot resolve page paths or fill `miniapp.page.params`, and it writes no head tags for row values. Check page paths on `konae dev` or a Deployment.
 
 ## HTTP routes
 
-Turn on `http` with `module_set` before a route runs. A first release also needs `actions` on. An action declared `anonymous` may answer one method and path on its Deployment's host, so a project receives a webhook or serves JSON without a server of its own. `kernel-rs/kernel/src/integrations/http.rs` implements it, and [ADR-0013](../adr/0013-http-routes-take-named-callers-and-calls-leave-through-the-kernel.md) records the decision.
+Turn on `http` with `module_set` before a route runs. A first release also needs `actions` on. An action declared `anonymous` may then answer one method and path on its Deployment's host. A project receives a webhook or serves JSON this way, without a server of its own. [ADR-0013](../adr/0013-http-routes-take-named-callers-and-calls-leave-through-the-kernel.md) records the decision.
 
 ```json
 "orders.receive": {
@@ -39,9 +46,24 @@ Turn on `http` with `module_set` before a route runs. A first release also needs
 }
 ```
 
-A query binds `GET` and a mutation binds `POST`. A path starts with `/` and has segments of letters, digits, `.`, `_`, `~` and `-`, up to 200 characters, with no `.` or `..` segment and no trailing slash. Paths under `/_konae`, `/oauth`, `/.well-known` and `/mcp` belong to the Kernel. Two actions share a path only with different methods. A route wins over an artifact file at its path for its method, and every other `GET` serves the Build Artifact. An `authenticated` action may not declare `http`. The Gate and the Kernel run the cases in `kernel-rs/kernel/src/http-binding-cases.json`.
+A route follows these rules:
 
-A `GET` maps the query string onto the input bindings by type, so `?min=10` binds the number 10. A `POST` reads a JSON object of at most 64 KiB. An input the action does not declare is refused unless the route declares `fields`, described under [Webhooks from outside services](#webhooks-from-outside-services). A route keeps the action's bindings, its query bound and the runtime endpoint's rate limits. A call that succeeds counts in Usage under the route's method and path and records the action's Signal.
+- A query binds `GET` and a mutation binds `POST`.
+- A path starts with `/` and has segments of letters, digits, `.`, `_`, `~` and `-`, up to 200 characters. It has no `.` or `..` segment and no trailing slash.
+- Paths under `/_konae`, `/oauth`, `/.well-known` and `/mcp` belong to the Kernel.
+- Two actions share a path only with different methods.
+- A route wins over an artifact file at its path for its method. Every other `GET` serves the Build Artifact.
+- An `authenticated` action may not declare `http`.
+
+A route reads its input this way:
+
+- A `GET` maps the query string onto the input bindings by type, so `?min=10` binds the number 10.
+- A `POST` reads a JSON object of at most 64 KiB.
+- An input the action does not declare is refused, unless the route declares `fields`. [Webhooks from outside services](#webhooks-from-outside-services) describes `fields`.
+- A route keeps the action's bindings, its query bound and the runtime endpoint's rate limits.
+- A call that succeeds counts in Usage under the route's method and path, and records the action's Signal.
+
+A route answers with one of these:
 
 | Answer | Status | When |
 | --- | --- | --- |
@@ -70,7 +92,20 @@ The Kernel resolves the caller before any SQL runs.
 | A program the owner wrote | `"key"` | `Authorization: Bearer lbk_...`, an API key that names the action | The key's ID, `key_...` |
 | A person | `"session"` | The app session cookie, sent from the app's own origin | The app user's ID |
 
-Without `"callers"`, a signed route takes `["signature", "key"]`, an unsigned route on a private Deployment takes `["key", "session"]`, and an unsigned route on a public Deployment answers anyone. `"signature"` belongs in the list exactly when the route declares a signature. A key the route does not take answers 403. A session the route does not take counts for nothing. The Kernel uses the cookie only when the request comes from the app's own origin, so a request whose `Sec-Fetch-Site` is `same-site` or `cross-site`, or whose `Origin` is another host, runs as a visitor.
+Without `"callers"`, a route takes these callers:
+
+- A signed route takes `["signature", "key"]`.
+- An unsigned route on a private Deployment takes `["key", "session"]`.
+- An unsigned route on a public Deployment answers anyone.
+
+The list follows these rules:
+
+- `"signature"` belongs in the list exactly when the route declares a signature.
+- A key the route does not take answers 403.
+- A session the route does not take counts for nothing.
+- The Kernel uses the cookie only when the request comes from the app's own origin. A request whose `Sec-Fetch-Site` is `same-site` or `cross-site`, or whose `Origin` is another host, runs as a visitor.
+
+This query answers only a program that holds an API key:
 
 ```json
 "events.feed": {
@@ -81,7 +116,7 @@ Without `"callers"`, a signed route takes `["signature", "key"]`, an unsigned ro
 }
 ```
 
-An action whose route does not answer anyone answers only there. `actions_invoke` refuses it with `Action <name> answers only on its HTTP route, <method> <path>.`, always for a signed route or one that declares `callers`, and on a private Deployment for an unsigned one. The app's own page reads a private route with `fetch`, which sends the session cookie.
+An action whose route does not answer anyone answers only there. `actions_invoke` refuses it with `Action <name> answers only on its HTTP route, <method> <path>.` It always refuses for a signed route or one that declares `callers`. For an unsigned route, it refuses on a private Deployment. The app's own page reads a private route with `fetch`, which sends the session cookie.
 
 | Declaration | Message |
 | --- | --- |
@@ -91,7 +126,7 @@ An action whose route does not answer anyone answers only there. `actions_invoke
 
 ### Signatures
 
-The owner sets the secret before publishing. A release whose signature names an unset secret is refused at `release_plan` and at `release_apply` with `Action <name> signs with the secret <secret>, which is not set for this project. Set it with secret_set before publishing.`, and one refusal names every action and secret when several are unset. The Gate makes the same refusal before Deploy from `secrets_list`, which answers names and never values. The cases are in `kernel-rs/kernel/src/release-cases.json`.
+The owner sets the secret before publishing. A release whose signature names an unset secret is refused at `release_plan` and at `release_apply` with `Action <name> signs with the secret <secret>, which is not set for this project. Set it with secret_set before publishing.` When several secrets are unset, one refusal names every action and secret. The Gate makes the same refusal before Deploy from `secrets_list`, which answers names and never values.
 
 ```text
 secret_set    { "projectId", "name": "orders_webhook", "value": "<16 to 512 printable characters, no spaces>", "use"?: "route" | "call" | "google" }
@@ -99,9 +134,9 @@ secrets_list  { "projectId" }           names, uses, update times and svixKey, n
 secret_delete { "projectId", "name" }   refused while the published Deployment signs with it or a call uses it
 ```
 
-A signature names no app, so a request signed for one project would pass on another holding the same value. `secret_set` therefore refuses a route secret that another project of the same owner holds, with `Another of your projects already uses this secret value. A signature does not name the app, so a request signed for one would be accepted by the other. Set a different value.`
+A signature names no app, so a request signed for one project would pass on another project that holds the same value. `secret_set` therefore refuses a route secret that another project of the same owner holds, with `Another of your projects already uses this secret value. A signature does not name the app, so a request signed for one would be accepted by the other. Set a different value.`
 
-Secrets live in the app folder's `data/secrets.sqlite`, which exists from `project_create`, so a first publish finds them. A scheduled copy carries them. They never enter `actions.json`, the Build Artifact, a listing, the audit log or an export. On another installation the owner runs `project_create`, then `secret_set`, then the release.
+Secrets live in the app folder's `data/secrets.sqlite`, which exists from `project_create`, so a first publish finds them. A scheduled copy carries them. They never enter `actions.json`, the Build Artifact, a listing, the audit log or an export. On another installation, the owner runs `project_create`, then `secret_set`, then the release.
 
 The sender puts this in the declared header:
 
@@ -110,9 +145,18 @@ t=<unix seconds>,n=<nonce>,v1=<hex HMAC-SHA256, keyed with the secret, of:
 <t>\n<nonce>\n<METHOD>\n<path>\n<canonical query string>\n<raw request body>>
 ```
 
-The nonce is 1 to 64 letters, digits, `-` and `_`, fresh for each request, so a retry is signed again. The canonical query string is the request's pairs sorted by key, then value, written as `application/x-www-form-urlencoded`: spaces as `+`, and every byte but letters, digits, `*`, `-`, `.` and `_` as `%XX`. It is empty when the request has no query.
+- The nonce is 1 to 64 letters, digits, `-` and `_`, fresh for each request, so a retry is signed again.
+- The canonical query string is the request's pairs sorted by key, then value, written as `application/x-www-form-urlencoded`. Spaces become `+`, and every byte but letters, digits, `*`, `-`, `.` and `_` becomes `%XX`. It is empty when the request has no query.
 
-The Kernel refuses a `t` more than 300 seconds from its clock with `stale-timestamp` before it looks at the MAC. It then recomputes the MAC over the exact bytes it received, compares in constant time, and remembers each accepted signature for 600 seconds in the `route_signatures` table of `identity.sqlite`, so a replay answers 409 across a restart and on an imported app. Two `v1=` values may be sent while a secret rotates; more answers `invalid-signature` before any MAC is computed. `src/lib/route-signature.ts` signs the same way, and `kernel-rs/kernel/src/signature-cases.json` holds vectors both sides check. A sender with OpenSSL:
+The Kernel checks a signed request in this order:
+
+1. It refuses a `t` more than 300 seconds from its clock with `stale-timestamp`, before it looks at the MAC.
+2. It recomputes the MAC over the exact bytes it received and compares in constant time.
+3. It remembers each accepted signature for 600 seconds in the `route_signatures` table of `identity.sqlite`. A replay answers 409, across a restart and on an imported app.
+
+Two `v1=` values may be sent while a secret rotates. More answers `invalid-signature` before any MAC is computed.
+
+This sender signs with OpenSSL:
 
 ```sh
 body='{"id":"A-1","total":12}'
@@ -125,7 +169,7 @@ curl -X POST "https://orders.example.net/hooks/orders" \
 
 ### Webhooks from outside services
 
-A service the owner does not control signs its webhook its own way and posts its own nested JSON. A route takes it as it arrives when its signature names the provider's `"scheme"` and its `"fields"` say where each input sits in the body. `kernel-rs/kernel/src/integrations/provider.rs` implements it.
+A service the owner does not control signs its webhook its own way and posts its own nested JSON. A route takes such a request as it arrives when its signature names the provider's `"scheme"` and its `"fields"` say where each input sits in the body.
 
 ```json
 "issues.receive": {
@@ -151,11 +195,21 @@ A service the owner does not control signs its webhook its own way and posts its
 | `timestamped` | `header`, `secret`, `prefix` (the time field, such as `t=`), `tag` (the MAC field, such as `v1=`), `window` (1 to 3600 seconds) | Comma-separated fields: the Unix time after `prefix` and the hex HMAC-SHA256 of `<t>.<body>` after `tag`. Stripe: `Stripe-Signature`, `t=`, `v1=`, `300` | A `t` outside the window answers `stale-timestamp`; inside it the MAC is accepted once |
 | `svix` | `secret` | `svix-id`, `svix-timestamp` and `svix-signature`, the base64 HMAC-SHA256 of `<id>.<t>.<body>` keyed with the base64 after `whsec_`. Resend and Svix send it | A timestamp more than 300 seconds off answers `stale-timestamp`; the id is accepted once in 72 hours |
 
-A `timestamped` or `svix` header may carry up to four MAC values while the provider rotates a secret. A svix secret is the `whsec_` value the provider shows; a release whose svix route names any other value is refused with `Action <name> verifies svix signatures with the secret <secret>, which is not a whsec_ signing secret. Set it to the value the provider shows, starting with whsec_.` `secrets_list` answers `svixKey`, so the Gate makes the same refusal without seeing the value.
+A `timestamped` or `svix` header may carry up to four MAC values while the provider rotates a secret.
 
-The Kernel records an accepted delivery before the action runs, in `route_deliveries` of `identity.sqlite`, so two copies sent at once do not both run. When the action then fails, for a missing input, a SQL error or a guard, the Kernel forgets the delivery and the provider's retry runs. `hmac-body` signs the body alone, so give each provider route its own secret. The provider's event ID in a `UNIQUE` column, with `ON CONFLICT DO NOTHING`, is the lasting guard against a delivery replayed after 72 hours.
+A svix secret is the `whsec_` value the provider shows. A release whose svix route names any other value is refused with `Action <name> verifies svix signatures with the secret <secret>, which is not a whsec_ signing secret. Set it to the value the provider shows, starting with whsec_.` `secrets_list` answers `svixKey`, so the Gate makes the same refusal without seeing the value.
 
-`fields` maps an input key to a JSON path into the POST body: `$`, then 1 to 16 steps of `.name` or `[index]`, up to 200 characters, such as `$.data.object.id`. The route reads each mapped input from its path, every other input from the body's key of the same name, and ignores every other key. A path the body lacks leaves its input out, so a required input answers `Missing action input: <key>` and a nullable one binds `NULL`. `fields` works on any POST route, signed or not.
+The Kernel records an accepted delivery in `route_deliveries` of `identity.sqlite` before the action runs, so two copies sent at once do not both run. When the action then fails, for a missing input, a SQL error or a guard, the Kernel forgets the delivery and the provider's retry runs.
+
+- `hmac-body` signs the body alone, so give each provider route its own secret.
+- To refuse a delivery replayed after 72 hours, keep the provider's event ID in a `UNIQUE` column and insert with `ON CONFLICT DO NOTHING`.
+- A form-encoded body, as Slack and Twilio send, answers 400.
+
+`fields` maps an input key to a JSON path into the POST body. A path is `$`, then 1 to 16 steps of `.name` or `[index]`, up to 200 characters, such as `$.data.object.id`.
+
+- The route reads each mapped input from its path and every other input from the body's key of the same name. It ignores every other key.
+- A path the body lacks leaves its input out. A required input then answers `Missing action input: <key>`, and a nullable one binds `NULL`.
+- `fields` works on any POST route, signed or not.
 
 | Declaration | Message |
 | --- | --- |
@@ -174,8 +228,6 @@ The Kernel records an accepted delivery before the action runs, in `route_delive
 | A key no input binding declares | `Action <name> maps <key>, which is not one of its input bindings.` |
 | A path that is not text, lacks `$`, is `$` alone or has another step | `Action <name> maps <key> to an invalid JSON path. Use "$" and then ".name" or "[index]" steps, such as "$.data.object.id".` |
 
-`src/lib/provider-signature.ts` signs the way each provider does, and `kernel-rs/kernel/src/provider-signature-cases.json` holds vectors both sides check. A form-encoded body, as Slack and Twilio send, answers 400.
-
 ### API keys
 
 ```text
@@ -184,20 +236,45 @@ api_keys_list   { "projectId" }               metadata, revocation times and rea
 api_keys_revoke { "projectId", "keyId" }
 ```
 
-`api_keys_create` returns the key once. A key belongs to one Deployment, grants no owner tool, and works only on HTTP routes and the file read path. The runtime endpoint refuses it with 403 `An API key works only on the app's HTTP routes and its file read path. The runtime endpoint takes an app session.` A key names actions that have an HTTP route and the file visibilities `public` and `private`; a key that names `private` reads every private file of its Deployment. A Deployment holds at most 50 live keys. The Kernel keeps the key's SHA-256 hash in `identity.sqlite`.
+`api_keys_create` returns the key once.
+
+- A key belongs to one Deployment and grants no owner tool.
+- A key works only on HTTP routes and the file read path. The runtime endpoint refuses it with 403 `An API key works only on the app's HTTP routes and its file read path. The runtime endpoint takes an app session.`
+- A key names actions that have an HTTP route, and the file visibilities `public` and `private`. A key that names `private` reads every private file of its Deployment.
+- A Deployment holds at most 50 live keys.
+- The Kernel keeps the key's SHA-256 hash in `identity.sqlite`.
+
 Creating a key needs the modules of its scopes. An action scope needs `actions` and `http`. A files-only key needs `files`, and it works while `http` is off. `api_keys_list` and `api_keys_revoke` remain available while `http` is off.
 
-An export carries each key's name, actions, file visibilities and hash, and an import marks every live key revoked. `api_keys_list` on the destination shows those with `revokedReason: "import"`, and Access > Integrations lists them under "Revoked at import", so the owner knows which programs need a new key. A key the owner revoked has `revokedReason: null`. A restore keeps keys live. Access > Integrations in the editor also sets and deletes secrets and shows a new key once with a curl for each route it names.
+An export carries each key's name, actions, file visibilities and hash. An import marks every live key revoked. On the destination, `api_keys_list` shows those keys with `revokedReason: "import"`, and Access > Integrations lists them under "Revoked at import", so the owner knows which programs need a new key. A key the owner revoked has `revokedReason: null`. A restore keeps keys live.
+
+Access > Integrations in the editor also sets and deletes secrets. It shows a new key once, with a curl for each route the key names.
 
 ### The file read path
 
-`GET /_konae/files/<id>` on the Deployment host returns a stored file with its content type, except that a JavaScript, HTML, XML or SVG type is sent as `application/octet-stream`. It sends `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cross-Origin-Resource-Policy: same-origin`, an `ETag` of the file ID and size, and `Cache-Control: private, no-cache`. A request whose `If-None-Match` names that tag gets 304 without the bytes, after the same check as a read, and counts no file read in Usage. A refusal answers `Cache-Control: private, no-store`. PNG, JPEG, GIF, WebP and AVIF answer `inline`, every other type `attachment`. `miniapp.files.url(fileId)` returns this path, so an `img` or a `fetch` on the app's own origin reads it.
+`GET /_konae/files/<id>` on the Deployment host returns a stored file with its content type. A JavaScript, HTML, XML or SVG type is sent as `application/octet-stream` instead. The answer sends these headers:
 
-A person reads by the [file rules](./actions.md#runtime-endpoint). With the `files` module option `fileAccess` set to `"app-users"`, only a session for that app grants access. Otherwise a key reads the visibilities it names, and on a public Deployment also public files. A visitor with no session or key on a private Deployment gets 401 `authentication-required` before any file is looked up. Every other caller who may not read the file gets 404 `File not found.`, the same as for a missing file. There is no listing at `/_konae/files/`, and nothing is served from the bucket.
+- `X-Content-Type-Options: nosniff`
+- `Content-Security-Policy: default-src 'none'; sandbox`
+- `Cross-Origin-Resource-Policy: same-origin`
+- An `ETag` of the file ID and size
+- `Cache-Control: private, no-cache`
+
+PNG, JPEG, GIF, WebP and AVIF answer `inline`, and every other type answers `attachment`. A request whose `If-None-Match` names that tag gets 304 without the bytes, after the same check as a read, and counts no file read in Usage. A refusal answers `Cache-Control: private, no-store`. `miniapp.files.url(fileId)` returns this path, so an `img` or a `fetch` on the app's own origin reads it.
+
+These rules decide who may read a file:
+
+- A person reads by the [file rules](./actions.md#runtime-endpoint).
+- With the `files` module option `fileAccess` set to `"app-users"`, only a session for that app grants access.
+- Otherwise a key reads the visibilities it names, and on a public Deployment also public files.
+- A visitor with no session or key on a private Deployment gets 401 `authentication-required` before any file is looked up.
+- Every other caller who may not read the file gets 404 `File not found.`, the same as for a missing file.
+
+There is no listing at `/_konae/files/`, and nothing is served from the bucket.
 
 ## Calls between apps
 
-Turn on `calls` with `module_set` before an outgoing call runs. A first release also needs `actions` on. An action of `"kind": "call"` sends one HTTP request to another app or an outside service. The Kernel sends it from its own process, so a signing secret or an API key the request needs stays in the Kernel. `kernel-rs/kernel/src/integrations/calls.rs` implements it.
+Turn on `calls` with `module_set` before an outgoing call runs. A first release also needs `actions` on. An action of `"kind": "call"` sends one HTTP request to another app or an outside service. The Kernel sends it from its own process, so a signing secret or an API key the request needs stays in the Kernel.
 
 ```json
 "tasks.escalate": {
@@ -215,14 +292,19 @@ Turn on `calls` with `module_set` before an outgoing call runs. A first release 
 }
 ```
 
-`miniapp.actions.call("tasks.escalate", { taskId, title })` checks the caller and the inputs, queues the call and answers `{ callId, queued: true }`. A call binds only inputs. `body` maps each key to an input or to a constant written `{ "value": "tasks" }`. A `POST` sends a JSON object and a `GET` sends query parameters, and an input that is null or missing leaves its key out. Usage counts each queued call under `call`.
+`miniapp.actions.call("tasks.escalate", { taskId, title })` checks the caller and the inputs, queues the call and answers `{ callId, queued: true }`. Usage counts each queued call under `call`.
+
+- A call binds only inputs.
+- `body` maps each key to an input or to a constant written `{ "value": "tasks" }`.
+- A `POST` sends a JSON object, and a `GET` sends query parameters.
+- An input that is null or missing leaves its key out.
 
 | `auth` | What the request carries |
 | --- | --- |
 | `{ "secret": "<name>" }` | A signature in Konae's [route scheme](#signatures), in `X-Konae-Signature` or the header `"header"` names, signed again for each attempt |
 | `{ "key": "<name>" }` | `Authorization: Bearer <value>`, where the secret holds an API key the other app's owner issued |
 
-A secret that signs a call to another app of the same owner holds that app's route secret, which `secret_set` refuses as a reused value. Set it with `"use": "call"`. Such a secret verifies no route of its own app, and a route that names it is refused at publish with `Action <name> signs its route with the secret <secret>, which is set for calls only. Set a route secret with a value of its own.`
+A secret that signs a call to another app of the same owner holds that app's route secret. `secret_set` refuses that as a reused value, so set it with `"use": "call"`. Such a secret verifies no route of its own app. A route that names it is refused at publish with `Action <name> signs its route with the secret <secret>, which is set for calls only. Set a route secret with a value of its own.`
 
 ### Where a call may go
 
@@ -238,13 +320,20 @@ A URL is `https`, or `http` only to an app of this installation.
 | `http` only to a host under `KONAE_HOST_SUFFIX` | The Kernel, at publish and before each attempt | `Action <name> calls http://<host>, which is not an app of this installation. Use https.` |
 | Every address an outside host resolves to is public | The Kernel, before each attempt | The call fails with `address-refused` |
 
-Before each attempt to a host outside the installation, the Kernel resolves the name and refuses the call when any address is loopback, private, link-local, shared, documentation, benchmarking, multicast, reserved, unspecified, unique-local, or one of those carried in IPv6. It connects to the address it checked, follows no redirect and uses no proxy from the environment. A URL whose host is a Deployment of this installation does not leave the process: the Kernel answers it with the route code an outside request meets, with its callers, signature check, rate limit, guard, Usage and Signal. A host under the suffix that no app holds fails with `app-not-found`, and an app in maintenance answers 503.
+Before each attempt to a host outside the installation, the Kernel resolves the name. It refuses the call when any address is loopback, private, link-local, shared, documentation, benchmarking, multicast, reserved, unspecified, unique-local, or one of those carried in IPv6. It connects to the address it checked, follows no redirect and uses no proxy from the environment.
+
+A URL whose host is a Deployment of this installation does not leave the process. The Kernel answers it with the route code an outside request meets, with its callers, signature check, rate limit, guard, Usage and Signal. A host under the suffix that no app holds fails with `app-not-found`, and an app in maintenance answers 503.
 
 ### Delivery and the outbox
 
-The Kernel stores each call in the app database. The dispatcher gives ready apps turns and sends their calls in the background. An attempt has 10 seconds, and an answer over 64 KiB ends the call with `answer-too-large`. A network failure, a timeout, a DNS failure, 408, 425, 429 or a 5xx is retried after 30 seconds, then 1, 2 and 4 minutes, up to 5 attempts. Any other answer is final. An app queues at most 20 calls in any 60 seconds, or `KONAE_CALLS_PER_MINUTE`; the next is refused with `This app reached its limit of calls in the last minute. Try again in a minute.` An app in maintenance sends nothing until it leaves maintenance.
+The Kernel stores each call in the app database. The dispatcher gives ready apps turns and sends their calls in the background.
 
-When a call ends, the Kernel applies its accepted `then` mutation without an app user. It stores the response before running the continuation. Recovery can finish the continuation without making the HTTP call again. Each of its inputs is read by a JSON pointer from this document:
+- An attempt has 10 seconds. An answer over 64 KiB ends the call with `answer-too-large`.
+- A network failure, a timeout, a DNS failure, 408, 425, 429 or a 5xx is retried after 30 seconds, then 1, 2 and 4 minutes, up to 5 attempts. Any other answer is final.
+- An app queues at most 20 calls in any 60 seconds, or `KONAE_CALLS_PER_MINUTE`. The next is refused with `This app reached its limit of calls in the last minute. Try again in a minute.`
+- An app in maintenance sends nothing until it leaves maintenance.
+
+When a call ends, the Kernel applies its accepted `then` mutation without an app user. It stores the response before running the continuation. Recovery can finish the continuation without making the HTTP call again. The continuation reads each of its inputs by a JSON pointer from this document:
 
 | Pointer | Value |
 | --- | --- |
@@ -254,13 +343,24 @@ When a call ends, the Kernel applies its accepted `then` mutation without an app
 | `/body` | The answer parsed as JSON, or null; `/body/error` is another Konae app's refusal |
 | `/input` | The call's own inputs |
 
-A pointer that finds nothing leaves its input out, so it binds NULL when the input is nullable. A string input takes a number, a boolean or a structure as its JSON text. The `then` mutation must be a mutation with no HTTP route and no actor binding, and every required input must be filled. `miniapp.actions.call` refuses it with `Action <name> runs only after the call <call> answers.` It counts in Usage as an action, or under `refused` when its guard refuses. Its `notify` sends as any mutation's does; a notice to `actor` records `no-account`.
+- A pointer that finds nothing leaves its input out, so it binds NULL when the input is nullable.
+- A string input takes a number, a boolean or a structure as its JSON text.
+- The `then` mutation must be a mutation with no HTTP route and no actor binding, and every required input must be filled.
+- `miniapp.actions.call` refuses the `then` mutation with `Action <name> runs only after the call <call> answers.`
+- The `then` mutation counts in Usage as an action, or under `refused` when its guard refuses.
+- The `then` mutation's `notify` sends as any mutation's does. A notice to `actor` records `no-account`.
 
-`calls_read { "projectId", "cursor"? }` needs `read` and lists the app's calls newest first, 50 at a time: the action, `pending`, `delivered` or `failed`, attempts, method, URL, status, error kind, the first 1 KiB of the answer and the `then` mutation's outcome. The outbox keeps the newest 1000 finished calls per app. An app export carries the outbox, including pending calls. Put the source app in maintenance before taking the final export for a move. Let only one installation run its pending deliveries. The installation copy also carries any legacy `calls.sqlite` awaiting migration.
+`calls_read { "projectId", "cursor"? }` needs `read`. It lists the app's calls newest first, 50 at a time, with the action, the state (`pending`, `delivered` or `failed`), attempts, method, URL, status, error kind, the first 1 KiB of the answer and the `then` mutation's outcome. The outbox keeps the newest 1000 finished calls per app.
+
+An app export carries the outbox, including pending calls. To move an app, put the source app in maintenance before taking the final export. Let only one installation run its pending deliveries. The installation copy also carries any legacy `calls.sqlite` awaiting migration.
 
 ### A page that reads another app
 
-`connects` in the project manifest, `manifest.connects` in `konae.json`, such as `["https://desk.apps.example.org"]`, adds those origins to the page's `connect-src`, so its `fetch` may read another app's public route. A `GET` route that answers anyone answers with `Access-Control-Allow-Origin: *`. A route that takes a key, a session or a signature sends no CORS header, and a request that needs a key is a call action. `connects` lists at most 10 origins, each exactly `https://host` or `https://host:port`, and `http` only under `localhost`.
+`connects` in the project manifest, `manifest.connects` in `konae.json`, lists origins such as `["https://desk.apps.example.org"]`. The Kernel adds those origins to the page's `connect-src`, so its `fetch` may read another app's public route.
+
+- A `GET` route that answers anyone answers with `Access-Control-Allow-Origin: *`.
+- A route that takes a key, a session or a signature sends no CORS header. A request that needs a key is a call action.
+- `connects` lists at most 10 origins, each exactly `https://host` or `https://host:port`, and `http` only under `localhost`.
 
 | Declaration | Message |
 | --- | --- |
@@ -270,7 +370,7 @@ A pointer that finds nothing leaves its input out, so it binds NULL when the inp
 
 ### Declarations both doors refuse
 
-The Gate and the Kernel parse calls and `connects` from `kernel-rs/kernel/src/call-cases.json`, with these messages besides the URL rules above:
+The Gate and the Kernel refuse calls and `connects` with these messages, besides the URL rules above:
 
 | Declaration | Message |
 | --- | --- |
@@ -290,6 +390,18 @@ The Gate and the Kernel parse calls and `connects` from `kernel-rs/kernel/src/ca
 | A `then` input the mutation lacks, or a required one left out | `Action <name> fills <key>, which is not an input of <target>.`, `Action <name> leaves <key> of <target> unfilled. Fill it from the answer or make the input nullable.` |
 
 The editor preview answers a call with `{ callId, queued: true }` and sends nothing. Try calls on `konae dev` or a Deployment.
+
+## For people who change Konae
+
+Both sides check the same case files, so the Gate and the Kernel refuse with the same words.
+
+| Topic | Code | Case files |
+| --- | --- | --- |
+| HTTP routes | `kernel-rs/kernel/src/integrations/http.rs` | `kernel-rs/kernel/src/http-binding-cases.json` |
+| Unset secrets at release | | `kernel-rs/kernel/src/release-cases.json` |
+| Route signatures | `src/lib/route-signature.ts` signs the same way the Kernel checks | `kernel-rs/kernel/src/signature-cases.json` holds vectors both sides check |
+| Webhooks from outside services | `kernel-rs/kernel/src/integrations/provider.rs`, and `src/lib/provider-signature.ts` signs the way each provider does | `kernel-rs/kernel/src/provider-signature-cases.json` holds vectors both sides check |
+| Calls and `connects` | `kernel-rs/kernel/src/integrations/calls.rs` | `kernel-rs/kernel/src/call-cases.json` |
 
 ## Read next
 
