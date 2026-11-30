@@ -224,21 +224,24 @@ fn acquire_action_resources(
     deployment: &str,
     method: &str,
     budget: &Budget,
+    trace: &TraceBuffer,
 ) -> Result<(crate::limits::StatementPermit, crate::ActionLock), &'static str> {
     let deadline = tokio::time::Instant::from_std(budget.deadline());
     tokio::runtime::Handle::current().block_on(async {
         tokio::time::timeout_at(deadline, async {
-            let slot = state
-                .guards
-                .statement_permit(deployment)
-                .await
-                .map_err(|_| "function.capacity")?;
-            let lock = crate::action_lock(
-                state,
-                deployment,
-                if method == "GET" { "query" } else { "mutation" },
-            )
-            .await;
+            let slot = {
+                let _phase = trace.phase("konae.function.statement_wait");
+                state.guards.statement_permit(deployment).await
+                    .map_err(|_| "function.capacity")?
+            };
+            let lock = {
+                let _phase = trace.phase("konae.function.action_lock_wait");
+                crate::action_lock(
+                    state,
+                    deployment,
+                    if method == "GET" { "query" } else { "mutation" },
+                ).await
+            };
             Ok((slot, lock))
         })
         .await
@@ -879,11 +882,11 @@ pub(super) async fn invoke(
             Some(admission) => admission,
             None => state.functions.admit(&deployment.id, &budget).map_err(|code| executor_failure(&code))?,
         };
-        let lease = state
-            .functions
-            .lease_admitted(cache_key, &budget, admission)
-            .await
-            .map_err(|code| executor_failure(&code))?;
+        let lease = {
+            let _phase = trace.phase("konae.function.worker_wait");
+            state.functions.lease_admitted(cache_key, &budget, admission).await
+                .map_err(|code| executor_failure(&code))?
+        };
         let (body, body_pump) = match trigger {
             Trigger::Http => {
                 let (body, pump) = start_body_pump(request_body.unwrap(), budget.clone());
@@ -961,7 +964,9 @@ pub(super) async fn invoke(
             let name = name.clone();
             let worker_trace = trace.clone();
             trace.retain_native();
+            let blocking_queued = trace.elapsed_us();
             let task = tokio::task::spawn_blocking(move || {
+                worker_trace.record_phase("konae.function.blocking_wait", blocking_queued);
                 let _native_trace_completion = NativeTraceCompletion(worker_trace.clone());
                 let budget = worker_budget;
                 let _operation = operation;
@@ -1056,7 +1061,7 @@ pub(super) async fn invoke(
                             }
                         };
                         if config.database.is_some() {
-                            match acquire_action_resources(&state, &deployment.id, &config.method, &budget) {
+                            match acquire_action_resources(&state, &deployment.id, &config.method, &budget, &action_trace) {
                                 Ok((slot, lock)) => {
                                     sql_slot = Some(slot);
                                     sql_guard = Some(lock);
@@ -1076,7 +1081,9 @@ pub(super) async fn invoke(
                                 }
                             }
                         }
-                        match function_data::admit_with_response_check(config, budget.clone(), verify_read_response) {
+                        match function_data::admit_with_response_check(
+                            config, budget.clone(), verify_read_response, Some(&action_trace),
+                        ) {
                             Ok(Admission::Replay(error)) => {
                                 let code = error.code.to_owned();
                                 replayed = Some(error);
@@ -1262,6 +1269,7 @@ pub(super) async fn invoke(
                             &deployment.id,
                             &config.method,
                             &budget,
+                            &worker_trace,
                         ) {
                             Ok((slot, lock)) => {
                                 sql_slot = Some(slot);
@@ -1272,7 +1280,9 @@ pub(super) async fn invoke(
                             }
                         }
                     }
-                    match function_data::admit_with_response_check(config, budget.clone(), verify_read_response) {
+                    match function_data::admit_with_response_check(
+                        config, budget.clone(), verify_read_response, Some(&worker_trace),
+                    ) {
                         Ok(Admission::Replay(error)) => replayed = Some(error),
                         Ok(Admission::Run(value)) => invocation = Some(value),
                         Err(error) => {
