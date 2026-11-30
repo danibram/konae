@@ -236,24 +236,44 @@ pub async fn download_body(state: &AppState, principal: &str, body: Body) -> Res
 /// byte past it. A retry after a broken request starts over from byte 0.
 pub async fn receive_body(state: &AppState, principal: &str, id: &str, body: Body) -> Result<Value> {
     use futures_util::StreamExt;
+    use sha2::Digest;
+
     let path = transfer_path(state, id)?;
-    {
-        let _guard = database_lock(state, &format!("transfer:{id}")).await;
-        let t = transfer(state, principal, &json!({"transferId": id}))?;
-        anyhow::ensure!(t["direction"] == "upload" && t["complete"] != true && t["directUpload"] != true, "Transfer is immutable.");
-        let size = t["size"].as_u64().unwrap_or(0);
-        let mut file = tokio::fs::File::create(&path).await?;
-        let mut written = 0u64;
-        let mut stream = body.into_data_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            written += chunk.len() as u64;
-            anyhow::ensure!(written <= size, "Upload size or SHA-256 mismatch.");
-            file.write_all(&chunk).await?;
-        }
-        file.sync_data().await?;
+    let _guard = database_lock(state, &format!("transfer:{id}")).await;
+    let transfer = transfer(state, principal, &json!({"transferId": id}))?;
+    anyhow::ensure!(
+        transfer["direction"] == "upload" && transfer["complete"] != true && transfer["directUpload"] != true,
+        "Transfer is immutable."
+    );
+    let size = transfer["size"].as_u64().unwrap_or(0);
+    let mut file = tokio::io::BufWriter::with_capacity(CHUNK, tokio::fs::File::create(&path).await?);
+    let mut hasher = sha2::Sha256::new();
+    let mut written = 0u64;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        written += chunk.len() as u64;
+        anyhow::ensure!(written <= size, "Upload size or SHA-256 mismatch.");
+        hasher.update(&chunk);
+        file.write_all(&chunk).await?;
     }
-    transfer_call(state, principal, "transfer_complete", &json!({"transferId": id}), true).await
+    file.flush().await?;
+    file.get_ref().sync_data().await?;
+    complete_upload(state, id, transfer, written, hex::encode(hasher.finalize()))
+}
+
+fn complete_upload(state: &AppState, id: &str, mut transfer: Value, size: u64, sha256: String) -> Result<Value> {
+    anyhow::ensure!(
+        transfer["size"].as_u64() == Some(size) && transfer["sha256"] == sha256,
+        "Upload size or SHA-256 mismatch."
+    );
+    transfer["complete"] = json!(true);
+    let updated = store(state)?.execute(
+        "UPDATE transfers SET body=?1 WHERE id=?2 AND expires>?3",
+        params![transfer.to_string(), id, now_ms()],
+    )?;
+    anyhow::ensure!(updated == 1, "Transfer not found or expired.");
+    Ok(json!({"transferId":id,"complete":true,"sha256":sha256}))
 }
 
 pub async fn transfer_call(
@@ -323,7 +343,7 @@ pub async fn transfer_call(
         )?;
         return Ok(json!({"ok":true}));
     }
-    let mut t = transfer(state, principal, a)?;
+    let t = transfer(state, principal, a)?;
     anyhow::ensure!(
         t["directUpload"] != true || name == "transfer_cancel",
         "This upload uses its temporary PUT URL."
@@ -395,16 +415,7 @@ pub async fn transfer_call(
             anyhow::ensure!(t["direction"] == "upload", "Not an upload.");
             let (size, sha256) =
                 tokio::task::spawn_blocking(move || crate::copies::checksum_file(&path)).await??;
-            anyhow::ensure!(
-                size == t["size"].as_u64().unwrap() && sha256 == t["sha256"],
-                "Upload size or SHA-256 mismatch."
-            );
-            t["complete"] = json!(true);
-            store(state)?.execute(
-                "UPDATE transfers SET body=?1 WHERE id=?2",
-                params![t.to_string(), id],
-            )?;
-            Ok(json!({"transferId":id,"complete":true,"sha256":t["sha256"]}))
+            complete_upload(state, id, t, size, sha256)
         }
         _ => anyhow::bail!("Unknown transfer tool."),
     }
@@ -454,14 +465,51 @@ mod tests {
         assert_eq!(stranger, "Transfer not found or expired.");
         let longer = send(alice, [bytes.clone(), vec![1]].concat()).await.unwrap_err().to_string();
         assert_eq!(longer, "Upload size or SHA-256 mismatch.");
+        let shorter = send(alice, bytes[..CHUNK].to_vec()).await.unwrap_err().to_string();
+        assert_eq!(shorter, "Upload size or SHA-256 mismatch.");
         let mut changed = bytes.clone();
         changed[CHUNK] = 8;
         assert_eq!(send(alice, changed).await.unwrap_err().to_string(), "Upload size or SHA-256 mismatch.");
         // The retry starts over, so the earlier bytes leave nothing behind.
-        let done = send(alice, bytes.clone()).await.unwrap();
+        let frames: Vec<_> = bytes.chunks(CHUNK / 3).map(|chunk| {
+            Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(chunk))
+        }).collect();
+        let done = receive_body(&state, alice, id, Body::from_stream(futures_util::stream::iter(frames))).await.unwrap();
         assert_eq!(done["complete"], true);
         assert_eq!(tokio::fs::read(transfer_path(&state, id).unwrap()).await.unwrap(), bytes);
         assert_eq!(send(alice, bytes.clone()).await.unwrap_err().to_string(), "Transfer is immutable.");
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn only_one_concurrent_body_can_complete_a_transfer() {
+        let root = std::env::temp_dir().join(format!("konae-transfer-race-{}", Uuid::new_v4()));
+        let (state, _) = crate::tests::login_test_state(&root, "public").await;
+        let principal = "owner:alice";
+        let bytes = b"file";
+        let sha256 = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(bytes));
+        let upload = transfer_call(&state, principal, "transfer_begin", &json!({"size": bytes.len(), "sha256": sha256}), false).await.unwrap();
+        let id = upload["transferId"].as_str().unwrap();
+        let (receiving, receive_started) = tokio::sync::oneshot::channel();
+        let (finish_body, body_released) = tokio::sync::oneshot::channel();
+        let body = Body::from_stream(futures_util::stream::once(async move {
+            receiving.send(()).unwrap();
+            body_released.await.unwrap();
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(bytes))
+        }));
+
+        let (first, second) = tokio::join!(receive_body(&state, principal, id, body), async {
+            receive_started.await.unwrap();
+            let mut second = std::pin::pin!(receive_body(&state, principal, id, Body::from(bytes.as_slice())));
+            let attempt = std::future::poll_fn(|context| std::task::Poll::Ready(second.as_mut().poll(context))).await;
+            assert!(attempt.is_pending());
+            finish_body.send(()).unwrap();
+            second.await
+        });
+
+        assert_eq!(first.unwrap()["complete"], true);
+        assert_eq!(second.unwrap_err().to_string(), "Transfer is immutable.");
+        assert_eq!(tokio::fs::read(transfer_path(&state, id).unwrap()).await.unwrap(), bytes);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
