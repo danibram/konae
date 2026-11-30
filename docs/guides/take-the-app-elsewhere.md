@@ -24,7 +24,43 @@ flowchart TB
 
 An export moves one app, and the folder runs on a Kernel alone or enters another Konae by import. A copy moves every app of an installation with its owners, and only a restore reads it.
 
-An export never moves sessions, email links, live API keys or signing secrets. People sign in again with their passwords, each API key arrives revoked so you issue new ones, and you set each secret again on the destination.
+An export never moves sessions, email links, live API keys or signing secrets. People sign in again with their passwords. Each API key arrives revoked, so you issue new ones. You set each secret again on the destination.
+
+## Before you start
+
+- **The app's folder.** Its `konae.json` holds the `id` of the published app. The examples use `/tmp/my-app`.
+- **An empty folder.** The export writes into it. The examples use `/tmp/my-app-export`.
+
+## Steps
+
+1. **Log in with `export_data`.** Skip this when the login saved in the folder already has it. `tool session_inspect` shows it in the `can` map.
+
+    ```sh
+    KONAE_EMAIL=you@example.com KONAE_PASSWORD=... \
+    bun run konae -- login --dir /tmp/my-app --url http://localhost:4173 --manage-users --export-data
+    ```
+
+2. **Export the folder with its data.** This writes the folder, with the published app's data, into an empty folder.
+
+    ```sh
+    bun run konae -- export --dir /tmp/my-app --out /tmp/my-app-export --with-data
+    ```
+
+3. **Try the export.** `dev` serves the folder in place on this machine, with its `data/`. To serve it on a server, run the `kernel` binary or the container, as [Run it without Konae](#run-it-without-konae) shows.
+
+    ```sh
+    bun run konae -- dev --dir /tmp/my-app-export
+    ```
+
+    To put the app into another Konae instead, follow [Import on the destination](#import-on-the-destination).
+4. **Set each signing secret and issue new API keys.** Secrets never travel, and each API key arrives revoked.
+
+## Check it worked
+
+- On the destination, sign in with an existing password and open one row the app owned.
+- After `project_export`, the read-back is `transfer_read`. Verify the size and SHA-256 of every download.
+- After `transfer_begin` or `transfer_complete`, the read-back is `transfer_status`. `transfer_write` answers `nextOffset`, the start of the next block, so it needs none. Bytes in an open transfer are not a Deployment.
+- After `release_apply` on the destination, the read-back is `project_inspect`.
 
 ## What the folder holds
 
@@ -42,29 +78,29 @@ my-app/
 
 `data/` holds password hashes and uploaded files, so keep an export with data private. The folder's `.gitignore` keeps `data/` and `.env` out of Git.
 
-The editor's Export and `konae export` also include generated developer files. The `project_export` MCP transfer carries `konae.json`, `app/` and `dist/`; each data component is a separate download.
+## Other ways to export
 
-## Export the app
+**The login.** Only an OAuth client on this machine, such as `login --browser --export-data`, gets `export_data`. Otherwise use a password login, or a token the owner creates in their browser session with that permission.
 
-1. Log in with `export_data`, unless the login saved in the folder already has it. `tool session_inspect` shows it in the `can` map. Only an OAuth client on this machine, such as `login --browser --export-data`, gets `export_data`. Otherwise use a password login or a token the owner creates in their browser session with that permission.
+**Without data.** `export` without `--with-data` writes the folder without `data/` and needs no credential.
 
-    ```sh
-    KONAE_EMAIL=you@example.com KONAE_PASSWORD=... \
-    bun run konae -- login --dir /tmp/my-app --url http://localhost:4173 --manage-users --export-data
-    ```
+**The editor.** Choose Export. A published app downloads as a tar of the folder with its data. An app not published yet downloads its sources and build. When `app/actions.json` differs from the actions the published app runs, the editor says that `app/` is ahead of `dist/` and `data/`.
 
-2. Write the folder, with the published app's data, into an empty folder. Without `--with-data` it writes the folder without `data/` and needs no credential.
+**MCP.** Call `project_export { projectId }`. It returns `folder`, a download of `konae.json`, `app/` and `dist/`, and a manifest with one download per part of `data/`. The parts are `database`, `identity`, `files` and, when the app recorded any, `usage`. Read each download with `transfer_read` and its `transferId` and `offset` until `nextOffset` equals `size`. Check its SHA-256, then call `transfer_cancel`.
 
-    ```sh
-    bun run konae -- export --dir /tmp/my-app --out /tmp/my-app-export --with-data
-    ```
+`sourcesAhead` compares `app/` with the release's `sourceDigest`. Older releases without a digest compare `app/actions.json` with the actions the release runs.
 
-3. Or, in the editor, choose Export. A published app downloads as a tar of the folder with its data; an app not published yet downloads its sources and build. When `app/actions.json` differs from the actions the published app runs, the editor says that `app/` is ahead of `dist/` and `data/`.
-4. Or over MCP, call `project_export { projectId }`. It returns `folder`, a download of `konae.json`, `app/` and `dist/`, and a manifest with one download per part of `data/`: `database`, `identity`, `files` and, when the app recorded any, `usage`. `sourcesAhead` compares `app/` with the release's `sourceDigest`. Older releases without a digest compare `app/actions.json` with the actions the release runs. Read each download with `transfer_read` and its `transferId` and `offset` until `nextOffset` equals `size`. Check its SHA-256, then call `transfer_cancel`.
+The editor's Export and `konae export` also include generated developer files. The `project_export` MCP transfer carries `konae.json`, `app/` and `dist/`, and each data component is a separate download.
 
 ## Run it without Konae
 
-The `kernel` binary serves an exported folder as it is, with its `data/`. The export's `konae.json` and `app/` carry saved drafts, while a separate released snapshot keeps the effective published settings, actions, schema and artifact identity. If `dist/` is unchanged, a new Kernel keeps that applied state even when the saved settings or sources are ahead. If the artifact changes, startup reads the current sources and applies their matching settings, actions and schema through the normal confirmation path. Legacy folders recover applied state from the Installation record and live database instead of treating `app/` drafts as released. The Kernel writes its own record into `.konae/` and prints the app's address. People sign in with the passwords they have.
+The `kernel` binary serves an exported folder as it is, with its `data/`. It writes its own record into `.konae/` and prints the app's address. People sign in with the passwords they have.
+
+The export holds two states of the app. `konae.json` and `app/` carry saved drafts. A separate released snapshot keeps the effective published settings, actions, schema and artifact identity.
+
+- When `dist/` is unchanged, a new Kernel keeps that applied state, even when the saved settings or sources are ahead.
+- When the artifact changes, startup reads the current sources and applies their matching settings, actions and schema through the normal confirmation path.
+- Legacy folders recover applied state from the Installation record and live database, and do not treat `app/` drafts as released.
 
 ### Get the binary
 
@@ -78,7 +114,10 @@ shasum -a 256 -c --ignore-missing SHA256SUMS
 chmod +x kernel-X.Y.Z-darwin-arm64
 ```
 
-On Linux, `sha256sum -c --ignore-missing SHA256SUMS` does the check. The binary is not signed, so a file saved from a browser may need `xattr -d com.apple.quarantine <file>` on macOS. The Linux binaries need glibc 2.36 or newer. The 0.6.0 release attached no binaries, so build from a checkout for that version.
+- On Linux, `sha256sum -c --ignore-missing SHA256SUMS` does the check.
+- The binary is not signed, so a file saved from a browser may need `xattr -d com.apple.quarantine <file>` on macOS.
+- The Linux binaries need glibc 2.36 or newer.
+- The 0.6.0 release attached no binaries, so build from a checkout for that version.
 
 To build it from a Konae checkout instead, which needs a Rust toolchain:
 
@@ -90,7 +129,7 @@ That writes `kernel-rs/target/debug/kernel`.
 
 ### On this machine
 
-`dev` serves the folder in place, with its `data/`, and restarts the Kernel when `app/` changes. The compiled CLI downloads the matching Kernel binary and verifies its checksum. Set `KONAE_KERNEL_BIN` to a local binary to use it instead. When running `dev` from a repository checkout without that variable, the checkout builds the Kernel with Cargo.
+`dev` serves the folder in place, with its `data/`, and restarts the Kernel when `app/` changes. The compiled CLI downloads the matching Kernel binary and verifies its checksum. Set `KONAE_KERNEL_BIN` to a local binary to use it instead. From a repository checkout without that variable, `dev` builds the Kernel with Cargo.
 
 ```sh
 KONAE_KERNEL_BIN="$PWD/kernel-X.Y.Z-darwin-arm64" bun run konae -- dev --dir /tmp/my-app-export
@@ -110,33 +149,22 @@ It prints `Serving <name> at http://<slug>.localhost:8787` and `Kernel listening
 
 ### In a container
 
-1. In the exported folder, copy the example settings.
+1. **Copy the example settings.** Run this in the exported folder.
 
     ```sh
     cp .env.example .env
     ```
 
-    The export fills `KONAE_KERNEL_IMAGE` with `ghcr.io/danibram/konae-kernel:<the version in konae.json>`. Add a mail transport if the app sends invitations or password resets. The Kernel seals queued email links with a key it writes to `mail-key` in its volume on the first start. To run a checkout's Kernel instead, build it from the Konae checkout, then set `KONAE_KERNEL_IMAGE=konae-kernel:local` in the exported folder's `.env`.
+    The export fills `KONAE_KERNEL_IMAGE` with `ghcr.io/danibram/konae-kernel:<the version in konae.json>`. Add a mail transport if the app sends invitations or password resets. The Kernel seals queued email links with a key it writes to `mail-key` in its volume on the first start.
 
-    If the published app has functions, the export selects the packaged StarlingMonkey runner and preparer, sets the worker identity and keeps the prepared component cache under the installation volume. The entrypoint creates the cache and drops to the Kernel UID before startup. Compose uses Docker's default security profiles and adds only `SETUID`, `SETGID` and `KILL` for the Kernel. The Wasm worker policy does not need cgroup delegation.
-
-    ```sh
-    scripts/build-functions-runner.sh <amd64|arm64> .konae/functions-runner
-    docker buildx build --build-context functions-runner=.konae/functions-runner \
-      --build-arg FUNCTIONS_RUNNER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-runner-wasm | awk '{print $1}')" \
-      --build-arg FUNCTIONS_DENO_RUNNER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-runner-deno | awk '{print $1}')" \
-      --build-arg FUNCTIONS_PREPARER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-prepare | awk '{print $1}')" \
-      -f Dockerfile.kernel -t konae-kernel:local .
-    ```
-
-2. From the exported folder, start it and read the address it prints.
+2. **Start it.** From the exported folder, start the Kernel and read the address it prints.
 
     ```sh
     docker compose up -d
     docker compose logs kernel
     ```
 
-    With the example settings the app answers at `http://<slug>.localhost:8787`. `KONAE_PORT` and `KONAE_PUBLIC_ORIGIN` in `.env` change the port. A function app's routes run through the runner in the matching Kernel image after `docker compose up -d`.
+    With the example settings the app answers at `http://<slug>.localhost:8787`. `KONAE_PORT` and `KONAE_PUBLIC_ORIGIN` in `.env` change the port.
 
 The Kernel runs as the person who owns the folder, so the files it writes into it stay theirs.
 
@@ -147,9 +175,24 @@ printf '%s' "$SECRET" | docker compose exec -T kernel kernel secret set orders_h
 docker compose restart kernel
 ```
 
+**Functions in a container.** If the published app has functions, the export selects the packaged StarlingMonkey runner and preparer, sets the worker identity and keeps the prepared component cache under the installation volume. The entrypoint creates the cache and drops to the Kernel UID before startup. Compose uses Docker's default security profiles and adds only `SETUID`, `SETGID` and `KILL` for the Kernel. The Wasm worker policy does not need cgroup delegation. A function app's routes run through the runner in the matching Kernel image after `docker compose up -d`.
+
+**A checkout's Kernel in a container.** Build the image from the Konae checkout, then set `KONAE_KERNEL_IMAGE=konae-kernel:local` in the exported folder's `.env`.
+
+```sh
+scripts/build-functions-runner.sh <amd64|arm64> .konae/functions-runner
+docker buildx build --build-context functions-runner=.konae/functions-runner \
+  --build-arg FUNCTIONS_RUNNER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-runner-wasm | awk '{print $1}')" \
+  --build-arg FUNCTIONS_DENO_RUNNER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-runner-deno | awk '{print $1}')" \
+  --build-arg FUNCTIONS_PREPARER_SHA256="$(shasum -a 256 .konae/functions-runner/konae-functions-prepare | awk '{print $1}')" \
+  -f Dockerfile.kernel -t konae-kernel:local .
+```
+
 ### Manage the app from the machine
 
-Outside Konae, the `kernel` binary's commands do what Konae's editor does for app users, keys and secrets. Each one calls the function the editor's tool calls, refuses with the same words, and prints the answer as JSON. They work while the Kernel serves, and the Kernel reads the Signup Policy from `konae.json` again when a command changes it. Under Compose, run each as `docker compose exec kernel kernel <command>`. On this machine, run the binary with the same `KONAE_DATA_DIR`, such as `KONAE_DATA_DIR=/tmp/kernel-data kernel-rs/target/debug/kernel users`.
+Outside Konae, the `kernel` binary's commands do what Konae's editor does for app users, keys and secrets. Each one calls the function the editor's tool calls, refuses with the same words, and prints the answer as JSON. They work while the Kernel serves. The Kernel reads the Signup Policy from `konae.json` again when a command changes it.
+
+Under Compose, run each as `docker compose exec kernel kernel <command>`. On this machine, run the binary with the same `KONAE_DATA_DIR`, such as `KONAE_DATA_DIR=/tmp/kernel-data kernel-rs/target/debug/kernel users`.
 
 ```sh
 docker compose exec kernel kernel users
@@ -164,37 +207,44 @@ docker compose exec kernel kernel maintenance on
 docker compose exec kernel kernel enter ana@example.com
 ```
 
-`enter` labels the entry with the login name of whoever ran it when the shell sets `USER`, and `operator` otherwise. Inside a container that is usually `operator`, so note who ran it. The Kernel's log, `docker compose logs kernel`, records the entry when the link is used, since a Kernel without Konae keeps no audit log. The exported `AGENTS.md` lists every command with its options. An export carries each API key revoked, so issue new ones with `kernel api-key create`.
+`enter` labels the entry with the login name of whoever ran it when the shell sets `USER`, and `operator` otherwise. Inside a container that is usually `operator`, so note who ran it. A Kernel without Konae keeps no audit log, so the Kernel's log, `docker compose logs kernel`, records the entry when the link is used.
+
+The exported `AGENTS.md` lists every command with its options. An export carries each API key revoked, so issue new ones with `kernel api-key create`.
 
 ## Serve the app on its own domain
 
-An app on an installation can answer on a domain of its own. Give the Deployment a custom domain with `bun run konae -- domain --dir /tmp/notes --deployment <id> --set notes.example.org` or `domain_set`, add the TXT record it prints, and run it again. The installation's operator routes the name to the Kernel and terminates TLS for it.
+An app on an installation can answer on a domain of its own. Give the Deployment a custom domain with `bun run konae -- domain --dir /tmp/my-app --set notes.example.org` or `domain_set`, add the TXT record it prints, and run it again. The installation's operator routes the name to the Kernel and terminates TLS for it. [Give the app an address](./give-the-app-an-address.md#add-a-custom-domain) has the steps.
 
-The page and its Server Actions answer from the same host. The SDK calls `/_konae/mcp` on the page's own host and the Kernel refuses an `Origin` that is not the app's, so you cannot serve the page from another host and call the Kernel across origins.
+The page and its Server Actions answer from the same host. The SDK calls `/_konae/mcp` on the page's own host, and the Kernel refuses an `Origin` that is not the app's. You cannot serve the page from another host and call the Kernel across origins.
 
 An export carries the custom hostname without its verification token, so the destination issues a new token and the name verifies again there.
 
 ## Import on the destination
 
-Into an app that already exists on another Konae, open App settings under **More** in the editor and choose the exported tar under **Import**. It backs up what it replaces first, never merges rows, and keeps the app's Signup Policy, address, secrets, sessions and API keys. Over MCP, `project_import` does the same with `replace` set to `sources`, `data` or `both`. On a bare `kernel`, stop it and run `kernel import <folder>`.
+**Into an app that already exists on another Konae.** In the editor, open App settings under **More** and choose the exported tar under **Import**. It backs up what it replaces first, never merges rows, and keeps the app's Signup Policy, address, secrets, sessions and API keys. Over MCP, `project_import` does the same with `replace` set to `sources`, `data` or `both`. On a bare `kernel`, stop it and run `kernel import <folder>`.
 
-Into a new app over MCP:
+**Into a new app over MCP.**
 
-1. Run `project_create` with the same `projectId`. Then set every secret the app's routes sign with, one command each, because a release that signs with an unset secret is refused. The value takes 16 to 512 characters. `--stdin value` reads it from standard input, so it stays out of the shell history. Use a credential for the destination, in `KONAE_MCP_TOKEN` or in a folder's `.konae/` from `login` there.
+1. **Create the project and set its secrets.** Run `project_create` with the same `projectId`. Then set every secret the app's routes sign with, one command each, because a release that signs with an unset secret is refused. The value takes 16 to 512 characters. `--stdin value` reads it from standard input, so it stays out of the shell history. Use a credential for the destination, in `KONAE_MCP_TOKEN` or in a folder's `.konae/` from `login` there.
 
     ```sh
     printf '%s' "$SECRET" | KONAE_MCP_TOKEN=<destination token> bun run konae -- tool secret_set '{"projectId":"app_...","name":"orders_hook"}' --stdin value --url <destination installation URL>
     ```
 
-2. For each part of the data the manifest lists, call `transfer_begin` with `size`, `sha256`, `projectId` and its name as `component`. Call `transfer_write` for each block, then `transfer_complete`.
-3. Upload the release JSON built from `app/` and `dist/`, with `initialPackage` holding the `manifest` and a `components` map of part name to `transferId`. Then call `release_plan` and `release_apply`. An import installs only into a project that has no Deployment yet. The same data imported again returns the first import.
-4. Issue new API keys. `api_keys_list` shows each key revoked at import.
+2. **Upload each part of the data.** For each part the manifest lists, call `transfer_begin` with `size`, `sha256`, `projectId` and its name as `component`. Call `transfer_write` for each block, then `transfer_complete`.
+3. **Release it.** Upload the release JSON built from `app/` and `dist/`, with `initialPackage` holding the `manifest` and a `components` map of part name to `transferId`. Then call `release_plan` and `release_apply`. An import installs only into a project that has no Deployment yet. The same data imported again returns the first import.
+4. **Issue new API keys.** `api_keys_list` shows each key revoked at import.
 
-`konae pull` and `konae dev --reset` are the same export and import for a laptop. `pull` exports the published app's data into `.konae/pull/data`, and `dev --reset` imports it into the folder's `data/` with the `kernel` binary's `import` command, after a backup. `konae push` goes the other way and imports the folder's `data/` into the published app with `project_import`, after a backup. [Bring existing data](./bring-existing-data.md) shows it.
+## The same move on a laptop
 
-## Check it worked
+`konae pull` and `konae dev --reset` are the same export and import for a laptop. `pull` exports the published app's data into `.konae/pull/data`. `dev --reset` imports it into the folder's `data/` with the `kernel` binary's `import` command, after a backup.
 
-- After `project_export`, the read-back is `transfer_read`. Verify the size and SHA-256 of every download.
-- After `transfer_begin` or `transfer_complete`, the read-back is `transfer_status`. `transfer_write` answers `nextOffset`, the start of the next block, so it needs none. Bytes in an open transfer are not a Deployment.
-- After `release_apply` on the destination, the read-back is `project_inspect`.
-- On the destination, sign in with an existing password and open one row the app owned.
+`konae push` goes the other way. It imports the folder's `data/` into the published app with `project_import`, after a backup. [Bring existing data](./bring-existing-data.md) shows it.
+
+## Read next
+
+- [Rehearse a source change locally](./rehearse-locally.md)
+- [Bring existing data](./bring-existing-data.md)
+- [Give the app an address](./give-the-app-an-address.md)
+- [Export and import reference](../reference/export-and-import.md)
+- [Operate an installation](../operate.md)

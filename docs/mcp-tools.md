@@ -1,14 +1,40 @@
 # MCP tools and guide topics
 
-An agent operates Konae through the owner's MCP on `/mcp`. The editor calls the same tools with the owner's browser session, so a person and an agent meet the same checks.
+This page lists every tool of the owner's MCP on `/mcp`, the permission each needs and the read-back after each write. It lists the guide topics too.
+
+Use the owner's MCP to manage apps. An app user's agent that reads its own rows uses [App MCP](./mcp-app-tools.md) instead, as [Send things out of the app](./what-konae-offers.md#send-things-out-of-the-app) explains.
+
+An agent operates Konae through these tools. The editor calls the same tools with the owner's browser session, so a person and an agent meet the same checks. [The reference](./reference/README.md) gives each tool's arguments, answers and refusals.
 
 ## Connect
 
-Configure the endpoint `<editor origin>/mcp` in an MCP client. The editor origin is `http://localhost:4173` under `bun run dev:local`, `http://app.localhost:8080` under Compose, and `https://app.<domain>` on an installation with `KONAE_DOMAIN` set. A client with OAuth discovers the server and opens a consent screen in the browser. The flow uses PKCE S256. Loopback clients receive a 24-hour token and may request `export_data`; other clients receive a one-hour token. Tokens have no refresh token. A client that supports headers can send a delegated token from `konae login` or `token_create`. The owner sign-in page at `/_konae/owner/login` establishes a browser session; the owner can create a delegated token from that session for 1, 7 or 30 days, capped at one hour under Clerk.
+Configure the endpoint `<editor origin>/mcp` in an MCP client. After connecting, call `session_inspect` and `platform_guide` with topic `rules`.
+
+| Installation | Editor origin |
+| --- | --- |
+| `bun run dev:local` | `http://localhost:4173` |
+| Compose | `http://app.localhost:8080` |
+| `KONAE_DOMAIN` set | `https://app.<domain>` |
+
+A client connects in one of two ways.
+
+- **OAuth.** The client discovers the server and opens a consent screen in the browser. The flow uses PKCE S256. `konae login --browser --export-data` uses the loopback flow.
+- **A header.** A client that supports headers sends a delegated token from `konae login` or `token_create`.
 
 ```text
 Authorization: Bearer YOUR_TOKEN
 ```
+
+The owner sign-in page at `/_konae/owner/login` opens a browser session. From that session the owner can create a delegated token for 1, 7 or 30 days, capped at one hour under Clerk.
+
+| OAuth client | Permissions | Token |
+| --- | --- | --- |
+| Redirects to `localhost`, `127.0.0.1` or `[::1]` | `read`, `write`, `publish` and `manage_users`, and may also request `export_data` | 24 hours |
+| Any other client | `read`, `write`, `publish` and `manage_users` | One hour |
+
+Clerk caps every token at one hour. Tokens have no refresh token. Consent describes the granted permissions and token expiry. It does not promise rollback.
+
+### Call a tool
 
 The endpoint takes one JSON-RPC 2.0 request per POST and needs no `initialize` first. A tool's answer is in `result.content[0].text`, and `result.structuredContent.result` holds the same value as JSON.
 
@@ -19,8 +45,6 @@ curl -s http://localhost:4173/mcp \
 ```
 
 From a folder you logged in to, `bun run konae -- tool session_inspect --dir ./my-app` makes the same call with the saved token. See [`tool` in the CLI](./cli.md#tool).
-
-OAuth offers `read`, `write`, `publish` and `manage_users`. A redirect to `localhost`, `127.0.0.1` or `[::1]` may also request `export_data` and receives a 24-hour token. Other clients receive a one-hour token. Clerk caps tokens at one hour. Consent describes the granted permissions and token expiry; it does not promise rollback. `konae login --browser --export-data` uses the loopback flow. After connecting, call `session_inspect` and `platform_guide` with topic `rules`.
 
 ## platform_guide topics
 
@@ -33,7 +57,7 @@ OAuth offers `read`, `write`, `publish` and `manage_users`. A redirect to `local
 | `credentials` | `konae login` and its flags, `login --browser`, `konae secret set`, OAuth, what each permission allows, and the refusal a missing permission gives. |
 | `development` | The CLI cycle: `init`, `dev`, `build`, `publish`, `pull`, `push`, `sql`, `events`, `secret`, `hostname`, `contract` and `conform`. |
 | `actions` | The `actions.json` format and its rules. |
-| `sdk` | The `window.miniapp` modules, rendered from `src/sdk/contract.ts`. |
+| `sdk` | The `window.miniapp` modules, rendered from the SDK contract. |
 | `publishing` | `konae publish`, then the same release steps as MCP calls, the schema change, the first Signup Policy, the generated hostname, custom domain, path address and maintenance. |
 | `users` | Signup Policy, Google sign-in, invitations, app accounts, entering as a user, and roles inside an app. |
 | `portability` | Export, running the folder on a `kernel` binary without Konae, and import into a new or an existing app. |
@@ -41,7 +65,9 @@ OAuth offers `read`, `write`, `publish` and `manage_users`. A redirect to `local
 
 ## Permissions
 
-The catalog of tools depends on the credential. A call to a tool the credential does not list answers `Unknown tool or insufficient permission.` and names the permission it needs. `session_inspect` returns `can` for the scopes the credential holds. Decide from `can`, not from memory of which flag login took.
+The catalog of tools depends on the credential. `session_inspect` returns `can` for the scopes the credential holds. Decide from `can`, not from memory of which flag login took.
+
+A call to a tool the credential does not list answers `Unknown tool or insufficient permission.` and names the permission it needs.
 
 | Permission | Tools |
 | --- | --- |
@@ -53,17 +79,15 @@ The catalog of tools depends on the credential. A call to a tool the credential 
 | `export_data` | `project_export` and reading its downloads |
 | The owner's browser session | `tokens_list`, `token_create`, `token_revoke` and `app_user_enter` |
 
-`transfer_begin`, `transfer_write` and `transfer_complete` need `write` or `publish`; `transfer_read` and `transfer_status` need `read`, or `export_data` for an export's downloads. `transfer_cancel` accepts a credential with `read`, `write`, `publish` or `export_data`. A live transfer with a project ID needs that project's grant. A consumed transfer ID retained in a release plan still has a project mapping and needs the same grant. A scoped credential can act only on the existing project IDs it names and cannot create a project. An active upload without a project ID cannot be canceled with a scoped credential because Konae cannot check its grant. Only an unknown or missing ID with no retained project mapping takes the scope-only no-op path.
-
-After a successful `release_apply`, Konae cancels the release JSON upload, any separate source upload and the package component uploads named by the release. The plan stores those IDs so a retry can finish cleanup after a fault. Replaying `release_apply` returns its saved receipt and runs cleanup again. A failed apply or a plan awaiting schema confirmation leaves its uploads available; `release_plan` alone does not consume them.
+| Transfer tool | Needs |
+| --- | --- |
+| `transfer_begin`, `transfer_write`, `transfer_complete` | `write` or `publish` |
+| `transfer_read`, `transfer_status` | `read`, or `export_data` for an export's downloads |
+| `transfer_cancel` | `read`, `write`, `publish` or `export_data` |
 
 A delegated token cannot create tokens or add permissions to itself. Run `konae login` again with the flag.
 
-## FTPS credential tools
-
-The app runtime provides `ftps_upload_create { destination }` and `ftps_upload_status { uploadId }` to a signed-in app user. The owner tools require `manage_users`. Use `ftps_credentials_list { projectId }` to read credentials, `ftps_device_create { projectId, destination, label }` to create one, `ftps_device_rotate { projectId, credentialId }` to replace its password, and `ftps_credential_revoke { projectId, credentialId }` to revoke it. Read `ftps_credentials_list` after each owner change. Read `ftps_upload_status` to check a member upload.
-
-Create and rotate return the password once. List, revoke and status never return it. Keep the password out of prompts, audit records, generated app files and conversation history. Read [Receive files over FTPS](./ftps.md) for the two destination kinds and their access rules.
+[Transfer grants and cleanup](#transfer-grants-and-cleanup) covers project grants on transfers.
 
 ## Tools by group
 
@@ -92,17 +116,32 @@ Create and rotate return the password once. List, revoke and status never return
 | App runtime, with an app session | `auth_session`, `auth_logout`, `actions_invoke`, `files_list`, `files_upload`, `files_read`, `files_update`, `files_delete` |
 | App accounts, before sign-in | `auth_signup`, `auth_verify`, `auth_recover`, `auth_reset` |
 
-Turn on incoming routes with `module_set` for `http`, and outgoing call actions with `module_set` for `calls`. Each requires `actions`. Read the current state with `modules_read` first and read it back after the change. API keys stay separate operations: creating a key requires `http`, while listing and revoking keys remain available with `http` off. `connects` stays in the Capsule manifest because it controls the page's `connect-src`.
+Turn on incoming routes with `module_set` for `http`, and outgoing call actions with `module_set` for `calls`. Each requires `actions`. Read the current state with `modules_read` first, and read it back after the change.
 
-The app runtime's complete inventory has 18 tools: `auth_session`, `auth_logout`, `actions_invoke`, `files_list`, `files_read`, `files_upload`, `files_update`, `files_delete`, `transfer_read`, `transfer_status`, `transfer_cancel`, `transfer_begin`, `transfer_write`, `transfer_complete`, `auth_signup`, `auth_verify`, `auth_recover` and `auth_reset`. A signed-in app user may call all 18. An unsigned visitor on a public Deployment may call 11: `auth_session`, `actions_invoke`, `files_list`, `files_read`, `transfer_read`, `transfer_status`, `transfer_cancel`, `auth_signup`, `auth_verify`, `auth_recover` and `auth_reset`. An unsigned visitor on a private Deployment may call only the four account tools. The runtime endpoint is `/_konae/mcp` on the app's host. These tools are distinct from the owner's operations MCP on `/mcp`.
+API keys stay separate operations. Creating a key requires `http`. Listing and revoking keys stay available with `http` off. `connects` stays in the Capsule manifest because it controls the page's `connect-src`.
 
-[The reference](./reference/README.md) gives each tool's arguments, answers and refusals, and [the walkthrough](./mcp-walkthrough.md) runs them in order on one app.
+[The walkthrough](./mcp-walkthrough.md) runs the tools in order on one app.
+
+### App runtime tools
+
+The runtime endpoint is `/_konae/mcp` on the app's host. Its tools are distinct from the owner's operations MCP on `/mcp`. The complete inventory has 18 tools: `auth_session`, `auth_logout`, `actions_invoke`, `files_list`, `files_read`, `files_upload`, `files_update`, `files_delete`, `transfer_read`, `transfer_status`, `transfer_cancel`, `transfer_begin`, `transfer_write`, `transfer_complete`, `auth_signup`, `auth_verify`, `auth_recover` and `auth_reset`.
+
+| Caller | Tools it may call |
+| --- | --- |
+| A signed-in app user | All 18 |
+| An unsigned visitor on a public Deployment | 11: `auth_session`, `actions_invoke`, `files_list`, `files_read`, `transfer_read`, `transfer_status`, `transfer_cancel`, `auth_signup`, `auth_verify`, `auth_recover` and `auth_reset` |
+| An unsigned visitor on a private Deployment | Only the four account tools |
 
 ## Read back after every write
 
 Every tool that writes has a way to observe its effect through the same door. After a write, call the read-back before retrying or telling the owner it worked. Verify a `service_timeout` or an interrupted call the same way. Bytes in an open transfer are not a Deployment. `transfer_status` reads staging, and `project_inspect` reads a release that consumed them.
 
-Two writes answer with their own observation, so no second call follows them. `transfer_write` answers `nextOffset`, where the next block starts; call `transfer_status` only to resume after an interrupted call. `release_plan` changes nothing live, and its answer is the plan; pass its `planId` to `release_apply`, because another `release_plan` makes a new plan with a new `planId`. After `transfer_cancel`, `transfer_status` answers `Transfer not found or expired.`, and that answer is the cancel confirmed.
+Two writes answer with their own observation, so no second call follows them.
+
+- `transfer_write` answers `nextOffset`, where the next block starts. Call `transfer_status` only to resume after an interrupted call.
+- `release_plan` changes nothing live, and its answer is the plan. Pass its `planId` to `release_apply`, because another `release_plan` makes a new plan with a new `planId`.
+
+After `transfer_cancel`, `transfer_status` answers `Transfer not found or expired.`, and that answer is the cancel confirmed.
 
 | Write | Read-back |
 | --- | --- |
@@ -149,6 +188,38 @@ Two writes answer with their own observation, so no second call follows them. `t
 | `files_update` | `files_list` |
 | `files_delete` | `files_list` |
 | `actions_invoke` | `actions_invoke` |
+
+## FTPS credential tools
+
+The app runtime gives a signed-in app user two tools:
+
+- `ftps_upload_create { destination }` starts a member upload;
+- `ftps_upload_status { uploadId }` checks it.
+
+The owner tools require `manage_users`.
+
+| Owner tool | What it does |
+| --- | --- |
+| `ftps_credentials_list { projectId }` | Reads the credentials. Read it after each owner change |
+| `ftps_device_create { projectId, destination, label }` | Creates a device credential |
+| `ftps_device_rotate { projectId, credentialId }` | Replaces its password |
+| `ftps_credential_revoke { projectId, credentialId }` | Revokes it |
+
+Create and rotate return the password once. List, revoke and status never return it. Keep the password out of prompts, audit records, generated app files and conversation history. Read [Receive files over FTPS](./ftps.md) for the two destination kinds and their access rules.
+
+## Transfer grants and cleanup
+
+A live transfer with a project ID needs that project's grant. A consumed transfer ID retained in a release plan still has a project mapping and needs the same grant.
+
+A scoped credential can act only on the existing project IDs it names and cannot create a project. It cannot cancel an active upload without a project ID, because Konae cannot check its grant. Only an unknown or missing ID with no retained project mapping takes the scope-only no-op path.
+
+After a successful `release_apply`, Konae cancels the release JSON upload, any separate source upload and the package component uploads named by the release. The plan stores those IDs so a retry can finish cleanup after a fault. Replaying `release_apply` returns its saved receipt and runs cleanup again.
+
+A failed apply or a plan awaiting schema confirmation leaves its uploads available. `release_plan` alone does not consume them.
+
+## For people who change Konae
+
+The `sdk` topic is rendered from `src/sdk/contract.ts`.
 
 ## Read next
 

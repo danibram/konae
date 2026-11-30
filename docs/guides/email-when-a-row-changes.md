@@ -2,17 +2,18 @@
 
 Add `notify` to a mutation, and the Kernel queues a notice whenever its statement changes a row.
 
-## How it works
+## Before you start
 
-A notice goes to the app's contact email, to the calling app user, or to the app users a changed row names. It never goes to an address from the input or from a row. The mutation answers the same whether or not the notice goes out. The subject and body are templates. They take only `{input.<key>}` for one of the action's input bindings, `{actor.id}`, `{kernel.now}`, `{changes.count}` and, in the body, `{changes}`.
+- **A mutation in `actions.json`.** [Add a Server Action](./add-a-server-action.md) shows how to declare one.
+- **An installation that can send.** Call `mail_status` and look for `sending: true`. Without a mail transport the Kernel queues nothing and Usage records `no-transport`.
 
 ## Steps
 
-1. Pick the recipient.
+1. **Pick the recipient.**
     - `"owner"` sends to the app's contact email, `contactEmail` in `konae.json`. Set it in App settings or with `contact_email_set`. A first publish from Konae fills it with the owner's email.
-    - `"actor"` sends to the calling app user, once that account has proved its email with a verification, invitation or recovery link.
+    - `"actor"` sends to the calling app user, once that account has proved its email with a verification, invitation or recovery link. [Email the caller](#email-the-caller) shows the block.
     - `{ "column": "<name>" }` sends one notice to each verified app user whose ID a changed row holds in that column.
-2. Add `notify` to a mutation. This one emails the contact email when someone joins a waitlist.
+2. **Add `notify` to a mutation.** This one emails the contact email when someone joins a waitlist.
 
     ```json
     "waitlist.join": {
@@ -32,23 +33,8 @@ A notice goes to the app's contact email, to the calling app user, or to the app
     }
     ```
 
-3. To email the person who called, use `"to": "actor"`. This one confirms an order, on a mutation with a `print` input.
-
-    ```json
-    "notify": {
-      "to": "actor",
-      "subject": "Your order for {input.print}",
-      "body": "We have your order for {input.print}.\nYour account is {actor.id}."
-    }
-    ```
-
-4. To list the changed rows in the body, name up to 8 of their columns in `"changes"` and write `{changes}` in the body. The subject takes `{changes.count}` only.
-5. Keep within the limits. The subject is 1 to 120 characters on one line. The body is 1 to 2000 characters, with line breaks and no other control characters. `notify` belongs on a mutation, never on a query or a signal action. An address or `{input.email}` as `to` is refused.
-6. Make sure the installation can send. Call `mail_status` and look for `sending: true`. Without a mail transport the Kernel queues nothing and Usage records `no-transport`. With `KONAE_MAIL_TRANSPORT=development`, `mail_status` reports `sending: true` and `delivery: "local-mailbox"`, and every notice goes to the server's `mailbox.jsonl` instead of a person.
-
-## When no email goes out
-
-The Kernel queues a notice only when the statement changed a row. A guard's refusal, an `INSERT ... ON CONFLICT DO NOTHING` that stored nothing and a failed statement send nothing. Usage counts each notice under `notify` with a reason: `queued`, or one such as `owner-has-no-email` (no contact email), `no-account` (`actor` with a visitor, a key or a scheduled run) or `unverified-email`.
+3. **List the changed rows, if the email needs them.** Name up to 8 of their columns in `"changes"` and write `{changes}` in the body. The subject takes `{changes.count}` only.
+4. **Call the mutation.** Use the page, or try it on `konae dev`, where the email stays on your machine.
 
 ## Check it worked
 
@@ -58,6 +44,35 @@ The Kernel queues a notice only when the statement changed a row. A guard's refu
 - After `release_apply`, read the Deployment back with `project_inspect`. Delivered means a mail server took the message, not that a person read it.
 
 The editor preview sends no notice and has no Usage store. Try `notify` on `konae dev` or on a Deployment.
+
+## How it works
+
+A notice goes to the app's contact email, to the calling app user, or to the app users a changed row names. It never goes to an address from the input or from a row. The mutation answers the same whether or not the notice goes out. The subject and body are templates. They take only `{input.<key>}` for one of the action's input bindings, `{actor.id}`, `{kernel.now}`, `{changes.count}` and, in the body, `{changes}`.
+
+With `KONAE_MAIL_TRANSPORT=development`, `mail_status` reports `sending: true` and `delivery: "local-mailbox"`, and every notice goes to the server's `mailbox.jsonl` instead of a person.
+
+## Email the caller
+
+To email the person who called, use `"to": "actor"`. This one confirms an order, on a mutation with a `print` input.
+
+```json
+"notify": {
+  "to": "actor",
+  "subject": "Your order for {input.print}",
+  "body": "We have your order for {input.print}.\nYour account is {actor.id}."
+}
+```
+
+## Limits
+
+- The subject is 1 to 120 characters on one line.
+- The body is 1 to 2000 characters, with line breaks and no other control characters.
+- `notify` belongs on a mutation, never on a query or a signal action.
+- An address or `{input.email}` as `to` is refused.
+
+## When no email goes out
+
+The Kernel queues a notice only when the statement changed a row. A guard's refusal, an `INSERT ... ON CONFLICT DO NOTHING` that stored nothing and a failed statement send nothing. Usage counts each notice under `notify` with a reason: `queued`, or one such as `owner-has-no-email` (no contact email), `no-account` (`actor` with a visitor, a key or a scheduled run) or `unverified-email`.
 
 ## Read next
 
