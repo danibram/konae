@@ -1,8 +1,6 @@
 # The Gate and the Kernel
 
-Server functions have a separate bundle validation and runtime path. The editor preview does not execute them; `konae dev` and deployments require a configured paired runner. See [Server functions](./functions.md).
-
-A Capsule meets two checks. The Validation Gate runs in the editor before Apply. The Kernel runs the same checks again at every release, and when the `kernel` binary starts an app folder, such as an export on another machine.
+Konae checks an app's files twice, with the same rules. The Validation Gate checks a change in the editor before you apply it. The Kernel checks the app again at every publish, and when the `kernel` binary starts an app folder on another machine.
 
 ```mermaid
 flowchart TB
@@ -20,35 +18,32 @@ flowchart TB
   GATE & PLAN & START -->|"a rule is broken"| REF["Refusal<br/>code, message and hint,<br/>the same at every door"]
 ```
 
-The same Capsule meets a door in three places: the Gate in the editor, `release_plan` on the Kernel that publishes it, and the `kernel` binary that starts the folder on another machine. Shared rule suites run against case files on both sides. Root-relative paths have TypeScript-only cases; hostname, path state and schema change have Kernel-only cases. The shared declarations refuse with the same code and sentence.
+The same Capsule meets a door in three places: the Gate in the editor, `release_plan` on the Kernel that publishes it, and the `kernel` binary that starts the folder elsewhere. Each refuses a broken declaration with the same code and sentence.
 
 ## Why two doors
 
-The app has to leave with its rules unchanged. If the editor accepted a statement that the Kernel on another machine refused, the app could not move. So both doors refuse a declaration with the same words, and each rule has one case file that both test suites run.
+The app has to leave with its rules unchanged. If the editor accepted a statement that a Kernel on another machine refused, the app could not move. So both doors refuse with the same words, and each rule has one case file that both test suites run. [How the two doors stay the same](#how-the-two-doors-stay-the-same) shows where they live.
 
-| Door | Where | When |
-| --- | --- | --- |
-| Validation Gate | `src/agent/gate.ts`, with the parser in `src/kernel/actions.ts` | Before a change is applied to the project |
-| Kernel | `kernel-rs/kernel/src/actions/` | At `release_plan`, and when the `kernel` binary starts an app folder |
+## What the Gate checks
 
-The Gate runs three stages. `schema` runs `schema.sql` twice on a fresh database. `actions` parses `actions.json` and prepares every statement against that schema. `preview-rows` runs `schema.sql` on a copy of the preview's own rows and prepares every action against the result. When all three hold, the editor shows "Validated. Schema, preview rows and actions hold." When preview rows could not be checked because the preview schema lacks a declared table or column, it reports `PREVIEW_BEHIND`, names the difference and says to try on `konae dev` or a Deployment. Its summary says the row checks were skipped.
+The Gate runs three stages.
 
-`schema.sql` states what the database should be. At `release_plan` the Kernel loads it into a scratch database, compares tables, columns and indexes with the live database and returns the change (`kernel-rs/kernel/src/app_data/schema_change.rs`). A new table, column or index applies. A dropped table, a dropped column or a retyped column comes back as a plan with its statements and what they lose, and `release_apply` runs it only with that plan's `confirmSchema`. A table SQLite cannot change in place is rebuilt in one transaction, following the SQLite page on ALTER TABLE, and every column that still exists keeps its values. The preview keeps its own test rows and only re-runs `schema.sql`; if a declared table or column is missing from preview, the Gate marks preview rows unchecked and gives the truthful `PREVIEW_BEHIND` warning.
+1. `schema` runs `schema.sql` twice on a fresh database.
+2. `actions` parses `actions.json` and prepares every statement against that schema.
+3. `preview-rows` runs `schema.sql` on a copy of the preview's own rows and prepares every action against the result.
 
-## Case files
+When all three hold, the editor shows "Validated. Schema, preview rows and actions hold."
 
-These shared files live in `kernel-rs/kernel/src`, and both sides parse the same cases. They include the following. Additional one-sided cases live beside the code that owns them.
+The preview keeps its own test rows and only re-runs `schema.sql`, so it never changes a table it already has. When the preview lacks a table or column the schema declares, the Gate reports `PREVIEW_BEHIND`. It names the difference, marks the row checks skipped, and says to try the change on `konae dev` or a Deployment.
 
-- `sql-rule-cases.json`, for statements
-- `action-cases.json`, for an action's name, access, kind, bindings and size
-- `http-binding-cases.json`, for routes and their callers
-- `signal-cases.json`, for Signals
-- `guard-cases.json`, for guards
-- `signature-cases.json`, for route signatures
-- `schedule-cases.json`, for schedules
-- `call-cases.json`, for call actions and `connects`
+## Schema changes at publish
 
-The query bound is `src/lib/query-bound.ts` on one side and its port in `kernel-rs/kernel/src/actions/sql.rs` on the other (ADR-0004).
+`schema.sql` states what the database should be. At `release_plan` the Kernel loads it into a scratch database, compares its tables, columns and indexes with the live database, and works out the change.
+
+- A new table, column or index applies on its own.
+- A dropped table, a dropped column or a retyped column comes back as a plan. The plan lists its statements and what they lose. `release_apply` runs it only with that plan's `confirmSchema`.
+
+A table SQLite cannot change in place is rebuilt in one transaction, following the SQLite page on ALTER TABLE. Every column that still exists keeps its values.
 
 ## The LIMIT rule
 
@@ -71,13 +66,15 @@ These do not satisfy the rule.
 - A statement that uses `OVER` and has no `LIMIT`.
 - A `GROUP BY` with no `LIMIT`, since the result grows with the data.
 
-The refusal reads `Action <name> <reason> Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.` The reason is one sentence from `unboundedQueryReason` in `src/lib/query-bound.ts`, such as `reads rows and has no LIMIT.` or `uses OVER, which keeps one result row per stored row, and has no LIMIT.`
+The refusal reads `Action <name> <reason> Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.` The reason is one sentence, such as `reads rows and has no LIMIT.` or `uses OVER, which keeps one result row per stored row, and has no LIMIT.`
 
 ## What a refusal looks like
 
 A refused Capsule answers `{ code, message, hint }`. An MCP tool puts it under `structuredContent.error` and keeps the sentence in `content[0].text`. The editor's Gate gives the same code and sentence.
 
 Branch on `code`, never on `message`. A code never changes once released. A sentence may.
+
+`hint.fix` says who clears the refusal.
 
 **capsule.** An edit to the app's files clears it. Change the file the message names and check again.
 
@@ -89,7 +86,37 @@ The `refusals` topic of `platform_guide` lists every code with its fix.
 
 ## What the Gate does not check
 
-The Gate checks the schema and the declarations in `actions.json`, `functions.json` and `crons.json`. It also refuses a Capsule that uses `miniapp.files` while the `files` module is off. Of the pages, it checks only that one runs the entrypoint. When every page is a whole document that loads no script, the Gate and the build refuse with the same sentence, which names the page and the entrypoint. The Kernel's release check reads `actions.json` and `schema.sql`, never the sources of the pages, so it has no such check. A page that names a missing file fails at build or release, not at `validate_capsule`. The Gate also does not judge a Build Artifact. The builders refuse a bad reference. See [Named divergences](./divergences.md).
+The Gate checks the schema and the declarations in `actions.json`, `functions.json` and `crons.json`. It also refuses a Capsule that uses `miniapp.files` while the `files` module is off.
+
+Of the pages, it checks only that one runs the entrypoint. When every page is a whole document that loads no script, the Gate and the build refuse with the same sentence, which names the page and the entrypoint. The Kernel's release check reads `actions.json` and `schema.sql`, never the pages, so it has no such check.
+
+A page that names a missing file passes `validate_capsule` and fails at build or release. The Gate does not judge a Build Artifact either. The builders refuse a bad reference. See [Named divergences](./divergences.md).
+
+Server functions have their own bundle checks and runtime. The editor preview does not run them. `konae dev` and a Deployment need a configured runner. See [Server functions](./functions.md).
+
+## How the two doors stay the same
+
+This part is for people who change Konae itself.
+
+| Door | Code | When it runs |
+| --- | --- | --- |
+| Validation Gate | `src/agent/gate.ts`, with the parser in `src/kernel/actions.ts` | Before a change is applied to the project |
+| Kernel | `kernel-rs/kernel/src/actions/` | At `release_plan`, and when the `kernel` binary starts an app folder |
+
+The schema change lives in `kernel-rs/kernel/src/app_data/schema_change.rs`. The query bound is `src/lib/query-bound.ts` on one side, where `unboundedQueryReason` writes the refusal's reason, and its port in `kernel-rs/kernel/src/actions/sql.rs` on the other (ADR-0004).
+
+Both sides parse the same case files in `kernel-rs/kernel/src`:
+
+- `sql-rule-cases.json`, for statements
+- `action-cases.json`, for an action's name, access, kind, bindings and size
+- `http-binding-cases.json`, for routes and their callers
+- `signal-cases.json`, for Signals
+- `guard-cases.json`, for guards
+- `signature-cases.json`, for route signatures
+- `schedule-cases.json`, for schedules
+- `call-cases.json`, for call actions and `connects`
+
+Some rules are tested on one side only, next to the code that owns them. Root-relative paths have TypeScript-only cases. Hostname, path state and schema change have Kernel-only cases.
 
 ## Read next
 
