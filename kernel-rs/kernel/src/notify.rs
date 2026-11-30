@@ -410,12 +410,17 @@ pub(crate) fn record_delivery_result(data_root: &std::path::Path, scope: &str, i
         transaction.commit()?;
         return Ok(Some(false));
     }
+    let first_receipt = payload["results"].get(recipient).is_none();
     if !payload["results"].is_object() { payload["results"] = Value::Object(Map::new()); }
     payload["results"][recipient] = Value::String(result.to_owned());
     let json = serde_json::to_string(&payload)?;
     let changed = transaction.execute("UPDATE __konae_notify_intents SET payload_json=?1 WHERE id=?2", rusqlite::params![json, intent_id])?;
     anyhow::ensure!(changed == 1, "Mail receipt for notice intent {intent_id} did not reach the app database.");
     transaction.commit()?;
+    if first_receipt && let Some(action) = payload["action"].as_str() {
+        let outcome = result.strip_prefix("refused:").unwrap_or("queued");
+        crate::usage::count(data_root, app, crate::usage::Operation::Notify(format!("{action}: {outcome}")));
+    }
     Ok(Some(true))
 }
 
@@ -910,6 +915,36 @@ fn verified_email(state: &AppState, deployment_id: &str, account: &str) -> anyho
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn usage_counts_one_notice_outcome_per_intent_and_recipient() {
+        let root = std::env::temp_dir().join(format!("konae-notice-usage-{}", uuid::Uuid::new_v4()));
+        let app = "booking";
+        let database = crate::layout::database(&root, app);
+        std::fs::create_dir_all(database.parent().unwrap()).unwrap();
+        let connection = Connection::open(database).unwrap();
+        ensure_intent_schema(&connection).unwrap();
+        connection.execute(
+            "INSERT INTO __konae_notify_intents (id,payload_json,state,created_at) VALUES ('test',?1,'pending',1)",
+            [json!({"action":"bookings.create"}).to_string()],
+        ).unwrap();
+        drop(connection);
+        let today = crate::usage::day(crate::now_ms());
+        for (recipient, result) in [
+            ("first", "queued"), ("first", "queued"), ("first", "delivered"),
+            ("second", "delivered"), ("third", "refused:unverified-email"), ("third", "refused:unverified-email"),
+        ] {
+            record_delivery_result(&root, "deployment:booking", "test", recipient, result).unwrap();
+        }
+        crate::usage::flush();
+        let end = crate::usage::day(crate::now_ms());
+        let usage = crate::usage::read_usage(&crate::layout::usage(&root, app), &today, &end).unwrap();
+        assert_eq!(usage["totals"], json!([
+            {"kind":"notify","name":"bookings.create: queued","count":2},
+            {"kind":"notify","name":"bookings.create: unverified-email","count":1}
+        ]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[tokio::test]
     async fn startup_wakes_a_committed_notice_when_its_post_commit_signal_was_lost() {

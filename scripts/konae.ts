@@ -6,6 +6,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
+import { checkAppTypes, needsTypeCheck } from "../src/lib/typecheck-app.mjs";
 import { createInterface } from "node:readline/promises";
 import { McpClient } from "../src/mcp/client";
 import { packageComponentFiles, type PackageComponentName } from "../src/lib/portable-package";
@@ -47,7 +48,7 @@ import { importWithLocalKernel, rehearsePulledSnapshot } from "./rehearse";
 
 const candidateRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const toolRoot = existsSync(path.join(candidateRoot, "kernel-rs/Cargo.toml")) ? candidateRoot : undefined;
-type EmbeddedResources = { templates: string; runtime: string; staticArtifact: string; localBuilder: string; nodeCompat: string; nodeCompatProviders: string; parserSource: string; parserLicense: string; typeScriptLibs: Record<string, string> };
+type EmbeddedResources = { templates: string; runtime: string; staticArtifact: string; localBuilder: string; typecheckApp: string; nodeCompat: string; nodeCompatProviders: string; parserSource: string; parserLicense: string; typeScriptLibs: Record<string, string> };
 const embeddedResources = (globalThis as typeof globalThis & { __KONAE_RESOURCES__?: EmbeddedResources }).__KONAE_RESOURCES__;
 let shutdownSignalCode: number | undefined;
 type Project = { id: string; name: string; slug: string; manifest: Record<string, unknown>; files?: Record<string, string> };
@@ -517,6 +518,7 @@ async function hasPackageBuild(root: string) {
 async function refreshPageBuilder(root: string, sdk: boolean, authored: ReadonlySet<string> = new Set()) {
   const generated = await folderFiles(root, await readSettings(root));
   const resources = generated.filter((entry) => entry.path === "scripts/build.mjs" || entry.path === "scripts/local-builder.mjs"
+    || entry.path === "scripts/typecheck-app.mjs"
     || entry.path === "scripts/node-compat.js" || entry.path === "scripts/node-compat-providers.js"
     || entry.path === "scripts/static-artifact.mjs" || entry.path === "scripts/babel-parser.cjs" || entry.path === "scripts/BABEL-PARSER-LICENSE"
     || sdk && entry.path === "scripts/runtime.js").map(({ path: relative, contents }) => [relative, contents] as const);
@@ -600,7 +602,8 @@ export async function buildLocal(root: string, options: { development?: boolean;
   const sdkEnabled = sdkRequired(functionsContext.modules, files, settings?.visibility ?? "private");
   await refreshActionTypes(root);
   const paths = await capsulePaths(root);
-  if (paths.some((file) => (file.startsWith("src/") || file.startsWith("functions/")) && /\.(?:ts|tsx|mts|cts)$/.test(file) && !/\.d\.[mc]?ts$/.test(file))) typecheckApp(root);
+  const functionEntries = Object.values(functions?.functions ?? {}).map(({ entry }) => entry);
+  if (needsTypeCheck(paths, functionEntries)) typecheckApp(root, functionEntries);
   if (await hasPackageBuild(root)) {
     await refreshPageBuilder(root, sdkEnabled, authoredBuildFiles);
     // A folder's own scripts/static-artifact.mjs may predate this refusal, so it runs here too.
@@ -636,30 +639,8 @@ export async function buildLocal(root: string, options: { development?: boolean;
   return { artifact, serverArtifact, source, files };
 }
 
-/** Checks app TypeScript with the same tsconfig used by the folder build script. */
-function typecheckApp(root: string) {
-  if (!existsSync(path.join(root, "tsconfig.json"))) return;
-  const configFile = ts.readConfigFile(path.join(root, "tsconfig.json"), ts.sys.readFile);
-  if (configFile.error) throw Error(ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n"));
-  const config = ts.parseJsonConfigFileContent(configFile.config, ts.sys, root);
-  const host = ts.createCompilerHost(config.options);
-  const libDirectory = path.dirname(ts.getDefaultLibFilePath(config.options));
-  const embeddedLibrary = (fileName: string) => {
-    if (path.resolve(path.dirname(fileName)) !== path.resolve(libDirectory)) return undefined;
-    return embeddedResources?.typeScriptLibs[path.basename(fileName)];
-  };
-  const originalFileExists = host.fileExists.bind(host);
-  const originalReadFile = host.readFile.bind(host);
-  const originalGetSourceFile = host.getSourceFile.bind(host);
-  host.fileExists = (fileName) => embeddedLibrary(fileName) !== undefined || originalFileExists(fileName);
-  host.readFile = (fileName) => embeddedLibrary(fileName) ?? originalReadFile(fileName);
-  host.getSourceFile = (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
-    const library = embeddedLibrary(fileName);
-    return library === undefined
-      ? originalGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile)
-      : ts.createSourceFile(fileName, library, languageVersion);
-  };
-  const diagnostics = [...config.errors, ...ts.getPreEmitDiagnostics(ts.createProgram(config.fileNames, config.options, host))];
+function typecheckApp(root: string, functionEntries: string[]) {
+  const diagnostics = checkAppTypes(ts, root, functionEntries, embeddedResources?.typeScriptLibs);
   if (diagnostics.length) {
     const formatted = ts.formatDiagnosticsWithColorAndContext(diagnostics, {
       getCurrentDirectory: ts.sys.getCurrentDirectory,
@@ -911,6 +892,7 @@ async function folderFiles(root: string, settings: AppSettings) {
     runtime: embeddedResources?.runtime ?? await readFile(path.join(toolRoot!, "src/mcp/runtime.js"), "utf8"),
     staticArtifact: embeddedResources?.staticArtifact ?? await readFile(path.join(toolRoot!, "src/lib/static-artifact.js"), "utf8"),
     localBuilder: embeddedResources?.localBuilder ?? await readFile(path.join(toolRoot!, "src/lib/local-builder.js"), "utf8"),
+    typecheckApp: embeddedResources?.typecheckApp ?? await readFile(path.join(toolRoot!, "src/lib/typecheck-app.mjs"), "utf8"),
     nodeCompat: embeddedResources?.nodeCompat ?? await readFile(path.join(toolRoot!, "src/lib/node-compat.js"), "utf8"),
     nodeCompatProviders: embeddedResources?.nodeCompatProviders ?? await readFile(path.join(toolRoot!, "src/lib/node-compat-providers.js"), "utf8"),
     parserSource: embeddedResources?.parserSource ?? await readFile(path.join(toolRoot!, "node_modules/@babel/parser/lib/index.js"), "utf8"),
@@ -1013,11 +995,11 @@ export async function writeActionTypes(out: string, contract: ActionContract) {
  */
 async function refreshActionTypes(root: string) {
   const actionsSource = await readFile(path.join(appDir(root), "actions.json"), "utf8").catch(() => undefined);
-  if (actionsSource === undefined) return;
-  const schemaSource = await readFile(path.join(appDir(root), "schema.sql"), "utf8").catch(() => "");
   const functionsSource = await readFile(path.join(appDir(root), "functions.json"), "utf8").catch(() => undefined);
+  if (actionsSource === undefined && functionsSource === undefined) return;
+  const schemaSource = await readFile(path.join(appDir(root), "schema.sql"), "utf8").catch(() => "");
   try {
-    const contract = generateActionContract({ actionsSource, schemaSource }).contract;
+    const contract = generateActionContract({ actionsSource: actionsSource ?? '{"version":1,"actions":{}}', schemaSource }).contract;
     await writeActionTypes(root, contract);
     const declarations = functionsSource === undefined ? undefined : renderFunctionContextTypes(contract, parseFunctions(functionsSource));
     if (declarations !== undefined) {
