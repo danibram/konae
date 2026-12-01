@@ -12,7 +12,7 @@ impl Volume {
         let root = std::env::temp_dir().join(format!("konae-inventory-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("apps")).unwrap();
         let v = Self(root);
-        v.file("owners.sqlite");
+        v.file("konae.sqlite");
         v
     }
 
@@ -70,6 +70,7 @@ fn snapshot(path: &Path) -> BTreeMap<PathBuf, (u64, std::time::SystemTime)> {
 fn production_sample_counts_flows_objects_and_nested_history() {
     let v = Volume::new();
     for name in [
+        "owners.sqlite",
         "mcp.sqlite",
         "calls.sqlite",
         "mail.sqlite",
@@ -113,6 +114,8 @@ fn production_sample_counts_flows_objects_and_nested_history() {
         assert_eq!(components[format!("data/{name}")], 6);
     }
     assert_eq!(components["root/google.sqlite"], 1);
+    assert_eq!(components["root/konae.sqlite"], 1);
+    assert_eq!(components["root/owners.sqlite"], 1);
     assert_eq!(components["files/{uuid}.blob"], 255);
     assert_eq!(components["backups/{backup}"], 3);
     for part in ["database.sqlite", "identity.sqlite", "usage.sqlite", "files.tar"] {
@@ -189,7 +192,7 @@ fn unclassified_components_wrong_types_and_missing_settings_refuse_certification
     fs::remove_dir(v.0.join("google.sqlite")).unwrap();
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(v.0.join("owners.sqlite"), v.0.join("google.sqlite")).unwrap();
+        std::os::unix::fs::symlink(v.0.join("konae.sqlite"), v.0.join("google.sqlite")).unwrap();
         v.refused("google.sqlite");
         fs::remove_file(v.0.join("google.sqlite")).unwrap();
     }
@@ -209,7 +212,8 @@ fn policy_uses_the_real_konae_registry_and_needs_no_data_directory() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let policies = report["policies"].as_array().unwrap();
-    assert!(policies.iter().any(|row| row["component"] == "owners.sqlite"));
+    assert!(policies.iter().any(|row| row["component"] == "owners.sqlite" && row["presence"] == "optional"));
+    assert!(policies.iter().any(|row| row["component"] == "konae.sqlite"));
     let mail_key = policies.iter().find(|row| row["component"] == "mail-key").unwrap();
     assert_eq!(mail_key["binary"], "both");
     assert_eq!(mail_key["presence"], "optional");

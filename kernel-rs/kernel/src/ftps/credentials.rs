@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -63,7 +63,7 @@ fn now_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-fn database(root: &Path, app_id: &str) -> Result<Connection> {
+fn database(root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     let directory = crate::layout::data(root, app_id);
     std::fs::create_dir_all(&directory)?;
     let path = crate::layout::secrets(root, app_id);
@@ -72,12 +72,12 @@ fn database(root: &Path, app_id: &str) -> Result<Connection> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let file = std::fs::OpenOptions::new()
             .append(true)
-            .create(true)
+            .create(!crate::app_recovery::protects_path(&path))
             .mode(0o600)
             .open(&path)?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    let db = Connection::open(&path).with_context(|| {
+    let db = crate::app_recovery::open_read_write(&path).with_context(|| {
         format!(
             "Could not open private FTPS credential store {}.",
             path.display()
@@ -413,7 +413,7 @@ pub(super) fn clear_stopped_reservations(root: &Path, app_id: &str) -> Result<us
     if !path.is_file() {
         return Ok(0);
     }
-    let connection = Connection::open(path)?;
+    let connection = crate::app_recovery::open_read_write(&path)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='__konae_ftps_credentials' AND type='table')",
         [], |row| row.get(0),

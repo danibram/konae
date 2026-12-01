@@ -2,11 +2,13 @@ mod settings;
 mod validation;
 mod input;
 mod release;
+mod rebuild;
 mod lookup;
 mod records;
 
 pub use settings::{Deployment, Settings, Installed, ReleasedSettings, KERNEL_VERSION, is_private};
 pub use input::{DeployInput, ProjectInput, BuildArtifact};
+pub use rebuild::{rebuild_deployment, rebuild_from_folder, retain_recovered_build};
 pub use release::{deploy, deploy_input, deploy_import_held, stage_local_artifact, staged_dist, staged_server, switch_dist, remove_staged_dist, remove_stale_dist};
 pub use lookup::{find_project_deployment, deployment_by_id};
 pub use records::{persist_deployment, persist_folder_snapshot, persist_folder_snapshot_with_transforms, persist_release, load_deployments};
@@ -22,3 +24,5 @@ pub(crate) use records::{Recorded, persist_settings_and_record};
 
 pub use validation::{validate_import_release, validate_release};
 pub(crate) use validation::validate_published_release;
+
+pub(crate) use release::stage_import_release;

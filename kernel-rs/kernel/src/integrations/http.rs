@@ -249,22 +249,24 @@ pub fn validate_routes(program: &ActionProgram) -> Result<(), Refusal> {
 const SECRETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS secrets(name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL, use TEXT NOT NULL)";
 
 /// Reads the app's secrets. A project without secrets has an empty store in memory.
-pub fn read_secrets(root: &Path, project: &str) -> Result<Connection> {
+pub fn read_secrets(root: &Path, project: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     if let Some(db) = crate::app_db::read_optional(&crate::layout::secrets(root, project))? {
-        return Ok(db);
+        if crate::table_exists(&db, "secrets")? { return Ok(db); }
+        drop(db);
+        return secrets_store(root, project);
     }
-    let db = Connection::open_in_memory()?;
+    let db = crate::app_recovery::ProtectedConnection::open_in_memory()?;
     db.execute_batch(SECRETS_SCHEMA)?;
     Ok(db)
 }
 
 /// Opens the app's secrets for writing.
-pub fn secrets_store(root: &Path, project: &str) -> Result<Connection> {
+pub fn secrets_store(root: &Path, project: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     let path = crate::layout::secrets(root, project);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let db = Connection::open(path)?;
+    let db = crate::app_recovery::open_read_write(&path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch(SECRETS_SCHEMA)?;
     Ok(db)
@@ -567,9 +569,9 @@ pub fn add_revoked_reason(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn identity_connection(state: &AppState, deployment: &Deployment) -> Result<Connection> {
+fn identity_connection(state: &AppState, deployment: &Deployment) -> Result<crate::app_recovery::ProtectedConnection> {
     open_auth(state, deployment).map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?;
-    let db = Connection::open(crate::layout::identity(&state.data_root, &deployment.id))?;
+    let db = crate::app_recovery::open_read_write(&crate::layout::identity(&state.data_root, &deployment.id))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     keys_table(&db)?;
     Ok(db)
@@ -1729,7 +1731,7 @@ fn check_route_signature(
     headers: &HeaderMap,
     request: SignedRequest<'_>,
 ) -> std::result::Result<Option<String>, Response> {
-    state.app_recovery.reject_cut_change(&deployment.id, "record a signed HTTP delivery")
+    state.app_recovery.allow_store_change(&deployment.id, "record a signed HTTP delivery")
         .map_err(|failure| refusal(StatusCode::CONFLICT, &failure.to_string()))?;
     let storage_error = |error_value: anyhow::Error| {
         error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string())
@@ -1823,7 +1825,7 @@ async fn run_verified(
     };
     let action = &table.program.actions[name];
     if action.issue.is_some()
-        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "issue a document attachment")
+        && let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "issue a document attachment")
     {
         return refusal(StatusCode::CONFLICT, &failure.to_string());
     }

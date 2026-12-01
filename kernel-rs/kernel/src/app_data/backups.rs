@@ -54,6 +54,10 @@ pub async fn list_backups(state: &AppState, id: &str) -> Result<Vec<Value>> {
 }
 
 pub async fn create_backup(state: &AppState, id: &str, label: &str) -> Result<Value> {
+    if state.app_recovery.protects(id) {
+        let deployment = state.deployments.read().await.values().find(|app| app.id == id).cloned().context("Deployment not found.")?;
+        return import::backup_data_held(state, &deployment, label).await;
+    }
     let db_path = database_path(state, id);
     let dir = backup_dir(state, id);
     tokio::fs::create_dir_all(&dir).await?;
@@ -77,17 +81,32 @@ pub async fn create_backup(state: &AppState, id: &str, label: &str) -> Result<Va
     Ok(backup.view())
 }
 
+async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result<DatabaseBackup> {
+    if state.app_recovery.protects(id) {
+        let record = {
+            let db = crate::installation::database::open(&state.data_root)?;
+            let json: String = db.query_row("SELECT record FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2",
+                rusqlite::params![id, backup_id], |row| row.get(0))?;
+            db.verify_read()?;
+            serde_json::from_str::<DatabaseBackup>(&json)?
+        };
+        anyhow::ensure!(record.id == backup_id, "Backup reference belongs to another backup.");
+        import::materialize_backup(state, id, &record).await?;
+    }
+    copies::history::checked_record(&backup_dir(state, id), backup_id)
+}
+
 pub async fn restore_backup(state: &AppState, id: &str, backup_id: &str) -> Result<Value> {
     if backup_id.is_empty() || backup_id.contains('/') || backup_id.contains("..") {
         anyhow::bail!("Invalid backup ID.");
     }
 
-    let directory = backup_dir(state, id);
-    let record = copies::history::checked_record(&directory, backup_id)?;
+    let record = recovered_record(state, id, backup_id).await?;
     if !record.holds.is_empty() {
         let deployment = state.deployments.read().await.values().find(|d| d.id == id).cloned().context("Deployment not found.")?;
         return import::restore_held(state, &deployment, &record).await;
     }
+    anyhow::ensure!(!state.app_recovery.protects(id), "This local backup has no confirmed S3 reference. Import its data through the app data import operation.");
     let backup_path = backup_dir(state, id).join(format!("{backup_id}.sqlite"));
     let bytes = tokio::fs::read(&backup_path).await?;
     create_backup(state, id, "Before restore").await?;
@@ -110,7 +129,7 @@ pub async fn prepare_backup(state: &AppState, id: &str, backup_id: &str) -> Resu
     if backup_id.is_empty() || backup_id.contains('/') || backup_id.contains("..") {
         anyhow::bail!("Invalid backup ID.");
     }
-    let record = copies::history::checked_record(&backup_dir(state, id), backup_id)?;
+    let record = recovered_record(state, id, backup_id).await?;
     if !record.holds.iter().any(|part| part == import::HOLDS_SOURCES) {
         return Ok(crate::functions::PreparedPin::default());
     }

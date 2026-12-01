@@ -349,7 +349,7 @@ pub(crate) async fn apply(
             let row: (String,u64,String,u64,Option<String>,Option<String>,u64)=mcp::store(state)?.query_row("SELECT project,revision,transfer,expires,receipt,sources,source_revision FROM plans WHERE id=?1 AND owner=?2",params![id,owner.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
             let (_, _) = mcp::owned_project(state, owner, &row.0, "publish")?;
             if let Some(deployment) = find_project_deployment(&*state.deployments.read().await, &row.0) {
-                state.kernel.app_recovery.reject_cut_change(&deployment.id, "publish the app")?;
+                state.kernel.app_recovery.ensure_available(&deployment.id)?;
             }
             let _guard = database_lock(state, &format!("project:{}", row.0)).await;
             let (mut metadata, revision) = mcp::owned_project(state, owner, &row.0, "publish")?;
@@ -379,15 +379,31 @@ pub(crate) async fn apply(
             metadata["slug"] = json!(input.project.slug);
             metadata["manifest"] = input.project.manifest.clone();
             let receipt = response_value(deploy_input(state, input).await).await?;
-            let mut db = mcp::store(state)?;
-            let tx = db.transaction()?;
-            tx.execute("UPDATE projects SET revision=revision+1,sources=sources+1,body=?4 WHERE id=?1 AND owner=?2 AND revision=?3 AND sources=?5",params![row.0,owner.id,revision,metadata.to_string(),source_revision])?;
-            tx.execute(
-                "UPDATE plans SET receipt=?1 WHERE id=?2",
-                params![receipt.to_string(), id],
-            )?;
-            tx.commit()?;
-            drop(db);
+            let reference = match kernel::installation::source_objects::capture(&state.data_root, &row.0).await {
+                Ok(reference) => reference,
+                Err(failure) => {
+                    if state.kernel.app_recovery.protects(&row.0) { state.kernel.app_recovery.mark_unavailable(&row.0); }
+                    return Err(failure);
+                }
+            };
+            kernel::enroll_storage_app(&state.kernel, &row.0).await?;
+            let confirm = (|| -> Result<()> {
+                let mut db = mcp::store(state)?;
+                let tx = db.transaction()?;
+                anyhow::ensure!(tx.execute("UPDATE projects SET revision=revision+1,sources=sources+1,body=?4 WHERE id=?1 AND owner=?2 AND revision=?3 AND sources=?5",params![row.0,owner.id,revision,metadata.to_string(),source_revision])? == 1, "The project changed before the release receipt could be recorded.");
+                tx.execute(
+                    "UPDATE plans SET receipt=?1 WHERE id=?2",
+                    params![receipt.to_string(), id],
+                )?;
+                kernel::installation::source_objects::set_reference(&tx, &row.0, "draft", reference.as_deref())?;
+                kernel::installation::source_objects::set_reference(&tx, &row.0, "released", reference.as_deref())?;
+                tx.commit()?;
+                Ok(())
+            })();
+            if let Err(failure) = confirm {
+                if state.kernel.app_recovery.protects(&row.0) { state.kernel.app_recovery.mark_unavailable(&row.0); }
+                return Err(failure);
+            }
             Ok(receipt)
         }).await
 }
@@ -513,6 +529,20 @@ pub(crate) async fn import(
         }
         None => None,
     };
+    if state.kernel.app_recovery.protects(&deployment.id) && let Some((mut payload, change)) = release.clone() {
+        payload["contactEmail"] = resolved_contact_email.flatten().map_or(Value::Null, Value::String);
+        payload["schemaConfirmation"] = confirmation.map_or(Value::Null, |value| Value::String(value.to_owned()));
+        for key in ["name", "slug", "manifest"] {
+            if let Some(value) = payload["project"].get(key) { metadata[key] = value.clone(); }
+        }
+        let input = kernel::functions::parse_deploy_input(payload)?;
+        let (backup, deployment) = kernel::import::import_publication(
+            &state.kernel, &deployment, package.as_ref(), kernel::import::ImportRelease {
+                input, owner: owner.id.clone(), revision, metadata,
+            },
+        ).await?;
+        return Ok(Ok(json!({"imported":true, "replace":replace, "backup":backup, "schema":change.to_json(), "deployment":deployment})));
+    }
     let (backup, change) = match &package {
         Some(package) => {
             let target = match &release {
@@ -636,8 +666,8 @@ async fn contact_email(
 }
 
 fn owner_email(state: &Konae, owner: &str) -> Option<String> {
-    let db = Connection::open_with_flags(
-        state.data_root.join("owners.sqlite"),
+    let db = kernel::installation::database::open_with_flags(
+        state.data_root.join("konae.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .ok()?;

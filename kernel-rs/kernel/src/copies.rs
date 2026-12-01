@@ -1,6 +1,8 @@
 
 pub(crate) mod blocks;
 mod cut;
+mod conversion;
+pub(crate) use conversion::convert_targets;
 pub(crate) mod operation;
 pub use operation::Pending;
 pub(crate) mod history;
@@ -28,7 +30,13 @@ use serde_json::json;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 use crate::{AppState, list_s3_keys, now_ms, read_s3_bytes, recovery};
-pub use konae_backup::{checksum_file, civil_from_days, vacuum_into};
+pub use konae_backup::{checksum_file, civil_from_days};
+
+pub fn vacuum_into(source: &Path, destination: &Path) -> Result<()> {
+    let fence = crate::app_recovery::open_read_only(source)?;
+    konae_backup::vacuum_into(source, destination)?;
+    fence.verify_read()
+}
 use konae_backup::{
     CopyReader, MANIFEST, Manifest, ManifestCache, ManifestFile, PathScope, S3CopyTarget, Source,
     check_sealed, copy_id, newest_authentic_copy, normalize_prefix, parse_copy_id, prune_directory, prune_s3_cached,
@@ -85,10 +93,11 @@ impl CopyConfig {
         let key = CopyKey::from_env()?;
         let get = crate::file_store::env_var;
         let blocks = blocks::targets(data_root, s3_configured, key.is_some())?;
+        let copy_s3 = get("KONAE_COPY_S3").or_else(|| get("KONAE_STORAGE_S3_BUCKET").map(|_| "1".into()));
         Self::parse(
             blocks,
             get("KONAE_COPY_DIR").as_deref(),
-            get("KONAE_COPY_S3").as_deref(),
+            copy_s3.as_deref(),
             get("KONAE_COPY_INTERVAL_SECONDS").as_deref(),
             data_root,
             s3_configured,
@@ -400,6 +409,24 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let from = from.with_context(restore_usage)?;
     let destination = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
     let source = source_for(&from).await?;
+    if crate::app_recovery::StorageConfig::from_env()?.is_some() {
+        let _lock = crate::file_store::hold_kernel_lock(&destination)?;
+        let startup = crate::Startup::from_env()?;
+        let state = crate::state_from_env(
+            &startup, installation.clone(), &crate::operator::mail_key(&destination)?, Vec::new(), None,
+        ).await?.0;
+        let staging = destination.join(format!(".historical-restore-{}", uuid::Uuid::new_v4()));
+        let summary = restore_with_witness(
+            &source, copy.as_deref(), &staging, CopyKey::from_env()?.as_ref(),
+            installation, witness.as_deref(),
+        ).await?;
+        ensure!(summary.reconciled.is_ok(), "Historical restore requires a reconciled revocation record: {:?}", summary.reconciled);
+        crate::installation::historical_restore::publish(&state, &staging).await?;
+        health::record_restore(&source, &status_directory(&destination), &summary.copy_id).await?;
+        std::fs::remove_dir_all(&staging)?;
+        println!("Restored copy {} as new S3 versions. Start the installation to load the restored state.", summary.copy_id);
+        return Ok(true);
+    }
     let summary = restore_with_receipt(
         &source, copy.as_deref(), &destination, CopyKey::from_env()?.as_ref(),
         installation, &status_directory(&destination), witness.as_deref(),
@@ -749,14 +776,27 @@ fn retire_restored_work(root: &Path) -> Result<()> {
             db.execute_batch("UPDATE calls SET state='failed', error='restored-outcome-unknown', leased_until=NULL
                               WHERE state='pending';
                               UPDATE calls SET then_state='interrupted', then_message='Check the continuation before repeating it.', leased_until=NULL
-                              WHERE then_state='processing';")?;
+                              WHERE then_state IN ('pending','processing');")?;
         }
     }
     // The first timer tick takes a new baseline. The run history stays available.
     let apps = crate::layout::apps(root);
     if apps.try_exists()? {
         for entry in std::fs::read_dir(apps)? {
-            let path = entry?.path().join("data/usage.sqlite");
+            let folder = entry?.path();
+            let database = folder.join("data/database.sqlite");
+            if database.is_file() {
+                let db = Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                if crate::table_exists(&db, "__konae_calls")? {
+                    db.execute_batch("UPDATE __konae_calls SET state='failed', error='restored-outcome-unknown', leased_until=NULL
+                        WHERE state='pending';
+                        UPDATE __konae_calls SET then_state='interrupted', then_message='Check the continuation before repeating it.', leased_until=NULL
+                        WHERE then_state IN ('pending','processing');")?;
+                }
+                drop(db);
+                crate::notify::pause_exported_intents(&database)?;
+            }
+            let path = folder.join("data/usage.sqlite");
             if path.try_exists()? {
                 let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
                 if crate::table_exists(&db, "schedule_state")? {
@@ -773,6 +813,31 @@ mod tests {
     mod activation;
     mod integrity;
     use super::*;
+
+    #[test]
+    fn historical_restore_retires_app_calls_and_pauses_notice_intents() {
+        let root = scratch("retired-app-work");
+        let data = crate::layout::data(&root, "app");
+        std::fs::create_dir_all(&data).unwrap();
+        let database = data.join("database.sqlite");
+        {
+            let db = Connection::open(&database).unwrap();
+            db.execute_batch("CREATE TABLE __konae_calls(id TEXT PRIMARY KEY, state TEXT, error TEXT, leased_until INTEGER, then_state TEXT, then_message TEXT);
+                INSERT INTO __konae_calls VALUES('pending','pending',NULL,100,'pending',NULL);
+                INSERT INTO __konae_calls VALUES('processing','delivered',NULL,100,'processing',NULL);
+                CREATE TABLE __konae_notify_intents(id TEXT PRIMARY KEY,payload_json TEXT,state TEXT,created_at INTEGER);
+                INSERT INTO __konae_notify_intents VALUES('notice','{}','pending',1);").unwrap();
+        }
+        retire_restored_work(&root).unwrap();
+        retire_restored_work(&root).unwrap();
+        let db = Connection::open(&database).unwrap();
+        let call: (String,String,Option<i64>) = db.query_row("SELECT state,error,leased_until FROM __konae_calls WHERE id='pending'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(call, ("failed".into(), "restored-outcome-unknown".into(), None));
+        assert_eq!(db.query_row("SELECT then_state FROM __konae_calls WHERE id='processing'", [], |r| r.get::<_,String>(0)).unwrap(), "interrupted");
+        assert_eq!(db.query_row("SELECT transfer_state FROM __konae_notify_intents WHERE id='notice'", [], |r| r.get::<_,String>(0)).unwrap(), "paused");
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn snapshot_refuses_a_missing_source_without_creating_either_file() {

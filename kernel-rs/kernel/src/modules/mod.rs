@@ -639,6 +639,53 @@ pub async fn set(
     options: Option<&Value>,
     expected: Option<&Value>,
 ) -> Result<Value> {
+    anyhow::ensure!(crate::app_recovery::StorageConfig::from_env()?.is_none(), "Change stored app modules through the running installation.");
+    set_inner(root, id, module, on, options, expected).await
+}
+
+/// The caller holds the project's write lock and its publication lock.
+pub async fn set_for_app(
+    state: &crate::AppState,
+    id: &str,
+    module: &str,
+    on: Option<bool>,
+    options: Option<&Value>,
+    expected: Option<&Value>,
+) -> Result<Value> {
+    state.app_recovery.ensure_available(id)?;
+    let deployment = {
+        let deployments = state.deployments.read().await;
+        crate::find_project_deployment(&deployments, id)
+    };
+    anyhow::ensure!(deployment.is_some() || !crate::layout::record(&state.data_root, id).exists(), "Rebuild the published app before changing its modules.");
+    let previous = crate::deployments::Recorded::read(&state.data_root, id).await;
+    let result = async {
+        let response = set_inner(&state.data_root, id, module, on, options, expected).await?;
+        let settings = Settings::read(&state.data_root, id)?;
+        if let Some(mut deployment) = deployment {
+            deployment.modules = settings.modules.clone();
+            deployment.signup_policy = settings.signup_policy;
+            deployment.sign_in_methods = settings.sign_in_methods;
+            crate::persist_deployment(state, &deployment).await?;
+            state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
+        } else {
+            let references = crate::installation::source_objects::capture_configuration(&state.data_root, id).await?;
+            crate::installation::source_objects::confirm_configuration(&state.data_root, id, references.as_ref())?;
+        }
+        Ok(response)
+    }.await;
+    if result.is_err() { previous.put_back().await; }
+    result
+}
+
+async fn set_inner(
+    root: &std::path::Path,
+    id: &str,
+    module: &str,
+    on: Option<bool>,
+    options: Option<&Value>,
+    expected: Option<&Value>,
+) -> Result<Value> {
     let mut settings = Settings::read(root, id)?;
     let description = registry()["modules"][module].clone();
     check_known(module, !description.is_null())?;
@@ -845,6 +892,41 @@ fn database_has_tables(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn module_configuration_preserves_the_saved_draft_and_rejects_stale_options() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-module-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let state = crate::AppState::for_test(&root);
+        let id = "app_module_config";
+        let input: crate::DeployInput = serde_json::from_value(json!({
+            "project":{"id":id,"name":"Published","slug":"module-config","manifest":{"version":1,"routing":"pages"},"files":{"index.html":"<p>published</p>"}},
+            "visibility":"public",
+            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>published build</p>"}}
+        }))?;
+        crate::runtime::response_value(crate::deploy_input(&state, input).await).await?;
+        let mut draft = crate::sources::read(&root, id).await?.unwrap();
+        draft["files"]["index.html"] = json!("draft page");
+        draft["files"]["schema.sql"] = json!("DROP TABLE unpublished;");
+        crate::sources::write(&root, id, &draft).await?;
+        let before = Settings::read(&root, id)?;
+        let current = before.modules["seo"].clone();
+        let result = set_for_app(&state, id, "seo", Some(true), None, Some(&current)).await?;
+        assert_eq!(result["state"]["on"], true);
+        let updated = Settings::read(&root, id)?;
+        assert_eq!(updated.modules["seo"]["on"], true);
+        assert_eq!(updated.released.as_ref().unwrap().schema_sql, before.released.as_ref().unwrap().schema_sql);
+        assert_eq!(crate::sources::read(&root, id).await?.unwrap(), draft);
+        assert_eq!(std::fs::read_to_string(crate::layout::dist(&root, id).join("index.html"))?, "<p>published build</p>");
+        let loaded = crate::load_deployments(&root, "http://localhost").await?;
+        assert_eq!(loaded.values().next().unwrap().modules["seo"]["on"], true);
+        assert_eq!(state.deployments.read().await.values().next().unwrap().modules["seo"]["on"], true);
+        assert!(set_for_app(&state, id, "seo", Some(false), None, Some(&current)).await.is_err());
+        assert_eq!(Settings::read(&root, id)?.modules["seo"]["on"], true);
+        assert_eq!(crate::sources::read(&root, id).await?.unwrap(), draft);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
 
     #[test]
     fn module_data_metadata_rejects_malformed_entries_instead_of_omitting_them() {

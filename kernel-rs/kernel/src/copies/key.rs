@@ -12,7 +12,8 @@ pub struct CopyKey {
 impl CopyKey {
     /// Reads the secret as written, untrimmed.
     pub fn from_env() -> Result<Option<Self>> {
-        match std::env::var("KONAE_COPY_SECRET").ok().filter(|value| !value.is_empty()) {
+        match std::env::var("KONAE_COPY_SECRET").ok().filter(|value| !value.is_empty())
+            .or_else(|| std::env::var("KONAE_STORAGE_SECRET").ok().filter(|value| !value.is_empty())) {
             None => Ok(None),
             Some(secret) => {
                 ensure!(secret.len() >= 32, "KONAE_COPY_SECRET must be at least 32 characters.");

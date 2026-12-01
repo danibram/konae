@@ -11,7 +11,27 @@ use super::settings::released_settings;
 
 /// Persists the applied Deployment while keeping editable settings.
 pub async fn persist_deployment(state: &AppState, deployment: &Deployment) -> Result<()> {
-    persist_applied(state, deployment, None, None).await
+    let id = &deployment.id;
+    let _serve = crate::named_lock(state, &format!("serve:{id}"), true).await;
+    let _database = crate::database_lock(state, id).await;
+    state.app_recovery.ensure_available(id)?;
+    let previous = Recorded::read(&state.data_root, id).await;
+    let result = async {
+        persist_applied(state, deployment, None, None).await?;
+        let references = crate::installation::source_objects::capture_configuration(&state.data_root, id).await?;
+        if state.app_recovery.protects(id) {
+            state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
+        } else if references.is_some() {
+            anyhow::bail!("Recover this app's storage before changing its published configuration.");
+        }
+        if let Err(failure) = crate::installation::source_objects::confirm_configuration(&state.data_root, id, references.as_ref()) {
+            state.app_recovery.mark_unavailable(id);
+            return Err(failure);
+        }
+        Ok(())
+    }.await;
+    if result.is_err() { previous.put_back().await; }
+    result
 }
 
 /// Records the artifact currently in a folder without replacing its saved draft.
@@ -43,6 +63,7 @@ async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_dig
     settings.signup_policy = deployment.signup_policy.clone();
     settings.sign_in_methods = deployment.sign_in_methods.clone();
     settings.contact_email = deployment.contact_email.clone();
+    settings.modules = deployment.modules.clone();
     crate::functions::enable_cron_modules(&mut settings.modules, deployment.server.as_ref().map(|server| &server.manifest));
     settings.manifest = crate::sources::manifest_without_runtime(&settings.manifest);
     let mut released = released_settings(deployment);
@@ -140,6 +161,10 @@ pub async fn load_deployments(root: &Path, public_origin: &str) -> Result<HashMa
     let mut entries = tokio::fs::read_dir(layout::apps(root)).await?;
     while let Some(entry) = entries.next_entry().await? {
         let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        if layout::folder(root, &id).join(".konae/rebuild-pending.json").exists() {
+            eprintln!("konae: apps/{id} is waiting for its published build to be regenerated.");
+            continue;
+        }
         let Ok(bytes) = tokio::fs::read(layout::record(root, &id)).await else { continue };
         let installed: Installed = serde_json::from_slice(&bytes).with_context(|| format!("{} is not a Deployment record.", layout::record(root, &id).display()))?;
         if let Err(error) = crate::folder::decide_app_modules(root, &id, crate::folder::ModuleSource::Installed).await {

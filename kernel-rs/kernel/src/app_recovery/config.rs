@@ -106,7 +106,7 @@ pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
     Ok(())
 }
 
-fn flag(get: Vars<'_>, name: &str, default: bool) -> Result<bool> {
+pub(super) fn flag(get: Vars<'_>, name: &str, default: bool) -> Result<bool> {
     match get(name).as_deref() {
         None => Ok(default),
         Some("1" | "true") => Ok(true),
@@ -182,4 +182,8 @@ mod tests {
         fs::remove_dir_all(root)?;
         result
     }
+}
+
+pub(super) fn has_legacy_settings(get: Vars<'_>) -> bool {
+    SETTINGS.iter().any(|name| get(name).is_some())
 }

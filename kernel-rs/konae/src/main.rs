@@ -39,11 +39,16 @@ async fn main() -> Result<()> {
         eprintln!("{message}");
         std::process::exit(1);
     }
+    let command = std::env::args().nth(1);
+    let _offline = if command.as_deref().is_some_and(|name| name.starts_with("owner-")) {
+        let root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
+        Some(kernel::installation::database::offline(&root).await?)
+    } else { None };
     if owners::clerk::operator_command()? { return Ok(()); }
     let installation = mcp::installation();
     if kernel::inventory::command("konae", &installation)? { return Ok(()); }
     if kernel::operator_command(&installation).await? { return Ok(()); }
-    if std::env::args().nth(1).as_deref() == Some("queues") && kernel::operator::command(&installation).await? { return Ok(()); }
+    if matches!(std::env::args().nth(1).as_deref(), Some("queues" | "rebuild")) && kernel::operator::command(&installation).await? { return Ok(()); }
     if owners::operator_command()? { return Ok(()); }
     if owners::admission::operator_command()? { return Ok(()); }
     refuse_old_setup_key(
@@ -60,7 +65,7 @@ async fn main() -> Result<()> {
         std::env::var("KONAE_ALLOW_DEFAULT_KEY").as_deref() == Ok("1"),
     )?;
     let lock = kernel::file_store::hold_kernel_lock(&startup.data_root)?;
-    owners::recover_suspensions(&startup.data_root)?;
+
     let audit = mcp::runtime_audit(startup.data_root.clone());
     let mut running = kernel::start_locked(&startup, lock, installation, &setup_key, mcp_origin.iter().cloned().collect(), Some(audit)).await?;
     let konae = Konae {
@@ -69,7 +74,9 @@ async fn main() -> Result<()> {
         mcp_origin,
         owner_verification: auth::Verification::from_env().map_err(anyhow::Error::msg)?,
     };
+    owners::recover_suspensions(&startup.data_root)?;
     owners::creator_store(&konae)?;
+    mcp::check_storage_catalog(&konae)?;
     running.start_copies();
     let editor = editor::Editor::from_env(&running.state.public_origin, security::https(&running.state))?;
     let listener = kernel::bind(&startup).await?;

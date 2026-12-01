@@ -165,7 +165,7 @@ pub async fn record(state: &AppState, entry: Entry) -> Result<()> {
 /// Kernel. Reads the copy settings from the environment.
 pub fn record_offline(data_root: &Path, entry: Entry) -> Result<()> {
     let read = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
-    if ["KONAE_COPY_DIR", "KONAE_COPY_S3", "KONAE_COPY_V3_DIR", "KONAE_COPY_V3_S3"].iter().all(|name| read(name).is_none()) {
+    if ["KONAE_COPY_DIR", "KONAE_COPY_S3", "KONAE_COPY_V3_DIR", "KONAE_COPY_V3_S3", "KONAE_STORAGE_S3_BUCKET"].iter().all(|name| read(name).is_none()) {
         return Ok(());
     }
     let run = async {
@@ -308,7 +308,7 @@ pub fn reconcile(root: &Path, installation: &Installation, entries: &[Entry]) ->
         if !identity.try_exists()? {
             continue;
         }
-        let db = Connection::open_with_flags(&identity, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let db = crate::app_recovery::open_read_write(&identity)?;
         changed += match (entry.kind.as_str(), entry.state.as_str()) {
             ("clerk-owner", "suspended") if table_exists(&db, "creator_identities")? =>
                 db.execute("UPDATE creator_identities SET suspended=1 WHERE owner=?1 AND suspended=0", [&entry.subject])?,
@@ -387,6 +387,14 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     ensure!(root.is_dir(), "The restored directory is missing.");
     let _volume = crate::file_store::hold_while_stopped(&root, "reconcile")?;
     crate::copies::check_activation(&root)?;
+    let recovered = if crate::app_recovery::StorageConfig::from_env()?.is_some() {
+        let startup = crate::Startup::from_env()?;
+        Some(crate::state_from_env(&startup, installation.clone(), &crate::operator::mail_key(&root)?, Vec::new(), None).await?.0)
+    } else { None };
+    if let Some(state) = recovered.as_ref() {
+        state.app_recovery.verify_available("installation").await?;
+        for id in crate::app_recovery::storage::list_apps(&root)? { state.app_recovery.verify_available(&id).await?; }
+    }
     match args.get(1).map(String::as_str) {
         Some("--without-record") if args.len() == 2 => {
             clear_hold(&root)?;

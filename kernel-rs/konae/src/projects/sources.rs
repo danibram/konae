@@ -6,6 +6,23 @@ use crate::mcp::{self, Owner};
 use crate::state::Konae;
 use crate::transfers;
 use crate::*;
+use kernel::installation::source_objects;
+
+async fn materialize(state: &Konae, id: &str) -> Result<()> {
+    source_objects::materialize(&state.data_root, id).await?;
+    let marker = crate::layout::private(&state.data_root, id).join(source_objects::REBUILD_PENDING);
+    match tokio::fs::read(marker).await {
+        Ok(bytes) => {
+            let pending: Value = serde_json::from_slice(&bytes)?;
+            if pending["sourceVersionMismatch"] == true {
+                state.app_recovery.mark_unavailable(id);
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
 
 pub(crate) fn validate_sources(source: &Value, id: &str) -> Result<()> {
     let string = |value: &Value, max: usize| value.as_str().is_some_and(|s| s.len() <= max);
@@ -137,18 +154,20 @@ pub(crate) async fn read(
     let owner_principal = format!("owner:{}", owner.id);
     if let Some(request_id) = cancel_request_id {
         let _guard = database_lock(state, &format!("project:{id}")).await;
-        let db = mcp::store(state)?;
-        db.execute(
-            "DELETE FROM source_read_requests WHERE expires<=?1",
-            [now_ms()],
-        )?;
-        let existing: Option<(String, Option<String>)> = db
+        let existing: Option<(String, Option<String>)> = {
+            let db = mcp::store(state)?;
+            db.execute(
+                "DELETE FROM source_read_requests WHERE expires<=?1",
+                [now_ms()],
+            )?;
+            db
                     .query_row(
                         "SELECT project,transfer FROM source_read_requests WHERE owner=?1 AND request_id=?2",
                         params![owner.id, request_id],
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
-                    .optional()?;
+                    .optional()?
+        };
         if let Some((project, transfer_id)) = existing {
             anyhow::ensure!(
                 project == id,
@@ -165,7 +184,7 @@ pub(crate) async fn read(
                 .await;
             }
         }
-        db.execute(
+        mcp::store(state)?.execute(
                     "INSERT INTO source_read_requests(owner,request_id,project,transfer,cancelled,expires) VALUES(?1,?2,?3,NULL,1,?4) ON CONFLICT(owner,request_id) DO UPDATE SET cancelled=1,expires=excluded.expires",
                     params![owner.id, request_id, id, now_ms().saturating_add(300_000)],
                 )?;
@@ -173,15 +192,18 @@ pub(crate) async fn read(
     }
 
     let _guard = database_lock(state, &format!("project:{id}")).await;
-    let db = mcp::store(state)?;
-    db.execute(
-        "DELETE FROM source_read_requests WHERE expires<=?1",
-        [now_ms()],
-    )?;
-    let revision: u64 =
-        mcp::store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [id], |r| {
+    let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
+    materialize(state, id).await?;
+    let revision: u64 = {
+        let db = mcp::store(state)?;
+        db.execute(
+            "DELETE FROM source_read_requests WHERE expires<=?1",
+            [now_ms()],
+        )?;
+        db.query_row("SELECT sources FROM projects WHERE id=?1", [id], |r| {
             r.get(0)
-        })?;
+        })?
+    };
     if a["metadataOnly"] == true {
         return match crate::sources::read_metadata(&state.data_root, id).await? {
             Some(project) => Ok(json!({"revision":revision,"project":project,"transfer":null})),
@@ -189,7 +211,7 @@ pub(crate) async fn read(
         };
     }
     if let Some(request_id) = request_id {
-        let existing: Option<(String, bool)> = db
+        let existing: Option<(String, bool)> = mcp::store(state)?
                     .query_row(
                         "SELECT project,cancelled FROM source_read_requests WHERE owner=?1 AND request_id=?2",
                         params![owner.id, request_id],
@@ -213,7 +235,7 @@ pub(crate) async fn read(
                 transfers::download(state, principal, &serde_json::to_vec(&source)?, Some(id))
                     .await?;
             if let Some(request_id) = request_id {
-                db.execute(
+                mcp::store(state)?.execute(
                             "INSERT INTO source_read_requests(owner,request_id,project,transfer,cancelled,expires) VALUES(?1,?2,?3,?4,0,?5)",
                             params![owner.id, request_id, id, transfer["transferId"].as_str(), now_ms().saturating_add(300_000)],
                         )?;
@@ -243,6 +265,7 @@ pub(crate) async fn save(
     let bytes = tokio::fs::read(transfers::transfer_path(state, transfer_id)?).await?;
     let update: Value = serde_json::from_slice(&bytes)?;
     let _guard = database_lock(state, &format!("project:{id}")).await;
+    let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
     mcp::owned_project(state, owner, id, "write")?;
     let current: u64 =
         mcp::store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [id], |r| {
@@ -252,6 +275,7 @@ pub(crate) async fn save(
         current == a["expectedRevision"].as_u64().unwrap(),
         "Source revision conflict. Reload the saved project before writing."
     );
+    materialize(state, id).await?;
     let previous = crate::sources::read(&state.data_root, id).await?;
     let source = if update["format"] == "delta" {
         let saved = previous
@@ -270,13 +294,19 @@ pub(crate) async fn save(
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("Source revision exhausted."))?;
     let pending = crate::sources::stage_write(&state.data_root, id, &source).await?;
-    let update_result = mcp::store(state).and_then(|db| {
-        db.execute(
-            "UPDATE projects SET sources=?2 WHERE id=?1",
-            params![id, revision],
-        )
-        .map_err(Into::into)
-    });
+    let update_result = async {
+        let reference = source_objects::capture(&state.data_root, id).await?;
+        let mut db = mcp::store(state)?;
+        let tx = db.transaction()?;
+        let changed = tx.execute(
+            "UPDATE projects SET sources=?2 WHERE id=?1 AND sources=?3",
+            params![id, revision, current],
+        )?;
+        anyhow::ensure!(changed == 1, "Source revision conflict. Reload the saved project before writing.");
+        source_objects::set_reference(&tx, id, "draft", reference.as_deref())?;
+        tx.commit()?;
+        Ok::<_, anyhow::Error>(())
+    }.await;
     if let Err(error) = update_result {
         if let Err(restore) = pending.rollback().await {
             anyhow::bail!(

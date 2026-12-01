@@ -25,6 +25,8 @@ The ordinary `KONAE_COPY_DIR` and `KONAE_COPY_S3` settings still select the orig
 
 After publication the worker prunes expired points and collects unreachable blocks. See [Pruning and recovery permissions](../recovery-drill.md#pruning-v3-copies).
 
+These copy destinations predate `KONAE_STORAGE_*`. They do not enable recovery of the latest confirmed installation state. See [installation storage and its current limits](../operate.md#installation-storage-in-s3) before changing an existing destination.
+
 ## Restore a point
 
 1. **Prepare a clean volume.** Set `KONAE_DATA_DIR` and supply the keys.

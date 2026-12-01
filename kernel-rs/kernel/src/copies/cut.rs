@@ -146,8 +146,11 @@ struct Cut {
 
 impl Cut {
     fn database(&mut self, source: &Path, target: PathBuf) -> Result<()> {
+        let protected = crate::app_recovery::open_read_only(source)?;
         let pin = SqliteSnapshot::pin(source)
             .with_context(|| format!("Could not pin {}", source.display()))?;
+        protected.verify_read()?;
+        drop(protected);
         self.budget.reserve(pin.bytes.saturating_mul(2))?;
         let raw = target.with_extension("copy-image");
         let wal = if pin.wal {

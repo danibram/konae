@@ -4,7 +4,11 @@ Keep one published app in an S3 repository so a new Kernel can reopen it at its 
 
 App recovery protects one app and opens only its latest confirmed point. To recover the whole installation, or to return to an earlier point, use an [installation copy](operate.md#data-directory-and-copies) instead.
 
-Either Kernel binary can protect one published app with a business SQLite database. The S3 repository holds encrypted database changes, published code, app accounts, applied permissions, secrets and indexed file bytes.
+This page describes the legacy single-app `KONAE_DURABILITY_*` configuration. [Installation storage](operate.md#installation-storage-in-s3) uses `KONAE_STORAGE_*`; the two configurations cannot be combined.
+
+Either Kernel binary can protect one published app with a business SQLite database. The S3 repository holds encrypted database changes, published sources, app accounts, applied permissions, secrets and indexed file bytes.
+
+New recovery points omit generated files in `dist/` and `server/`. The recovered app waits for its published build to be reconstructed before serving. Follow [Rebuild a recovered publication](operate.md#rebuild-a-recovered-publication). Older points that include artifacts retain their hash checks.
 
 ## Steps
 
@@ -41,13 +45,13 @@ The bucket must be private and support conditional writes with ETags. The Kernel
 ## Replace the Kernel after volume loss
 
 1. **Stop the old Kernel.** Stop it if it is still reachable. Prepare an empty data directory on the replacement.
-2. **Start the replacement.** Configure the same app ID, S3 repository and encryption secret. Leave `KONAE_DURABILITY_BOOTSTRAP` unset. Start the replacement in its normal server mode. The replacement claims the writer lease and checks the code, database, permissions and files before it serves the app.
+2. **Start the replacement.** Configure the same app ID, S3 repository and encryption secret. Leave `KONAE_DURABILITY_BOOTSTRAP` unset. Start the replacement in its normal server mode. The replacement claims the writer lease and checks the code, database, permissions and files before loading the app. A point without build artifacts leaves it pending reconstruction.
 3. **Wait out an old lease.** If startup reports an existing writer, wait for its lease to expire and retry. The old Kernel must stop renewing the lease.
-4. **Check before you route traffic.** Open the recovered app on the replacement. Sign in again and check a known row and a private file. Recovery invalidates app sessions.
+4. **Check before you route traffic.** Once the published build is available and the Kernel serves the app, open it on the replacement. Sign in again and check a known row and a private file. Recovery invalidates app sessions.
 
 ## Check it worked
 
-After enrollment and after a replacement, an existing user signs in, reads their rows and opens a private file they own. The [recovery drill](./recovery-drill.md) rehearses the whole loss and return.
+After enrollment, and after recovery and reconstruction on a replacement, an existing user signs in, reads their rows and opens a private file they own. The [recovery drill](./recovery-drill.md) rehearses the whole loss and return.
 
 ## How writes are confirmed
 

@@ -19,7 +19,7 @@ pub fn routes() -> Router<Konae> {
 
 pub(crate) fn creator_store(state: &Konae) -> Result<AuthService, AuthError> {
     AuthService::open_in(
-        state.data_root.join("owners.sqlite"),
+        state.data_root.join("konae.sqlite"),
         CREATOR_SCOPE,
         state.owner_verification,
     )
@@ -56,8 +56,8 @@ pub(crate) async fn signup_creator(
     if !issue_and_send(mail, delivery, issue).await? {
         return Ok(None);
     }
-    let path = state.data_root.join("owners.sqlite");
-    let user_id = Connection::open(path)
+    let path = state.data_root.join("konae.sqlite");
+    let user_id = kernel::installation::database::open_path(path)
         .and_then(|db| {
             db.query_row("SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE", [&email], |row| row.get(0))
         })
@@ -159,7 +159,7 @@ pub fn operator_command() -> Result<bool> {
 
 
 fn run_operator_command(root: &Path, suspend: bool, email: &str) -> Result<String> {
-    let owners = root.join("owners.sqlite");
+    let owners = root.join("konae.sqlite");
     anyhow::ensure!(owners.exists(), "No owner accounts exist in {}.", root.display());
     let verification = Verification::from_env().map_err(anyhow::Error::msg)?;
     let auth = AuthService::open_in(&owners, CREATOR_SCOPE, verification)?;
@@ -188,10 +188,10 @@ fn suspension_lock(root: &Path) -> Result<std::fs::File> {
 }
 
 fn pending_suspensions(root: &Path) -> Result<Vec<super::recovery::Entry>> {
-    let path = root.join("owners.sqlite");
+    let path = root.join("konae.sqlite");
     if !path.try_exists()? { return Ok(vec![]); }
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(std::time::Duration::ZERO)?;
+    let db = kernel::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
     if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='pending_owner_suspensions')", [], |r| r.get::<_, bool>(0))? {
         return Ok(vec![]);
     }
@@ -220,12 +220,14 @@ fn finish_pending_suspensions(root: &Path) -> Result<()> {
 
 fn finish_suspension(root: &Path, entry: super::recovery::Entry) -> Result<()> {
     let id = entry.subject.clone();
-    let mcp_path = root.join("mcp.sqlite");
+    let mcp_path = root.join("konae.sqlite");
     if mcp_path.try_exists()? {
-        let mut mcp = Connection::open_with_flags(mcp_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut mcp = kernel::installation::database::open_with_flags(mcp_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         mcp.busy_timeout(std::time::Duration::from_secs(5))?;
         let transaction = mcp.transaction()?;
-        transaction.execute("DELETE FROM credentials WHERE owner = ?1", [&id])?;
+        if crate::table_exists(&transaction, "credentials")? {
+            transaction.execute("DELETE FROM credentials WHERE owner = ?1", [&id])?;
+        }
         let has_codes: bool = transaction.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'oauth_codes')",
             [],
@@ -237,7 +239,7 @@ fn finish_suspension(root: &Path, entry: super::recovery::Entry) -> Result<()> {
         transaction.commit()?;
     }
     super::recovery::record_offline(root, entry)?;
-    Connection::open_with_flags(root.join("owners.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
+    kernel::installation::database::open_with_flags(root.join("konae.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?
         .execute("DELETE FROM pending_owner_suspensions WHERE owner=?1", [&id])?;
     Ok(())
 }

@@ -39,7 +39,7 @@ pub fn restrict_database(db: &Connection) -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     configure_database_limits(db)?;
     arm_deadline(db)?;
-    install_database_authorizer(db, None, None)?;
+    install_database_authorizer(db, None, None, false)?;
     Ok(())
 }
 
@@ -47,7 +47,7 @@ pub(crate) fn restrict_app_database(db: &Connection, kernel_effects: Arc<std::sy
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     configure_database_limits(db)?;
     arm_deadline(db)?;
-    install_database_authorizer(db, None, Some(kernel_effects))?;
+    install_database_authorizer(db, None, Some(kernel_effects), false)?;
     Ok(())
 }
 
@@ -55,7 +55,7 @@ pub(crate) fn restrict_function_database(db: &Connection, receipts: Arc<std::syn
     db.busy_timeout(std::time::Duration::ZERO)?;
     db.pragma_update(None, "foreign_keys", true)?;
     configure_database_limits(db)?;
-    install_database_authorizer(db, Some(receipts), None)
+    install_database_authorizer(db, Some(receipts), None, false)
 }
 
 fn configure_database_limits(db: &Connection) -> rusqlite::Result<()> {
@@ -73,7 +73,11 @@ fn configure_database_limits(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::atomic::AtomicBool>>, kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>) -> rusqlite::Result<()> {
+pub(crate) fn restrict_admin_transaction(db: &Connection, restrict: bool) -> rusqlite::Result<()> {
+    install_database_authorizer(db, None, None, restrict)
+}
+
+fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::atomic::AtomicBool>>, kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>, restrict_transaction: bool) -> rusqlite::Result<()> {
     let function_connection = receipts.is_some();
     let reserved = move |name: &str, accessor: Option<&str>| {
         schema_change::is_internal_table(name)
@@ -86,6 +90,7 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
     db.authorizer(Some(move |context: AuthContext<'_>| {
         if function_connection && context.accessor.is_some() { return Authorization::Deny; }
         match context.action {
+        AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } if restrict_transaction => Authorization::Deny,
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
         AuthAction::CreateTable { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
         AuthAction::CreateIndex { index_name, table_name } if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) => Authorization::Deny,

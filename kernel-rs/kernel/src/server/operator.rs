@@ -10,7 +10,7 @@ use crate::{
     find_project_deployment, http, invitations, layout, recovery, runtime,
 };
 
-const COMMANDS: &[&str] = &["users", "invite", "suspend", "resume", "signup-policy", "module", "modules", "api-key", "secret", "sql", "events", "import", "maintenance", "enter", "test", "queues", "ftps"];
+const COMMANDS: &[&str] = &["users", "invite", "suspend", "resume", "signup-policy", "module", "modules", "api-key", "secret", "sql", "events", "import", "maintenance", "enter", "test", "queues", "ftps", "rebuild"];
 
 pub fn usage() -> &'static str {
     "Commands on an app this Kernel serves. Add --app <id> when the data directory holds more than one app.
@@ -20,6 +20,7 @@ pub fn usage() -> &'static str {
   kernel resume <user id>
   kernel signup-policy open|invitation|closed|allowlist [<email or @domain>...]
   kernel modules
+  kernel rebuild --app <id> --sources-out <new-folder> | --folder <built-folder> | --input <release.json>
   kernel module <name> on|off
   kernel api-key list
   kernel api-key create <name> [--action <name>]... [--files public|private]...
@@ -134,12 +135,16 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         Some(crate::file_store::hold_while_stopped(&startup.data_root, "queue migration")?)
     } else { None };
     if name == "queues" {
+        crate::app_recovery::storage::validate_admission(&startup.data_root, None)
+            .context("Queue migration is needed only before enabling installation storage.")?;
+        ensure!(crate::app_recovery::StorageConfig::from_env()?.is_none(), "Queue migration is needed only before enabling installation storage.");
         ensure!(std::env::var("KONAE_QUEUE_CONSUMERS_PAUSED").as_deref() == Ok("1"), "Stop the Kernel service and set KONAE_QUEUE_CONSUMERS_PAUSED=1 for this offline queue operation.");
         let deployments = crate::installation::queue_migration::deployments(&startup.data_root, &startup.hosts.public_origin)?;
         let answer = queues_command(&startup.data_root, &deployments, &mut words)?;
         println!("{}", serde_json::to_string_pretty(&answer)?);
         return Ok(true);
     }
+    let _kernel_lock = crate::file_store::hold_kernel_lock(&startup.data_root)?;
     let _operation = crate::file_store::external_operation(&startup.data_root)?;
     let _generation = if name == "import" {
         Some(crate::file_store::external_operation(&layout::apps(
@@ -157,6 +162,32 @@ pub async fn command(installation: &Installation) -> Result<bool> {
     )
     .await?
     .0;
+    if name == "rebuild" {
+        let id = app.context("rebuild requires --app <id>.")?;
+        let file = words.option("input")?;
+        let output = words.option("sources-out")?;
+        let folder = words.option("folder")?;
+        ensure!([file.is_some(), output.is_some(), folder.is_some()].into_iter().filter(|set| *set).count() == 1,
+            "rebuild requires exactly one of --sources-out <new-folder>, --folder <built-folder> or --input <release.json>.");
+        ensure!(words.rest().is_empty(), "{}", usage());
+        if let Some(output) = output {
+            let path = crate::installation::source_objects::write_released(&state.data_root, &id, std::path::Path::new(&output)).await?;
+            println!("{}", json!({"appId":id,"sources":path}));
+            return Ok(true);
+        }
+        if let Some(folder) = folder {
+            crate::deployments::rebuild_from_folder(&state, &id, std::path::Path::new(&folder)).await?;
+            println!("{}", json!({"appId":id,"rebuilt":true}));
+            return Ok(true);
+        }
+        let file = file.expect("one rebuild input was checked");
+        let bytes = std::fs::read(file)?;
+        ensure!(bytes.len() <= crate::size::RELEASE_BYTES, "Rebuild payload exceeds the release limit.");
+        let input = crate::functions::parse_deploy_input(serde_json::from_slice(&bytes)?)?;
+        crate::deployments::rebuild_deployment(&state, &id, input).await?;
+        println!("{}", json!({"appId":id,"rebuilt":true}));
+        return Ok(true);
+    }
     let id = app_id(&state, app).await?;
     let answer = if name == "test" {
         test_command(&state, &id, &mut words).await
@@ -167,6 +198,8 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         crate::usage::flush_status(),
         "Could not drain operator Usage writes."
     );
+    state.app_recovery.verify_available("installation").await?;
+    state.app_recovery.verify_available(&id).await?;
     println!("{}", serde_json::to_string_pretty(&answer?)?);
     Ok(true)
 }
@@ -343,11 +376,11 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
         if words.words.first().map(String::as_str) == Some("set")
             && let Some(deployment) = deployment.as_ref()
         {
-            state.app_recovery.reject_cut_change(&deployment.id, "change app secrets")?;
+            state.app_recovery.allow_store_change(&deployment.id, "change app secrets")?;
         }
         return match words.next().as_deref() {
             Some("list") => http::secrets_call(
-                &http::read_secrets(&state.data_root, id)?,
+                &*http::read_secrets(&state.data_root, id)?,
                 id,
                 deployment.as_ref(),
                 "secrets_list",
@@ -366,7 +399,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                     arguments["use"] = json!(usage);
                 }
                 http::secrets_call(
-                    &http::secrets_store(&state.data_root, id)?,
+                    &*http::secrets_store(&state.data_root, id)?,
                     id,
                     deployment.as_ref(),
                     "secret_set",
@@ -388,7 +421,11 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
         _ => false,
     };
     if refuses_cut_change {
-        state.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
+        if matches!(name, "invite" | "suspend" | "resume" | "secret" | "api-key" | "module" | "signup-policy" | "maintenance" | "sql") {
+            state.app_recovery.allow_store_change(&deployment.id, "change app state")?;
+        } else {
+            state.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
+        }
     }
     match name {
         "users" => {
@@ -457,9 +494,10 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 words.rest().is_empty() && ["on", "off"].contains(&value.as_str()),
                 "kernel module <name> on|off"
             );
+            let _project = crate::database_lock(state, &format!("project:{}", deployment.project_id)).await;
             let _release_guard = crate::named_lock(state, &format!("publish:{}", deployment.id), true).await;
-            let result = crate::modules::set(
-                &state.data_root,
+            let result = crate::modules::set_for_app(
+                state,
                 &deployment.id,
                 &name,
                 Some(value == "on"),
@@ -467,13 +505,6 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 None,
             )
             .await?;
-            let mut deployments = state.deployments.write().await;
-            if let Some(current) = deployments
-                .values_mut()
-                .find(|current| current.id == deployment.id)
-            {
-                current.modules.insert(name, result["state"].clone());
-            }
             Ok(result)
         }
         "maintenance" => {
@@ -482,7 +513,9 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 "off" => false,
                 _ => bail!("Say maintenance on or maintenance off."),
             };
-            let result = crate::maintenance::set(&state.data_root, id, on)?;
+            let _project = crate::database_lock(state, &format!("project:{}", deployment.project_id)).await;
+            let _publication = crate::named_lock(state, &format!("publish:{id}"), true).await;
+            let result = crate::maintenance::set_for_app(state, id, on).await?;
             if !on {
                 crate::modules::wake_durable_work(state, id).await;
             }
@@ -614,7 +647,7 @@ async fn import(state: &AppState, id: &str, words: &mut Arguments) -> Result<Val
 fn account_with_email(state: &AppState, id: &str, email: &str) -> Result<String> {
     let path = layout::data(&state.data_root, id).join("identity.sqlite");
     let db =
-        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        crate::app_recovery::open_read_only(&path)
             .with_context(|| format!("{} cannot be read.", path.display()))?;
     use rusqlite::OptionalExtension;
     let normalized = crate::auth::normalize_email(email)
@@ -780,13 +813,36 @@ mod tests {
 /// Runs the operator commands both binaries answer: `restore`, the file
 /// store commands and `reconcile`. Returns whether one ran.
 pub async fn operator_command(installation: &Installation) -> Result<bool> {
+    if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
+        ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
+        let config = crate::app_recovery::StorageConfig::from_env()?.context("Set the installation storage configuration.")?;
+        ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before saving installation configuration.");
+        let root = crate::Startup::from_env()?.data_root;
+        let _lock = file_store::hold_while_stopped(&root, "storage-config-save")?;
+        copies::check_activation(&root)?;
+        let stores = crate::app_recovery::AppRecovery::default();
+        crate::app_recovery::start_installation(&root, &stores).await?;
+        if crate::installation::historical_restore::resume(&root, &stores, &config).await? {
+            bail!("Historical restore completed. Start the recovered installation before editing its configuration.");
+        }
+        crate::installation::configuration::preserve(&root, &config).await?;
+        crate::installation::configuration::restore(&root, &config).await?;
+        println!("Saved and verified the installation configuration in S3.");
+        return Ok(true);
+    }
+    if std::env::args().nth(1).as_deref() == Some("storage-convert") {
+        ensure!(std::env::args().len() == 2, "storage-convert takes no arguments.");
+        super::startup::convert_storage(&crate::Startup::from_env()?, installation.clone()).await?;
+        println!("Conversion confirmed. Use KONAE_STORAGE settings for the original durability bucket and secret. Unset the legacy durability settings before starting.");
+        return Ok(true);
+    }
     if let Some(command) = std::env::args().nth(1).filter(|name| !name.starts_with('-')) {
         let startup = crate::Startup::from_env()?;
         crate::app_recovery::reject_offline_command(&startup.data_root, &command)?;
     }
     Ok(copies::history::operator_command().await?
         || copies::operator_command(installation).await?
-        || file_store::operator_command().await?
+        || file_store::operator_command(installation).await?
         || recovery::operator_command(installation).await?
         || recovery::drill_check(installation).await?)
 }
