@@ -81,7 +81,11 @@ def running(root, kernel, runner):
     scratch = root / "tmp"
     scratch.mkdir()
     trace_file = root / "prepare.jsonl"
-    inherited = {key: os.environ[key] for key in ("HOME", "GOCACHE", "GOMODCACHE") if key in os.environ}
+    tool_settings = (
+        "HOME", "GOCACHE", "GOMODCACHE", "KONAE_GO", "KONAE_COMPONENTIZE_GO",
+        "KONAE_JCO", "KONAE_NODE", "KONAE_STARLING_TOOLS",
+    )
+    inherited = {key: os.environ[key] for key in tool_settings if key in os.environ}
     helper = wrapper(root / "preparer", [sys.executable, SPIKE / "prepare.py"], {
         **inherited, "TMPDIR": scratch, "KONAE_GO_SPIKE_TRACE": trace_file,
     })
