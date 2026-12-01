@@ -35,11 +35,11 @@ def request(port, path, body=None, headers=None):
 
 
 @contextmanager
-def server(binary, env):
+def server(binary, env, *, log_path=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    with tempfile.TemporaryFile() as log:
+    with (log_path.open("w+b") if log_path else tempfile.TemporaryFile()) as log:
         proc = subprocess.Popen([binary], env=dict(env, KONAE_KERNEL_PORT=str(port)),
                                 stdout=log, stderr=log)
         def ready():

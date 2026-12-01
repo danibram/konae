@@ -396,6 +396,30 @@ impl Database {
         .await
     }
 
+    /// Publishes consecutive commits and returns the last confirmed commit sequence.
+    ///
+    /// Hold the external commit guard and pass the cumulative WAL frame count from
+    /// SQLite's WAL hook for each commit that changed the database, in commit order.
+    /// Keep the WAL generation intact until this call returns. An empty list returns
+    /// the current sequence without publishing a segment.
+    ///
+    /// The writer packs complete commits into segments of up to 64 MiB of encoded
+    /// WAL. If any single commit exceeds that limit, the writer rejects the batch
+    /// before publishing a segment.
+    ///
+    /// Each segment advances the head separately. On error, any segments already
+    /// installed in the head remain durable. A failed reply can also leave the
+    /// last attempted segment published. Close the external connection, drop the
+    /// guard and recover from the authoritative head before resuming writes.
+    pub async fn confirm_external_commits(&self, frames: Vec<u32>) -> Result<u64> {
+        self.run(move |writer, reply| {
+            Box::pin(async move {
+                let _ = reply.send(writer.confirm_external_commits(&frames).await);
+            })
+        })
+        .await
+    }
+
     /// Forces the normal idle maintenance path. The durable integration test uses this to
     /// cross the automatic snapshot threshold while an external transaction is guarded.
     pub async fn maintain(&self) -> Result<()> {
