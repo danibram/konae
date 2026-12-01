@@ -41,7 +41,7 @@ The profiles treat a few stores and keys in their own way:
 
 - Both profiles recognize the optional `mail-key`. Standalone `kernel` startup and app commands such as `kernel import` create or reuse this file, also on a Konae volume. The operator keeps the file private. Installation copies and app exports omit it.
 - The `konae` server uses `KONAE_MAIL_SECRET` or its setup key to seal mail.
-- The Konae profile recognizes `owners.sqlite` and `mcp.sqlite`.
+- Both profiles recognize `konae.sqlite` for internal installation records. Konae adds owner, project and conversation tables to that database. Startup retains the old root databases after [consolidation](../operate.md#upgrade-the-internal-database).
 - Both profiles expire open Google flows and keep the app's configured Google client in `data/secrets.sqlite`.
 
 See [Export and import](./export-and-import.md) and [Restore and reconcile](../operate.md#data-directory-and-copies).
@@ -71,7 +71,7 @@ After admission, the copy compacts the SQLite images, builds the manifest and se
 
 ### Interrupted operations
 
-An interrupted owner suspension leaves an intent in `owners.sqlite`. Konae finishes credential and ledger revocation at startup, before it serves. Keep the same copy destinations configured for that restart.
+An interrupted owner suspension leaves an intent in `konae.sqlite`. Konae finishes credential and ledger revocation at startup, before it serves. Keep the same copy destinations configured for that restart.
 
 Some operations can leave an uncertain outcome: a release, an import, a project change, an action with declared effects, or a delivery. For each, the copy diagnostic names the subject, the phase and its record in `.copy-operations/`. Keep the record while you investigate the app, catalogue or delivery. If the commits cannot be verified, restore the last verified installation point into an empty volume.
 
@@ -100,7 +100,7 @@ Paths below the crate names are relative to `kernel-rs/<crate>/src/`. The same r
 
 | Entry point or process | Code and stores it changes |
 | --- | --- |
-| Owner MCP and editor | `konae/mcp/` handles project tools and audit. `konae/projects/` saves source revisions and manages release plans in `mcp.sqlite`. Project deletion parks the folder in `deleted/`, removes addresses, and deletes uploaded bytes. `konae/owners/` writes owner identity, sessions, admission codes, and delegated credentials. |
+| Owner MCP and editor | `konae/mcp/` handles project tools and audit. `konae/projects/` saves source revisions and manages release plans in `konae.sqlite`. Project deletion parks the folder in `deleted/`, removes addresses, and deletes uploaded bytes. `konae/owners/` writes owner identity, sessions, admission codes, and delegated credentials. |
 | Source edit, publish and start from a folder | `kernel/app_folders/` reads and writes sources and opens app folders. `kernel/deployments/` stages the artifact and database, activates the release, and records applied settings. `kernel/modules/` writes changes to module state. |
 | Server Actions and Functions | `kernel/actions/` executes statements. `kernel/integrations/http.rs` manages API keys and records replay claims. `kernel/functions/invocation.rs` records idempotency receipts alongside the rows it changes. |
 | App account administration | `kernel/app_accounts/` writes identity, expirations, and sign-in challenges. Account and API key administrators also write the revocation ledger. |

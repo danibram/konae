@@ -93,9 +93,17 @@ pub(crate) struct RuntimeAppCheck(pub(crate) String);
 pub(crate) struct DatabaseReadResponse;
 
 async fn logical_request(State(state): State<AppState>, mut request: Request, next: axum::middleware::Next) -> Response {
+    let installation = crate::app_recovery::storage::INSTALLATION_ID;
+    if let Err(failure) = state.app_recovery.verify_available(installation).await {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
     let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
     request.extensions_mut().insert(operation);
-    next.run(request).await
+    let response = next.run(request).await;
+    if let Err(failure) = state.app_recovery.verify_available(installation).await {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
+    response
 }
 
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {

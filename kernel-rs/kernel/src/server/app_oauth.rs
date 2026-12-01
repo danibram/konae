@@ -13,14 +13,14 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::rand::{SecureRandom, SystemRandom};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::{AppState, Deployment, auth::AuthUser, deployment_for, error, modules};
 
-const STORE: &str = "mcp-app-oauth.sqlite";
+const STORE: &str = crate::installation::database::FILE;
 const CLIENTS: &str = "mcp-app-clients.json";
 const CODE_TTL: i64 = 600;
 const TOKEN_TTL: i64 = 3600;
@@ -211,11 +211,11 @@ fn revoke_tokens_at(root: &Path, app_id: &str, user_id: Option<&str>) -> anyhow:
     Ok(())
 }
 
-fn open_store(path: &Path) -> anyhow::Result<Connection> {
+fn open_store(path: &Path) -> anyhow::Result<crate::installation::database::ProtectedConnection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let db = Connection::open(path)?;
+    let db = crate::installation::database::open_path(path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS app_oauth_codes (
@@ -372,7 +372,7 @@ async fn authorize(
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app OAuth grants") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     let (_, requested) = match validate_request(&state, &headers, &deployment, &request) {
@@ -446,7 +446,7 @@ async fn consent(
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app OAuth grants") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     let (registration, requested) =
@@ -513,7 +513,7 @@ async fn token(
             "The app resource was not found.",
         );
     };
-    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app OAuth grants") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     let _release = crate::named_lock(&state, &format!("publish:{}", deployment.id), false).await;
@@ -606,7 +606,7 @@ async fn revoke(
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::OK.into_response();
     };
-    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app OAuth grants") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     if client(&state, &deployment.id, &form.client_id).is_none() {

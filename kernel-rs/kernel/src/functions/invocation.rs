@@ -517,7 +517,7 @@ impl Invocation {
         if action.issue.is_some()
             && let Some(database) = self.database.as_deref()
         {
-            crate::app_recovery::reject_path_cut_change(database, "issue a document attachment")
+            crate::app_recovery::allow_path_store_change(database, "issue a document attachment")
                 .map_err(|failure| Failure::new("function.action-unavailable", 503, failure.to_string()))?;
         }
         crate::functions::check_function_action(&self.function_name, name, &action, &self.program)?;

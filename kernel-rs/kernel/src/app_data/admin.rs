@@ -41,11 +41,12 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
         }
     };
     let operation = body.get("operation").and_then(Value::as_str).unwrap_or("");
-    if !matches!(operation, "inspect" | "browse" | "list-backups")
-        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app data through the Owner database door")
-    {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
+    let admission = if matches!(operation, "sql" | "update-cell" | "insert-row" | "delete-row" | "create-backup" | "restore-backup") {
+        state.app_recovery.allow_store_change(&deployment.id, "change app rows")
+    } else if !matches!(operation, "inspect" | "browse" | "list-backups") {
+        state.app_recovery.reject_cut_change(&deployment.id, "change app data through the Owner database door")
+    } else { Ok(()) };
+    if let Err(failure) = admission { return error(StatusCode::CONFLICT, &failure.to_string()); }
     if !matches!(operation, "list-backups" | "restore-backup") {
         if let Err(refused) = modules::require_on(&deployment.modules, "actions") { return refusal_error(&refused); }
     }
@@ -289,7 +290,19 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
     } else {
         let mut db = db;
         let tx = db.transaction()?;
-        tx.execute_batch(sql)?;
+        let protected_schema = if crate::app_recovery::protects_path(path) {
+            Some(crate::schema_transform::fingerprint(&tx)?)
+        } else { None };
+        if let Some(before) = protected_schema {
+            super::database::restrict_admin_transaction(&tx, true)?;
+            let result = tx.execute_batch(sql);
+            super::database::restrict_admin_transaction(&tx, false)?;
+            result?;
+            anyhow::ensure!(crate::schema_transform::fingerprint(&tx)? == before,
+                "Publish schema changes with the app release so its rules and database remain recoverable together.");
+        } else {
+            tx.execute_batch(sql)?;
+        }
         let changes = tx.changes();
         tx.commit()?;
         Ok(

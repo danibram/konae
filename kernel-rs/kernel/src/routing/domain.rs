@@ -330,6 +330,28 @@ fn view(state: &AppState, deployment: &Deployment, record: Option<&Record>, dns:
 /// Reads, sets or clears a Deployment's custom domain. The caller has
 /// checked who may.
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
+    if name.ends_with("_read") || !state.app_recovery.protects(&deployment.id) {
+        return admin_call_inner(state, deployment, name, a).await;
+    }
+    let id = &deployment.id;
+    let _publication = crate::named_lock(state, &format!("publish:{id}"), true).await;
+    let _serve = crate::named_lock(state, &format!("serve:{id}"), true).await;
+    let _data = database_lock(state, id).await;
+    state.app_recovery.ensure_available(id)?;
+    let previous = read_record(state, id);
+    let result = async {
+        let answer = admin_call_inner(state, deployment, name, a).await?;
+        state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
+        Ok(answer)
+    }.await;
+    if result.is_err() {
+        state.app_recovery.mark_unavailable(id);
+        write_record(state, id, previous.as_ref()).await?;
+    }
+    result
+}
+
+async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
     match name {
         "domain_read" => {
             let mut value = view(state, &deployment, read_record(state, &deployment.id).as_ref(), None);

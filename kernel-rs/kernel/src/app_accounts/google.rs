@@ -470,7 +470,7 @@ async fn start_get(State(state): State<AppState>, request: Request) -> Response 
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     };
-    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "start Google sign-in") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     match begin(&state, &deployment, &headers, peer, IdentityIntent::SignIn).await {
@@ -499,7 +499,7 @@ async fn start_post(State(state): State<AppState>, request: Request) -> Response
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
-    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "start Google sign-in") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     let Ok(bytes) = axum::body::to_bytes(request.into_body(), 4096).await else {
@@ -527,7 +527,7 @@ async fn begin(
     peer: Option<std::net::SocketAddr>,
     intent: IdentityIntent,
 ) -> std::result::Result<(String, HeaderValue), (StatusCode, String)> {
-    state.app_recovery.reject_cut_change(&deployment.id, "start Google sign-in")
+    state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in")
         .map_err(|failure| (StatusCode::CONFLICT, failure.to_string()))?;
     let client = match client(state, deployment) {
         Some(client) if deployment.sign_in_methods.contains(&SignInMethod::Google) => client,
@@ -632,7 +632,7 @@ async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     };
-    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app identity through Google sign-in") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app identity through Google sign-in") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     let mut response = callback_in(&state, &deployment, &headers, query).await;

@@ -1236,7 +1236,7 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
             let references = references_for_archive(source, Some(&directory.join("database.sqlite")), &directory)?;
             unpack_files_with_references(
                 source,
-                accounts.as_ref(),
+                accounts.as_deref(),
                 Some((&directory.join("files"), &blobs)),
                 &file_limits,
                 &references,

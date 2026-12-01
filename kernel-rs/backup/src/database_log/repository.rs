@@ -56,7 +56,7 @@ pub struct AppCutRef {
 }
 
 /// An uploaded app-cut manifest that has not yet been installed in the head.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PreparedAppCut {
     scope: String,
     object: Object,
@@ -283,105 +283,15 @@ impl Recovery {
             .app_cut_manifest
             .as_deref()
             .context("Durable database head has no app cut.")?;
-        let package: AppCutPackage = serde_json::from_slice(manifest)
-            .context("App-cut manifest has an unsupported shape.")?;
-        ensure!(
-            package.version == 1,
-            "App-cut manifest version is not supported."
-        );
-        ensure!(
-            package.metadata.is_object(),
-            "App-cut metadata must be a JSON object."
-        );
         let reference = self
             .lease
             .app_cut_ref()
-            .context("Durable database head has no app cut.")?;
-        ensure!(
-            package.metadata["publishedRevision"].as_u64() == Some(reference.published_revision)
-                && package.metadata["permissionsSha256"].as_str()
-                    == Some(reference.permissions_sha256.as_str()),
-            "App-cut metadata differs from its head reference."
-        );
-        ensure!(
-            !destination.try_exists()?,
-            "App-cut materialization needs an empty staging path."
-        );
-        let mut paths = HashSet::new();
-        for file in &package.files {
-            ensure!(
-                crate::safe_relative_path(&file.path)
-                    && !file.path.contains('\0')
-                    && paths.insert(file.path.as_str())
-                    && hex_lower(&file.sha256, 64),
-                "App-cut manifest has an invalid or duplicate path."
-            );
-            ensure!(
-                file.size.div_ceil(APP_BLOCK_BYTES as u64) == file.blocks.len() as u64,
-                "App-cut file {} has the wrong block count.",
-                file.path
-            );
-            for (index, block) in file.blocks.iter().enumerate() {
-                ensure!(
-                    block.key.starts_with("app-data/")
-                        && hex_lower(&block.sha256, 64)
-                        && block.size > 0
-                        && block.size as usize <= APP_BLOCK_BYTES
-                        && (index + 1 == file.blocks.len()
-                            || block.size as usize == APP_BLOCK_BYTES),
-                    "App-cut file {} has an invalid block reference.",
-                    file.path
-                );
-            }
-        }
-        for file in &package.files {
-            for (slash, _) in file.path.match_indices('/') {
-                ensure!(
-                    !paths.contains(&file.path[..slash]),
-                    "App-cut path is both a file and a directory."
-                );
-            }
-        }
-        std::fs::create_dir_all(destination)?;
-        let mut cleanup = RemoveDirectory(destination.to_owned(), false);
-        for file in &package.files {
-            let target = destination.join(&file.path);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut output = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&target)?;
-            let mut file_hash = Sha256::new();
-            let mut file_size = 0u64;
-            for block in &file.blocks {
-                self.repository.renew_if_due(&mut self.lease).await?;
-                let object = Object {
-                    key: block.key.clone(),
-                    sha256: block.sha256.clone(),
-                };
-                let bytes = self.repository.get_object(&object, APP_BLOCK_BYTES).await?;
-                ensure!(
-                    bytes.len() == block.size as usize,
-                    "App-cut block size differs for {}.",
-                    file.path
-                );
-                file_size = file_size
-                    .checked_add(bytes.len() as u64)
-                    .context("App-cut file size overflow.")?;
-                file_hash.update(&bytes);
-                output.write_all(&bytes)?;
-            }
-            ensure!(
-                file_size == file.size && hex::encode(file_hash.finalize()) == file.sha256,
-                "App-cut file {} failed its size or SHA-256 check.",
-                file.path
-            );
-            output.sync_all()?;
-        }
-        std::fs::File::open(destination)?.sync_all()?;
-        cleanup.1 = true;
+            .context("Durable database head has no app cut.")?
+            .clone();
+        let package = self
+            .repository
+            .materialize_package(manifest, &reference, destination, Some(&mut self.lease))
+            .await?;
         self.readiness = CutReadiness::NeedsValidation;
         Ok(package)
     }
@@ -652,6 +562,126 @@ impl Repository {
         })
     }
 
+    /// Materializes authenticated staged bytes without publishing them as the current head.
+    pub async fn materialize_prepared(
+        &self,
+        prepared: &PreparedAppCut,
+        destination: &Path,
+    ) -> Result<AppCutPackage> {
+        self.check_prepared(prepared).await?;
+        let reference = prepared.reference(0);
+        let manifest = self.read_app_cut(&reference).await?;
+        self.materialize_package(&manifest, &reference, destination, None)
+            .await
+    }
+
+    async fn materialize_package(
+        &self,
+        manifest: &[u8],
+        reference: &AppCutRef,
+        destination: &Path,
+        mut lease: Option<&mut Lease>,
+    ) -> Result<AppCutPackage> {
+        let package: AppCutPackage = serde_json::from_slice(manifest)
+            .context("App-cut manifest has an unsupported shape.")?;
+        ensure!(
+            package.version == 1,
+            "App-cut manifest version is not supported."
+        );
+        ensure!(
+            package.metadata.is_object(),
+            "App-cut metadata must be a JSON object."
+        );
+        ensure!(
+            package.metadata["publishedRevision"].as_u64() == Some(reference.published_revision)
+                && package.metadata["permissionsSha256"].as_str()
+                    == Some(reference.permissions_sha256.as_str()),
+            "App-cut metadata differs from its head reference."
+        );
+        ensure!(
+            !destination.try_exists()?,
+            "App-cut materialization needs an empty staging path."
+        );
+        let mut paths = HashSet::new();
+        for file in &package.files {
+            ensure!(
+                crate::safe_relative_path(&file.path)
+                    && !file.path.contains('\0')
+                    && paths.insert(file.path.as_str())
+                    && hex_lower(&file.sha256, 64),
+                "App-cut manifest has an invalid or duplicate path."
+            );
+            ensure!(
+                file.size.div_ceil(APP_BLOCK_BYTES as u64) == file.blocks.len() as u64,
+                "App-cut file {} has the wrong block count.",
+                file.path
+            );
+            for (index, block) in file.blocks.iter().enumerate() {
+                ensure!(
+                    block.key.starts_with("app-data/")
+                        && hex_lower(&block.sha256, 64)
+                        && block.size > 0
+                        && block.size as usize <= APP_BLOCK_BYTES
+                        && (index + 1 == file.blocks.len()
+                            || block.size as usize == APP_BLOCK_BYTES),
+                    "App-cut file {} has an invalid block reference.",
+                    file.path
+                );
+            }
+        }
+        for file in &package.files {
+            for (slash, _) in file.path.match_indices('/') {
+                ensure!(
+                    !paths.contains(&file.path[..slash]),
+                    "App-cut path is both a file and a directory."
+                );
+            }
+        }
+        std::fs::create_dir_all(destination)?;
+        let mut cleanup = RemoveDirectory(destination.to_owned(), false);
+        for file in &package.files {
+            let target = destination.join(&file.path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target)?;
+            let mut file_hash = Sha256::new();
+            let mut file_size = 0u64;
+            for block in &file.blocks {
+                if let Some(lease) = lease.as_deref_mut() {
+                    self.renew_if_due(lease).await?;
+                }
+                let object = Object {
+                    key: block.key.clone(),
+                    sha256: block.sha256.clone(),
+                };
+                let bytes = self.get_object(&object, APP_BLOCK_BYTES).await?;
+                ensure!(
+                    bytes.len() == block.size as usize,
+                    "App-cut block size differs for {}.",
+                    file.path
+                );
+                file_size = file_size
+                    .checked_add(bytes.len() as u64)
+                    .context("App-cut file size overflow.")?;
+                file_hash.update(&bytes);
+                output.write_all(&bytes)?;
+            }
+            ensure!(
+                file_size == file.size && hex::encode(file_hash.finalize()) == file.sha256,
+                "App-cut file {} failed its size or SHA-256 check.",
+                file.path
+            );
+            output.sync_all()?;
+        }
+        std::fs::File::open(destination)?.sync_all()?;
+        cleanup.1 = true;
+        Ok(package)
+    }
+
     /// Publishes a cut whose dependencies were uploaded before this call.
     pub async fn publish_app_cut(
         &self,
@@ -715,7 +745,16 @@ impl Repository {
             "Prepared app cut belongs to another durable database."
         );
         let reference = prepared.reference(0);
-        self.read_app_cut(&reference).await?;
+        let bytes = self.read_app_cut(&reference).await?;
+        let package: AppCutPackage = serde_json::from_slice(&bytes)?;
+        ensure!(
+            package.version == 1
+                && package.metadata["publishedRevision"].as_u64()
+                    == Some(prepared.published_revision)
+                && package.metadata["permissionsSha256"].as_str()
+                    == Some(prepared.permissions_sha256.as_str()),
+            "Prepared app-cut metadata differs from its authenticated manifest."
+        );
         Ok(())
     }
 
@@ -826,6 +865,21 @@ impl Repository {
         self.recover_lease(lease, destination).await
     }
 
+    /// Distinguishes an absent head from an unavailable or unreadable backend.
+    pub async fn has_head(&self) -> Result<bool> {
+        Ok(self.read_head().await?.is_some())
+    }
+
+    /// Creates an independent database head and returns its recovered lease.
+    pub async fn seed_database_recovery(
+        &self,
+        image: &Path,
+        destination: &Path,
+    ) -> Result<Recovery> {
+        let lease = self.create(image).await?;
+        self.recover_lease(lease, destination).await
+    }
+
     /// Creates an app head and hands its lease to the normal recovery path.
     pub async fn seed_recovery(
         &self,
@@ -873,6 +927,51 @@ impl Repository {
         serde_json::from_slice::<serde_json::Value>(&bytes)
             .context("App-cut manifest is not valid JSON.")?;
         Ok(bytes)
+    }
+
+    /// Uploads immutable source bytes, then reads them back before returning their reference.
+    pub async fn put_source_object(&self, bytes: &[u8]) -> Result<String> {
+        ensure!(
+            bytes.len() <= 64 * 1024 * 1024,
+            "Source object exceeds 64 MiB."
+        );
+        let sha256 = hex::encode(Sha256::digest(bytes));
+        let key = format!("sources/{sha256}");
+        let encrypted = self.key.seal(&self.scope, &key, bytes.to_vec())?;
+        let result = self
+            .client
+            .put_object()
+            .bucket(&self.bucket)
+            .key(format!("{}/{key}", self.scope))
+            .if_none_match("*")
+            .body(encrypted.into())
+            .send()
+            .await;
+        // A lost PUT response is resolved by reading the content-addressed object.
+        let observed = self.read_source_object(&sha256).await;
+        match observed {
+            Ok(observed) if observed == bytes => Ok(sha256),
+            Ok(_) => bail!("Source object bytes differ."),
+            Err(failure) => {
+                if let Err(upload) = result {
+                    return Err(failure)
+                        .context(format!("Source upload could not be confirmed: {upload}"));
+                }
+                Err(failure)
+            }
+        }
+    }
+
+    pub async fn read_source_object(&self, reference: &str) -> Result<Vec<u8>> {
+        ensure!(hex_lower(reference, 64), "Invalid source object reference.");
+        self.get_object(
+            &Object {
+                key: format!("sources/{reference}"),
+                sha256: reference.to_owned(),
+            },
+            64 * 1024 * 1024,
+        )
+        .await
     }
 
     async fn put_app_data(&self, key: &str, sha256: &str, bytes: Vec<u8>) -> Result<()> {

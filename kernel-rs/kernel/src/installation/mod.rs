@@ -1,3 +1,7 @@
+pub mod historical_restore;
+pub mod configuration;
+pub mod source_objects;
+pub mod database;
 pub mod inventory;
 pub mod maintenance;
 pub mod mail;

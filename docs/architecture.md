@@ -24,18 +24,16 @@ flowchart TB
   KE -->|"supervisor API"| FX
   FX -->|"spawn, then bounded IPC/4"| RUNNER
   subgraph data["One data directory"]
-    OWNERS[("owners.sqlite<br/>mcp.sqlite")]
+    STORE[("konae.sqlite<br/>internal installation records")]
     APPS[("apps/#lt;id#gt;/<br/>one app folder per app")]
-    QUEUES[("mail.sqlite<br/>legacy calls.sqlite")]
   end
-  KO --> OWNERS
+  KO --> STORE
   KE --> APPS
-  KE --> QUEUES
-  KE -.->|"optional"| BUCKET[("One private bucket<br/>files/ and copies/")]
-  QUEUES -.-> OUT["Mail provider<br/>and other services"]
+  KE --> STORE
+  STORE -.-> OUT["Mail provider<br/>and other services"]
 ```
 
-An installation has a main server process and one data directory. Functions may start child runner processes on demand. Owners reach Konae on the editor host, through the editor, the CLI or an agent's MCP client. Visitors, app users and other services reach the Kernel on each app's own host. Konae keeps owners and the project list in its two stores. The Kernel keeps pending Calls and Notify intents in each app folder, while the installation mail queue tracks delivery. The legacy `calls.sqlite` remains until queue migration. The `kernel` binary is the Kernel alone, with no Konae in front.
+An installation has a main server process and one data directory. Functions may start child runner processes on demand. Owners reach Konae on the editor host, through the editor, the CLI or an agent's MCP client. Visitors, app users and other services reach the Kernel on each app's own host. Konae keeps owners, projects, conversations and credentials in `konae.sqlite`. The Kernel uses that same database for installation mail, transfers and App MCP grants. The Kernel keeps pending Calls and Notify intents in each app folder, while the installation mail queue tracks delivery. The legacy `calls.sqlite` remains until queue migration. The `kernel` binary is the Kernel alone, with no Konae in front.
 
 ## Kernel, Konae and the functions executor
 
@@ -139,16 +137,13 @@ The `<id>` is the project's ID, and it names the Deployment too. An export hands
 ```text
 <KONAE_DATA_DIR>/
 ├── apps/<id>/              the Kernel: one app folder per app
-├── mail.sqlite             the Kernel: the email queue
+├── konae.sqlite            internal records shared by installation services
 ├── calls.sqlite            the Kernel: legacy Calls rows awaiting app migration
-├── transfers.sqlite        the Kernel: unfinished MCP transfers and upload receipts
 ├── transfers/              the Kernel: their bytes
 ├── files-store.json        the Kernel: which file store holds the bytes
 ├── mail-key                private mail fallback key, created by kernel startup or app commands on either volume
 ├── mailbox.jsonl           the Kernel: the development mailbox, with KONAE_MAIL_TRANSPORT=development
-├── recovery-hold.json      the Kernel: only after a restore that could not read the revocation record
-├── owners.sqlite           Konae: owner accounts, sessions, challenges and invitation codes
-└── mcp.sqlite              Konae: the project list, agent credentials, OAuth and the audit log
+└── recovery-hold.json      the Kernel: only after a restore that could not read the revocation record
 ```
 
 `konae dev` keeps test mail separately at `<app folder>/.konae/kernel/mail-testbox.jsonl`. The `mailbox.jsonl` above remains the live Kernel's development transport file.
@@ -158,14 +153,16 @@ The `<id>` is the project's ID, and it names the Deployment too. An export hands
 | `apps/<id>/data/database.sqlite`, `identity.sqlite`, `usage.sqlite`, `files/` | The app | Yes | Yes |
 | `apps/<id>/data/secrets.sqlite` | The app, on this installation | No | Yes |
 | `apps/<id>/.konae/` | The installation | No | Yes |
-| `mail.sqlite`, `calls.sqlite`, `transfers.sqlite` | The Kernel | No | Yes |
-| `owners.sqlite`, `mcp.sqlite` | Konae | No | Yes, under Konae |
+| `konae.sqlite` | The installation | No | Yes |
+| `calls.sqlite` | Legacy installation Calls awaiting migration | No | Yes |
 
-A bare `kernel` keeps no owner and no audit log. Under Konae the same Kernel adds `owners.sqlite` and `mcp.sqlite` to the stores a copy carries and a restore installs.
+Both binaries open `konae.sqlite`. The standalone Kernel creates no owner accounts. Each app retains its own databases and export boundary. Startup consolidates the legacy internal databases under the installation lock and retains the originals. See [Upgrade the internal database](./operate.md#upgrade-the-internal-database).
 
-Export and import hold the app in maintenance for the transfer and synchronize its mail receipts. If a notice has reached `mail.sqlite` but is still pending there, the transfer refuses with a count and asks the operator to drain that queue first. Handed-off terminal and uncertain outcomes travel with the app and are not retried. Intents that have not reached the mail transport stay portable and resume after import. For a move, keep the source in maintenance until the receiving Kernel takes over.
+`KONAE_STORAGE_*` applies the existing SQLite/S3 recovery engine to the installation database and separate app stores. Stores have independent confirmation records; there is no transaction across all apps. Source objects upload and pass a read-back before the project revision records their reference in `konae.sqlite`. Saved and published sources have separate references. Generated artifacts can be absent after recovery, and a pending build keeps the app out of the served Deployments. See [the verified recovery scope](./operate.md#installation-storage-in-s3).
 
-With `KONAE_S3_BUCKET` set, upload bytes live under `files/` in the installation's bucket. `data/files/index.json` in the app folder still decides which files exist and who may read them ([ADR-0009](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)). SQLite, sources and `dist/` stay local. With `KONAE_COPY_S3=1`, copies go to `copies/` in the [configured copy bucket](./operate.md#file-bytes-in-a-bucket). They carry their own file bytes, so a copy restores a file deleted after it was made.
+Export and import hold the app in maintenance for the transfer and synchronize its mail receipts. If a notice has reached the installation mail queue but is still pending there, the transfer refuses with a count and asks the operator to drain that queue first. Handed-off terminal and uncertain outcomes travel with the app and are not retried. Intents that have not reached the mail transport stay portable and resume after import. For a move, keep the source in maintenance until the receiving Kernel takes over.
+
+With `KONAE_S3_BUCKET` set, upload bytes live under `files/` in the installation's bucket. `data/files/index.json` in the app folder still decides which files exist and who may read them ([ADR-0009](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)). That file-only configuration leaves SQLite, sources and `dist/` local. Installation storage uses `KONAE_STORAGE_*`. With `KONAE_COPY_S3=1`, copies go to `copies/` in the [configured copy bucket](./operate.md#file-bytes-in-a-bucket). They carry their own file bytes, so a copy restores a file deleted after it was made.
 
 The module inventory enumerates unique blob IDs and sizes from each registered provider. Export, import preflight, restore, copy, quota checks, cleanup and `files-migrate` use that inventory regardless of the Files switch. A failed inventory read stops cleanup before deletion. An archive can carry a module's private blob without adding it to the Files index or granting access through Files.
 
@@ -221,7 +218,7 @@ An upload is private to the app user who uploaded it unless the upload sets it p
 
 Only the uploader changes a file's visibility or deletes it. Nothing is served from the bucket, and no bucket URL reaches the browser.
 
-Every verification, recovery and invitation link leaves through the queue in `mail.sqlite` ([ADR-0012](./adr/0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md)). The transaction that issues a challenge writes its email job too. A worker in the Kernel sends due jobs, and retries a provider outage for about two hours. While the sender preflight refuses, signup and recovery answer 503 and nothing is queued.
+Every verification, recovery and invitation link leaves through the queue in `konae.sqlite` ([ADR-0012](./adr/0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md)). The transaction that issues a challenge writes its email job too. A worker in the Kernel sends due jobs, and retries a provider outage for about two hours. While the sender preflight refuses, signup and recovery answer 503 and nothing is queued.
 
 A scheduled copy takes each app's locks, snapshots its SQLite files with `VACUUM INTO`, copies the rest of its folder and writes a manifest of SHA-256 checksums last. `restore` installs one copy into an empty data directory, verifies every checksum, signs out every session and agent credential, and ends every open email link. The Kernel writes suspensions and API key revocations made after the copy to each copy target as they happen. Restore applies them, or starts the installation in maintenance when it cannot read them.
 

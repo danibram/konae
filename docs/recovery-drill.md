@@ -2,7 +2,7 @@
 
 Practice restoring a whole installation from copies kept away from its disk, so you know the restore works before you need it.
 
-This drill covers the whole installation. To reopen one protected app at its latest confirmed state, follow [Recover a published app from S3](app-recovery.md) instead.
+This drill covers restoring an installation from a historical copy. For S3 as the authoritative store, follow [Installation storage in S3](operate.md#installation-storage-in-s3), including reconstruction and historical restore requirements. To reopen one app under legacy durability settings, follow [Recover a published app from S3](app-recovery.md).
 
 ## Before you start
 
