@@ -32,6 +32,12 @@ request() {
     curl "$@"
   fi
 }
+check_sqlite() {
+  compose stop kernel
+  readback=$(compose run --rm --no-deps -T kernel sql 'SELECT n FROM count_state WHERE id=1 LIMIT 1;')
+  printf '%s\n' "$readback" | bun -e 'const result = await Bun.stdin.json(); if (result.rows?.length !== 1 || result.rows[0].n !== 1) throw Error(JSON.stringify(result));'
+  printf 'sqlite_readback=%s\n' "$readback"
+}
 cleanup() {
   if [ "${KONAE_KEEP_EXPORT_CHECK:-0}" = 1 ]; then
     printf 'export_check_files=%s\n' "$scratch" >&2
@@ -224,11 +230,9 @@ printf 'deadline_probe=HTTP_%s worker_count_after_reap=%s\n' "$stall_status" "$w
 reuse_status=$(request --silent --show-error -o "$response_dir/reuse.body" -w '%{http_code}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0")
 test "$reuse_status" = 200 && test "$(cat "$scratch/reuse.body")" = '{"n":1}' || { echo "A counter worker did not run after the deadline cleanup" >&2; exit 1; }
 printf 'slot_reuse=HTTP_%s %s\n' "$reuse_status" "$(cat "$scratch/reuse.body")"
-readback=$(compose exec -T kernel kernel sql 'SELECT n FROM count_state WHERE id=1 LIMIT 1;')
-printf '%s\n' "$readback" | bun -e 'const result = await Bun.stdin.json(); if (result.rows?.length !== 1 || result.rows[0].n !== 1) throw Error(JSON.stringify(result));'
-printf 'sqlite_readback=%s\n' "$readback"
 
 if [ "$runner_kind" = deno ]; then
+  check_sqlite
   exit 0
 fi
 
@@ -278,3 +282,4 @@ printf 'worker_security=\n%s\nhost_kernel=%s\nhost_uname=%s\nimage_digest=%s\nke
   "$(docker inspect --format '{{.Image}}' "$container_id")" "$kernel_caps" "$cap_add" "$security_options" "$apparmor_profile"
 
 awk -v seconds="$get_seconds" 'BEGIN { if (seconds >= 0.250) exit 1 }' || { echo "Prepared cold GET took ${get_seconds}s, over 250ms" >&2; exit 1; }
+check_sqlite

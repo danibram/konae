@@ -171,8 +171,9 @@ The Kernel runs as the person who owns the folder, so the files it writes into i
 The Kernel refuses a folder whose routes sign with a secret it does not hold, because secrets never travel. Set each one, then restart:
 
 ```sh
-printf '%s' "$SECRET" | docker compose exec -T kernel kernel secret set orders_hook
-docker compose restart kernel
+docker compose stop kernel
+printf '%s' "$SECRET" | docker compose run --rm --no-deps -T kernel secret set orders_hook
+docker compose start kernel
 ```
 
 **Functions in a container.** If the published app has functions, the export selects the packaged StarlingMonkey runner and preparer, sets the worker identity and keeps the prepared component cache under the installation volume. The entrypoint creates the cache and drops to the Kernel UID before startup. Compose uses Docker's default security profiles and adds only `SETUID`, `SETGID` and `KILL` for the Kernel. The Wasm worker policy does not need cgroup delegation. A function app's routes run through the runner in the matching Kernel image after `docker compose up -d`.
@@ -190,21 +191,21 @@ docker buildx build --build-context functions-runner=.konae/functions-runner \
 
 ### Manage the app from the machine
 
-Outside Konae, the `kernel` binary's commands do what Konae's editor does for app users, keys and secrets. Each one calls the function the editor's tool calls, refuses with the same words, and prints the answer as JSON. They work while the Kernel serves. The Kernel reads the Signup Policy from `konae.json` again when a command changes it.
+Outside Konae, the `kernel` binary's commands do what Konae's editor does for app users, keys and secrets. Each one calls the function the editor's tool calls, refuses with the same words, and prints the answer as JSON. Stop the serving Kernel before running a command on its data directory.
 
-Under Compose, run each as `docker compose exec kernel kernel <command>`. On this machine, run the binary with the same `KONAE_DATA_DIR`, such as `KONAE_DATA_DIR=/tmp/kernel-data kernel-rs/target/debug/kernel users`.
+Under Compose, stop the service with `docker compose stop kernel`, run the command, then restart it with `docker compose start kernel`. When running the binary directly, keep the same `KONAE_DATA_DIR`, such as `KONAE_DATA_DIR=/tmp/kernel-data kernel-rs/target/debug/kernel users`.
 
 ```sh
-docker compose exec kernel kernel users
-docker compose exec kernel kernel invite ana@example.com
-docker compose exec kernel kernel suspend <user id>
-docker compose exec kernel kernel resume <user id>
-docker compose exec kernel kernel signup-policy invitation
-docker compose exec kernel kernel api-key create billing --action orders.create
-docker compose exec kernel kernel api-key revoke <key id>
-docker compose exec kernel kernel sql "SELECT count(*) FROM orders LIMIT 1"
-docker compose exec kernel kernel maintenance on
-docker compose exec kernel kernel enter ana@example.com
+docker compose run --rm --no-deps kernel users
+docker compose run --rm --no-deps kernel invite ana@example.com
+docker compose run --rm --no-deps kernel suspend <user id>
+docker compose run --rm --no-deps kernel resume <user id>
+docker compose run --rm --no-deps kernel signup-policy invitation
+docker compose run --rm --no-deps kernel api-key create billing --action orders.create
+docker compose run --rm --no-deps kernel api-key revoke <key id>
+docker compose run --rm --no-deps kernel sql "SELECT count(*) FROM orders LIMIT 1"
+docker compose run --rm --no-deps kernel maintenance on
+docker compose run --rm --no-deps kernel enter ana@example.com
 ```
 
 `enter` labels the entry with the login name of whoever ran it when the shell sets `USER`, and `operator` otherwise. Inside a container that is usually `operator`, so note who ran it. A Kernel without Konae keeps no audit log, so the Kernel's log, `docker compose logs kernel`, records the entry when the link is used.

@@ -936,10 +936,13 @@ pub(crate) fn reject_offline_command(root: &std::path::Path, command: &str) -> R
     if let Some(config) = StorageConfig::from_env()? {
         return storage::validate_admission(root, Some(&config));
     }
+    let durability = config::Config::from_env()?;
+    if command == "rebuild" {
+        return validate_admission(root, durability.as_ref());
+    }
     let enrolled = config::enrolled_app(root)?;
-    let configured = config::Config::from_env()?.is_some();
     ensure!(
-        enrolled.is_none() && !configured,
+        enrolled.is_none() && durability.is_none(),
         "Offline command {command} cannot use an S3-enrolled app. Run it through a Kernel with the matching durability settings."
     );
     Ok(())
