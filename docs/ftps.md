@@ -8,6 +8,8 @@ The listener accepts uploads only. It does not list, download, append, rename or
 
 Two people set it up. The app owner declares destinations in `app/ftp.json` and issues device credentials. The operator configures the listener once in `$KONAE_DATA_DIR/ftp.json`.
 
+When upgrading from 0.13.0, rename the existing settings files to `ftp.json` before publishing the app or restarting the listener.
+
 ## Steps
 
 1. **Declare the destinations.** Add `app/ftp.json` to the app folder. Each destination accepts uploads from a signed-in app user (`member`) or from a device credential the owner issues (`device`).

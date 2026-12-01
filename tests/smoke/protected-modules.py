@@ -100,9 +100,9 @@ def install_ftps(root):
 
 
 def ftps_control_port(log):
-    listener = re.compile(r"FTPS listener is accepting explicit TLS connections at 127\.0\.0\.1:(\d+),")
-    smoke["cut"]["wait"](lambda: listener.search(log.read_text()), "FTPS listener did not start")
-    return int(listener.search(log.read_text()).group(1))
+    listener = re.compile(r"explicit FTPS listener is accepting connections at 127\.0\.0\.1:(\d+),")
+    match = smoke["cut"]["wait"](lambda: listener.search(log.read_text()), "FTPS listener did not start")
+    return int(match.group(1))
 
 
 def upload(root, port, username, password):
