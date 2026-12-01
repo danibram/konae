@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-01
+
 ### Changed
 
 - S3 uploads use `<app id>/<file id>` at the bucket root. The local store marker checks the bucket identity. [Upgrade file keys](./docs/operate.md#file-bytes-in-a-bucket)
