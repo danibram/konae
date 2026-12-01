@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- Concurrent SQL mutations in the same S3-protected app can share a publication, reducing wait time under load. Each Server Action still succeeds only after S3 confirms its commit. [How writes are confirmed](./docs/app-recovery.md#how-writes-are-confirmed)
+
 ## [0.13.0] - 2026-11-30
 
 ### Added

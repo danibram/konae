@@ -184,6 +184,11 @@ async fn invoke_action_inner(
                 notify_intent: None,
                 sqlite: std::time::Duration::ZERO,
             })
+        } else if let Some(request) = super::group_commit::eligible_request(&state, &deployment, action) {
+            match super::group_commit::submit(&state, &deployment, action, params, request).await {
+                Ok(result) => result,
+                Err(response) => return response,
+            }
         } else {
             let _guard = action_lock(&state, &deployment.id, &action.kind).await;
             match state.guards.statement_permit(&deployment.id).await {
