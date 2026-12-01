@@ -30,7 +30,7 @@ These copy destinations predate `KONAE_STORAGE_*`. They do not enable recovery o
 ## Restore a point
 
 1. **Prepare a clean volume.** Set `KONAE_DATA_DIR` and supply the keys.
-2. **Name the source.** For S3, supply `KONAE_COPY_S3_BUCKET`, `KONAE_COPY_S3_ENDPOINT` and its keys, or the legacy shared `KONAE_S3_*` settings. The `s3://` URL names the bucket and prefix to read.
+2. **Name the source.** For S3, supply `KONAE_COPY_S3_BUCKET`, `KONAE_COPY_S3_ENDPOINT` and its keys, or the legacy shared `KONAE_S3_*` settings. The `s3://` URL names the bucket and prefix to read. These commands restore into a local volume. With `KONAE_STORAGE_*` set, restore updates the existing S3 repositories. [Restore an earlier S3 copy](../operate.md#restore-an-earlier-s3-copy)
 3. **Restore the point.** Select the repository root and the point. Both operator binaries use the same reader.
 
 ```sh

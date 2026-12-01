@@ -1,10 +1,8 @@
 # Recover a published app from S3
 
-Keep one published app in an S3 repository so a new Kernel can reopen it at its latest confirmed state after the old Kernel's local volume is lost.
+The legacy `KONAE_DURABILITY_*` settings let a replacement Kernel reopen one published app at its latest confirmed state after disk loss.
 
-App recovery protects one app and opens only its latest confirmed point. To recover the whole installation, or to return to an earlier point, use an [installation copy](operate.md#data-directory-and-copies) instead.
-
-This page describes the legacy single-app `KONAE_DURABILITY_*` configuration. [Installation storage](operate.md#installation-storage-in-s3) uses `KONAE_STORAGE_*`; the two configurations cannot be combined.
+For a new setup, use [installation storage](./operate.md#installation-storage-in-s3) to protect the installation and its apps. To move an existing single-app setup to that mode, use [Convert legacy app recovery](./operate.md#convert-legacy-app-recovery).
 
 Either Kernel binary can protect one published app with a business SQLite database. The S3 repository holds encrypted database changes, published sources, app accounts, applied permissions, secrets and indexed file bytes.
 
@@ -55,11 +53,7 @@ After enrollment, and after recovery and reconstruction on a replacement, an exi
 
 ## How writes are confirmed
 
-The Kernel confirms a Server Action, Function or Files write only after S3 records the recovery point.
-
-When several SQL mutations are waiting to write to the same protected app, the Kernel can publish up to eight in one batch. Each Server Action keeps its own SQLite transaction and result. A single mutation starts as soon as the writer is available. This applies to mutations without a Signal, notification, document issue or subscription.
-
-The Kernel splits the batch at transaction boundaries when the encoded write-ahead log would exceed 64 MiB per segment. If the writer stops during publication, the replacement recovers the commits that the S3 head already includes. A client that lost its response can therefore find its change after recovery. Use an app-level idempotency key for operations a client may retry.
+The Kernel confirms a Server Action, Function or Files write only after S3 records it. The legacy and installation modes use the same [grouping and confirmation rules for Server Actions](./operate.md#how-protected-writes-are-confirmed).
 
 When the Kernel prepares a new recovery point, it reuses encrypted blocks from the last confirmed point. An indexed file with the same ID, size and SHA-256 keeps its block references. So the Kernel can confirm the change without reading that file again from active storage.
 
@@ -73,7 +67,7 @@ The protected app supports Server Action and Function writes, Files, Documents, 
 - **File Intake.** The Kernel confirms the incoming bytes, version, delivery receipt and pending jobs together. A consumer confirms its SQL effect in the same transaction that marks its job complete.
 - **FTPS.** The Kernel confirms the file and its receipt before it sends `226`. A signed-in member can look up a confirmed upload after recovery with its upload ID. Member upload credentials expire on recovery. The encrypted app cut keeps confirmed device credentials and revocations. Configure the FTPS listener and TLS certificate on the replacement before it accepts uploads.
 
-The Kernel refuses these on a protected app:
+The single-app configuration refuses these operations:
 
 - new publications and imports
 - Owner SQL writes

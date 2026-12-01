@@ -31,7 +31,9 @@ A successful count certifies classification. The operator still verifies the man
 
 | What the operator needs | Operation and destination | What happens to access |
 | --- | --- | --- |
-| Recover an installation after losing its volume | Restore a directory or S3 copy into an empty data root with the matching server binary. This brings back all app folders. A Konae copy also carries the owner accounts and project catalogue. | Restore signs out users and owners, drops agent credentials and open links, ends pending mail and applies the target's revocation record. The copy carries per-app secrets. |
+| Recover the latest confirmed state after disk loss with `KONAE_STORAGE_*` | Start the matching server binary on an empty data root with the same bucket and secret. Rebuild any pending publications from their published sources. | App accounts, their rules and private files survive. Check access by signing in again. |
+| Recover a local installation from a copy | Restore the directory or S3 copy into an empty data root. A Konae copy carries owner accounts and projects as well as app folders. | Restore signs out users and owners, drops agent credentials and open links, ends pending mail and applies the copy target's revocation record. The copy carries per-app secrets. |
+| Rewind an installation protected by `KONAE_STORAGE_*` | Stop the server and restore the selected copy as new versions of its existing S3 heads. Rebuild any publications that are waiting for their artifacts. | The Kernel reconciles revocations before installing the copy. Apps created after the cut stay unavailable. |
 | Move one published app to another installation | Export the app folder and import its sources and selected data parts. The destination runs the same rules and has its own installation metadata. | The portable identity file carries accounts. Imported session tokens and API keys grant no access. The destination supplies secrets. Import into an existing app preserves its current access under the import rules. |
 | Undo a change in one app | Use the Data panel or `database_execute` with `list-backups` and `restore-backup`. The record names its database snapshot or the data and sources it holds. Restore first saves the state it replaces. | An internal restore keeps the app on its installation. Compound restores preserve current sessions and keys according to the import rules. |
 
@@ -44,7 +46,7 @@ The profiles treat a few stores and keys in their own way:
 - Both profiles recognize `konae.sqlite` for internal installation records. Konae adds owner, project and conversation tables to that database. Startup retains the old root databases after [consolidation](../operate.md#upgrade-the-internal-database).
 - Both profiles expire open Google flows and keep the app's configured Google client in `data/secrets.sqlite`.
 
-See [Export and import](./export-and-import.md) and [Restore and reconcile](../operate.md#data-directory-and-copies).
+See [Export and import](./export-and-import.md) and the [installation storage and restore instructions](../operate.md#installation-storage-in-s3).
 
 ## How a copy admits writers
 
@@ -133,6 +135,8 @@ cargo test --locked --offline --manifest-path kernel-rs/Cargo.toml --workspace
 | `recovery`, `mail` and `calls` | `a_restore_applies_the_revocation_record_or_holds_without_it`, `a_copy_carries_the_mail_queue_and_a_restore_sends_none_of_its_pending_jobs` and `test_calls_are_captured_across_restart_and_replies_run_then_once` check ledger failure, mail invalidation and worker state. The production outcome of an in-flight external call remains part of the #41 drill. |
 
 ### Verification on mbpd
+
+These results describe the v0.10.0 inventory before internal database consolidation.
 
 Both v0.10.0 binaries list 61 rows each with `inventory --policy` in catalogue version 2. On first startup in test mode, each disposable volume acquired `apps/`, `kernel.lock` and the test mail queue. The standalone volume also acquired `mail-key`. The Konae volume acquired `owners.sqlite`. Both answered the health request and passed inventory after shutdown.
 

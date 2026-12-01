@@ -93,7 +93,7 @@ The operator owns TLS certificates, port exposure, listener limits and any adver
 
 2. **Store the certificate and key for FTPS.** Put them under the installation data directory, outside app folders. Only the installation owner may read the private key.
 3. **Open the ports.** Open the control port and the full passive port range in the host firewall and in any router. In a container, publish those ports to the Kernel container.
-4. **Restart the Kernel.** The Kernel reads the installation file when it starts.
+4. **Apply the listener settings.** If the installation uses `KONAE_STORAGE_*`, confirm the settings with `storage-config-save` while the server is stopped. Start the server to load the listener. [Save installation configuration in S3](./operate.md#configuration-and-historical-copies)
 
 The file sets the bind address, the passive port range, the certificate, the private key and the upload limits.
 
@@ -106,7 +106,7 @@ The file sets the bind address, the passive port range, the certificate, the pri
 
 Each kind of change applies at its own time:
 
-- A change to `$KONAE_DATA_DIR/ftp.json` applies when the Kernel restarts.
+- A change to `$KONAE_DATA_DIR/ftp.json` applies when the Kernel restarts. On an installation backed by S3, confirm the change before restarting.
 - A change to `app/ftp.json` applies when the app is published.
 - Creating, rotating or revoking a credential applies on the running listener. Rotation invalidates the previous password.
 
@@ -133,7 +133,7 @@ The destination declaration, including each transport policy, travels with the a
 - A normal app export leaves device credentials in the source installation. Issue new credentials on the destination.
 - Move an app with member uploads to a Kernel that supports member FTPS uploads. That Kernel restores their bytes and keeps each file private to the app user who uploaded it.
 
-[S3 app recovery](./app-recovery.md) works differently. The encrypted recovery point restores confirmed device credentials. The operator still sets up the listener and TLS files again. Member credentials expire, and the app user can look up confirmed receipts after signing in again.
+[Installation storage in S3](./operate.md#installation-storage-in-s3) restores the confirmed listener settings and device credentials. Provide the TLS files on the replacement server. Member credentials expire, and the app user can look up confirmed receipts after signing in again. With [legacy single-app recovery](./app-recovery.md), the operator also supplies the listener settings.
 
 ## Legacy intake credentials
 

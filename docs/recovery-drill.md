@@ -2,7 +2,7 @@
 
 Practice restoring a whole installation from copies kept away from its disk, so you know the restore works before you need it.
 
-This drill covers restoring an installation from a historical copy. For S3 as the authoritative store, follow [Installation storage in S3](operate.md#installation-storage-in-s3), including reconstruction and historical restore requirements. To reopen one app under legacy durability settings, follow [Recover a published app from S3](app-recovery.md).
+This drill uses read-only access to restore a historical copy into an isolated local volume. Keep `KONAE_STORAGE_*` unset in the drill environment. To rehearse disk loss with S3 as the authoritative store, use a separate test bucket and follow [Recover the latest confirmed state](./operate.md#recover-the-latest-confirmed-state). To test a rewind in that bucket, follow [Restore an earlier S3 copy](./operate.md#restore-an-earlier-s3-copy).
 
 ## Before you start
 
