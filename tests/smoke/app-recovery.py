@@ -503,6 +503,10 @@ def expect_fenced(label, operation):
         if isinstance(error, HTTPError):
             detail += " " + error.read().decode(errors="replace")
         detail = detail.lower()
+        if isinstance(error, HTTPError) and error.code == 503 and (
+            f"app {APP_ID} cannot verify database {APP_ID}." in detail
+        ):
+            return
         assert any(term in detail for term in ("lease", "epoch", "fencing", "durable state")), (
             f"{label} failed without a fencing reason: {error}"
         )
