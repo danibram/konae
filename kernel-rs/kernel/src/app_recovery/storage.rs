@@ -3,7 +3,7 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, ensure};
 use konae_backup::{
     CopyKey, SqliteSnapshot,
-    database_log::{Database, Repository},
+    database_log::{Database, Recovery, Repository},
 };
 
 use super::AppRecovery;
@@ -241,22 +241,40 @@ async fn start_configured_installation(
     let destination = root.join("konae.sqlite");
     let restored = staging.join("restored.sqlite");
     let mut recovery = if config.bootstrap {
-        ensure!(
-            destination.is_file(),
-            "Migrate or initialize konae.sqlite before storage bootstrap."
-        );
-        let seed = staging.join("seed.sqlite");
-        SqliteSnapshot::pin(&destination)?.materialize(&seed, || Ok(()))?;
-        // Enrollment prevents reopening the local seed after an ambiguous remote create.
-        write_enrollment(root, &config, true)?;
-        repository.seed_database_recovery(&seed, &restored).await
-            .context("Bootstrap did not finish. Retry bootstrap only if no head was created; otherwise unset KONAE_STORAGE_BOOTSTRAP and recover.")?
+        seed_with_pending_enrollment(root, config, &repository, &staging, &destination, &restored)
+            .await?
     } else {
         repository.begin_recovery(&restored).await?
     };
     recovery.verify_lease().await?;
     enroll(root, &config)?;
-    // Keep the previous image and sidecars together for inspection after a failed startup.
+    quarantine_previous_installation(root)?;
+    recovery.relocate_database(&destination)?;
+    let database = Database::open_recovered(recovery).await?;
+    stores.install_database(INSTALLATION_ID.into(), destination, repository, database)?;
+    stores.verify_available(INSTALLATION_ID).await
+}
+
+async fn seed_with_pending_enrollment(
+    root: &Path,
+    config: &StorageConfig,
+    repository: &Repository,
+    staging: &Path,
+    destination: &Path,
+    restored: &Path,
+) -> Result<Recovery> {
+    ensure!(
+        destination.is_file(),
+        "Migrate or initialize konae.sqlite before storage bootstrap."
+    );
+    let seed = staging.join("seed.sqlite");
+    SqliteSnapshot::pin(destination)?.materialize(&seed, || Ok(()))?;
+    write_enrollment(root, config, true)?;
+    repository.seed_database_recovery(&seed, restored).await
+        .context("Bootstrap did not finish. Retry bootstrap only if no head was created; otherwise unset KONAE_STORAGE_BOOTSTRAP and recover.")
+}
+
+fn quarantine_previous_installation(root: &Path) -> Result<()> {
     let quarantine = root
         .join(".s3-installation-quarantine")
         .join(uuid::Uuid::new_v4().to_string());
@@ -269,10 +287,7 @@ async fn start_configured_installation(
         }
     }
     fs::File::open(root)?.sync_all()?;
-    recovery.relocate_database(&destination)?;
-    let database = Database::open_recovered(recovery).await?;
-    stores.install_database(INSTALLATION_ID.into(), destination, repository, database)?;
-    stores.verify_available(INSTALLATION_ID).await
+    Ok(())
 }
 
 /// Persist the intent before creating an app head so recovery can discover an interrupted enrollment.
@@ -476,7 +491,6 @@ mod tests {
             Ok::<_, anyhow::Error>(())
         })
         .await??;
-        // Another identity shares the bucket but has a separate head and write guard.
         let app_path = original.join("app.sqlite");
         let seed = original.join("app-seed.sqlite");
         rusqlite::Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(value TEXT);")?;

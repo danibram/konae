@@ -1,5 +1,3 @@
-//! Independently confirmed databases that remain inside each app folder.
-
 use super::{AppRecovery, ProtectedConnection, StorageConfig};
 use anyhow::{Context, Result, ensure};
 use konae_backup::{SqliteSnapshot, database_log::Database};
@@ -189,7 +187,7 @@ async fn start_app(
             start_one(root, stores, config, app_id, kind, enrolling).await?;
         }
         if !crate::import::has_pending(root, app_id)? {
-            super::repository::validate_auxiliary_state(root, app_id)?;
+            super::repository::verify_file_owners_against_identity(root, app_id)?;
         }
         stores.verify_available(app_id).await?;
         stores.link_auxiliary_group(app_id)
@@ -419,7 +417,6 @@ mod tests {
                 "write auxiliary",
             )?;
         }
-        // A standalone image replacement is a new confirmed version in the same store.
         let replacement = root.join("usage-replacement.sqlite");
         Connection::open(&replacement)?.execute_batch(
             "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('historical-usage');",
@@ -429,7 +426,6 @@ mod tests {
             .unwrap()
             .replace_image(replacement)
             .await?;
-        // Staged recovery packages serialize without publishing a database head.
         let package_root = root.join("package");
         fs::create_dir(&package_root)?;
         fs::write(package_root.join("fixture.txt"), b"saved package")?;

@@ -15,7 +15,7 @@ class S3Gate:
         self.prefix = parsed.path.rstrip("/")
         self.lock = Lock()
         self.events = []
-        self.target = None
+        self.path_matches = lambda path: False
         self.method = None
         self.stage = None
         self.require_other_put = False
@@ -57,7 +57,7 @@ class S3Gate:
                          "body": body}
                 with gate.lock:
                     gate.events.append(event)
-                    should_gate = (gate.target == self.path and self.command == gate.method
+                    should_gate = (gate.path_matches(self.path) and self.command == gate.method
                                    and gate.stage is not None
                                    and not gate.waiting_puts
                                    and (not gate.require_other_put or gate.other_put_confirmed))
@@ -92,7 +92,7 @@ class S3Gate:
                     response = connection.getresponse()
                     payload = response.read()
                     event["status"] = response.status
-                    if self.command == "PUT" and self.path != gate.target and 200 <= response.status < 300:
+                    if self.command == "PUT" and not gate.path_matches(self.path) and 200 <= response.status < 300:
                         with gate.lock:
                             gate.other_put_confirmed = True
                             if gate.waiting_puts and gate.waiting_puts[0] in self.path:
@@ -140,7 +140,7 @@ class S3Gate:
         if stage not in {"before", "after", "unavailable"}:
             raise ValueError("Invalid S3 gate stage.")
         with self.lock:
-            self.target = observed_path
+            self.path_matches = observed_path if callable(observed_path) else lambda path: path == observed_path
             self.method = method
             self.stage = stage
             self.require_other_put = require_other_put

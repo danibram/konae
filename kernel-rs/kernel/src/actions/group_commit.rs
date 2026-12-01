@@ -136,20 +136,20 @@ impl Writer {
         true
     }
 
+    async fn next_batch(&self) -> Batch {
+        let lock = action_lock(&self.state, &self.app, "mutation").await;
+        let mut queues = self.state.guards.action_commits.lock();
+        let queue = queues.get_mut(&self.app).expect("registered writer");
+        queue.retain(|job| !job.cancelled());
+        let jobs = queue.drain(..queue.len().min(MAX_BATCH)).collect();
+        Batch { jobs, _lock: lock }
+    }
+
     async fn serve(mut self) {
         while self.has_work() {
-            let lock = action_lock(&self.state, &self.app, "mutation").await;
-            let mut jobs = {
-                let mut queues = self.state.guards.action_commits.lock();
-                let queue = queues.get_mut(&self.app).expect("registered writer");
-                queue.retain(|job| !job.cancelled());
-                // Start with the jobs that are already waiting when the lock becomes available.
-                queue
-                    .drain(..queue.len().min(MAX_BATCH))
-                    .collect::<Vec<_>>()
-            };
+            let mut batch = self.next_batch().await;
             let current = crate::deployment_by_id(&self.state, &self.app).await;
-            for job in jobs.extract_if(.., |job| {
+            for job in batch.jobs.extract_if(.., |job| {
                 !current
                     .as_ref()
                     .is_some_and(|deployment| job.matches(deployment))
@@ -159,13 +159,13 @@ impl Writer {
                     "The app changed while the action was waiting. Retry the request.",
                 )));
             }
-            if jobs.is_empty() {
+            if batch.jobs.is_empty() {
                 continue;
             }
 
             let state = self.state.clone();
             let app = self.app.clone();
-            if tokio::task::spawn_blocking(move || publish_batch(state, &app, jobs, lock))
+            if tokio::task::spawn_blocking(move || batch.publish(state, &app))
                 .await
                 .is_err()
             {
@@ -193,32 +193,39 @@ enum Outcome {
     Cancelled,
 }
 
-fn publish_batch(state: AppState, app: &str, mut jobs: Vec<Job>, _lock: ActionLock) {
-    // The blocking task owns the app lock and each request's copy gate through publication.
-    match execute_batch(&state, app, &mut jobs) {
-        Ok(outcomes) => {
-            for (job, outcome) in jobs.into_iter().zip(outcomes) {
-                let response = match outcome {
-                    Outcome::Sql(result) => Ok(result),
-                    Outcome::Busy(wait) => Err(crate::http::rate_limited(wait)),
-                    Outcome::Cancelled => continue,
-                };
-                let _ = job.reply.send(response);
+struct Batch {
+    jobs: Vec<Job>,
+    _lock: ActionLock,
+}
+
+impl Batch {
+    fn publish(mut self, state: AppState, app: &str) {
+        match execute_batch(&state, app, &mut self) {
+            Ok(outcomes) => {
+                for (job, outcome) in self.jobs.into_iter().zip(outcomes) {
+                    let response = match outcome {
+                        Outcome::Sql(result) => Ok(result),
+                        Outcome::Busy(wait) => Err(crate::http::rate_limited(wait)),
+                        Outcome::Cancelled => continue,
+                    };
+                    let _ = job.reply.send(response);
+                }
             }
-        }
-        Err(error) => {
-            state.app_recovery.mark_unavailable(app);
-            eprintln!("Could not confirm grouped SQLite actions for app {app}: {error:#}");
-            for job in jobs {
-                let _ = job.reply.send(Err(unavailable(
-                    "The app database could not confirm its S3 commit.",
-                )));
+            Err(error) => {
+                state.app_recovery.mark_unavailable(app);
+                eprintln!("Could not confirm grouped SQLite actions for app {app}: {error:#}");
+                for job in self.jobs {
+                    let _ = job.reply.send(Err(unavailable(
+                        "The app database could not confirm its S3 commit.",
+                    )));
+                }
             }
         }
     }
 }
 
-fn execute_batch(state: &AppState, app: &str, jobs: &mut [Job]) -> Result<Vec<Outcome>> {
+fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<Outcome>> {
+    let jobs = &mut batch.jobs;
     let runtime = Handle::current();
     state.app_recovery.ensure_available(app)?;
     let database = state
@@ -300,7 +307,6 @@ unsafe extern "C" fn observe_commit(
 }
 
 struct BatchConnection {
-    // SQLite closes before the memory used by its WAL hook is freed.
     connection: Connection,
     capture: Rc<WalCapture>,
 }
@@ -365,6 +371,14 @@ impl BatchConnection {
             frames.push(frame);
         }
         Ok(result)
+    }
+}
+
+impl Drop for BatchConnection {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::sqlite3_wal_hook(self.connection.handle(), None, std::ptr::null_mut());
+        }
     }
 }
 

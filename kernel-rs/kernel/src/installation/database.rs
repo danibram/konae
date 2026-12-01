@@ -1,5 +1,3 @@
-//! The installation's shared database and its offline legacy migration.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};

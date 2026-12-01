@@ -1,4 +1,3 @@
-"""Exercise the installed listener with Python's FTP and explicit FTPS clients."""
 import ftplib
 import io
 import json
@@ -34,6 +33,12 @@ def upload(client, name):
     assert client.storbinary("STOR " + name, io.BytesIO(b"fixture bytes")).startswith("226")
 
 
+def username_with_app(credential, other_app_credential):
+    version, _, device = credential["username"].split(".")
+    _, other_app, _ = other_app_credential["username"].split(".")
+    return f"{version}.{other_app}.{device}"
+
+
 with connect() as client:
     assert "AUTH TLS" not in client.sendcmd("FEAT") or settings["tls"]
     if not settings["tls"]:
@@ -47,10 +52,7 @@ with connect() as client:
     refused(client, "PASS " + a["password"], 503)
     refused(client, "USER legacy", 530)
     refused(client, "USER missing", 530)
-    # Replacing the app segment cannot move a credential into another app.
-    forged = a["username"].split(".")
-    forged[1] = b["username"].split(".")[1]
-    refused(client, "USER " + ".".join(forged), 530)
+    assert "TLS" not in refused(client, "USER " + username_with_app(a, b), 530)
 
 if settings["tls"]:
     with connect(True) as client:
@@ -64,7 +66,6 @@ if settings["tls"]:
             client.sendcmd(passive)
             refused(client, "PROT C", 534)
         upload(client, "secure.txt")
-        # A plain TCP stream on a private data port cannot produce a receipt.
         host, data_port = client.makepasv()
         data = socket.create_connection((host, data_port), timeout=5)
         client.sendcmd("STOR forged-clear.txt")

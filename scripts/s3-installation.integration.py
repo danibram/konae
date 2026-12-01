@@ -9,7 +9,7 @@ import argparse
 import base64
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import hashlib
 import json
 import os
@@ -42,17 +42,24 @@ def require(value, message):
         raise AssertionError(message)
 
 
+class ServerExited(AssertionError):
+    pass
+
+
 @contextmanager
 def server(binary, env):
     port = APP['reserve_port']()
     root = Path(env['KONAE_DATA_DIR'])
     log_path = root.parent / (root.name + '-server.log')
     with log_path.open('ab') as log:
+        log_start = log.tell()
         proc = subprocess.Popen([str(binary)], env=dict(env, KONAE_KERNEL_PORT=str(port)),
                                 stdout=log, stderr=log)
         def ready():
             if proc.poll() is not None:
-                raise AssertionError(log_path.read_text(errors='replace')[-6000:])
+                with log_path.open('rb') as current_log:
+                    current_log.seek(log_start)
+                    raise ServerExited(current_log.read().decode(errors='replace')[-6000:])
             try:
                 with urlopen(f'http://127.0.0.1:{port}/_konae/health', timeout=.5) as response:
                     return response.status == 200
@@ -238,14 +245,12 @@ def legacy_fixture(binary, root):
     with server(str(binary), env_for(root)) as (port, _):
         model = seed(port)
     require((root / 'owners.sqlite').exists(), '--legacy-binary already uses consolidated storage')
-    # The fixture adds a trigger and partial index whose behavior must survive migration.
     with closing(sqlite3.connect(root / 'mcp.sqlite')) as db:
         db.executescript("""CREATE TABLE fixture_events(id INTEGER PRIMARY KEY, body TEXT NOT NULL);
             CREATE INDEX fixture_partial ON fixture_events(body) WHERE id>0;
             CREATE TRIGGER fixture_guard BEFORE INSERT ON fixture_events WHEN NEW.body='forbidden'
             BEGIN SELECT RAISE(ABORT, 'fixture guard'); END;
             INSERT INTO fixture_events VALUES(1, 'kept');""")
-    # These are the legacy App MCP grant schemas. Their credentials are synthetic.
     with closing(sqlite3.connect(root / 'mcp-app-oauth.sqlite')) as db:
         db.executescript("""CREATE TABLE app_oauth_codes (
             code_hash TEXT PRIMARY KEY, app_id TEXT NOT NULL, client_id TEXT NOT NULL,
@@ -538,7 +543,6 @@ def app_campaign(args, root, report):
     for binary in (args.konae, args.kernel):
         copied = root / (binary.name + '-portable')
         copied.mkdir()
-        # A portable app carries its own account and row databases, without the owner store.
         shutil.copytree(live / 'apps', copied / 'apps')
         def portable():
             with server(binary, env_for(copied)) as (port, _):
@@ -673,7 +677,6 @@ def s3_history(args, root):
             with start_recovered(binary, s3_env(empty, gate.endpoint), empty):
                 with closing(sqlite3.connect((empty / 'konae.sqlite').as_uri() + '?mode=ro', uri=True)) as db:
                     require(db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok', 'Kernel recovered invalid history')
-        # Konae exposes the owner HTTP contract even when Kernel performed the restore.
         with start_recovered(args.konae, s3_env(empty, gate.endpoint), empty) as (port, _):
             verify(port, {k: v for k, v in model.items() if k != 'token_id'})
             if later:
@@ -681,14 +684,21 @@ def s3_history(args, root):
                 require(later['id'] not in {p['project']['id'] for p in projects}, 'Cold recovery resurrected a newer app')
 
 
+@contextmanager
 def start_recovered(binary, env, root):
-    @contextmanager
-    def recovered():
-        # A killed writer's lease lasts 15 seconds. Wait outside a running server.
-        time.sleep(16)
-        with server(binary, dict(env, KONAE_DATA_DIR=str(root))) as running:
-            yield running
-    return recovered()
+    deadline = time.monotonic() + 45
+    with ExitStack() as running:
+        while True:
+            try:
+                started = running.enter_context(server(binary, dict(env, KONAE_DATA_DIR=str(root))))
+                break
+            except ServerExited as error:
+                cause = str(error).rstrip().rsplit('\n', 1)[-1].rsplit(': ', 1)[-1].strip()
+                if (cause != 'Durable database already has a writer.'
+                        or time.monotonic() >= deadline):
+                    raise
+                time.sleep(.5)
+        yield started
 
 
 def s3_campaign(args, root, report):
@@ -790,15 +800,6 @@ def s3_campaign(args, root, report):
         report.path.with_suffix('.s3-events.json').write_text(json.dumps(events, indent=2) + '\n')
 
 
-class ObjectPrefix:
-    """Match every new content-addressed object under an observed S3 prefix."""
-    def __init__(self, path):
-        self.path = path
-
-    def __eq__(self, path):
-        return isinstance(path, str) and urlsplit(path).path.startswith(self.path)
-
-
 def source_outage(args, root, report):
     with APP['S3Gate'](os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
         live = root / 'source-outage'
@@ -809,9 +810,13 @@ def source_outage(args, root, report):
             paths = [event['path'] for event in gate.observe()
                      if event['method'] == 'PUT' and '/sources/' in event['path']]
             require(paths, 'Fixture did not upload any immutable source object')
-            target = ObjectPrefix(urlsplit(paths[-1]).path.rsplit('/', 1)[0] + '/')
+            source_prefix = urlsplit(paths[-1]).path.rsplit('/', 1)[0] + '/'
+
+            def matches_source_object(path):
+                return urlsplit(path).path.startswith(source_prefix)
+
             start = len(gate.observe())
-            gate.arm(target, 'unavailable')
+            gate.arm(matches_source_object, 'unavailable')
             refused = False
             try:
                 save_sources(port, cookie, 'This source must not become the confirmed revision')
@@ -820,7 +825,8 @@ def source_outage(args, root, report):
             finally:
                 gate.open()
             require(refused, 'Source object outage returned success')
-            require(any(event.get('status') == 503 and target == event['path']
+            require(any(event['method'] == 'PUT' and event.get('status') == 503
+                        and matches_source_object(event['path'])
                         for event in gate.observe()[start:]), 'Source outage was not reached')
             verify(port, model)
             proc.kill()

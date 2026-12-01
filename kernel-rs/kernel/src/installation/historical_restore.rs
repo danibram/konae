@@ -1,5 +1,3 @@
-//! Offline historical restore through the existing independent SQLite heads.
-
 use std::{
     collections::HashSet,
     fs,
@@ -61,7 +59,22 @@ fn install(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn read_pending(root: &Path) -> Result<Option<Pending>> {
+struct ConfirmedRestore(Pending);
+
+impl ConfirmedRestore {
+    fn register(root: &Path, pending: Pending) -> Result<Self> {
+        phase(root, &pending, "prepared")?;
+        Ok(Self(pending))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InterruptAfter {
+    Store(usize),
+    InstallationReplacement,
+}
+
+fn read_pending(root: &Path) -> Result<Option<ConfirmedRestore>> {
     let db = database::open(root)?;
     let pending = if crate::table_exists(&db, TABLE)? {
         db.query_row(
@@ -82,7 +95,7 @@ fn read_pending(root: &Path) -> Result<Option<Pending>> {
             "Historical restore control is invalid. Keep the installation stopped and inspect konae.sqlite."
         );
     }
-    Ok(pending)
+    Ok(pending.map(ConfirmedRestore))
 }
 
 fn write_pending(db: &Connection, pending: &Pending, phase: &str) -> Result<()> {
@@ -115,7 +128,7 @@ async fn publish_configured(
     state: &AppState,
     staged_root: &Path,
     config: &StorageConfig,
-    stop_after: Option<usize>,
+    stop_after: Option<InterruptAfter>,
 ) -> Result<()> {
     require_writer(&state.data_root, &state.app_recovery).await?;
     ensure!(
@@ -126,51 +139,14 @@ async fn publish_configured(
         read_pending(&state.data_root)?.is_none(),
         "A historical restore is pending. Start the Kernel to finish that operation before selecting another copy."
     );
-    ensure!(
-        crate::recovery::hold(staged_root).is_none(),
-        "The historical copy still needs its revocation record. No S3 heads were replaced."
-    );
-    ensure!(
-        staged_root.canonicalize()? != state.data_root.canonicalize()?,
-        "Historical restore needs a separate verified staging directory."
-    );
-    database::migrate(staged_root)?;
-    ensure!(
-        database::path(staged_root).is_file(),
-        "The historical copy has no installation database."
-    );
-    ensure!(
-        read_pending(staged_root)?.is_none(),
-        "The historical copy contains an unfinished restore. Resolve that operation before using this copy."
-    );
-    super::source_objects::preserve_historical(staged_root).await?;
-    super::configuration::preserve(staged_root, config).await?;
-
-    let operation = uuid::Uuid::new_v4().to_string();
-    let stores = prepare_targets(staged_root, config).await?;
-    rebuild_catalog(staged_root, &stores)?;
-    // The verified staging tree is private to this operation. Builds and legacy
-    // duplicate databases do not belong in its resumable target.
-    remove_regenerable_files(staged_root, &stores)?;
-    close_image(&database::path(staged_root))?;
-    for target in &stores {
-        close_image(&staged_root.join(&target.image))?;
-    }
-    let legacy_calls = staged_root.join(crate::calls::CALLS_DATABASE);
-    if legacy_calls.is_file() {
-        close_image(&legacy_calls)?;
-    }
-    let plan = Plan {
-        version: 1,
-        operation: operation.clone(),
-        stores,
-    };
-    validate_plan(&plan)?;
+    let staging = RestoreStaging::check(&state.data_root, staged_root)?;
+    let plan = staging.prepare(config).await?;
+    let operation = plan.operation.clone();
     let fingerprint = crate::digest(serde_json::to_vec(&plan)?.as_slice());
     let repository = config.repository("installation")?;
     let package = repository
         .prepare_app_cut(
-            staged_root,
+            &staging.0,
             json!({
                 "publishedRevision": 0, "permissionsSha256": fingerprint,
                 "historicalRestore": plan,
@@ -185,17 +161,67 @@ async fn publish_configured(
         package,
     };
 
-    // This write is the admission barrier. No target head has changed yet.
-    // Every byte needed to resume was uploaded before the reference is committed.
-    phase(&state.data_root, &pending, "prepared")?;
+    let confirmed = ConfirmedRestore::register(&state.data_root, pending)?;
     apply(
         &state.data_root,
         &state.app_recovery,
         config,
-        &pending,
+        &confirmed,
         stop_after,
     )
     .await
+}
+
+struct RestoreStaging(PathBuf);
+
+impl RestoreStaging {
+    fn check(root: &Path, staged_root: &Path) -> Result<Self> {
+        ensure!(
+            crate::recovery::hold(staged_root).is_none(),
+            "The historical copy still needs its revocation record. No S3 heads were replaced."
+        );
+        let staged_root = staged_root.canonicalize()?;
+        ensure!(
+            !root.canonicalize()?.starts_with(&staged_root),
+            "Historical restore needs a separate verified staging directory."
+        );
+        Ok(Self(staged_root))
+    }
+
+    async fn prepare(&self, config: &StorageConfig) -> Result<Plan> {
+        let staged_root = &self.0;
+        database::migrate(staged_root)?;
+        ensure!(
+            database::path(staged_root).is_file(),
+            "The historical copy has no installation database."
+        );
+        ensure!(
+            read_pending(staged_root)?.is_none(),
+            "The historical copy contains an unfinished restore. Resolve that operation before using this copy."
+        );
+        super::source_objects::preserve_historical(staged_root).await?;
+        super::configuration::preserve(staged_root, config).await?;
+
+        let operation = uuid::Uuid::new_v4().to_string();
+        let stores = prepare_targets(staged_root, config).await?;
+        rebuild_catalog(staged_root, &stores)?;
+        remove_regenerable_files(staged_root, &stores)?;
+        close_image(&database::path(staged_root))?;
+        for target in &stores {
+            close_image(&staged_root.join(&target.image))?;
+        }
+        let legacy_calls = staged_root.join(crate::calls::CALLS_DATABASE);
+        if legacy_calls.is_file() {
+            close_image(&legacy_calls)?;
+        }
+        let plan = Plan {
+            version: 1,
+            operation,
+            stores,
+        };
+        validate_plan(&plan)?;
+        Ok(plan)
+    }
 }
 
 /// Run immediately after installation recovery, before configuration, accounts,
@@ -203,11 +229,11 @@ async fn publish_configured(
 /// starting again so every consumer loads the new heads. Errors also stop startup.
 pub async fn resume(root: &Path, stores: &AppRecovery, config: &StorageConfig) -> Result<bool> {
     require_writer(root, stores).await?;
-    let Some(pending) = read_pending(root)? else {
+    let Some(confirmed) = read_pending(root)? else {
         return Ok(false);
     };
-    apply(root, stores, config, &pending, test_stop_after()).await.with_context(|| format!(
-        "Historical restore {} remains pending. Keep the installation stopped, restore S3 access and start again to resume the same target.", pending.operation))?;
+    apply(root, stores, config, &confirmed, test_stop_after()).await.with_context(|| format!(
+        "Historical restore {} remains pending. Keep the installation stopped, restore S3 access and start again to resume the same target.", confirmed.0.operation))?;
     Ok(true)
 }
 
@@ -409,9 +435,10 @@ async fn apply(
     root: &Path,
     stores: &AppRecovery,
     config: &StorageConfig,
-    pending: &Pending,
-    stop_after: Option<usize>,
+    confirmed: &ConfirmedRestore,
+    stop_after: Option<InterruptAfter>,
 ) -> Result<()> {
+    let pending = &confirmed.0;
     let scratch = root.join(format!(".historical-work-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&scratch)?;
     let _cleanup = Scratch(scratch.clone());
@@ -440,26 +467,15 @@ async fn apply(
                 })?,
         );
         ensure!(
-            stop_after != Some(index + 1),
+            stop_after != Some(InterruptAfter::Store(index + 1)),
             "Injected historical restore interruption after store {}.",
             index + 1
         );
     }
-    phase(root, pending, "replacing installation")?;
-    let image = database::path(&staged);
-    {
-        let db = Connection::open_with_flags(&image, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        write_pending(&db, pending, "installation replaced")?;
-    }
-    // The replacement image contains the same durable control, including when
-    // the final head CAS succeeds but its response is lost.
-    let installation = stores
-        .database("installation")
-        .context("Installation recovery writer is missing.")?;
-    installation.replace_image(image).await?;
-    installation.verify_reader().await?;
+    replace_installation_with_control(root, stores, &staged, confirmed).await?;
     ensure!(
-        stop_after != Some(plan.stores.len() + 1),
+        stop_after != Some(InterruptAfter::InstallationReplacement)
+            && stop_after != Some(InterruptAfter::Store(plan.stores.len() + 1)),
         "Injected historical restore interruption after installation replacement."
     );
     {
@@ -476,6 +492,26 @@ async fn apply(
     }
     drop(writers);
     Ok(())
+}
+
+async fn replace_installation_with_control(
+    root: &Path,
+    stores: &AppRecovery,
+    staged: &Path,
+    confirmed: &ConfirmedRestore,
+) -> Result<()> {
+    let pending = &confirmed.0;
+    phase(root, pending, "replacing installation")?;
+    let image = database::path(staged);
+    {
+        let db = Connection::open_with_flags(&image, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        write_pending(&db, pending, "installation replaced")?;
+    }
+    let installation = stores
+        .database("installation")
+        .context("Installation recovery writer is missing.")?;
+    installation.replace_image(image).await?;
+    installation.verify_reader().await
 }
 
 async fn replace_store(
@@ -524,11 +560,12 @@ async fn replace_store(
     Ok(database)
 }
 
-fn test_stop_after() -> Option<usize> {
+fn test_stop_after() -> Option<InterruptAfter> {
     #[cfg(any(test, feature = "testing"))]
     return std::env::var("KONAE_TEST_HISTORICAL_RESTORE_STOP_AFTER_STORE")
         .ok()
-        .and_then(|value| value.parse::<usize>().ok());
+        .and_then(|value| value.parse::<usize>().ok())
+        .map(InterruptAfter::Store);
     #[cfg(not(any(test, feature = "testing")))]
     None
 }
@@ -694,9 +731,10 @@ mod tests {
         database::open(&live)?.execute_batch("CREATE TABLE installation_storage_auxiliary(
             app_id TEXT,kind TEXT,state TEXT,PRIMARY KEY(app_id,kind));
             INSERT INTO installation_storage_auxiliary VALUES('app_created_after_copy','identity','confirmed');")?;
-        let interrupted = publish_configured(&state, &historical, &config, Some(1))
-            .await
-            .unwrap_err();
+        let interrupted =
+            publish_configured(&state, &historical, &config, Some(InterruptAfter::Store(1)))
+                .await
+                .unwrap_err();
         assert!(
             interrupted
                 .to_string()
@@ -717,7 +755,6 @@ mod tests {
         let resumed = root.join("resumed");
         let stores = recover_installation(&resumed, &config).await?;
         let pending = read_pending(&resumed)?.context("Disk loss erased the restore journal.")?;
-        // A failed S3 read cannot clear the durable control or report success.
         let mut unavailable = config.clone();
         unavailable.s3.secret_key = "wrong-fixture-secret".into();
         assert!(
@@ -726,11 +763,15 @@ mod tests {
                 .is_err()
         );
         assert!(read_pending(&resumed)?.is_some());
-        // Interrupt again after replacing Konae to check that its historical
-        // image carries the control row, then lose the whole disk once more.
-        let interrupted = apply(&resumed, &stores, &config, &pending, Some(5))
-            .await
-            .unwrap_err();
+        let interrupted = apply(
+            &resumed,
+            &stores,
+            &config,
+            &pending,
+            Some(InterruptAfter::InstallationReplacement),
+        )
+        .await
+        .unwrap_err();
         assert!(
             interrupted.to_string().contains("installation replacement"),
             "{interrupted:#}"
