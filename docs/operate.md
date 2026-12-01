@@ -326,7 +326,7 @@ This command rewinds the installation's confirmed state, including app data, by 
 
 ### File bytes in a bucket
 
-With installation storage, the Kernel keeps live files under `files/` in the `KONAE_STORAGE_S3_BUCKET` bucket. In local mode, it keeps bytes in each app's `data/files/` unless you set `KONAE_S3_BUCKET` for files alone. The app's `data/files/index.json` records which Files entries exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
+With installation storage, the Kernel stores live files as `<app id>/<file id>` in the `KONAE_STORAGE_S3_BUCKET` bucket. In local mode, it keeps bytes in each app's `data/files/` unless you set `KONAE_S3_BUCKET` for files alone. The app's `data/files/index.json` records which Files entries exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
 
 To keep live files on disk and send encrypted copies to S3:
 
@@ -337,7 +337,9 @@ The copy includes the indexed files. The dedicated S3 connection also applies to
 
 If the live store already uses S3, stop the Kernel and run `files-migrate --to local` with the original `KONAE_S3_*` settings. Once migration succeeds, remove those settings and configure the separate copy destination.
 
-`files-store.json` in the data directory records which store holds the bytes. A Kernel whose settings name another store refuses to start. `files-migrate` moves the bytes between the data directory and the bucket the settings name.
+`files-store.json` in the data directory records the store identity. A Kernel whose settings name another store refuses to start. Every S3 upload uses `<app id>/<file id>` at the bucket root. `files-migrate` moves the bytes between the data directory and the bucket the settings name.
+
+Before upgrading a bucket with uploads under `files/`, copy each `files/<app id>/<file id>` object to `<app id>/<file id>` and verify the bytes at the destination. Keep the originals until the upgrade has passed a read-back. An S3 installation with confirmed app packages also republishes their verified blobs at the root on recovery.
 
 ```sh
 KONAE_DATA_DIR=/data konae files-migrate --to s3
@@ -655,7 +657,7 @@ Published apps get addresses such as `http://tiny-tasks.localhost:8080`, or `htt
 
 Compose publishes the gateway and the S3 API on `127.0.0.1` only. The Konae container binds `0.0.0.0` inside the Compose network with the development setup key, so the Compose file sets `KONAE_ALLOW_DEFAULT_KEY=1`. Do not copy that setting to a reachable installation.
 
-The S3 store is RustFS, in the Compose service named `minio`. Its API answers at [http://localhost:9000](http://localhost:9000) with the development credentials `konae` and `konae-secret`. Compose creates one private `konae` bucket and names it in `KONAE_S3_BUCKET`, so file bytes go under `files/`. Set `KONAE_COPY_S3=1` to send copies under `copies/` as well. The bucket must exist before the Kernel starts. `docker compose down -v` starts the stack with empty volumes.
+The S3 store is RustFS, in the Compose service named `minio`. Its API answers at [http://localhost:9000](http://localhost:9000) with the development credentials `konae` and `konae-secret`. Compose creates one private `konae` bucket and names it in `KONAE_S3_BUCKET`, so file bytes go under `<app id>/<file id>` at the bucket root. Set `KONAE_COPY_S3=1` to send copies under `copies/` as well. The bucket must exist before the Kernel starts. `docker compose down -v` starts the stack with empty volumes.
 
 Without `KONAE_STORAGE_*`, the Kernel's volume stays the authority. Every app folder lives there, and mutations run against the live database. A Kernel started on an empty volume serves nothing until `restore` installs a copy. See [Data directory and copies](#data-directory-and-copies).
 
@@ -716,7 +718,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FILES_QUOTA_BYTES` | `20971520` (20 MiB) | Bytes the files of one Deployment may hold together. An upload past it is refused with the configured number, and so is an import whose files exceed it. |
 | `KONAE_FILE_MAX_BYTES` | `2097152` (2 MiB) | Bytes one file may hold. It must not exceed `KONAE_FILES_QUOTA_BYTES`, or the Kernel refuses to start. A browser upload sends the file in one request. An owner's transfers over MCP, exports among them, move in 4 MiB blocks, and `files.list` and copies read in 64 KiB blocks, so a larger file takes more calls there. The proxy in front of `/mcp` must accept bodies of about 5.4 MiB. |
 | `KONAE_SQLITE_HEAP_BYTES` | Half of available memory, including Linux cgroup limits; 256 MiB when unknown | Ceiling on the memory SQLite may hold across every app of the process. A statement that passes it fails with SQLite's out-of-memory error, and the process keeps running. The figure is one for the whole process, so while one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The installation's own stores, owner sign-in and the mail queue, share the figure. The Kernel refuses to start on a value that is not a whole number of bytes above 0. |
-| `KONAE_S3_BUCKET` | unset | The live file bucket. File bytes go under `files/` as `files/<app id>/<file id>`. Unset keeps file bytes in each app folder's `data/files/`. Legacy copy settings also use this bucket when no `KONAE_COPY_S3_*` settings are set. This file-only setting does not protect databases, accounts or sources. Installation recovery uses `KONAE_STORAGE_*`. See [File bytes in a bucket](#file-bytes-in-a-bucket). |
+| `KONAE_S3_BUCKET` | unset | The live file bucket. File bytes go under `<app id>/<file id>` at the bucket root. Unset keeps file bytes in each app folder's `data/files/`. Legacy copy settings also use this bucket when no `KONAE_COPY_S3_*` settings are set. This file-only setting does not protect databases, accounts or sources. Installation recovery uses `KONAE_STORAGE_*`. See [File bytes in a bucket](#file-bytes-in-a-bucket). |
 | `KONAE_S3_ENDPOINT` | unset | S3 endpoint URL of `KONAE_S3_BUCKET`. |
 | `KONAE_S3_REGION` | `us-east-1` | S3 region. |
 | `KONAE_S3_ACCESS_KEY`, `KONAE_S3_SECRET_KEY` | required with `KONAE_S3_BUCKET` | The key pair for the bucket. |

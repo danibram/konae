@@ -60,7 +60,6 @@ impl Config {
             access_key: required(ACCESS_KEY)?,
             secret_key: required(SECRET_KEY)?,
             path_style: flag(get, PATH_STYLE, true)?,
-            prefix: String::new(),
         };
         Ok(Some(Self {
             app_id,

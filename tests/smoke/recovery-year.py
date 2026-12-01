@@ -362,9 +362,9 @@ def campaign(args, root, report):
     kept = set(sorted(snapshots)[-24:]) | set(daily.values())
     equal({p.name for p in (local / "points").iterdir()}, kept, "directory retention")
     if args.s3:
-        subprocess.run([args.mc, "rm", "--recursive", "--force", "lab/konae-test/files/probe/"],
+        subprocess.run([args.mc, "rm", "--recursive", "--force", "lab/konae-test/probe/"],
                        check=True, capture_output=True, timeout=30)
-        equal(subprocess.check_output([args.mc, "ls", "--recursive", "--json", "lab/konae-test/files/"],
+        equal(subprocess.check_output([args.mc, "ls", "--recursive", "--json", "lab/konae-test/probe/"],
                                       timeout=30).strip(), b"", "live MinIO files after volume loss")
         records = subprocess.check_output([args.mc, "ls", "--json", f"lab/konae-test/copies-v3/{remote}/points/"],
                                           timeout=30)
