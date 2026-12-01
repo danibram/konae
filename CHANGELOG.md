@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-01
+
 ### Fixed
 
 - Owners can exchange an OAuth code and publish through the CLI when the installation stores its confirmed database in S3.
