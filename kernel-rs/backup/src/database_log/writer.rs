@@ -12,6 +12,7 @@ use std::{
     },
     time::Duration,
 };
+use tokio::sync::OwnedRwLockWriteGuard;
 
 const SNAPSHOT_BYTES: u64 = 32 * 1024 * 1024;
 const SNAPSHOT_AGE: Duration = Duration::from_secs(300);
@@ -237,8 +238,20 @@ impl Writer {
         app_cut: Option<PreparedAppCut>,
         work: impl FnOnce(&Transaction<'_>) -> Result<T>,
     ) -> Result<T> {
-        self.maintain().await?;
-        let _access = self.external.access.clone().try_write_owned()?;
+        let access = self.external.access.clone().try_write_owned()?;
+        self.write_admitted(access, app_cut, work).await
+    }
+
+    pub(super) async fn write_admitted<T>(
+        &mut self,
+        _access: OwnedRwLockWriteGuard<()>,
+        app_cut: Option<PreparedAppCut>,
+        work: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.maintain_lease().await?;
+        if self.snapshot_due()? {
+            self.snapshot_locked(None).await?;
+        }
 
         self.usable = false;
         COMMITTED_FRAMES.set(0);
@@ -364,6 +377,16 @@ impl Writer {
 
     /// The owner's loop calls this between transactions and while idle.
     pub async fn maintain(&mut self) -> Result<()> {
+        self.maintain_lease().await?;
+        if !self.external.active.load(Ordering::Acquire) && self.snapshot_due()? {
+            if let Ok(_access) = self.external.access.clone().try_write_owned() {
+                self.snapshot_locked(None).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn maintain_lease(&mut self) -> Result<()> {
         self.require_ready()?;
         self.repository.renew_if_due(&mut self.lease).await?;
         self.external.update_deadline(self.lease.deadline());
@@ -371,20 +394,14 @@ impl Writer {
             !self.external.uncertain.load(Ordering::Acquire),
             "An external SQLite transaction ended without a confirmed outcome."
         );
-        if self.external.active.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        if self.lease.bytes_since_snapshot() >= SNAPSHOT_BYTES
+        Ok(())
+    }
+
+    fn snapshot_due(&self) -> Result<bool> {
+        Ok(self.lease.bytes_since_snapshot() >= SNAPSHOT_BYTES
             || self.lease.segments_since_snapshot() >= SNAPSHOT_SEGMENTS
             || (self.lease.segments_since_snapshot() > 0
-                && self.lease.snapshot_age()? >= SNAPSHOT_AGE)
-        {
-            if let Ok(_access) = self.external.access.clone().try_write_owned() {
-                self.snapshot_locked(None).await?;
-            }
-        }
-
-        Ok(())
+                && self.lease.snapshot_age()? >= SNAPSHOT_AGE))
     }
 
     pub async fn snapshot(&mut self) -> Result<()> {
