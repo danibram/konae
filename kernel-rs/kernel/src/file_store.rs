@@ -670,9 +670,9 @@ async fn local_files_empty(data_root: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn configured_s3() -> Result<Option<S3Settings>> {
+async fn configured_s3(data_root: &Path) -> Result<Option<S3Settings>> {
     match crate::app_recovery::StorageConfig::from_env()? {
-        Some(config) => Ok(Some(config.s3)),
+        Some(config) => Ok(Some(config.files(data_root).await?)),
         None => S3Settings::from_env(),
     }
 }
@@ -682,7 +682,7 @@ impl Files {
     /// `files-store.json` records. A Kernel never starts on a store that does
     /// not hold its files.
     pub async fn from_env(data_root: &Path) -> Result<Self> {
-        Self::open(data_root, FileLimits::from_env()?, configured_s3()?).await
+        Self::open(data_root, FileLimits::from_env()?, configured_s3(data_root).await?).await
     }
 
     pub async fn open(data_root: &Path, limits: FileLimits, settings: Option<S3Settings>) -> Result<Self> {
@@ -1026,7 +1026,7 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             let _state = if storage.as_ref().is_some_and(|config| !config.bootstrap) {
                 Some(recover_files_command(&data_root, installation).await?)
             } else { None };
-            let settings = configured_s3()?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
+            let settings = configured_s3(&data_root).await?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
             let local = LocalFolder::new(&data_root);
