@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-01
+
 ### Added
 
 - An installation can keep its confirmed state, saved drafts, published sources, uploaded files and scheduled copies in one S3 bucket. After disk loss, either server binary can recover the latest confirmed point and rebuild missing artifacts from the published sources. [Installation storage in S3](./docs/operate.md#installation-storage-in-s3)
