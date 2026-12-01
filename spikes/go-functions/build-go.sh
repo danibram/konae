@@ -4,8 +4,10 @@ spike=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 wit="$spike/../../kernel-rs/functions-runner-wasm/guest/starling.wit"
 : "${KONAE_GO:=/tmp/konae-go/go/bin/go}"
 : "${KONAE_COMPONENTIZE_GO:=/tmp/konae-functions-go-adapter-spike-bin/componentize-go}"
-: "${KONAE_JCO:=/tmp/konae-starling-tools/node_modules/.bin/jco}"
-export PATH="$(dirname "$KONAE_GO"):/opt/homebrew/bin:${PATH:-/usr/bin:/bin}"
+: "${KONAE_STARLING_TOOLS:=/tmp/konae-starling-tools}"
+: "${KONAE_JCO:=$KONAE_STARLING_TOOLS/node_modules/.bin/jco}"
+: "${KONAE_NODE:=/opt/homebrew/bin/node}"
+export PATH="$(dirname "$KONAE_GO"):$(dirname "$KONAE_NODE"):${PATH:-/usr/bin:/bin}"
 export GOTOOLCHAIN=local
 [ "$("$KONAE_COMPONENTIZE_GO" --version)" = 'componentize-go 0.5.4' ]
 [ "$("$KONAE_JCO" --version)" = '1.42.0' ]

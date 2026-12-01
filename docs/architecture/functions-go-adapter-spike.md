@@ -2,6 +2,8 @@
 
 The spike asks whether the same app can use a Go or TypeScript handler and keep its accounts, rows and rules when it moves. The Go adapter uses the existing Wasm worker world and the Kernel's prepared-component path. The experiment requires the operator preparer in [the spike directory](../../spikes/go-functions/). It starts from `6f37a893` on `origin/functions/wasm-cache-and-proof`.
 
+This report records the IPC/3 experiment. The IPC/4 Kernel at `957179ef` expects only `handle` and `spin` exports and requires component imports for WASI monotonic clock, polling and random. This fixture exports the IPC/3 shutdown hooks and provides its Preview 1 calls internally. The IPC/3 validator accepted the rebuilt Go component. The IPC/4 validator refused it with `function.wasm-import` before checking the exports. Reproduce the original experiment with the Kernel and runner from the pinned revision.
+
 ## Build
 
 | Piece | Pin |
@@ -49,11 +51,18 @@ The guest opens no network socket or database. The Kernel fixes the account and 
 
 ## Reproduce
 
-From the repository root, install the pinned Go release under `/tmp/konae-go/go`. Install the Componentize Go release binary under `/tmp/konae-functions-go-adapter-spike-bin` or set `KONAE_COMPONENTIZE_GO` for the standalone build. The probe uses the local StarlingMonkey tools in `/tmp/konae-starling-tools` and Node at `/opt/homebrew/bin/node`.
+Install the pinned Go and Componentize Go releases. Set `KONAE_GO` and `KONAE_COMPONENTIZE_GO` to their executables. Set `KONAE_NODE` to Node 26.0.0 and set `KONAE_STARLING_TOOLS` to an absolute directory for the JavaScript tools. Install the pinned tools with `npm install --prefix "$KONAE_STARLING_TOOLS" @bytecodealliance/jco@1.42.0 @bytecodealliance/componentize-js@0.21.0 esbuild@0.25.12`. Export those variables for the probe.
+
+From the repository root, copy the committed fixture into a clean checkout of the measured revision.
 
 ```sh
-cargo build --offline --manifest-path kernel-rs/Cargo.toml
-cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml
+git fetch origin functions/wasm-cache-and-proof
+git worktree add --detach /tmp/konae-go-ipc3 6f37a893
+git archive HEAD spikes/go-functions | tar -xf - -C /tmp/konae-go-ipc3
+cd /tmp/konae-go-ipc3
+npm ci --prefix kernel-rs/functions-runner-wasm
+cargo build --locked --manifest-path kernel-rs/Cargo.toml -p kernel
+cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml --bin konae-functions-runner-wasm
 python3 -B spikes/go-functions/probe.py /tmp/konae-go-proof-new \
   kernel-rs/target/debug/kernel \
   kernel-rs/functions-runner-wasm/target/release/konae-functions-runner-wasm

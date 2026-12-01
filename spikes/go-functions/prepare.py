@@ -13,8 +13,8 @@ SPIKE = Path(__file__).resolve().parent
 WASM = SPIKE.parent.parent / "kernel-rs/functions-runner-wasm"
 STARLING = "0.21.0:b45eb4dda2fed0eaecd4e5581fb26a99e642d001dbf82f3698aba27564a78ea1"
 ABI = "konae-functions-wasm/1"
-TOOLS = Path("/tmp/konae-starling-tools")
-NODE = "/opt/homebrew/bin/node"
+TOOLS = Path(os.environ.get("KONAE_STARLING_TOOLS", "/tmp/konae-starling-tools"))
+NODE = os.environ.get("KONAE_NODE", "/opt/homebrew/bin/node")
 GO_INPUTS = [
     SPIKE / "build-go.sh",
     SPIKE / "preview1.wat",
@@ -51,7 +51,7 @@ def prepare(input_path, output):
         return {"status": "bundle_contract", "diagnostic": "Go spike source digest did not match"}
     start = time.monotonic()
     env = os.environ.copy()
-    env["PATH"] = f"{TOOLS}/node_modules/.bin:/opt/homebrew/bin:/usr/bin:/bin"
+    env["PATH"] = f"{Path(NODE).parent}:{TOOLS}/node_modules/.bin:/usr/bin:/bin"
     if is_go:
         command = [str(SPIKE / "build-go.sh"), str(output)]
     else:
