@@ -743,6 +743,9 @@ impl crate::DeployInput {
         restored.project.encodings.clear();
         restored.project.files.insert("actions.json".into(), snapshot.actions.clone());
         restored.project.files.insert("schema.sql".into(), snapshot.schema_sql.clone());
+        if let Some(ftps) = snapshot.manifest.get("ftps") {
+            restored.project.files.insert(crate::ftps_declaration::DECLARATION_FILE.into(), serde_json::to_string(ftps)?);
+        }
         if let Some(source) = &snapshot.schema_transforms { restored.project.files.insert("schema-transforms.json".into(), source.clone()); }
         if let Some(server) = &snapshot.server { restored.project.files.extend(server.manifest.source_files()?); }
         restored.project.manifest = snapshot.manifest.clone();

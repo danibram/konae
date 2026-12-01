@@ -1236,7 +1236,7 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
             let references = references_for_archive(source, Some(&directory.join("database.sqlite")), &directory)?;
             unpack_files_with_references(
                 source,
-                accounts.as_ref(),
+                accounts.as_deref(),
                 Some((&directory.join("files"), &blobs)),
                 &file_limits,
                 &references,
@@ -1361,6 +1361,11 @@ mod tests {
         let mut function_source: Value = serde_json::from_str(payload["project"]["files"]["functions.json"].as_str().unwrap()).unwrap();
         function_source["functions"]["cleanup"] = scheduled;
         payload["project"]["files"]["functions.json"] = json!(function_source.to_string());
+        let ftps = json!({"version":1,"destinations":{
+            "legacy_meter":{"kind":"device","transport":"plain-allowed","folder":"readings"},
+            "secure_meter":{"kind":"device"}
+        }});
+        payload["project"]["files"]["ftp.json"] = json!(ftps.to_string());
         let deployed = crate::functions::tests::publish(&a, &payload).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -1475,6 +1480,11 @@ mod tests {
         }
         assert!(names.contains(&"server/orders.mjs".to_owned()));
         assert!(names.contains(&"app/crons.json".to_owned()));
+        let exported_ftps = crate::ftps_declaration::validate_declaration(
+            &std::fs::read_to_string(unpacked.join("app/ftp.json")).unwrap()
+        ).unwrap();
+        assert_eq!(exported_ftps.destinations["legacy_meter"].transport, crate::ftps_declaration::Transport::PlainAllowed);
+        assert_eq!(exported_ftps.destinations["secure_meter"].transport, crate::ftps_declaration::Transport::TlsRequired);
         assert!(
             !names
                 .iter()
@@ -1531,6 +1541,9 @@ mod tests {
         payload["serverArtifact"] = serde_json::to_value(incoming_artifact).unwrap();
         let imported = crate::functions::tests::publish(&b, &payload).await;
         assert_eq!(imported.server, deployed.server);
+        assert_eq!(imported.manifest["ftps"], deployed.manifest["ftps"]);
+        assert_eq!(crate::ftps_declaration::published_destination(&imported, "legacy_meter").unwrap().transport, crate::ftps_declaration::Transport::PlainAllowed);
+        assert_eq!(crate::ftps_declaration::published_destination(&imported, "secure_meter").unwrap().transport, crate::ftps_declaration::Transport::TlsRequired);
         assert_eq!(crate::functions::cron::declarations(&imported).unwrap()["cleanup"].cron.text(), "0 8 * * 1-5");
         assert_eq!(imported.actions, deployed.actions);
         assert!(imported.actions.contains("\"mcp\":{\"description\":\"List the signed-in member's notes.\"}"));

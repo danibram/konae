@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::{LazyLock, Mutex};
 
-pub(crate) fn read_optional(path: &Path) -> anyhow::Result<Option<Connection>> {
+pub(crate) fn read_optional(path: &Path) -> anyhow::Result<Option<crate::app_recovery::ProtectedConnection>> {
     if !path.try_exists()? {
         return Ok(None);
     }
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = crate::app_recovery::open_read_only(path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(Some(connection))
 }
@@ -154,10 +154,8 @@ pub fn open(path: &Path) -> anyhow::Result<AppConnection> {
 }
 
 /// Borrows a read-only connection while the caller holds the app's identity lock.
-pub(crate) fn identity_reader(path: &Path) -> rusqlite::Result<AppConnection> {
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    Ok(AppConnection { connection: Some(connection), path: path.to_owned(), file: None, kernel_effects: Arc::new(std::sync::atomic::AtomicBool::new(false)), durability: None })
+pub(crate) fn identity_reader(path: &Path) -> rusqlite::Result<crate::app_recovery::ProtectedConnection> {
+    crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
 fn kept_or_open<E>(

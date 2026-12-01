@@ -333,7 +333,7 @@ The Kernel writes it from byte 0 and checks the size and SHA-256. It answers `{ 
 
 ### Audit log
 
-The audit log in Konae's `mcp.sqlite` records each owner tool call with its project or Deployment. It never records an email, a token or a secret's value.
+The audit log in Konae's `konae.sqlite` records each owner tool call with its project or Deployment. It never records an email, a token or a secret's value.
 
 An export download or a component upload writes one row at its first block, not one per chunk. The log keeps the newest 10,000 rows per owner and drops rows older than 30 days.
 

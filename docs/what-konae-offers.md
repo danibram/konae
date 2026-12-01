@@ -163,7 +163,7 @@ Three pieces accept files. They differ in who sends them.
 flowchart TB
   Q1{"Who sends the file?"}
   Q1 -->|"a person, from the app's page"| F["Files<br/>miniapp.files"]
-  Q1 -->|"a person or a device,<br/>with an FTPS client"| T["FTPS<br/>app/ftps.json"]
+  Q1 -->|"a person or a device,<br/>with an FTP or FTPS client"| T["FTP / FTPS<br/>app/ftp.json"]
   Q1 -->|"a source that sends new versions<br/>of the same path, and the app<br/>records each one in a row"| I["File intake<br/>app/file-intake.json"]
 ```
 
@@ -172,10 +172,10 @@ The three store bytes in the same app file store, so an export carries them all.
 | Piece | Who sends | What the app gets | Example |
 | --- | --- | --- | --- |
 | [Files](./guides/upload-files.md) | A person on the app's page | A file ID the page saves in a row | A profile photo |
-| [FTPS](./ftps.md) | A signed-in app user with a 10-minute credential, or a device with a permanent credential the owner issues | The upload, kept in the app's file store | A meter that uploads a reading file every hour |
+| [FTP / FTPS](./ftps.md) | A signed-in app user with a 10-minute credential, or a device with a permanent credential the owner issues | The upload, kept in the app's file store | A meter that uploads a reading file every hour |
 | [File intake](./file-intake.md) | A declared source. Today its bytes arrive through a legacy FTPS binding or `konae test intake` | One version per new content, and a mutation that records it in a row | A camera that overwrites `latest.jpg`, where each new image becomes a row |
 
-Use Files unless the sender has no browser. FTPS exists for devices and tools that only speak FTP. File intake exists when each new version of a file must become a row, exactly once, even after a crash or a retry.
+Use Files unless the sender has no browser. FTP / FTPS destinations receive files from devices and tools. TLS is required by default; an older sender can use FTP when both its destination and the installation allow it. File intake exists when each new version of a file must become a row, exactly once, even after a crash or a retry.
 
 ## Send things out of the app
 

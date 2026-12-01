@@ -24,6 +24,9 @@ pub enum ModuleSource { Installed, Folder }
 /// the Kernel does not serve it. One folder that fails leaves the others
 /// served.
 pub async fn open_all(state: &AppState, confirmation: Option<&str>) -> Result<Vec<(String, Result<Deployment>)>> {
+    if state.app_recovery.protects("installation") {
+        return Ok(state.deployments.read().await.values().cloned().map(|app| (app.id.clone(), Ok(app))).collect());
+    }
     let mut ids = Vec::new();
     let mut entries = tokio::fs::read_dir(layout::apps(&state.data_root)).await?;
     while let Some(entry) = entries.next_entry().await? {
@@ -50,6 +53,11 @@ pub async fn open_all(state: &AppState, confirmation: Option<&str>) -> Result<Ve
 /// earlier start gave the app; a folder without one gets `<slug>.<suffix>`,
 /// or a random address when another app holds that one.
 pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Result<Deployment> {
+    if state.app_recovery.protects("installation") {
+        state.app_recovery.verify_available(id).await?;
+        return state.deployments.read().await.values().find(|app| app.id == id).cloned()
+            .context("This app has no confirmed, rebuilt publication. Publish or rebuild it before serving.");
+    }
     let _release_guard = crate::named_lock(state, &format!("publish:{id}"), true).await;
     let root = &state.data_root;
     ensure!(runtime::valid_app_id(id), "apps/{id} is not named after an app ID. An app ID uses lowercase letters, digits, \"_\" and \"-\".");
@@ -367,6 +375,7 @@ pub(crate) fn version_of(files: &HashMap<String, Vec<u8>>) -> String {
 /// Re-reads an app's settings when its `konae.json` changes, so an
 /// operator command run beside the Kernel reaches the app it serves.
 pub fn follow_settings(state: AppState) {
+    if state.app_recovery.protects("installation") { return; }
     tokio::spawn(async move {
         let mut seen: HashMap<String, SystemTime> = HashMap::new();
         loop {

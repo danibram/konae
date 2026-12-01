@@ -65,7 +65,7 @@ def publish(port, owner):
                            "CREATE TABLE IF NOT EXISTS photos(version_id TEXT NOT NULL);"),
             "actions.json": json.dumps({"version": 1, "actions": actions}),
             "file-intake.json": json.dumps(intake),
-            "ftps.json": json.dumps(ftps),
+            "ftp.json": json.dumps(ftps),
         },
     }
     release = {"project": project, "visibility": "public",
@@ -92,7 +92,7 @@ def install_ftps(root):
                     "-config", str(openssl), "-out", str(root / "ftps.pem"),
                     "-keyout", str(root / "ftps-key.pem")], check=True, capture_output=True)
     (root / "ftps-key.pem").chmod(0o600)
-    settings = root / "ftps.json"
+    settings = root / "ftp.json"
     settings.write_text(json.dumps({"bind": "127.0.0.1:0", "passivePorts": [30000, 30031],
                                     "certificate": "ftps.pem", "privateKey": "ftps-key.pem",
                                     "credentials": [LEGACY]}))

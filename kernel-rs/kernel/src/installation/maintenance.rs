@@ -83,6 +83,29 @@ pub fn set(data_root: &Path, id: &str, on: bool) -> Result<Value> {
     Ok(read(data_root, id))
 }
 
+/// The caller holds the project and publication locks.
+pub async fn set_for_app(state: &AppState, id: &str, on: bool) -> Result<Value> {
+    let _serve = crate::named_lock(state, &format!("serve:{id}"), true).await;
+    let _data = database_lock(state, id).await;
+    state.app_recovery.ensure_available(id)?;
+    let path = marker_path(&state.data_root, id);
+    let previous = match std::fs::read(&path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let answer = set(&state.data_root, id, on)?;
+    if let Err(error) = state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await {
+        state.app_recovery.mark_unavailable(id);
+        match previous {
+            Some(bytes) => crate::write_atomic(&path, &bytes).await?,
+            None => if path.try_exists()? { std::fs::remove_file(path)?; },
+        }
+        return Err(error);
+    }
+    Ok(answer)
+}
+
 #[cfg(any(test, feature = "testing"))]
 pub fn pause_for_test(data_root: &Path, id: &str, paused: bool) {
     let path = marker_path(data_root, id);

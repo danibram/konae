@@ -24,7 +24,7 @@ Each record states one standing decision as it holds now, with its reason and th
 | [0018](0018-typescript-functions-load-on-demand-and-use-kernel-services.md) | Experimental. Funciones TypeScript con carga bajo demanda, Server Actions y traslado entre instalaciones |
 | [0019](0019-functions-stream-request-bodies-with-bounded-ipc.md) | Functions transmiten cuerpos HTTP por chunks binarios, con contabilidad de bytes, backpressure y fingerprints versionados |
 | [0020](0020-wasm-functions-runner.md) | Functions can run in a WASM runner behind the shared contract |
-| [0021](0021-s3-holds-the-confirmed-sqlite-history.md) | Proposed. S3 owns the confirmed WAL history and the writer lease |
+| [0021](0021-s3-holds-the-confirmed-sqlite-history.md) | Accepted. One internal Konae database, independent app stores and one optional S3 bucket; published sources, rebuilds and historical recovery |
 
 ## Which record answers a question
 
@@ -61,3 +61,5 @@ Each record states one standing decision as it holds now, with its reason and th
 | How does a row get its own address, title and card? | 0017 |
 | ¿Cómo ejecutar funciones TypeScript sin mantener activas las apps que no las usan? | 0018 |
 | How does a protected database recover after the node loses its disk? | 0021 |
+| How does one S3 bucket preserve Konae, its apps and historical copies? | 0021 |
+| Why can recovery rebuild a publication without publishing its draft? | 0021 |

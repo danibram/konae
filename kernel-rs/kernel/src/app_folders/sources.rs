@@ -234,6 +234,42 @@ pub async fn write(root: &Path, id: &str, source: &Value) -> Result<()> {
     stage_write(root, id, source).await?.commit().await
 }
 
+/// Restores a saved version without running schema changes or building artifacts.
+/// A failed materialization can be repeated from the same immutable object.
+pub async fn materialize_version(
+    root: &Path,
+    id: &str,
+    source: Option<&Value>,
+    settings: &crate::Settings,
+    installed: Option<&crate::Installed>,
+) -> Result<()> {
+    anyhow::ensure!(crate::runtime::valid_app_id(id) && settings.id == id, "Invalid source version app ID.");
+    let staged = if let Some(source) = source {
+        anyhow::ensure!(source["id"] == id, "Source version belongs to another app.");
+        let source = normalize_document(source)?;
+        let files = decode_document(&source)?;
+        check_files(&files)?;
+        for directory in source["directories"].as_array().context("Invalid source directories.")? {
+            anyhow::ensure!(directory.as_str().is_some_and(holds), "Invalid source directory.");
+        }
+        Some(stage_release(root, id, &files, &source).await?)
+    } else { None };
+    tokio::fs::create_dir_all(layout::private(root, id)).await?;
+    if let Some(staged) = staged {
+        if let Err(error) = staged.swap().await {
+            staged.discard().await;
+            return Err(error);
+        }
+        staged.finish().await;
+    } else if tokio::fs::try_exists(layout::sources(root, id)).await? {
+        tokio::fs::remove_dir_all(layout::sources(root, id)).await?;
+    }
+    settings.write(root).await?;
+    let record = installed.map(serde_json::to_vec).transpose()?;
+    restore(&layout::record(root, id), record.as_deref()).await?;
+    Ok(())
+}
+
 fn canonical_directories<'a>(directories: impl IntoIterator<Item = &'a str>) -> Result<Vec<String>> {
     let mut values = Vec::new();
     for directory in directories {
@@ -473,7 +509,6 @@ pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
         };
         files.insert(relative, Value::String(contents));
     }
-    anyhow::ensure!(!files.is_empty(), "app/ has no readable source files.");
     let mut manifest = settings.manifest.clone();
     if let Some(object) = manifest.as_object_mut() { object.insert("visibility".into(), Value::String(settings.visibility.clone())); }
     let mut directory_names = settings.directories.iter().map(String::as_str).collect::<Vec<_>>();

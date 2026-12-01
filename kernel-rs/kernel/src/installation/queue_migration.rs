@@ -90,7 +90,8 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
         }
     }
 
-    let mail_path = data_root.join(crate::mail::MAIL_DATABASE);
+    let consolidated = data_root.join(crate::mail::MAIL_DATABASE);
+    let mail_path = if consolidated.exists() { consolidated } else { data_root.join("mail.sqlite") };
     let mut mail_rows = 0;
     let mut key_fingerprint = None;
     if mail_path.is_file() {

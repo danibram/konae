@@ -142,6 +142,16 @@ pub trait Backend: Send + Sync + 'static {
     /// What the backend keeps for a signed-in user
     type User: Send + Sync + 'static;
 
+    /// Resolves transport policy before USER requests a password. Errors must fail closed.
+    fn login_requires_tls(&self, _user: &str) -> impl Future<Output = Result<bool, LoginError>> + Send {
+        async { Ok(false) }
+    }
+
+    /// Requires private data connections for the authenticated user.
+    fn user_requires_tls(&self, _user: &Self::User) -> bool {
+        false
+    }
+
     /// Checks a name and a password. The library has not told the client yet; the backend may take its time, and may count failures. A name has no
     /// control characters (the library refuses those before it asks)
     fn login(&self, context: &LoginContext, user: &str, password: &str) -> impl Future<Output = Result<Self::User, LoginError>> + Send;

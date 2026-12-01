@@ -2,7 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const DECLARATION_FILE: &str = "ftps.json";
+pub const DECLARATION_FILE: &str = "ftp.json";
 const MAX_DECLARATION_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -16,6 +16,8 @@ pub struct Declaration {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Destination {
     pub kind: DestinationKind,
+    #[serde(default)]
+    pub transport: Transport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
@@ -27,6 +29,14 @@ pub enum DestinationKind {
     Device,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Transport {
+    #[default]
+    TlsRequired,
+    PlainAllowed,
+}
+
 pub fn validate_declaration(raw: &str) -> Result<Declaration> {
     parse_declaration(raw)
         .map_err(|error| crate::refusal::refuse("ftps.invalid", error.to_string()).into())
@@ -35,27 +45,27 @@ pub fn validate_declaration(raw: &str) -> Result<Declaration> {
 fn parse_declaration(raw: &str) -> Result<Declaration> {
     ensure!(
         raw.len() <= MAX_DECLARATION_BYTES,
-        "app/ftps.json exceeds 65536 bytes."
+        "app/ftp.json exceeds 65536 bytes."
     );
     let value: Value = serde_json::from_str(raw)
-        .map_err(|_| anyhow::anyhow!("app/ftps.json is not valid JSON."))?;
-    ensure!(value.is_object(), "app/ftps.json must be an object.");
+        .map_err(|_| anyhow::anyhow!("app/ftp.json is not valid JSON."))?;
+    ensure!(value.is_object(), "app/ftp.json must be an object.");
     ensure!(
         value.as_object().is_some_and(|object| object
             .keys()
             .all(|key| key == "version" || key == "destinations")),
-        "app/ftps.json has an unknown field."
+        "app/ftp.json has an unknown field."
     );
     ensure!(
         value["version"].as_f64() == Some(1.0),
-        "app/ftps.json version must be 1."
+        "app/ftp.json version must be 1."
     );
     let destinations = value["destinations"]
         .as_object()
-        .context("app/ftps.json must declare between 1 and 32 destinations.")?;
+        .context("app/ftp.json must declare between 1 and 32 destinations.")?;
     ensure!(
         !destinations.is_empty() && destinations.len() <= 32,
-        "app/ftps.json must declare between 1 and 32 destinations."
+        "app/ftp.json must declare between 1 and 32 destinations."
     );
     for (id, destination) in destinations {
         ensure!(
@@ -67,14 +77,20 @@ fn parse_declaration(raw: &str) -> Result<Declaration> {
             "FTPS destination {id} must be an object."
         );
         ensure!(
-            destination
-                .as_object()
-                .is_some_and(|object| object.keys().all(|key| key == "kind" || key == "folder")),
+            destination.as_object().is_some_and(|object| object
+                .keys()
+                .all(|key| key == "kind" || key == "folder" || key == "transport")),
             "FTPS destination {id} has an unknown field."
         );
         ensure!(
             destination["kind"] == "member" || destination["kind"] == "device",
             "FTPS destination {id} kind must be \"member\" or \"device\"."
+        );
+        ensure!(
+            destination.get("transport").is_none()
+                || destination["transport"] == "tls-required"
+                || destination["transport"] == "plain-allowed",
+            "FTPS destination {id} transport must be \"tls-required\" or \"plain-allowed\"."
         );
         if destination.get("folder").is_some() {
             let folder = destination["folder"].as_str().ok_or_else(|| anyhow::anyhow!("FTPS destination {id} folder must be a normalized relative path of at most 1024 bytes."))?;

@@ -29,7 +29,7 @@ mod credentials;
 
 use crate::{AppState, Deployment};
 
-const SETTINGS_FILE: &str = "ftps.json";
+const SETTINGS_FILE: &str = "ftp.json";
 const DEFAULT_MAX_UPLOAD_BYTES: u64 = 16 * 1024 * 1024;
 const STAGING_DIR: &str = "transfers/ftps";
 const MAX_SESSIONS: usize = 32;
@@ -46,8 +46,10 @@ struct Settings {
     advertised_host: Option<String>,
     #[serde(default)]
     advertised_port: Option<u16>,
-    certificate: PathBuf,
-    private_key: PathBuf,
+    certificate: Option<PathBuf>,
+    private_key: Option<PathBuf>,
+    #[serde(default)]
+    allow_plain_ftp: bool,
     #[serde(default = "default_max_upload_bytes")]
     max_upload_bytes: u64,
     #[serde(default)]
@@ -297,14 +299,53 @@ async fn stage(
 impl Backend for BackendState {
     type User = BoundUser;
 
+    async fn login_requires_tls(&self, username: &str) -> std::result::Result<bool, LoginError> {
+        if self.credentials.contains_key(username) {
+            return Ok(true);
+        }
+        let app_key = username.split('.').nth(1).ok_or(LoginError::Incorrect)?;
+        let deployment = self
+            .state
+            .deployments
+            .read()
+            .await
+            .values()
+            .find(|deployment| deployment.id == app_key)
+            .cloned()
+            .ok_or(LoginError::Incorrect)?;
+        let destination =
+            credentials::destination_for_login(&self.state.data_root, &deployment.id, username)
+                .map_err(|_| LoginError::Unavailable)?
+                .ok_or(LoginError::Incorrect)?;
+        let target = crate::ftps_declaration::published_destination(&deployment, &destination)
+            .ok_or(LoginError::Incorrect)?;
+        Ok(target.transport == crate::ftps_declaration::Transport::TlsRequired)
+    }
+
+    fn user_requires_tls(&self, user: &Self::User) -> bool {
+        user.managed
+            .as_ref()
+            .and_then(|credential| {
+                crate::ftps_declaration::published_destination(
+                    &user.deployment,
+                    &credential.destination,
+                )
+            })
+            .is_none_or(|target| {
+                target.transport == crate::ftps_declaration::Transport::TlsRequired
+            })
+    }
+
     async fn login(
         &self,
         context: &LoginContext,
         username: &str,
         password: &str,
     ) -> std::result::Result<Self::User, LoginError> {
-        if !context.encrypted {
-            return Err(LoginError::Incorrect);
+        if !context.encrypted && self.login_requires_tls(username).await? {
+            return Err(LoginError::Refused(
+                "This destination requires TLS. Use AUTH TLS before USER.".into(),
+            ));
         }
         if let Some(credential) = self.credentials.get(username) {
             let supplied = Sha256::digest(password.as_bytes());
@@ -346,6 +387,12 @@ impl Backend for BackendState {
         let target =
             crate::ftps_declaration::published_destination(&deployment, &managed.destination)
                 .ok_or(LoginError::Unavailable)?;
+        if !context.encrypted && target.transport == crate::ftps_declaration::Transport::TlsRequired
+        {
+            return Err(LoginError::Refused(
+                "This destination requires TLS. Use AUTH TLS before USER.".into(),
+            ));
+        }
         let target_kind = match target.kind {
             crate::ftps_declaration::DestinationKind::Member => "member",
             crate::ftps_declaration::DestinationKind::Device => "device",
@@ -410,7 +457,9 @@ impl Backend for BackendState {
         data: &mut (dyn AsyncRead + Send + Unpin),
     ) -> std::result::Result<u64, FsError> {
         let relative_path = normalize_device_path(path)?;
-        self.state.app_recovery.ensure_available(&user.deployment.id)
+        self.state
+            .app_recovery
+            .ensure_available(&user.deployment.id)
             .map_err(|error| FsError::Local(format!("FTPS app is unavailable: {error:#}")))?;
         if let Some(credential) = user
             .managed
@@ -502,6 +551,7 @@ impl Backend for BackendState {
             let auth_destination = credential.destination.clone();
             let auth_kind = credential.kind.clone();
             let auth_folder = declaration.folder.clone();
+            let auth_transport = declaration.transport;
             let authorize = move || -> Result<()> {
                 ensure!(
                     credentials::authorized(&auth_root, &auth_app, &auth_credential, &auth_upload)?,
@@ -535,6 +585,10 @@ impl Backend for BackendState {
                 ensure!(
                     current_destination.folder == auth_folder,
                     "FTPS destination folder changed during the transfer."
+                );
+                ensure!(
+                    current_destination.transport == auth_transport,
+                    "FTPS destination transport changed during the transfer."
                 );
                 let current_kind = match current_destination.kind {
                     crate::ftps_declaration::DestinationKind::Member => "member",
@@ -667,7 +721,20 @@ fn tls_config(certificate: &Path, private_key: &Path) -> Result<rustls::ServerCo
     Ok(config)
 }
 
-fn session_config(settings: &Settings, tls: Arc<rustls::ServerConfig>) -> Result<Config> {
+fn load_tls(root: &Path, settings: &Settings) -> Result<Option<Arc<rustls::ServerConfig>>> {
+    match (&settings.certificate, &settings.private_key) {
+        (Some(certificate), Some(private_key)) => {
+            let certificate = installation_path(root, certificate)?;
+            let private_key = installation_path(root, private_key)?;
+            ensure_private_key(&private_key)?;
+            Ok(Some(Arc::new(tls_config(&certificate, &private_key)?)))
+        }
+        (None, None) => Ok(None),
+        _ => bail!("FTPS certificate and privateKey must be configured together."),
+    }
+}
+
+fn session_config(settings: &Settings, tls: Option<Arc<rustls::ServerConfig>>) -> Result<Config> {
     let passive_host = match settings.passive_host.as_deref() {
         None => PassiveHost::FromConnection,
         Some(value) => match value.parse::<std::net::Ipv4Addr>() {
@@ -676,8 +743,8 @@ fn session_config(settings: &Settings, tls: Arc<rustls::ServerConfig>) -> Result
         },
     };
     let mut config = Config::default();
-    config.tls = Some(tls);
-    config.require_tls = true;
+    config.tls = tls;
+    config.require_tls = !settings.allow_plain_ftp;
     config.passive_ports = settings.passive_ports[0]..=settings.passive_ports[1];
     config.passive_host = passive_host;
     config.limits.max_transfer_time = Some(Duration::from_secs(3600));
@@ -727,20 +794,7 @@ pub async fn start(state: &AppState) -> Result<Option<Runtime>> {
         )
     })?;
     validate(&settings)?;
-    let certificate = installation_path(&state.data_root, &settings.certificate)?;
-    let private_key = installation_path(&state.data_root, &settings.private_key)?;
-    ensure!(
-        certificate.is_file(),
-        "FTPS certificate {} does not exist.",
-        certificate.display()
-    );
-    ensure!(
-        private_key.is_file(),
-        "FTPS private key {} does not exist.",
-        private_key.display()
-    );
-    ensure_private_key(&private_key)?;
-    let tls = Arc::new(tls_config(&certificate, &private_key)?);
+    let tls = load_tls(&state.data_root, &settings)?;
     let config = Arc::new(session_config(&settings, tls)?);
 
     let deployments = state.deployments.read().await;
@@ -803,9 +857,14 @@ pub async fn start(state: &AppState) -> Result<Option<Runtime>> {
         staging,
         max_upload_bytes: settings.max_upload_bytes,
     });
+    let transports = match (config.tls.is_some(), settings.allow_plain_ftp) {
+        (true, true) => "FTP and explicit FTPS",
+        (true, false) => "explicit FTPS",
+        _ => "FTP",
+    };
     tokio::spawn(async move {
         eprintln!(
-            "FTPS listener is accepting explicit TLS connections at {address}, advertised as {advertised_host}:{advertised_port}."
+            "{transports} listener is accepting connections at {address}, advertised as {advertised_host}:{advertised_port}."
         );
         let sessions_limit = Arc::new(Semaphore::new(MAX_SESSIONS));
         let mut sessions = JoinSet::new();
@@ -879,6 +938,14 @@ fn ensure_declared_source(deployment: &Deployment, source_id: &str) -> Result<()
 }
 
 fn validate(settings: &Settings) -> Result<()> {
+    ensure!(
+        settings.certificate.is_some() == settings.private_key.is_some(),
+        "FTPS certificate and privateKey must be configured together."
+    );
+    ensure!(
+        settings.allow_plain_ftp || settings.certificate.is_some(),
+        "FTPS requires certificate and privateKey unless allowPlainFtp is true."
+    );
     ensure!(
         !settings.bind.is_empty(),
         "FTPS bind address cannot be empty."
@@ -1021,6 +1088,8 @@ pub fn configured_status(data_root: &Path) -> Result<serde_json::Value> {
     validate(&settings)?;
     Ok(serde_json::json!({
         "enabled": true,
+        "tlsAvailable": load_tls(data_root, &settings)?.is_some(),
+        "plainFtpAvailable": settings.allow_plain_ftp,
         "bind": settings.bind,
         "passivePorts": settings.passive_ports,
         "advertisedHost": settings.advertised_host,
@@ -1030,7 +1099,14 @@ pub fn configured_status(data_root: &Path) -> Result<serde_json::Value> {
     }))
 }
 
-fn endpoint_for_credentials(data_root: &Path) -> Result<(String, u16)> {
+struct CredentialEndpoint {
+    host: String,
+    port: u16,
+    tls_available: bool,
+    plain_ftp_available: bool,
+}
+
+fn endpoint_for_credentials(data_root: &Path) -> Result<CredentialEndpoint> {
     let path = data_root.join(SETTINGS_FILE);
     ensure!(path.is_file(), "FTPS listener is not configured.");
     ensure_settings_private(&path)?;
@@ -1040,15 +1116,36 @@ fn endpoint_for_credentials(data_root: &Path) -> Result<(String, u16)> {
         .bind
         .parse::<std::net::SocketAddr>()
         .context("FTPS bind must be an IP socket address to derive advertised defaults.")?;
-    Ok(advertised_endpoint(&settings, bound))
+    let (host, port) = advertised_endpoint(&settings, bound);
+    Ok(CredentialEndpoint {
+        host,
+        port,
+        tls_available: load_tls(data_root, &settings)?.is_some(),
+        plain_ftp_available: settings.allow_plain_ftp,
+    })
 }
 
-fn credential_result(issued: credentials::Issued, host: &str, port: u16) -> Value {
+fn credential_result(
+    issued: credentials::Issued,
+    endpoint: &CredentialEndpoint,
+    deployment: &Deployment,
+) -> Value {
     let credential = issued.credential;
+    let transport =
+        crate::ftps_declaration::published_destination(deployment, &credential.destination)
+            .map(|target| target.transport)
+            .unwrap_or_default();
+    let plain = endpoint.plain_ftp_available
+        && transport == crate::ftps_declaration::Transport::PlainAllowed;
     let mut result = json!({
         "credentialId": credential.id,
-        "host": host,
-        "port": port,
+        "host": endpoint.host,
+        "port": endpoint.port,
+        "destination": credential.destination,
+        "transport": transport,
+        "tlsAvailable": endpoint.tls_available,
+        "plainFtpAvailable": plain,
+        "available": endpoint.tls_available || plain,
         "username": credential.username,
         "password": issued.password,
     });
@@ -1105,7 +1202,7 @@ pub async fn issue_member_upload(
         !user_id.is_empty(),
         "An app account is required for FTPS uploads."
     );
-    let (host, port) = endpoint_for_credentials(&state.data_root)?;
+    let endpoint = endpoint_for_credentials(&state.data_root)?;
     let _lock = crate::database_lock(state, &deployment.id).await;
     let active = active_deployment(state, deployment).await?;
     crate::modules::require_on(&active.modules, "files")?;
@@ -1140,7 +1237,7 @@ pub async fn issue_member_upload(
         .is_some(),
         "FTPS credential read-back failed."
     );
-    Ok(credential_result(issued, &host, port))
+    Ok(credential_result(issued, &endpoint, &active))
 }
 
 /// Reads a member ticket's status from the Files receipt, which is authoritative after a crash.
@@ -1196,7 +1293,7 @@ pub async fn owner_credentials_call(
                 !label.trim().is_empty() && label.len() <= 80,
                 "FTPS device label must contain 1 to 80 bytes."
             );
-            let (host, port) = endpoint_for_credentials(&state.data_root)?;
+            let endpoint = endpoint_for_credentials(&state.data_root)?;
             let _lock = crate::database_lock(state, &deployment.id).await;
             let active = active_deployment(state, deployment).await?;
             let target = crate::ftps_declaration::published_destination(&active, destination)
@@ -1215,7 +1312,7 @@ pub async fn owner_credentials_call(
                 destination,
                 label,
             )?;
-            let response = credential_result(issued, &host, port);
+            let response = credential_result(issued, &endpoint, &active);
             ensure!(
                 owner_list(state, &active)?["credentials"]
                     .as_array()
@@ -1231,11 +1328,11 @@ pub async fn owner_credentials_call(
             let id = input["credentialId"]
                 .as_str()
                 .context("credentialId is required.")?;
-            let (host, port) = endpoint_for_credentials(&state.data_root)?;
+            let endpoint = endpoint_for_credentials(&state.data_root)?;
             let _lock = crate::database_lock(state, &deployment.id).await;
             let active = active_deployment(state, deployment).await?;
             let issued = credentials::rotate_device(&state.data_root, &active.id, &active.id, id)?;
-            let response = credential_result(issued, &host, port);
+            let response = credential_result(issued, &endpoint, &active);
             ensure!(
                 owner_list(state, &active)?["credentials"]
                     .as_array()
@@ -1290,8 +1387,9 @@ mod tests {
             passive_host: None,
             advertised_host: None,
             advertised_port: None,
-            certificate: "cert.pem".into(),
-            private_key: "secret-key.pem".into(),
+            certificate: Some("cert.pem".into()),
+            private_key: Some("secret-key.pem".into()),
+            allow_plain_ftp: false,
             max_upload_bytes: 100,
             credentials: vec![Credential {
                 username: "meter".into(),
@@ -1356,6 +1454,25 @@ mod tests {
     }
 
     #[test]
+    fn settings_require_tls_files_unless_plain_ftp_is_explicitly_enabled() {
+        let base = json!({"bind":"127.0.0.1:2121","passivePorts":[31000,31010]});
+        let mut settings: Settings = serde_json::from_value(base).unwrap();
+        assert!(validate(&settings).is_err());
+        settings.allow_plain_ftp = true;
+        validate(&settings).unwrap();
+        let config = session_config(&settings, None).unwrap();
+        assert!(!config.require_tls && config.tls.is_none());
+        settings.certificate = Some("cert.pem".into());
+        assert!(validate(&settings).is_err());
+        settings.private_key = Some("key.pem".into());
+        validate(&settings).unwrap();
+        settings.allow_plain_ftp = false;
+        assert!(session_config(&settings, None).unwrap().require_tls);
+        settings.certificate = None;
+        assert!(validate(&settings).is_err());
+    }
+
+    #[test]
     fn settings_allow_only_database_managed_credentials() {
         let settings: Settings = serde_json::from_value(serde_json::json!({
             "bind": "127.0.0.1:2121",
@@ -1368,3 +1485,7 @@ mod tests {
         assert!(settings.credentials.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "ftps/transport_tests.rs"]
+mod transport_tests;

@@ -99,13 +99,13 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
   const credentials = listed?.credentials ?? [];
 
   return (
-    <Card className="access-card" role="group" aria-label="FTPS credentials">
-      <h3>FTPS device credentials</h3>
+    <Card className="access-card" role="group" aria-label="FTP / FTPS credentials">
+      <h3>FTP / FTPS device credentials</h3>
       <p className="access-note">Issue a credential for a device destination. It can upload more than one file. Konae shows each password once.</p>
       {error && <div className="access-error" role="alert">{error}</div>}
       {notice && <p className="access-note" role="status">{notice}</p>}
-      {!listed ? !error && <LoadingBlock label="Loading FTPS credentials" rows={2} /> : <>
-          {devices.length === 0 && <p className="access-note">Publish a device destination in app/ftps.json to issue new credentials.</p>}
+      {!listed ? !error && <LoadingBlock label="Loading FTP / FTPS credentials" rows={2} /> : <>
+          {devices.length === 0 && <p className="access-note">Publish a device destination in app/ftp.json to issue new credentials.</p>}
           {credentials.length === 0 ? devices.length > 0 && <p className="access-note">No device credentials.</p> : (
             <ul className="access-keys" aria-label="Device credentials">
               {credentials.map((credential) => (
@@ -139,14 +139,15 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
           )}
           {devices.length > 0 && <fieldset className="access-create">
             <legend>New device credential</legend>
-            <Field label="Destination"><Select value={destination} onChange={(event) => setDestination(event.target.value)}>{devices.map(([name, item]) => <option key={name} value={name}>{name}{item.folder ? ` · ${item.folder}` : ""}</option>)}</Select></Field>
+            <Field label="Destination"><Select value={destination} onChange={(event) => setDestination(event.target.value)}>{devices.map(([name, item]) => <option key={name} value={name}>{name} · {item.transport === "plain-allowed" ? "FTP allowed" : "TLS required"}{item.folder ? ` · ${item.folder}` : ""}</option>)}</Select></Field>
             <Field label="Label" help="Name the device that will use this credential."><Input value={label} maxLength={80} onChange={(event) => setLabel(event.target.value)} /></Field>
             <div className="access-actions"><Button variant="primary" size="sm" loading={saving} disabled={saving || !destination || !label.trim()} onClick={create}><Plus size={13} /> Create device credential</Button></div>
           </fieldset>}
         </>}
       {confirm.dialog}
-      {revealed && <Dialog title="Copy this FTPS password now" description="Konae cannot show this password again after you close this dialog." onClose={() => setRevealed(null)} footer={<Button variant="primary" onClick={() => setRevealed(null)}>I copied the password</Button>}>
+      {revealed && <Dialog title="Copy this FTP / FTPS password now" description="Konae cannot show this password again after you close this dialog." onClose={() => setRevealed(null)} footer={<Button variant="primary" onClick={() => setRevealed(null)}>I copied the password</Button>}>
         <div className="ui-dialog-body access-reveal">
+          <FtpsTransportNotice connection={revealed} />
           <CopyLine label="Host" text={revealed.host} />
           <CopyLine label="Port" text={String(revealed.port)} />
           <CopyLine label="Username" text={revealed.username} />
@@ -156,6 +157,14 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
       </Dialog>}
     </Card>
   );
+}
+
+export function FtpsTransportNotice({ connection }: { connection: Pick<FtpsConnection, "transport" | "tlsAvailable" | "plainFtpAvailable" | "available"> }) {
+  return <>
+    <p className="access-note">{connection.transport === "plain-allowed" ? "This destination allows unencrypted FTP." : "This destination requires TLS for login and file data."}</p>
+    <p className="access-note">{connection.tlsAvailable ? "Explicit FTPS is available. Use AUTH TLS and PROT P." : "FTPS is unavailable on this installation."} {connection.plainFtpAvailable ? "Unencrypted FTP is available for this destination." : "Unencrypted FTP is unavailable for this destination."}</p>
+    {!connection.available && <p role="alert" className="access-error">The operator must configure TLS before this destination can accept uploads.</p>}
+  </>;
 }
 
 function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: string; actionsSource?: string; onSignedOut: () => void }) {

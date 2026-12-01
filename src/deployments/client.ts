@@ -1,3 +1,4 @@
+import type { FtpsDestination, FtpsTransport } from "../kernel/ftps";
 import type { MiniAppProject } from "../lib/types";
 import type { DatabaseAdminHost, DatabaseBackup, DatabasePage, DatabaseRunResult, DatabaseTable } from "../runtime/host";
 import type { SqlValue } from "sql.js";
@@ -213,7 +214,7 @@ export function revokeApiKey(deploymentId: string, keyId: string) {
 }
 
 
-export type FtpsDestination = { kind: "member" | "device"; folder?: string };
+export type { FtpsDestination } from "../kernel/ftps";
 export type FtpsCredential = {
   credentialId: string;
   destination: string;
@@ -224,6 +225,11 @@ export type FtpsCredential = {
 };
 export type FtpsCredentialList = { destinations: Record<string, FtpsDestination>; credentials: FtpsCredential[] };
 export type FtpsConnection = {
+  destination: string;
+  transport: FtpsTransport;
+  tlsAvailable: boolean;
+  plainFtpAvailable: boolean;
+  available: boolean;
   credentialId: string;
   host: string;
   port: number;

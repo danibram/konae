@@ -574,7 +574,7 @@ pub fn runtime_tools() -> Vec<Value> {
         ),
         tool(
             "ftps_upload_create",
-            "Issue a short-lived FTPS credential for one member destination. It permits one completed upload.",
+            "Issue a short-lived FTP / FTPS credential for one member destination. It permits one completed upload. The response names transport, tlsAvailable and plainFtpAvailable. TLS is required unless the destination and installation allow plain FTP.",
             json!({"destination":{"type":"string","minLength":1,"maxLength":100}}),
             &["destination"],
             false,

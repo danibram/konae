@@ -223,7 +223,7 @@ An MCP client that starts OAuth while the owner is signed out sends them to `/_k
 
 ## Account email
 
-Account links and every [notice](./usage-and-signals.md#notices) leave through the queue in `mail.sqlite`. [Operate an installation](../operate.md#account-email) lists the transports, their variables and the limits.
+Account links and every [notice](./usage-and-signals.md#notices) leave through the queue in `konae.sqlite`. [Operate an installation](../operate.md#account-email) lists the transports, their variables and the limits.
 
 A refused request stores nothing. 503 means no transport, or a sender the preflight refused. 429 means a limit.
 

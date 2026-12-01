@@ -75,6 +75,25 @@ impl Pending {
     }
 }
 
+pub(crate) fn retire_recovered_mail(root: &Path) -> Result<()> {
+    let directory = root.join(DIRECTORY);
+    let entries = match fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") { continue; }
+        let record: Record = serde_json::from_slice(&fs::read(&path)?)?;
+        if record.phase == "delivering mail and recording the provider outcome" {
+            fs::remove_file(path)?;
+        }
+    }
+    fs::File::open(directory)?.sync_all()?;
+    Ok(())
+}
+
 pub(super) fn check(root: &Path) -> Result<()> {
     let entries = match fs::read_dir(root.join(DIRECTORY)) {
         Ok(entries) => entries,

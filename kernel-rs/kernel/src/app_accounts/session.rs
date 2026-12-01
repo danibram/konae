@@ -62,7 +62,7 @@ pub async fn auth_request(
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
     if signup
-        && let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "change app accounts")
+        && let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app accounts")
     {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }

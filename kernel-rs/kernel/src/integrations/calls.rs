@@ -727,7 +727,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
     if !database.is_file() {
         return Ok(());
     }
-    let connection = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = crate::app_recovery::open_read_only(&database)?;
     if !crate::table_exists(&connection, "__konae_calls")? {
         return Ok(());
     }
@@ -752,6 +752,18 @@ fn app_connection(data_root: &Path, app_id: &str) -> Result<crate::app_recovery:
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(include_str!("calls-app.sql"))?;
     Ok(db)
+}
+
+pub(crate) fn retire_recovered_outcomes(data_root: &Path, app_id: &str) -> Result<()> {
+    let path = crate::layout::database(data_root, app_id);
+    let db = crate::app_recovery::open_read_write(&path)?;
+    if crate::table_exists(&db, "__konae_calls")? {
+        db.execute("UPDATE __konae_calls SET state='failed', error='recovery-outcome-unknown', leased_until=NULL,
+            then_state=CASE WHEN then_action IS NULL THEN then_state ELSE 'interrupted' END,
+            then_message='The process stopped before the external outcome was confirmed.', updated_at=?1
+            WHERE state='pending' AND leased_until IS NOT NULL AND execution_mode='live'", [now()])?;
+    }
+    db.verify_read()
 }
 
 fn legacy_connection(data_root: &Path) -> Result<Connection> {
@@ -1133,7 +1145,7 @@ pub async fn enqueue(state: &AppState, deployment: &Deployment, name: &str, inpu
 }
 
 pub async fn enqueue_with_traceparent(state: &AppState, deployment: &Deployment, name: &str, input: &Value, traceparent: Option<&str>) -> Response {
-    if let Err(failure) = state.app_recovery.reject_cut_change(&deployment.id, "queue an app call") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "queue an app call") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") { return crate::refusal_error(&refused); }
@@ -1558,7 +1570,7 @@ pub fn spawn_worker(state: AppState) {
             };
             let app = turn.app().to_owned();
             timers.cancel(&app);
-            if state.app_recovery.protects(&app) {
+            if state.app_recovery.allow_store_change(&app, "deliver app calls").is_err() {
                 timers.remove(&app);
                 continue;
             }
@@ -1616,7 +1628,7 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
 }
 
 async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
-    state.app_recovery.reject_cut_change(app_id, "deliver app calls")?;
+    state.app_recovery.allow_store_change(app_id, "deliver app calls")?;
     let Some(deployment) = state.deployments.read().await.values().find(|deployment| deployment.id == app_id).cloned() else { return Ok(0) };
     let claim_lock = crate::database_lock(state, app_id).await;
     if !crate::layout::database(&state.data_root, app_id).is_file()
@@ -2227,6 +2239,26 @@ fn read_outbox(data_root: &Path, deployment: &str, before: i64) -> Result<Value>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovery_retires_claimed_calls_without_resending_unconfirmed_outcomes() {
+        let root = std::env::temp_dir().join(format!("konae-recovered-calls-{}", Uuid::new_v4()));
+        {
+            let db = app_connection(&root, "app").unwrap();
+            db.execute_batch("INSERT INTO __konae_calls(id,deployment,action,input,state,next_attempt_at,leased_until,created_at,updated_at)
+                VALUES('claimed','app','send','{}','pending',0,1,1,1),('waiting','app','send','{}','pending',0,NULL,1,1)").unwrap();
+        }
+        retire_recovered_outcomes(&root, "app").unwrap();
+        retire_recovered_outcomes(&root, "app").unwrap();
+        let claimed = claim(&root, "app").unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].id, "waiting");
+        let db = app_connection(&root, "app").unwrap();
+        let row: (String,String) = db.query_row("SELECT state,error FROM __konae_calls WHERE id='claimed'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(row, ("failed".into(), "recovery-outcome-unknown".into()));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     use super::*;
 
     #[test]

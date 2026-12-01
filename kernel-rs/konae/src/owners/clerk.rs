@@ -364,8 +364,8 @@ pub fn operator_command() -> Result<bool> {
         std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()),
     );
     let _operation = crate::file_store::external_operation(&root)?;
-    let mut db = Connection::open_with_flags(
-        root.join("owners.sqlite"),
+    let mut db = kernel::installation::database::open_with_flags(
+        root.join("konae.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
     )?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -379,13 +379,8 @@ pub fn operator_command() -> Result<bool> {
         .context("Owner not found for this issuer and subject.")?;
     let pending = crate::copies::Pending::begin(&root, &owner, "suspending the hosted owner and revoking delegated credentials")?;
     suspend(&mut db, &owner)?;
-    let mcp_path = root.join("mcp.sqlite");
-    if mcp_path.exists() {
-        let mut mcp =
-            Connection::open_with_flags(mcp_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        mcp.busy_timeout(std::time::Duration::from_secs(5))?;
-        revoke_delegations(&mut mcp, &owner)?;
-    }
+    revoke_delegations(&mut db, &owner)?;
+    drop(db);
     super::super::recovery::record_offline(&root, super::super::recovery::Entry::new("clerk-owner", None, &owner, "suspended"))?;
     pending.finish()?;
     println!(
@@ -396,7 +391,7 @@ pub fn operator_command() -> Result<bool> {
 
 fn revoke_delegations(db: &mut Connection, owner: &str) -> Result<()> {
     let tx = db.transaction()?;
-    tx.execute("DELETE FROM credentials WHERE owner=?1", [owner])?;
+    if crate::table_exists(&tx, "credentials")? { tx.execute("DELETE FROM credentials WHERE owner=?1", [owner])?; }
     let has_codes: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_codes')",
         [],

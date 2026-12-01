@@ -46,7 +46,7 @@ The browser posts Clerk's session token to `/_konae/owner/clerk`. Konae accepts 
 
 It refuses unknown keys and critical header extensions.
 
-The first exchange maps the issuer and subject to a new owner ID in `owners.sqlite`. The mapping never reads an email, so two Clerk instances with the same subject never share an owner. Konae then sets its own owner session cookie for one hour and stores only the hash of its token.
+The first exchange maps the issuer and subject to a new owner ID in `konae.sqlite`. The mapping never reads an email, so two Clerk instances with the same subject never share an owner. Konae then sets its own owner session cookie for one hour and stores only the hash of its token.
 
 With Clerk on, every agent credential lasts at most one hour. Konae checks admission on every owner request and when it redeems an OAuth authorization code. Removing a subject from `KONAE_CLERK_BETA_SUBJECTS` or suspending the owner stops both at once. Signing out deletes the current session only.
 
@@ -59,7 +59,7 @@ KONAE_DATA_DIR=/data KONAE_CLERK_ISSUER=https://example.clerk.accounts.dev \
   konae owner-suspend user_example
 ```
 
-The command first suspends the owner that issuer and subject map to and deletes their sessions, in one transaction. Then it deletes their agent credentials and open OAuth codes in `mcp.sqlite`. Projects and app accounts stay.
+The command first suspends the owner that issuer and subject map to and deletes their sessions, in one transaction. Then it deletes their agent credentials and open OAuth codes in the same `konae.sqlite` database. Projects and app accounts stay.
 
 If the second step fails, the suspension still holds, because every owner request checks it. No command reverses a suspension.
 

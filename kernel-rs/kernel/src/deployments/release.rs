@@ -38,21 +38,33 @@ pub async fn deploy(state: &AppState, body: &[u8]) -> Response {
     deploy_input(state, input).await
 }
 
-/// Installs a release: the project, the build and what a first release
-/// imports. `app/`, `dist/`, the database and the record change together, or
-/// none of them does.
+/// Installs a release and confirms its app cut before serving the new version.
 pub async fn deploy_input(state: &AppState, input: DeployInput) -> Response {
-    deploy_input_in(state, input, false).await
+    deploy_input_in(state, input, false, false).await
 }
 
 /// The owner import door calls this after checking its project permission and package.
 pub async fn deploy_import_held(state: &AppState, input: DeployInput) -> Response {
-    deploy_input_in(state, input, true).await
+    deploy_input_in(state, input, true, false).await
 }
 
-async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import: bool) -> Response {
-    if let Err(failure) = state.app_recovery.reject_cut_change(&input.project.id, "publish or replace the app") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
+pub(crate) async fn stage_import_release(state: &AppState, input: DeployInput) -> Response {
+    deploy_input_in(state, input, true, true).await
+}
+
+async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import: bool, staging_import: bool) -> Response {
+    if let Err(failure) = state.app_recovery.ensure_available(&input.project.id) {
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
+    if layout::private(&state.data_root, &input.project.id).join(crate::installation::source_objects::REBUILD_PENDING).exists() {
+        return error(StatusCode::CONFLICT, "Rebuild the recovered published app before publishing another version.");
+    }
+    let storage = match crate::app_recovery::StorageConfig::from_env() {
+        Ok(config) => config.is_some() && !staging_import,
+        Err(failure) => return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()),
+    };
+    if storage && !crate::app_recovery::storage::valid_app_identity(&input.project.id) {
+        return error(StatusCode::BAD_REQUEST, "This app ID is reserved by installation storage.");
     }
     let validation = if restoring_import { runtime::validate_import_release(state, &input, None).await }
         else { runtime::validate_release(state, &input, None).await };
@@ -101,6 +113,11 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
         Ok(files) => files,
         Err(message) => return error(StatusCode::BAD_REQUEST, &message),
     };
+    if (storage || staging_import) && input.initial_released.as_ref().is_some_and(|released| {
+        released.source_digest.as_deref() != Some(sources::digest(release_sources.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice()))).as_str())
+    }) {
+        return error(StatusCode::CONFLICT, "The imported folder has a draft that differs from its published sources. Supply the published sources before importing this release into S3 storage.");
+    }
     let draft = input.project.clone();
     let draft_visibility = input.visibility.clone();
     let imported_snapshot = input.initial_released.clone();
@@ -323,7 +340,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
         .cloned()
         .unwrap_or_default();
     let actions_enabled = modules::is_on(&deployment.modules, "actions");
-    if actions_enabled && !db_path.exists() {
+    if (actions_enabled || storage) && !db_path.exists() {
         if let Err(error_value) = initialize_database(&db_path) {
             remove_staged_dist(&state, &id, &artifact_version).await;
             return error(
@@ -348,10 +365,15 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
     // database lock, because a page holds it while it waits for that lock.
     let serve_guard = named_lock(state, &format!("serve:{id}"), true).await;
     let database_guard = database_lock(&state, &id).await;
+    let protected = state.app_recovery.protects(&id);
+    if let Err(failure) = state.app_recovery.ensure_available(&id) {
+        remove_staged_dist(state, &id, &artifact_version).await;
+        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    }
     let staged_database = layout::private(&state.data_root, &id).join(format!("release-{artifact_version}.sqlite"));
     let candidate_transforms = input.project.files.get("schema-transforms.json").map(String::as_str);
     let saved_transforms = std::fs::read_to_string(layout::sources(&state.data_root, &id).join("schema-transforms.json")).ok();
-    let schema_unchanged = actions_enabled && existing.is_some() && db_path.exists()
+    let schema_unchanged = !staging_import && actions_enabled && existing.is_some() && db_path.exists()
         && existing.as_ref().is_some_and(|current| current.released_schema == schema)
         && candidate_transforms == saved_transforms.as_deref();
     let staged = if schema_unchanged {
@@ -401,8 +423,11 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
             Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         }
     };
-    let swapped = if !actions_enabled || change.statements.is_empty() && !has_transformation_changes {
+    let changes_database = actions_enabled && (!change.statements.is_empty() || has_transformation_changes);
+    let swapped = if !changes_database {
         remove_database_files(&staged_database);
+        false
+    } else if protected {
         false
     } else if let Err(error_value) = swap_database(&db_path, &staged_database, &replaced) {
         staged_sources.discard().await;
@@ -434,6 +459,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
         recorded.put_back().await;
         undo_database();
         staged_sources.discard().await;
+        remove_database_files(&staged_database);
         remove_staged_dist(&state, &id, &artifact_version).await;
         return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string());
     }
@@ -447,16 +473,68 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
         if swapped_app { staged_sources.put_back().await; } else { staged_sources.discard().await; }
         recorded.put_back().await;
         undo_database();
+        remove_database_files(&staged_database);
         remove_staged_dist(&state, &id, &artifact_version).await;
         return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The new sources could not take the place of app/: {error_value:#}"));
     }
-    if let Err(error_value) = switch_dist(&state, &id, &artifact_version).await {
+    let artifacts = match switch_artifacts(&state, &id, &artifact_version).await {
+        Ok(artifacts) => artifacts,
+        Err(error_value) => {
+            staged_sources.put_back().await;
+            recorded.put_back().await;
+            undo_database();
+            remove_database_files(&staged_database);
+            remove_staged_dist(&state, &id, &artifact_version).await;
+            return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The new files could not take the place of dist/: {error_value}"));
+        }
+    };
+    let reference = match if staging_import { Ok(None) } else { crate::installation::source_objects::capture(&state.data_root, &id).await } {
+        Ok(reference) => reference,
+        Err(failure) => {
+            let _ = artifacts.rollback().await;
+            staged_sources.put_back().await;
+            recorded.put_back().await;
+            undo_database();
+            remove_database_files(&staged_database);
+            let _ = pending.finish();
+            return error(StatusCode::SERVICE_UNAVAILABLE, &format!("The release sources could not be confirmed: {failure:#}"));
+        }
+    };
+    let confirmed = async {
+        release_step(&id, "confirm_app_cut")?;
+        if protected {
+            if changes_database {
+                state.app_recovery.replace_app_cut(&state.data_root, &id, state.files.store.as_ref(), &staged_database).await?;
+            } else {
+                state.app_recovery.publish_app_cut(&state.data_root, &id, state.files.store.as_ref()).await?;
+            }
+        } else if storage {
+            crate::enroll_storage_app(state, &id).await?;
+        }
+        if reference.is_some() {
+            let mut db = crate::installation::database::open(&state.data_root)?;
+            let owned = crate::table_exists(&db, "projects")?
+                && db.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [&id], |row| row.get::<_, bool>(0))?;
+            if !owned {
+                let tx = db.transaction()?;
+                crate::installation::source_objects::set_reference(&tx, &id, "draft", reference.as_deref())?;
+                crate::installation::source_objects::set_reference(&tx, &id, "released", reference.as_deref())?;
+                tx.commit()?;
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    }.await;
+    if let Err(failure) = confirmed {
+        if protected || storage { state.app_recovery.mark_unavailable(&id); }
+        let _ = artifacts.rollback().await;
         staged_sources.put_back().await;
         recorded.put_back().await;
-        undo_database();
-        remove_staged_dist(&state, &id, &artifact_version).await;
-        return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The new files could not take the place of dist/: {error_value}"));
+        if !state.app_recovery.protects(&id) { undo_database(); }
+        remove_database_files(&staged_database);
+        let _ = pending.finish();
+        return error(StatusCode::SERVICE_UNAVAILABLE, &format!("The release could not confirm its app state. Recover the app before serving it: {failure:#}"));
     }
+    remove_database_files(&staged_database);
     state
         .deployments
         .write()
@@ -516,6 +594,24 @@ pub fn staged_server(state: &AppState, id: &str, version: &str) -> PathBuf {
 }
 
 pub async fn switch_dist(state: &AppState, id: &str, version: &str) -> std::io::Result<()> {
+    switch_artifacts(state, id, version).await.map(|_| ())
+}
+
+struct ArtifactSwap {
+    changed: Vec<(PathBuf, PathBuf, bool)>,
+}
+
+impl ArtifactSwap {
+    async fn rollback(self) -> std::io::Result<()> {
+        for (live, retired, existed) in self.changed.into_iter().rev() {
+            let _ = tokio::fs::remove_dir_all(&live).await;
+            if existed { tokio::fs::rename(retired, live).await?; }
+        }
+        Ok(())
+    }
+}
+
+async fn switch_artifacts(state: &AppState, id: &str, version: &str) -> std::io::Result<ArtifactSwap> {
     let mut changed: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
     for (live, staged, label, step) in [
         (layout::dist(&state.data_root, id), staged_dist(state, id, version), "dist", "switch_dist"),
@@ -532,14 +628,11 @@ pub async fn switch_dist(state: &AppState, id: &str, version: &str) -> std::io::
             tokio::fs::rename(&staged, &live).await
         }.await;
         if let Err(error) = moved {
-            for (live, retired, existed) in changed.into_iter().rev() {
-                let _ = tokio::fs::remove_dir_all(&live).await;
-                if existed { tokio::fs::rename(retired, live).await?; }
-            }
+            ArtifactSwap { changed }.rollback().await?;
             return Err(error);
         }
     }
-    Ok(())
+    Ok(ArtifactSwap { changed })
 }
 
 
@@ -643,5 +736,50 @@ pub async fn remove_stale_dist(state: &AppState, id: &str) {
                 eprintln!("Could not remove stale artifact {}: {error_value}", entry.path().display());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_app_confirmation_restores_sources_build_rules_and_local_rows() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-release-confirm-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let state = AppState::for_test(&root);
+        let id = "app_confirm_failure";
+        let actions = json!({"version":1,"actions":{"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT body FROM notes LIMIT 10","bindings":[]}}}).to_string();
+        let mut input: DeployInput = serde_json::from_value(json!({
+            "project":{"id":id,"name":"Published","slug":"confirmed","manifest":{"version":1,"routing":"pages"},
+                "files":{"index.html":"<p>published</p>","schema.sql":"CREATE TABLE IF NOT EXISTS notes(body TEXT);","actions.json":actions}},
+            "visibility":"public","initialModules":{"actions":{"on":true}},
+            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>published</p>"}}
+        }))?;
+        let response = deploy_input(&state, input.clone()).await;
+        crate::runtime::response_value(response).await?;
+        let db_path = layout::database(&root, id);
+        Connection::open(&db_path)?.execute("INSERT INTO notes VALUES('kept')", [])?;
+        let settings_before = std::fs::read(layout::settings(&root, id))?;
+        let record_before = std::fs::read(layout::record(&root, id))?;
+        let source_before = sources::read(&root, id).await?;
+        input.initial_modules = None;
+        input.project.files.insert("schema.sql".into(), "CREATE TABLE IF NOT EXISTS notes(body TEXT, changed INTEGER DEFAULT 0);".into());
+        input.project.files.insert("index.html".into(), "<p>unconfirmed source</p>".into());
+        input.artifact.files.insert("index.html".into(), "<p>unconfirmed build</p>".into());
+        FAILING_RELEASE_STEPS.lock().unwrap().push((id.into(), "confirm_app_cut"));
+        let response = deploy_input(&state, input).await;
+        FAILING_RELEASE_STEPS.lock().unwrap().retain(|(app, _)| app != id);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(std::fs::read(layout::settings(&root, id))?, settings_before);
+        assert_eq!(std::fs::read(layout::record(&root, id))?, record_before);
+        assert_eq!(sources::read(&root, id).await?, source_before);
+        assert_eq!(std::fs::read_to_string(layout::dist(&root, id).join("index.html"))?, "<p>published</p>");
+        let db = Connection::open(&db_path)?;
+        assert_eq!(db.query_row("SELECT body FROM notes", [], |row| row.get::<_, String>(0))?, "kept");
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM pragma_table_info('notes')", [], |row| row.get::<_, u64>(0))?, 1);
+        drop(db);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
     }
 }

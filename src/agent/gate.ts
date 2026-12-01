@@ -12,7 +12,7 @@ import { sdkRequired, sourcesUseActions, sourcesUseAuth, sourcesUseCalls, source
 import { checkSourceFiles } from "../lib/source-rules";
 import { SCHEMA_TRANSFORMS_FILE, schemaTransformsRefusal } from "./schema-transforms";
 import { validateFileIntake, validateFileIntakeConsumers, type FileIntakeDeclaration } from "../kernel/file-intake";
-import { parseFtpsDeclaration, validateFtpsDeclaration } from "../kernel/ftps";
+import { parseFtpsDeclaration } from "../kernel/ftps";
 import { isEncoded } from "../lib/source-files";
 import type {
   CapsuleFiles,
@@ -98,10 +98,10 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         return failure({ stage: "actions", message: describe(error), detail: "Declare version 1 sources and consumers in file-intake.json, then name a declared mutation action." }, ["sources"]);
       }
     }
-    let ftpsDeclaration: ReturnType<typeof validateFtpsDeclaration> | undefined;
-    if (files["ftps.json"] !== undefined) {
+    let ftpsDeclaration: ReturnType<typeof parseFtpsDeclaration> | undefined;
+    if (files["ftp.json"] !== undefined) {
       try {
-        ftpsDeclaration = parseFtpsDeclaration(files["ftps.json"]);
+        ftpsDeclaration = parseFtpsDeclaration(files["ftp.json"]);
       } catch (error) {
         return failure({ stage: "actions", message: describe(error), code: "ftps.invalid", hint: hintOf("ftps.invalid") }, ["sources"]);
       }

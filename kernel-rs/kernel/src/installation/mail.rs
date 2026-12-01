@@ -14,7 +14,7 @@ use crate::*;
 use accounts::{AccountMail, AccountMessage, DevelopmentMailbox};
 use auth::{AuthError, ChallengeOutbox, IssuedChallenge, Purpose};
 
-pub const MAIL_DATABASE: &str = "mail.sqlite";
+pub const MAIL_DATABASE: &str = crate::installation::database::FILE;
 pub const TEST_MAIL_DATABASE: &str = "mail-test.sqlite";
 const LEASE_MS: i64 = 2 * 60 * 1000;
 const MAX_ATTEMPTS: i64 = 9;
@@ -799,12 +799,12 @@ impl MailQueue {
             interval,
             accounts: Vec::new(),
         };
-        install(&queue.connection()?)?;
+        install(&*queue.connection()?)?;
         Ok(queue)
     }
 
-    fn connection(&self) -> rusqlite::Result<Connection> {
-        let connection = Connection::open(&self.path)?;
+    fn connection(&self) -> rusqlite::Result<crate::installation::database::ProtectedConnection> {
+        let connection = crate::installation::database::open_path(&self.path)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         Ok(connection)
     }
@@ -954,6 +954,7 @@ impl MailQueue {
             )?;
         }
         transaction.commit()?;
+        drop(connection);
         if outcome == NoticeOutcome::Queued { self.wake(); }
         if outcome == NoticeOutcome::Queued { self.sync_notice_result(&job_id, "queued")?; }
         Ok(outcome)
@@ -1067,10 +1068,10 @@ impl MailQueue {
     }
 
     fn claim(&self, protected_scopes: &str) -> Result<Vec<Claimed>> {
-        let connection = self.connection()?;
         let at = now();
         if self.transport.name() == "smtp" {
             let uncertain = {
+                let connection = self.connection()?;
                 let mut statement = connection.prepare(
                     "UPDATE jobs SET state='failed', error_kind='delivery-uncertain', link_nonce=NULL, link_sealed=NULL,
                        leased_until=NULL, updated_at=?1
@@ -1082,6 +1083,7 @@ impl MailQueue {
             };
             for id in uncertain { self.sync_notice_result(&id, "uncertain")?; }
         }
+        let connection = self.connection()?;
         let mut statement = connection.prepare(
             "UPDATE jobs SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
              WHERE id IN (
@@ -1126,7 +1128,7 @@ impl MailQueue {
         let Some(path) = self.identity_path(&job.scope).filter(|path| path.is_file()) else {
             return Ok(false);
         };
-        let connection = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let connection = crate::installation::database::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         connection.busy_timeout(Duration::from_secs(5))?;
         Ok(connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM account_challenges WHERE token_hash = ?1 AND scope = ?2
@@ -1221,9 +1223,10 @@ impl MailQueue {
         let account_id: Option<String> = connection.query_row(
             "SELECT account_id FROM notice_receipts WHERE job_id=?1", [&job.id], |row| row.get(0),
         ).optional()?.flatten();
+        drop(connection);
         let Some(account_id) = account_id else { return Ok(true) };
         let Some(path) = self.identity_path(&job.scope).filter(|path| path.is_file()) else { return Ok(false) };
-        let identity = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let identity = crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         identity.busy_timeout(Duration::from_secs(5))?;
         Ok(identity.query_row(
             "SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1 AND state='active' AND verified_at IS NOT NULL AND email=?2 COLLATE NOCASE)",
@@ -1310,6 +1313,7 @@ impl MailQueue {
             }
         }
         transaction.commit()?;
+        drop(connection);
         self.sync_notice_result(id, if delivered { "delivered" } else { "accepted" })?;
         Ok(())
     }
@@ -1321,6 +1325,7 @@ impl MailQueue {
              FROM notice_receipts WHERE job_id=?1", [job_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?;
+        drop(connection);
         if let Some((intent_id, recipient, scope)) = receipt {
             match crate::notify::record_delivery_result(&self.data_root, &scope, &intent_id, &recipient, result) {
                 Ok(Some(_)) => { self.confirm_notice_result(job_id, result)?; }
@@ -1522,7 +1527,7 @@ fn read_notices(path: &Path, scope: &str, before: i64) -> Result<Value> {
     if !path.is_file() {
         return Ok(json!({"notices": [], "nextCursor": null}));
     }
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(5))?;
     let mut query = db.prepare(
         "SELECT rowid, id, action, state, attempts, error_kind, created_at, updated_at, next_attempt_at
@@ -1788,12 +1793,14 @@ impl ChallengeOutbox for JobOutbox<'_> {
             return Err(AuthError::InvalidChallenge);
         }
         let at = now();
-        check_job_budget(transaction, "outbox", &self.queue.limits, self.scope, self.creator, at)?;
+        let attached: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='outbox')", [], |row| row.get(0))?;
+        let schema = if attached { "outbox" } else { "main" };
+        check_job_budget(transaction, schema, &self.queue.limits, self.scope, self.creator, at)?;
         transaction
             .execute(
-                "UPDATE outbox.jobs SET state = 'failed', error_kind = 'superseded', link_nonce = NULL,
+                &format!("UPDATE {schema}.jobs SET state = 'failed', error_kind = 'superseded', link_nonce = NULL,
                    link_sealed = NULL, leased_until = NULL, updated_at = ?1
-                 WHERE scope = ?2 AND recipient = ?3 AND purpose = ?4 AND state = 'pending'",
+                 WHERE scope = ?2 AND recipient = ?3 AND purpose = ?4 AND state = 'pending'"),
                 params![at, self.scope, challenge.email, challenge.purpose.as_str()],
             )
             .map_err(storage)?;
@@ -1802,9 +1809,9 @@ impl ChallengeOutbox for JobOutbox<'_> {
         let (nonce, sealed) = self.queue.key.seal(&id, &link)?;
         transaction
             .execute(
-                "INSERT INTO outbox.jobs (id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce,
+                &format!("INSERT INTO {schema}.jobs (id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce,
                    link_sealed, link_expires_at, state, attempts, next_attempt_at, created_at, updated_at, inviter)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', 0, ?11, ?11, ?11, ?12)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', 0, ?11, ?11, ?11, ?12)"),
                 params![
                     id,
                     challenge.purpose.as_str(),
@@ -1832,7 +1839,7 @@ pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatu
         queue.run_preflight().await;
         loop {
             let protected_scopes = state.deployments.read().await.values()
-                .filter(|deployment| state.app_recovery.protects(&deployment.id))
+                .filter(|deployment| state.app_recovery.allow_store_change(&deployment.id, "deliver app email").is_err())
                 .map(|deployment| auth::deployment_scope(&deployment.id))
                 .collect::<Vec<_>>();
             if let Err(error_value) = queue.run_once_excluding(&protected_scopes).await {
@@ -1853,7 +1860,7 @@ pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatu
 /// Ends the pending jobs of a restored copy: their links belong to
 /// challenges the restore invalidates. Returns how many it ended.
 pub fn end_pending_after_restore(path: &Path) -> Result<usize> {
-    let connection = Connection::open(path)?;
+    let connection = crate::installation::database::open_path(path)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs')",
         [],
@@ -1875,7 +1882,7 @@ pub fn end_pending_for_local_reset(path: &Path, app_id: &str) -> Result<usize> {
     if !path.exists() {
         return Ok(0);
     }
-    let connection = Connection::open(path)?;
+    let connection = crate::installation::database::open_path(path)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs')",
         [],

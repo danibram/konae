@@ -1,6 +1,6 @@
 # 0021. S3 holds the confirmed SQLite history
 
-Status: proposed. This is an opt-in installation capability. Activation depends on the recovery and write-path checks below.
+Status: accepted and implemented. Updated on 2026-12-01 after integration checks against MinIO. S3 storage remains an opt-in installation capability.
 
 ## Context
 
@@ -36,7 +36,7 @@ The Kernel first claims the head and starts renewing its lease. It downloads the
 
 Start with a soft snapshot threshold of 32 MiB of confirmed WAL or five minutes of write activity. Take a consistent online snapshot at a confirmed sequence. Upload it first, then replace the head under the current lease. Keep the old chain until the new head is durable and any recovery that pinned the old head has expired. A failed snapshot leaves the previous recovery path available. Record snapshot age, bytes since the snapshot and replay time, then tune the threshold from those measurements. The first implementation downloads the full snapshot in encrypted blocks, with up to four downloads in flight. Page fetch on demand can be designed separately once restore measurements justify it.
 
-An automatically disposable node also needs the matching app revision, account and secret metadata, and the durable objects referenced by its rows. The first protected dataset is the app's business SQLite database. Activation for a whole app requires a compatible bootstrap package in remote storage and durable attachments for that app. Installing a business database never replaces its identity or policy with an older local copy. Existing periodic copies still provide historical recovery points for operator mistakes.
+Recovery also needs the matching published sources, account and secret metadata, and objects referenced by the rows. Each app has a confirmed package containing its published contract and file inventory, alongside its protected databases. The installation catalog decides which apps may serve. Recovery does not select an older local identity database or policy over confirmed state. Scheduled copies provide historical recovery points for operator mistakes.
 
 ### Build and verification
 
@@ -47,18 +47,59 @@ An automatically disposable node also needs the matching app revision, account a
 
 Kernel deployment, health and operator tooling can treat this as active only after the Kernel integration passes the same crash drill through its real HTTP entry points.
 
-## Implementation state
+## Installation storage
 
-Both Kernel binaries can enroll one published app. On first enrollment they upload an encrypted SQLite seed and app cut. The cut carries the published code, applied permissions, app accounts, secrets, and indexed file bytes. On restart the Kernel claims the S3 head, replays SQLite, verifies the cut, and opens the app under that same lease. The next start on an enrolled volume requires its durability configuration.
+The operator configures one local directory and one optional private bucket. Without installation storage, the directory is authoritative. With `KONAE_STORAGE_*`, S3 holds the confirmed state, uploaded files and scheduled copies. The disk runs SQLite and holds materialized sources and generated builds. This uses the existing recovery engine for Konae as well as its apps.
 
-See [Recover a published app from S3](../app-recovery.md) for configuration, enrollment, and replacement.
+### One internal database, separate apps
 
-Actions and Functions confirm WAL before replying. Ordinary Files writes put their bytes in the app cut before replying, and Files reads wait behind publication. Existing accounts can sign in with a password. Sessions expire when the app moves to a new Kernel. The engine bounds an encoded WAL segment at 64 MiB and closes the writer if the commit cannot be confirmed.
+`konae.sqlite` holds owner accounts, projects, conversations, credentials, transfer records, installation mail and App MCP grants. Modules retain their tables and share a transaction when an operation changes several parts of this internal state. Owner authentication can queue its email in that transaction without attaching another database.
 
-Documents confirm the issue and frozen inputs in the WAL. A render prepares the new PDF in the app cut, then confirms the ready row and the cut with one head update. File Intake uses the same update for the blob, version, receipt, and queued work. Consumer effects and completion share a SQLite transaction. FTPS follows File Intake for device deliveries. A member upload confirms the Files index and its receipt in one head update. The Kernel installs the confirmed index before responding. A replacement can recover the receipt after losing the session or FTP response. The app cut carries device credentials and clears temporary member tickets and reservations.
+Apps retain their folders and their business, identity, usage and secret databases. Each protected database has its own S3 head and confirmation. There is no global transaction across the installation and all apps. Protected connections and attached databases use the same coordinator; an operation that replaces several app stores records enough information to resume before serving the app.
 
-The protected app pauses scheduled work, notices, and Calls. The installation mail worker leaves queued links and notices pending and defers receipt writes into the app. The Kernel rejects permanent account changes, OAuth grants, signed HTTP deliveries, release apply, replacement, Owner SQL writes and changes to published settings before they touch app state. Those paths need their own publication or delivery contract.
+We consolidate the internal databases because their records belong to one installation. Combining every app into the same SQLite would change SQL isolation and folder export without simplifying the operator's configuration. Konae can use the app storage engine without becoming a Capsule or requiring a hosted app to start its owner accounts.
 
-The [installation recovery workflow](../../.github/workflows/recovery.yml) exercises both sides of the head update. It restores a published app into an empty volume, checks private file bytes and permissions, retries a commit whose response was lost, and checks that a resumed writer refuses reads and writes after takeover. It also pauses a head update to check that a reader cannot see pending WAL, pauses a read verification to check that a later response requires another GET, and restores files across multiple cuts without reviving a deleted file.
+### Sources and publications
 
-**Keep scheduled installation copies.** The S3 head supports restart at the app's latest confirmed state. Copies provide earlier recovery points and include installation state such as owner accounts and addresses. App recovery does not recreate the installation catalog.
+Saved drafts and published sources have separate immutable objects and references. The Kernel uploads and reads back an object before committing its reference and revision in `konae.sqlite`. An unreferenced upload may remain after a failed transaction; a confirmed reference must name bytes already stored in S3.
+
+An app publication binds its schema, applied rules, permissions and published sources to the app's confirmed state. Module settings, addresses and other published configuration use that same path. A data import prepares its target separately and records a durable per-app operation before replacing the affected stores. Startup resumes unfinished replacements before allowing traffic. An ambiguous journal write keeps the app paused because the installation head may already name the import. Deletion removes the catalog entries and source references so a surviving local folder cannot revive an app.
+
+Publishing builds and copies files. `dist/` and `server/` are generated output and are omitted from new recovery packages. Their absence does not prevent recovering accounts, rows or sources. The app remains unavailable until its published build is reconstructed.
+
+`rebuild --sources-out` extracts the published sources to a separate folder. After a normal build, `rebuild --folder` validates and installs the artifacts without applying schema changes, overwriting rows or activating the saved draft. Rebuilt bundles may differ from the original bundles because editor and CLI package resolution differ. They receive a new artifact version and hashes while retaining the published source contract. Startup can reuse a local build only after checking that contract and its static and Function hashes. Rebuilding does not require publishing another S3 app cut.
+
+### Historical copies and interrupted operations
+
+The same bucket holds current state and scheduled historical copies under separate internal prefixes. Recovering the latest head handles disk loss. Restoring a historical copy handles an operator's decision to return to an earlier state.
+
+Historical restore uploads its prepared target, then records the operation in the current `konae.sqlite`. It publishes new versions to the existing heads for the app stores and finally the installation database. The replacement installation image carries the same operation record until every replacement is confirmed. Recovery can therefore resume after losing the local staging directory or after replacing the installation database itself. The process stays offline throughout the operation; this does not add a global transaction to ordinary writes.
+
+The restored catalog excludes apps created after the copy, even if their folders still exist. A startup that completes an interrupted historical restore requires another restart before serving. The target apps must already have S3 repositories. Missing heads are errors, not an instruction to create empty stores.
+
+### Adoption and configuration
+
+Startup migrates the five legacy internal databases into a temporary `konae.sqlite`, checks their schema, rows and integrity, then activates it under the installation lock. It preserves the originals. The shared database does not inherit the 64 MiB limit of a separate app identity database.
+
+Before creating the first S3 head, the Kernel records enrollment as pending. If S3 accepts creation and the response is lost, the marker prevents the next start from reopening the local seed. When startup installs the recovered image, it moves the previous database and its SQLite sidecars into one quarantine directory for inspection. A directory enrolled in S3 refuses local fallback when its storage configuration is missing. Legacy `KONAE_DURABILITY_*` and installation `KONAE_STORAGE_*` cannot be combined. `storage-convert` explicitly converts a legacy installation using its original repository, bucket and encryption secret. It copies configured file bytes and historical copies, verifies their destinations and preserves the originals before activation. Changing environment variable names alone is not a conversion.
+
+The confirmed installation configuration includes `ftp.json`, `mcp-app-clients.json` and the optional `mail-key`. The Kernel replaces these files individually and verifies the result before constructing consumers such as Accounts and FTP. An error stops startup. The next start can materialize the same confirmed configuration again. `storage-config-save` confirms an offline edit. Provider credentials and externally referenced TLS certificate and key files remain operator configuration outside the recoverable directory. The encryption secret must survive independently of that directory.
+
+See [Installation storage in S3](../operate.md#installation-storage-in-s3) for the adoption, conversion, reconstruction and configuration commands. [Legacy app recovery](../app-recovery.md) documents the earlier single-app configuration.
+
+## Verification and limits
+
+On 2026-12-01, eight independent campaigns against real MinIO completed with exit code 0. They used isolated buckets, synthetic data and fixed binary hashes. The campaigns exercised both `konae` and `kernel`; each report records passed and unexecuted cases separately.
+
+The [installation integration script](../../scripts/s3-installation.integration.py) covers these acceptance checks:
+
+- Recover owners, projects, conversations, credentials and sources into an empty directory; reject a second writer; refuse writes during an S3 outage; reconcile a commit whose response was lost without resending the operation.
+- Recover two apps, reconstruct from their published sources, restart and verify HTTP login, authorized rows and private file bytes. Deny visitors, other users and sessions from another app. Konae also reads back the unchanged draft through MCP.
+- Refuse a failed source upload and preserve the previous revision and bytes after another disk loss.
+- Restore historical state after an interruption and another disk loss. Exclude an app added after the copy even when its local folder remains.
+- Import sources and then sources, data and a new schema. Recover that state, delete the project and verify that another empty-directory recovery does not recreate it.
+- Convert legacy durability, preserve private files and distinct draft and published sources, verify a migrated historical copy by ID and recover a confirmed configuration edit.
+
+The earlier [recovery workflow](../../.github/workflows/recovery.yml) also exercises conditional head updates, takeover, protected reads and file cuts. The engine's WAL replay, auxiliary-store and interrupted historical-restore tests cover mechanisms below the HTTP entry points.
+
+SQLite recovery retires queued deliveries whose outcome is unknown. The tests verify those state changes, but do not kill a process immediately after a real SMTP or HTTP provider accepts a delivery. S3 confirmation does not provide exactly-once delivery to an external service. App backups that combine an older publication with sources from another state remain explicitly rejected in S3 mode.

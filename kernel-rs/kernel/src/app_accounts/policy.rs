@@ -155,7 +155,7 @@ pub fn signup_policy_value(deployment: &Deployment) -> Value {
 /// in `konae.json`, which a running `kernel` binary follows, and the answer
 /// is `signup_policy_value` with `previousMode`.
 pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, entries: Option<Vec<String>>) -> Result<Value> {
-    state.app_recovery.reject_cut_change(id, "change the app signup policy")?;
+    state.app_recovery.allow_store_change(id, "change the app signup policy")?;
     let served = |deployments: &HashMap<String, Deployment>| {
         find_project_deployment(deployments, id).ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))
     };
@@ -165,6 +165,7 @@ pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, ent
 
 
     let _guard = database_lock(state, &format!("project:{}", current.project_id)).await;
+    let _publication = crate::named_lock(state, &format!("publish:{}", current.id), true).await;
     let mut updated = served(&*state.deployments.read().await)?;
     let previous = updated.signup_policy.mode;
     updated.signup_policy = policy;

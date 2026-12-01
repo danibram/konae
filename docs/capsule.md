@@ -29,7 +29,7 @@ An app that uses more pieces keeps their declarations in `app/` too.
 | `functions.json` and source files under `functions/` | Server functions | [Server functions](./functions.md) |
 | `crons.json` | The timing and targets of cron jobs | [Run a function on a cron schedule](./functions.md#run-a-function-on-a-cron-schedule) |
 | `file-intake.json` | File intake sources and consumers | [File intake](./file-intake.md) |
-| `ftps.json` | FTPS destinations | [Receive files over FTPS](./ftps.md) |
+| `ftp.json` | FTPS destinations | [Receive files over FTPS](./ftps.md) |
 | `schema-transforms.json` | Steps that carry existing rows through a rename or backfill | [Carry data through schema changes](./guides/schema-transformations.md) |
 
 The build puts the Function bundles and active cron declarations in the private `server/` directory.
