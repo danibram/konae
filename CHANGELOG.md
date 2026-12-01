@@ -14,9 +14,11 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 - Concurrent SQL mutations in the same S3-protected app can share a publication, reducing wait time under load. Each Server Action still succeeds only after S3 confirms its commit. [How writes are confirmed](./docs/app-recovery.md#how-writes-are-confirmed)
 - App destinations and installation listener settings now use `ftp.json`. Rename existing `ftps.json` files before publishing or restarting. The previous filename is no longer read.
+- App operator commands require the serving Kernel to be stopped. New S3 app recovery points preserve the published sources, and the replacement Kernel needs a rebuilt publication before serving its page and Functions. [Operate a Kernel](./docs/operate.md#the-kernel-binary-on-its-own) · [Rebuild a recovered publication](./docs/operate.md#rebuild-a-recovered-publication)
 
 ### Fixed
 
+- The rebuild command accepts a recovered app with matching legacy S3 durability settings. It validates the build against the confirmed publication before restoring the page and Functions.
 - TLS-required destinations and legacy credentials require encryption for authentication and data transfers, including after PASV or EPSV. `PROT C` cannot downgrade those sessions.
 - App imports preserve the published FTP destination declaration and each destination's transport policy.
 

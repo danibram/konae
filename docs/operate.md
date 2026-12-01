@@ -132,6 +132,8 @@ kernel rebuild --app <id> --folder /tmp/published-app
 
 Use the `konae` server binary in place of `kernel` for a Konae installation. Keep the same data directory and storage settings for both rebuild commands. The build may have different bytes from the original build. Rebuild checks its source version and function declarations, then installs new artifact hashes without applying schema changes or replacing rows or the draft. A later restart retains the local build only when it matches the recovered publication and passes its hash checks.
 
+After restarting, open the published page, sign in with a recovered app account and check its rows and private files. If the publication declares Functions, call an authenticated Function and read back its result. For a write with an idempotency key, repeat the request with the same key and verify the row changed once.
+
 #### Configuration and historical copies
 
 To change the captured installation configuration, stop the server, edit its files and run `konae storage-config-save` or `kernel storage-config-save` with bootstrap unset. The command confirms and reads back the new snapshot before the next start. An ordinary recovery restores the confirmed configuration; editing local files alone does not update S3.
@@ -556,13 +558,13 @@ While it serves, the Kernel reads an app's `konae.json` again when the file chan
 
 `kernel` also runs commands on one app instead of serving: `users`, `invite`, `suspend`, `resume`, `signup-policy`, `api-key`, `secret`, `sql`, `events`, `maintenance`, `enter` and `import`. Each calls the function that Konae's owner tool calls, refuses with the same words and prints its answer as JSON. Add `--app <id>` when the data directory holds more than one app. `kernel help` lists them with their options, and so does an exported folder's `AGENTS.md`.
 
-All of them work beside a serving Kernel except `import`. `import` replaces the app's data with the `data/` of an exported folder, after a backup, and needs the Kernel stopped.
+Stop the serving Kernel before running these commands. They take the same exclusive lock on the data directory as the server. `import` replaces the app's data with the `data/` of an exported folder, after a backup.
 
 Both binaries also run the installation commands `restore`, `reconcile`, `files-migrate` and `files-reconcile`.
 
 ### Images
 
-`Dockerfile.kernel` builds an image that holds only `kernel`, with `KONAE_DATA_DIR=/kernel`. An exported folder's `compose.yaml` mounts the folder at `/kernel/apps/<id>` and runs the image that `KONAE_KERNEL_IMAGE` names in the folder's `.env`. The image runs the Kernel and each command as the owner of the app folder, so the files it writes there stay that person's. Under Compose, run a command as `docker compose exec kernel kernel <command>`.
+`Dockerfile.kernel` builds an image that holds only `kernel`, with `KONAE_DATA_DIR=/kernel`. An exported folder's `compose.yaml` mounts the folder at `/kernel/apps/<id>` and runs the image that `KONAE_KERNEL_IMAGE` names in the folder's `.env`. The image runs the Kernel and each command as the owner of the app folder, so the files it writes there stay that person's. Under Compose, run `docker compose stop kernel`, `docker compose run --rm --no-deps kernel <command>`, then `docker compose start kernel`.
 
 Each release publishes it as `ghcr.io/danibram/konae-kernel:<version>`, and Konae itself as `ghcr.io/danibram/konae:<version>`. The `konae` image also holds the built editor and serves it on the editor host. So one container answers the editor, the owner's MCP and the apps. [Releasing](./releasing.md) covers the tag and the changelog.
 
