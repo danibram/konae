@@ -171,7 +171,7 @@ def verify_restore(kind, kept, root, port, host, ticket, render_gate, live_bucke
             blob = app / "files" / (versions[0][0] + ".blob")
             assert blob.read_bytes() == PAYLOAD
             if live_bucket:
-                stored = subprocess.check_output(["mc", "cat", f"lab/{live_bucket}/files/{APP}/{versions[0][0]}"])
+                stored = subprocess.check_output(["mc", "cat", f"lab/{live_bucket}/{APP}/{versions[0][0]}"])
                 assert stored == PAYLOAD
             if kind == "file-intake":
                 smoke["cut"]["wait"](

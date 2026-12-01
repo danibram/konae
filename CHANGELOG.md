@@ -6,6 +6,15 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- S3 uploads use `<app id>/<file id>` at the bucket root. The local store marker checks the bucket identity. [Upgrade file keys](./docs/operate.md#file-bytes-in-a-bucket)
+
+### Fixed
+
+- Owner OAuth reads and writes use the installation database coordinator. A code is consumed once and its token is returned after the transaction confirms.
+- Scheduled copies recover saved import backups from S3 before staging them, including on the first start with an empty volume.
+
 ## [0.14.2] - 2026-12-01
 
 ### Fixed

@@ -23,7 +23,7 @@ Apps take uploads: photos, attachments, avatars. Who may read a file is the app'
 
 ### The bytes go through one file store
 
-- `FileStore` in `kernel-rs/kernel/src/file_store.rs` has `put`, ranged `get`, `delete` and `list` for one Deployment. The local store keeps the bytes in the app's folder. The S3 store keeps them under `files/` in the installation's one private bucket, `KONAE_S3_BUCKET`, beside copies under `copies/`, with one key pair.
+- `FileStore` in `kernel-rs/kernel/src/file_store.rs` has `put`, ranged `get`, `delete` and `list` for one Deployment. The local store keeps the bytes in the app's folder. The S3 store keeps them under `<app id>/<file id>` at the root of the installation's one private bucket, `KONAE_S3_BUCKET`, beside copies under `copies/`, with one key pair.
 - The S3 store uses only `PutObject`, `GetObject` with a `Range`, `DeleteObject` and `ListObjectsV2`, the calls [the portability note](../research/provider-portability.md) finds on R2, Scaleway and Hetzner. No contract test has run against those three, so S3 file storage is not yet called supported there. Bytes still pass through the Kernel with their SHA-256. The browser SDK opens an upload with `transfer_begin`, sends the whole file in one `PUT /_konae/transfers/<id>` on the app's origin, which checks the size and SHA-256 before the Kernel stores and indexes the file. Older SDKs send a separate `files_upload` call. `files.upload` answers with the file's path and does not read the bytes back. No bucket URL reaches the browser.
 - The index, `files/index.json` in the app's data, is the authority. It says which files exist, who uploaded each, its visibility and its size, so listing, reading rights and the quota never ask the store.
 - An upload puts the object before the index names it, and a delete removes the index entry before the object. A crash leaves an object no index names, never an entry without bytes. `files-reconcile` removes objects no index names that are older than one hour.
@@ -38,7 +38,7 @@ Apps take uploads: photos, attachments, avatars. Who may read a file is the app'
 - **Presigned URLs for uploads and reads.** The browser would reach the bucket and skip the Kernel's checksum, quota and audit, and the page's policy refuses the other origin.
 - **The index in the bucket.** Every list and quota check would call S3, and the app's folder would no longer say which files it has.
 - **A cache lifetime on the file path (`max-age`).** A browser would go on showing a deleted file, or one its reader may no longer read, until the lifetime ran out.
-- **A copy that points at the objects under `files/` instead of holding its own bytes.** A restore would depend on what the bucket holds at restore time. Files deleted after the copy would come back as entries without bytes, or files their uploaders deleted would come back.
+- **A copy that points at the live upload objects instead of holding its own bytes.** A restore would depend on what the bucket holds at restore time. Files deleted after the copy would come back as entries without bytes, or files their uploaders deleted would come back.
 
 ## Consequences
 

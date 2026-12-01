@@ -243,7 +243,7 @@ impl FileStore for LocalFolder {
 }
 
 /// An S3-compatible bucket. Each file is the object
-/// `<prefix><deployment id>/<file id>`. A copy can use `HeadObject` to
+/// `<deployment id>/<file id>`. A copy can use `HeadObject` to
 /// confirm the current version before reusing verified bytes. A store that
 /// cannot confirm the version gets a full read.
 pub struct S3Store {
@@ -256,8 +256,6 @@ pub struct S3Settings {
     pub endpoint: String,
     pub region: String,
     pub bucket: String,
-    /// Empty, or ending in `/`.
-    pub prefix: String,
     pub access_key: String,
     pub secret_key: String,
     pub path_style: bool,
@@ -293,7 +291,6 @@ impl S3Settings {
             endpoint: required("KONAE_S3_ENDPOINT")?,
             region: get("KONAE_S3_REGION").unwrap_or_else(|| "us-east-1".into()),
             bucket,
-            prefix: FILES_PREFIX.into(),
             access_key: required("KONAE_S3_ACCESS_KEY")?,
             secret_key: required("KONAE_S3_SECRET_KEY")?,
             path_style: path_style(get, "KONAE_S3_PATH_STYLE")?,
@@ -309,7 +306,7 @@ impl S3Settings {
             "KONAE_COPY_S3_ACCESS_KEY", "KONAE_COPY_S3_SECRET_KEY", "KONAE_COPY_S3_PATH_STYLE",
         ];
         if !COPY_NAMES.iter().any(|name| get(name).is_some()) {
-            return Ok(Self::files(get)?.map(|settings| Self { prefix: String::new(), ..settings }));
+            return Self::files(get);
         }
         let bucket = get("KONAE_COPY_S3_BUCKET")
             .context("KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.")?;
@@ -318,7 +315,6 @@ impl S3Settings {
             endpoint: required("KONAE_COPY_S3_ENDPOINT")?,
             region: get("KONAE_COPY_S3_REGION").unwrap_or_else(|| "us-east-1".into()),
             bucket,
-            prefix: String::new(),
             access_key: required("KONAE_COPY_S3_ACCESS_KEY")?,
             secret_key: required("KONAE_COPY_S3_SECRET_KEY")?,
             path_style: path_style(get, "KONAE_COPY_S3_PATH_STYLE")?,
@@ -326,16 +322,13 @@ impl S3Settings {
     }
 }
 
-/// The prefix of file bytes in the installation's one bucket.
-pub const FILES_PREFIX: &str = "files/";
-
 impl S3Store {
     pub fn new(settings: S3Settings) -> Self {
         Self { client: s3_client(&settings), settings }
     }
 
     fn key(&self, deployment: &str, file: &str) -> String {
-        format!("{}{deployment}/{file}", self.settings.prefix)
+        format!("{deployment}/{file}")
     }
 
     async fn read_object(&self, deployment: &str, file: &str, range: Option<Range<u64>>) -> Result<Option<(Blob, Option<String>)>> {
@@ -456,8 +449,8 @@ impl FileStore for S3Store {
 
     fn objects<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<StoredObject>>> {
         Box::pin(async move {
-            let folder = format!("{}{deployment}/", self.settings.prefix);
-            let (keys, _) = self.keys(&folder, false).await?;
+            let folder = format!("{deployment}/");
+            let (keys, _) = self.keys(&folder, true).await?;
             let mut objects: Vec<StoredObject> = keys
                 .into_iter()
                 .filter_map(|(key, modified_ms, size)| {
@@ -472,13 +465,13 @@ impl FileStore for S3Store {
 
     fn deployments(&self) -> BoxFuture<'_, Result<Vec<String>>> {
         Box::pin(async move {
-            let (_, folders) = self.keys(&self.settings.prefix, true).await?;
-            let mut ids: Vec<String> = folders
-                .iter()
-                .filter_map(|folder| folder.strip_prefix(&self.settings.prefix)?.strip_suffix('/'))
-                .filter(|id| !id.is_empty() && !id.contains('/'))
-                .map(str::to_owned)
-                .collect();
+            let (_, folders) = self.keys("", true).await?;
+            let mut ids = Vec::new();
+            for id in folders.iter().filter_map(|folder| folder.strip_suffix('/')) {
+                if crate::runtime::valid_app_id(id) && !self.objects(id).await?.is_empty() {
+                    ids.push(id.to_owned());
+                }
+            }
             ids.sort();
             Ok(ids)
         })
@@ -621,16 +614,15 @@ const ORPHAN_GRACE_MS: u64 = 60 * 60 * 1000;
 pub(crate) fn describe(settings: Option<&S3Settings>) -> serde_json::Value {
     match settings {
         None => serde_json::json!({"store": "local"}),
-        Some(s3) => serde_json::json!({"store": "s3", "endpoint": s3.endpoint, "bucket": s3.bucket, "prefix": s3.prefix}),
+        Some(s3) => serde_json::json!({"store": "s3", "endpoint": s3.endpoint, "bucket": s3.bucket}),
     }
 }
 
 pub(crate) fn spoken(recorded: &serde_json::Value) -> String {
     match recorded["store"].as_str() {
         Some("s3") => format!(
-            "s3://{}/{} at {}",
+            "s3://{} at {}",
             recorded["bucket"].as_str().unwrap_or("?"),
-            recorded["prefix"].as_str().unwrap_or(""),
             recorded["endpoint"].as_str().unwrap_or("?")
         ),
         _ => "the data directory".into(),
@@ -639,7 +631,14 @@ pub(crate) fn spoken(recorded: &serde_json::Value) -> String {
 
 pub(crate) async fn read_marker(data_root: &Path) -> Result<Option<serde_json::Value>> {
     match tokio::fs::read(data_root.join(MARKER_FILE)).await {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).with_context(|| format!("{MARKER_FILE} is not valid JSON."))?)),
+        Ok(bytes) => {
+            let mut marker: serde_json::Value = serde_json::from_slice(&bytes)
+                .with_context(|| format!("{MARKER_FILE} is not valid JSON."))?;
+            if let Some(record) = marker.as_object_mut() {
+                record.remove("prefix");
+            }
+            Ok(Some(marker))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -670,9 +669,9 @@ async fn local_files_empty(data_root: &Path) -> Result<bool> {
     Ok(true)
 }
 
-async fn configured_s3(data_root: &Path) -> Result<Option<S3Settings>> {
+fn configured_s3() -> Result<Option<S3Settings>> {
     match crate::app_recovery::StorageConfig::from_env()? {
-        Some(config) => Ok(Some(config.files(data_root).await?)),
+        Some(config) => Ok(Some(config.s3)),
         None => S3Settings::from_env(),
     }
 }
@@ -682,7 +681,7 @@ impl Files {
     /// `files-store.json` records. A Kernel never starts on a store that does
     /// not hold its files.
     pub async fn from_env(data_root: &Path) -> Result<Self> {
-        Self::open(data_root, FileLimits::from_env()?, configured_s3(data_root).await?).await
+        Self::open(data_root, FileLimits::from_env()?, configured_s3()?).await
     }
 
     pub async fn open(data_root: &Path, limits: FileLimits, settings: Option<S3Settings>) -> Result<Self> {
@@ -1026,7 +1025,7 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             let _state = if storage.as_ref().is_some_and(|config| !config.bootstrap) {
                 Some(recover_files_command(&data_root, installation).await?)
             } else { None };
-            let settings = configured_s3(&data_root).await?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
+            let settings = configured_s3()?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
             let local = LocalFolder::new(&data_root);
@@ -1123,9 +1122,9 @@ pub mod tests {
             ("KONAE_S3_ACCESS_KEY", "a"), ("KONAE_S3_SECRET_KEY", "s"),
         ];
         let files = S3Settings::files(&table(&full)).unwrap().unwrap();
-        assert_eq!((files.bucket.as_str(), files.prefix.as_str(), files.region.as_str(), files.path_style), ("konae", "files/", "us-east-1", true));
+        assert_eq!((files.bucket.as_str(), files.region.as_str(), files.path_style), ("konae", "us-east-1", true));
         let copies = S3Settings::copies(&table(&full)).unwrap().unwrap();
-        assert_eq!((copies.bucket.as_str(), copies.prefix.as_str()), ("konae", ""));
+        assert_eq!(copies, files);
         // An endpoint and keys without a bucket keep files in the data directory and copies off S3.
         let no_bucket = &full[1..];
         assert!(S3Settings::files(&table(no_bucket)).unwrap().is_none());
@@ -1329,22 +1328,25 @@ pub mod tests {
         (format!("http://{address}"), metrics)
     }
 
-    /// An `S3Store` on `KONAE_TEST_S3_ENDPOINT` when it is set, on the
-    /// in-process fake otherwise, under a fresh prefix.
+    /// Each fixture gets its own bucket or in-process S3 server.
     pub async fn test_s3_store() -> S3Store {
-        let endpoint = match std::env::var("KONAE_TEST_S3_ENDPOINT") {
-            Ok(endpoint) if !endpoint.is_empty() => endpoint,
-            _ => fake_s3().await,
+        let external = std::env::var("KONAE_TEST_S3_ENDPOINT").ok().filter(|value| !value.is_empty());
+        let endpoint = match &external {
+            Some(endpoint) => endpoint.clone(),
+            None => fake_s3().await,
         };
-        S3Store::new(S3Settings {
+        let store = S3Store::new(S3Settings {
             endpoint,
             region: "us-east-1".into(),
-            bucket: std::env::var("KONAE_TEST_S3_BUCKET").unwrap_or_else(|_| "konae-files".into()),
-            prefix: format!("test-{}/", uuid::Uuid::new_v4().simple()),
+            bucket: format!("konae-files-{}", uuid::Uuid::new_v4().simple()),
             access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY").unwrap_or_else(|_| "konae".into()),
             secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY").unwrap_or_else(|_| "konae-secret".into()),
             path_style: true,
-        })
+        });
+        if external.is_some() {
+            store.client.create_bucket().bucket(&store.settings.bucket).send().await.unwrap();
+        }
+        store
     }
 
     #[tokio::test]
@@ -1411,7 +1413,7 @@ pub mod tests {
         let root = std::env::temp_dir().join(format!("konae-empty-files-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let settings = S3Settings { endpoint: "http://127.0.0.1:1".into(), region: "us-east-1".into(), bucket: "fixture".into(),
-            prefix: String::new(), access_key: "fixture".into(), secret_key: "fixture-secret".into(), path_style: true };
+            access_key: "fixture".into(), secret_key: "fixture-secret".into(), path_style: true };
         write_marker(&root, &describe(None)).await.unwrap();
         Files::open(&root, FileLimits::default(), Some(settings.clone())).await.unwrap();
         assert_eq!(read_marker(&root).await.unwrap(), Some(describe(Some(&settings))));
@@ -1419,6 +1421,28 @@ pub mod tests {
         index(&root, "app", &[("a19dbf22-1024-4010-8111-123456789012", 10)]);
         assert!(Files::open(&root, FileLimits::default(), Some(settings)).await.is_err());
         assert_eq!(read_marker(&root).await.unwrap(), Some(describe(None)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_legacy_marker_cannot_change_s3_object_keys() {
+        let root = std::env::temp_dir().join(format!("konae-files-prefix-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let s3 = test_s3_store().await;
+        let mut marker = describe(Some(&s3.settings));
+        marker["prefix"] = "files/".into();
+        write_marker(&root, &marker).await.unwrap();
+        let files = Files::open(&root, FileLimits::default(), Some(s3.settings.clone())).await.unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        put_bytes(files.store.as_ref(), &root, "app", &id, b"file bytes").await;
+        let object = s3.client.get_object().bucket(&s3.settings.bucket).key(format!("app/{id}")).send().await.unwrap();
+        assert_eq!(object.body.collect().await.unwrap().into_bytes().as_ref(), b"file bytes");
+        for key in [format!("files/legacy/{id}"), "sqlite-wal/v1/installation/head".into(), "copies/example/manifest.json".into()] {
+            s3.client.put_object().bucket(&s3.settings.bucket).key(key).body(vec![1].into()).send().await.unwrap();
+        }
+        assert_eq!(s3.deployments().await.unwrap(), ["app"]);
+        let wrong_bucket = S3Settings { bucket: "another-bucket".into(), ..s3.settings };
+        assert!(Files::open(&root, FileLimits::default(), Some(wrong_bucket)).await.is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

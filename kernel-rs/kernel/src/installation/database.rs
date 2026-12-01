@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction};
 
 pub use crate::app_recovery::ProtectedConnection;
 
@@ -28,6 +28,45 @@ pub fn open_with_flags(path: impl AsRef<Path>, flags: OpenFlags) -> rusqlite::Re
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(format!("{error:#}"))))?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(connection)
+}
+
+pub async fn read<T: Send + 'static>(
+    state: &crate::AppState,
+    work: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let id = crate::app_recovery::storage::INSTALLATION_ID;
+    state.app_recovery.ensure_available(id)?;
+    if let Some(database) = state.app_recovery.database(id) {
+        return database.read(work).await;
+    }
+
+    let path = path(&state.data_root);
+    tokio::task::spawn_blocking(move || {
+        let connection = open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let result = work(&connection)?;
+        connection.verify_read()?;
+        Ok(result)
+    }).await?
+}
+
+pub async fn transaction<T: Send + 'static>(
+    state: &crate::AppState,
+    work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let id = crate::app_recovery::storage::INSTALLATION_ID;
+    state.app_recovery.ensure_available(id)?;
+    if let Some(database) = state.app_recovery.database(id) {
+        return database.write(work).await;
+    }
+
+    let path = path(&state.data_root);
+    tokio::task::spawn_blocking(move || {
+        let mut connection = open_path(path)?;
+        let transaction = connection.transaction()?;
+        let result = work(&transaction)?;
+        transaction.commit()?;
+        Ok(result)
+    }).await?
 }
 
 fn quoted(name: &str) -> String { format!("\"{}\"", name.replace('"', "\"\"")) }

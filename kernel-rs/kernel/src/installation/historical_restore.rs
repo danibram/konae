@@ -665,7 +665,6 @@ mod tests {
                 access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
                 secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
                 region: "us-east-1".into(),
-                prefix: String::new(),
                 path_style: true,
             },
         };
