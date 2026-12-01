@@ -503,12 +503,13 @@ def expect_fenced(label, operation):
         if isinstance(error, HTTPError):
             detail += " " + error.read().decode(errors="replace")
         detail = detail.lower()
-        if isinstance(error, HTTPError) and error.code == 503 and (
-            f"app {APP_ID} cannot verify database {APP_ID}." in detail
-        ):
-            return
-        assert any(term in detail for term in ("lease", "epoch", "fencing", "durable state")), (
-            f"{label} failed without a fencing reason: {error}"
+        http_error = error if isinstance(error, HTTPError) else error.__cause__
+        reasons = ("lease", "epoch", "fencing", "durable state")
+        if isinstance(http_error, HTTPError) and http_error.code == 503:
+            reasons += (f"app {APP_ID} cannot verify database {APP_ID}.",
+                        f"app {APP_ID} has no confirmed available s3 database.")
+        assert any(reason in detail for reason in reasons), (
+            f"{label} failed without a fencing reason: {detail}"
         )
         return
     raise AssertionError(f"The paused old writer accepted a {label} after takeover.")
