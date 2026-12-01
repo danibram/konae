@@ -696,6 +696,37 @@ async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_local_reader_can_verify_before_a_waiting_write() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let database = Database::create(
+        repository(&Uuid::new_v4().simple().to_string())?,
+        seed_path,
+        root.0.join("database.sqlite"),
+    )
+    .await?;
+
+    let read = database.begin_local_read().await;
+    let write = database.write(|transaction| {
+        transaction.execute("INSERT INTO writes VALUES (1)", [])?;
+        Ok(())
+    });
+    tokio::pin!(write);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut write)
+            .await
+            .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(5), database.verify_read_response()).await??;
+    drop(read);
+    tokio::time::timeout(Duration::from_secs(5), write).await??;
+    assert_eq!(database.sequence().await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publication() -> Result<()>
 {
     let root = Scratch::new()?;

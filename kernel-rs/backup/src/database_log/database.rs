@@ -266,12 +266,7 @@ impl Database {
         &self,
         work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.write(work).await);
-            })
-        })
-        .await
+        self.write_after_readers(None, work).await
     }
 
     pub async fn write_with_app_cut<T: Send + 'static>(
@@ -279,9 +274,19 @@ impl Database {
         app_cut: PreparedAppCut,
         work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.write_after_readers(Some(app_cut), work).await
+    }
+
+    async fn write_after_readers<T: Send + 'static>(
+        &self,
+        app_cut: Option<PreparedAppCut>,
+        work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        // A reader may still need the writer loop to verify its response.
+        let access = self.external.access.clone().write_owned().await;
         self.run(move |writer, reply| {
             Box::pin(async move {
-                let _ = reply.send(writer.write_with_app_cut(Some(app_cut), work).await);
+                let _ = reply.send(writer.write_admitted(access, app_cut, work).await);
             })
         })
         .await
