@@ -794,6 +794,7 @@ pub(super) async fn stage(
     prior: &HashMap<&str, &str>,
     cache: &mut SourceCache,
 ) -> Result<(u64, Vec<CheckedFile>)> {
+    crate::import::prepare_backups_for_copy(state).await?;
     cache.evict_if_space_is_low(crate::package::free_bytes(staging)?);
     let bytes =
         limit("KONAE_COPY_STAGE_BYTES", u64::MAX)?.min(crate::package::free_bytes(staging)?);

@@ -919,6 +919,7 @@ def publication_import(args, root):
         candidate = root / 'incoming.sqlite'
         original = live / 'apps' / app_id / 'data/database.sqlite'
         with closing(sqlite3.connect(original.as_uri() + '?mode=ro', uri=True)) as db, closing(sqlite3.connect(candidate)) as incoming:
+            before_rows = db.execute('SELECT body FROM entries').fetchall()
             db.backup(incoming)
             incoming.execute("UPDATE entries SET body='Imported rows'")
             incoming.commit()
@@ -940,6 +941,7 @@ def publication_import(args, root):
         receipt = rpc(port, cookie, 'project_import', {'projectId': app_id, 'replace': 'both',
                                                        'transferId': transfer, 'package': package})
         require(receipt['imported'], 'Combined import did not confirm')
+        backup_id = receipt['backup']['id']
         require(b'Combined import' in APP['app_request'](port, model['host'], '/')[0],
                 'Combined import did not serve its build')
         session = APP['app_login'](port, model['host'], APP['ACCOUNTS'][0])[1]
@@ -948,7 +950,16 @@ def publication_import(args, root):
         source, revision = read_sources(port, cookie, app_id)
     cold = root / 'import-empty'
     cold.mkdir()
-    with start_recovered(args.konae, s3_env(cold, os.environ['KONAE_TEST_S3_ENDPOINT']), cold) as (port, _):
+    copies = root / 'import-copies'
+    recovered_env = dict(s3_env(cold, os.environ['KONAE_TEST_S3_ENDPOINT']),
+                         KONAE_COPY_DIR=str(copies), KONAE_COPY_INTERVAL_SECONDS='3600')
+    with start_recovered(args.konae, recovered_env, cold) as (port, _):
+        reports = CUT['wait'](lambda: CUT['complete'](port), 'First copy after recovery did not finish', 60)
+        directory = next(report for report in reports if report['kind'] == 'directory')
+        backup = copies / directory['lastCopyId'] / 'apps' / app_id / '.konae' / 'backups' / backup_id / 'database.sqlite'
+        with closing(sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)) as db:
+            require(db.execute('SELECT body FROM entries').fetchall() == before_rows,
+                    'The first copy did not include the database from before import')
         cookie = login(port)
         source, observed = read_sources(port, cookie, app_id)
         require(source['files']['index.html'] == release['project']['files']['index.html'] and observed == revision,

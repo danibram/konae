@@ -44,7 +44,6 @@ async fn main() -> Result<()> {
             endpoint,
             bucket: bucket.clone(),
             region: "us-east-1".into(),
-            prefix: String::new(),
             path_style: true,
             access_key: env::var("KONAE_TEST_S3_ACCESS_KEY")?,
             secret_key: env::var("KONAE_TEST_S3_SECRET_KEY")?,

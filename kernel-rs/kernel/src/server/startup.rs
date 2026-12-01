@@ -177,7 +177,7 @@ async fn state_from_configuration(
     if let Some(config) = storage.as_ref().filter(|config| config.bootstrap) {
         copies::CopyConfig::from_env(&data_root, true)?;
         if !startup.execution_mode.is_test() {
-            file_store::Files::open(&data_root, file_store::FileLimits::from_env()?, Some(config.files(&data_root).await?)).await?;
+            file_store::Files::open(&data_root, file_store::FileLimits::from_env()?, Some(config.s3.clone())).await?;
         }
     }
     if storage.as_ref().is_none_or(|config| config.bootstrap) {
@@ -222,7 +222,7 @@ async fn state_from_configuration(
         file_store::Files::new(Arc::new(file_store::LocalFolder::new(&data_root)), file_store::FileLimits::from_env()?)
     } else {
         match storage.as_ref() {
-            Some(config) => file_store::Files::open(&data_root, file_store::FileLimits::from_env()?, Some(config.files(&data_root).await?)).await?,
+            Some(config) => file_store::Files::open(&data_root, file_store::FileLimits::from_env()?, Some(config.s3.clone())).await?,
             None => {
                 let converted_store = match conversion {
                     Some(target) => file_store::read_marker(&data_root).await?.as_ref() == Some(&file_store::describe(Some(&target.s3))),
