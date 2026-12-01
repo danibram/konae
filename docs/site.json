@@ -77,7 +77,9 @@
     "architecture/product-direction.md",
     "architecture/review-findings.md",
     "architecture/functions-performance.md",
-    "architecture/functions-next-comparison.md"
+    "architecture/functions-next-comparison.md",
+    "architecture/functions-release-comparison.md",
+    "architecture/functions-wasm-realms.md"
   ],
   "routes": { "reference/README.md": "reference", "mcp-guide.md": "mcp-guide" }
 }

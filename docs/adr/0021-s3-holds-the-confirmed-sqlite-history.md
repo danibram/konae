@@ -22,9 +22,13 @@ Claiming an empty repository uses `If-None-Match: *`. Takeover, renewal, commit 
 
 The Kernel serializes commit publication for each protected database. It writes locally, captures the complete commits, uploads their encrypted segment and replaces the head. Readers and workers observe the published state. Mutations, notifications and other effects wait for publication. If a request fails while replacing the head, the writer reads it back and checks the owner, revision and segment chain before deciding whether the write landed. If it cannot resolve the result, it stops serving the protected state until recovery. A second writer cannot take over by opening the old disk.
 
+The writer can group up to eight already waiting SQL Server Actions for the same protected app. Each Action has its own SQLite transaction and result. The first request starts as soon as the writer is available. The group excludes Actions with a Signal, notification, document issue or subscription. The writer splits encoded WAL at commit boundaries to keep each segment within 64 MiB and releases each success only after the head confirms that commit. If publication stops between segments, recovery follows the head through its last confirmed commit. [How protected writes are confirmed](../operate.md#how-protected-writes-are-confirmed)
+
 ### Readers and file blocks
 
 Server Action queries through `actions_invoke` and eligible GET Functions read SQLite on the Kernel's disk. A shared guard keeps those reads away from SQLite transactions that can commit before S3 confirms them. Once the Kernel has built the response, it reads the authenticated S3 head and checks its lease, owner, epoch, revision, and ETag. Responses already queued when the GET starts may share that check. A response that becomes ready during the GET waits for a new check. If the head cannot be verified, the Kernel refuses the response. The check catches a takeover even when the old writer's local lease deadline has not passed.
+
+An internal write waits for its exclusive SQLite guard before entering the durable writer queue. A reader holding the shared guard can therefore ask the writer to verify its response and finish before the write starts.
 
 A POST Function can look up an idempotency receipt under that same local read guard. The Kernel checks the head before returning a replay or conflict. If the lookup misses, the write transaction checks the writer lease when it opens, then looks for the receipt again while holding the write guard. The Kernel confirms the WAL and checks the head before returning the result.
 
@@ -68,6 +72,8 @@ An app publication binds its schema, applied rules, permissions and published so
 Publishing builds and copies files. `dist/` and `server/` are generated output and are omitted from new recovery packages. Their absence does not prevent recovering accounts, rows or sources. The app remains unavailable until its published build is reconstructed.
 
 `rebuild --sources-out` extracts the published sources to a separate folder. After a normal build, `rebuild --folder` validates and installs the artifacts without applying schema changes, overwriting rows or activating the saved draft. Rebuilt bundles may differ from the original bundles because editor and CLI package resolution differ. They receive a new artifact version and hashes while retaining the published source contract. Startup can reuse a local build only after checking that contract and its static and Function hashes. Rebuilding does not require publishing another S3 app cut.
+
+Run `rebuild` with the serving process stopped so the command can take the exclusive volume lock. A recovered app using legacy app recovery must supply the matching repository settings and app ID. The command verifies the recovery writer before it installs the build. Start the server again and check the published page, a signed-in Action and private file access before routing traffic. [Rebuild a recovered publication](../operate.md#rebuild-a-recovered-publication)
 
 ### Historical copies and interrupted operations
 

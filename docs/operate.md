@@ -156,7 +156,7 @@ Follow [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) to return to a 
 
 #### How protected writes are confirmed
 
-The Kernel acknowledges protected app writes after S3 confirms them. When several browser or runtime MCP SQL mutations wait for the same app's writer, the Kernel can publish up to eight together. Each Action has its own SQLite transaction and result. A lone mutation starts as soon as the writer is available. The group excludes mutations that declare a Signal, notice or document issue.
+The Kernel acknowledges protected app writes after S3 confirms them. When several browser or runtime MCP SQL mutations wait for the same app's writer, the Kernel can publish up to eight together. Each Action has its own SQLite transaction and result. A lone mutation starts as soon as the writer is available. The group excludes mutations that declare a Signal, notice, document issue or subscription.
 
 The Kernel splits the write-ahead log at transaction boundaries to fit the 64 MiB segment limit. After a lost response, check the app before retrying. Any commit already recorded in S3 can reappear after recovery. For a retriable mutation, design its SQL around a unique operation ID supplied by the caller.
 
@@ -783,6 +783,7 @@ The editor, the `konae` CLI, the test configurations and an exported folder read
 | `KONAE_INVITATION_CODE` | `konae login` | unset | Invitation code that creates the owner account when it does not exist yet. Under required verification, add `--verify-from <data folder>/mailbox.jsonl` on a local Konae to answer the emailed link in the same run. |
 | `KONAE_EDITOR_URL` | `playwright.local.config.ts` | `http://127.0.0.1:4176` | Editor the local end-to-end suite opens. When set outside CI, the suite reuses a server that is already running. |
 | `KONAE_TEST_KERNEL_PORT` | `playwright.local.config.ts` | `8794` | Kernel port for the local end-to-end suite. |
+| `KONAE_TEST_HISTORICAL_RESTORE_STOP_AFTER_STORE` | Kernel tests and builds with the `testing` feature | unset | Interrupts a historical restore after publishing the given number of stores, so tests can check how it resumes. |
 | `KONAE_PORT` | an exported folder's `compose.yaml` | `8787` | Port on `127.0.0.1` the folder's Kernel publishes, read from its `.env`. |
 | `KONAE_KERNEL_IMAGE` | an exported folder's `compose.yaml` | unset | The Kernel image to run, such as `ghcr.io/danibram/konae-kernel:<version>`. Compose refuses to start without it. |
 
