@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-01
+
 ### Fixed
 
 - Enabling installation storage in S3 keeps existing live uploads under `files/` in the same bucket. Installations already enrolled with files at the bucket root keep their recorded prefix. [Installation storage in S3](./docs/operate.md#installation-storage-in-s3)
