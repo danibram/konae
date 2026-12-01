@@ -1,6 +1,7 @@
 #[path = "import_durable.rs"]
 mod durable;
 pub use durable::{has_pending, materialize_backup, resume_pending};
+pub(crate) use durable::prepare_backups_for_copy;
 
 use std::path::{Path, PathBuf};
 

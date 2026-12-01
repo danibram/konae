@@ -3,7 +3,7 @@ use crate::app_recovery::{
     StorageConfig,
     auxiliary::{self, Kind},
 };
-use konae_backup::{SqliteSnapshot, database_log::PreparedAppCut};
+use konae_backup::{SqliteSnapshot, database_log::{PreparedAppCut, Repository}};
 use rusqlite::{OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::Arc};
@@ -553,6 +553,7 @@ fn restore_backup_catalogue(state: &AppState) -> Result<()> {
     connection.verify_read()?;
     drop(connection);
     for (app, id, record) in entries {
+        if !state.app_recovery.protects(&app) { continue; }
         ensure!(
             crate::runtime::valid_app_id(&app) && uuid::Uuid::parse_str(&id).is_ok(),
             "Invalid durable app backup identity."
@@ -576,19 +577,64 @@ pub async fn materialize_backup(state: &AppState, id: &str, record: &DatabaseBac
         connection.verify_read()?;
         saved.context("This backup has no confirmed S3 reference.")?
     };
+    let repository = config.repository("installation")?;
+    materialize_saved_backup(&state.data_root, &repository, id, record, &saved).await
+}
+
+pub(crate) async fn prepare_backups_for_copy(state: &AppState) -> Result<()> {
+    let Some(config) = StorageConfig::from_env()? else { return Ok(()) };
+    let entries = {
+        let db = crate::installation::database::open_with_flags(
+            crate::installation::database::path(&state.data_root), OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let entries = db
+            .prepare("SELECT app_id, backup_id, record, package FROM installation_app_import_backups ORDER BY app_id, backup_id")?
+            .query_map([], |row| Ok((
+                row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?, row.get::<_, String>(3)?,
+            )))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        db.verify_read()?;
+        entries
+    };
+    let repository = config.repository("installation")?;
+    for (app, id, record, package) in entries {
+        if !state.app_recovery.protects(&app) { continue; }
+        let record: DatabaseBackup = serde_json::from_str(&record)?;
+        ensure!(record.id == id, "Backup reference belongs to another backup.");
+        materialize_saved_backup(&state.data_root, &repository, &app, &record, &package)
+            .await
+            .with_context(|| format!("Cannot prepare backup {id} of app {app} for the copy."))?;
+    }
+    Ok(())
+}
+
+async fn materialize_saved_backup(
+    root: &Path,
+    repository: &Repository,
+    app: &str,
+    record: &DatabaseBackup,
+    package: &str,
+) -> Result<()> {
     ensure!(
-        record.key == record.id && uuid::Uuid::parse_str(&record.id).is_ok(),
+        crate::runtime::valid_app_id(app) && record.key == record.id && uuid::Uuid::parse_str(&record.id).is_ok(),
         "Invalid durable app backup path."
     );
-    let target = layout::backups(&state.data_root, id).join(&record.key);
+    let directory = layout::backups(root, app);
+    let target = directory.join(&record.id);
     if target.is_dir() {
         return Ok(());
     }
-    config
-        .repository("installation")?
-        .materialize_prepared(&serde_json::from_str(&saved)?, &target)
+    let staging = directory.join(format!(".backup-{}", uuid::Uuid::new_v4()));
+    let _cleanup = Cleanup(staging.clone());
+    repository
+        .materialize_prepared(&serde_json::from_str(package)?, &staging)
         .await?;
-    Ok(())
+    match fs::rename(staging, &target) {
+        Ok(()) => Ok(()),
+        Err(_) if target.is_dir() => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 struct Cleanup(PathBuf);
@@ -665,7 +711,6 @@ mod tests {
             s3: file_store::S3Settings {
                 endpoint,
                 region: "us-east-1".into(),
-                prefix: String::new(),
                 path_style: true,
                 bucket: std::env::var("KONAE_TEST_S3_BUCKET")?,
                 access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
