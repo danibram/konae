@@ -224,7 +224,7 @@ impl Intercept for ObservePublication {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() -> Result<()> {
     use axum::{
