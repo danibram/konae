@@ -1,0 +1,956 @@
+diff --git a/kernel-rs/functions-runner-wasm/Cargo.toml b/kernel-rs/functions-runner-wasm/Cargo.toml
+index c50bb4661053328d370e1d5e273e78cb21d6c0b5..b362ea1651a4ab9a05a0d4d4ed010166306ba786 100644
+--- a/kernel-rs/functions-runner-wasm/Cargo.toml
++++ b/kernel-rs/functions-runner-wasm/Cargo.toml
+@@ -30,6 +30,7 @@ default = ["starling-runner"]
+ quickjs-runner = ["dep:libc", "dep:tempfile"]
+ starling-bench = ["wasmtime/component-model", "wasmtime/pooling-allocator"]
+ starling-runner = ["starling-bench", "dep:libc", "dep:tempfile"]
++realm-per-function = ["starling-runner"]
+
+ [[bin]]
+ name = "starling-bench"
+diff --git a/kernel-rs/functions-runner-wasm/guest/realm-entry.js b/kernel-rs/functions-runner-wasm/guest/realm-entry.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..a6143fb2b96da1e2e5e4ba793dc0e60b4504eefc
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/guest/realm-entry.js
+@@ -0,0 +1,26 @@
++import * as app from 'konae:app-source';
++import { dispatch } from './dispatch.js';
++
++export function configure(opWorkerCall, opWorkerBodyRead, opWorkerFailure, nowMs) {
++  let running = false;
++  Date.now = () => running ? nowMs() : 0;
++  const runtime = dispatch(opWorkerCall, () => {
++    const bytes = opWorkerBodyRead();
++    return bytes.length ? bytes : null;
++  }, opWorkerFailure);
++  return {
++    async handle(input, limit) {
++      running = true;
++      if (typeof app.handle !== 'function') {
++        opWorkerFailure('function_handle_missing', null);
++        throw new Error('The bundle must export handle');
++      }
++      return await runtime.invoke(app.handle, input, limit);
++    },
++    hasShutdown() { return typeof app.shutdown === 'function'; },
++    async shutdown() {
++      running = true;
++      if (typeof app.shutdown === 'function') await runtime.shutdown(app.shutdown);
++    },
++  };
++}
+diff --git a/kernel-rs/functions-runner-wasm/guest/realm-text.js b/kernel-rs/functions-runner-wasm/guest/realm-text.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..61e985059c30e24616e2c7a9f670972b744e2750
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/guest/realm-text.js
+@@ -0,0 +1,3 @@
++import { TextDecoder, TextEncoder } from './text.js';
++
++Object.assign(globalThis, { TextDecoder, TextEncoder });
+diff --git a/kernel-rs/functions-runner-wasm/guest/realm-web.js b/kernel-rs/functions-runner-wasm/guest/realm-web.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..271cafd8bf03ef9e0a9c1021dd9650e0ad7bf637
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/guest/realm-web.js
+@@ -0,0 +1,12 @@
++import './realm-text.js';
++import { URL, URLSearchParams } from 'whatwg-url-without-unicode';
++import { ReadableStream, TransformStream, WritableStream } from 'web-streams-polyfill';
++import { AbortController, AbortSignal, Blob, DOMException, File, FormData, Headers, Request, Response } from './web.js';
++
++Object.assign(globalThis, {
++  AbortController, AbortSignal, Blob, DOMException, File, FormData, Headers, ReadableStream,
++  Request, Response, TransformStream, URL, URLSearchParams, WritableStream,
++  console: { debug() {}, log() {}, info() {}, warn() {}, error() {} },
++});
++delete globalThis.WebAssembly;
++Date.now = () => 0;
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/build-engine.sh b/kernel-rs/functions-runner-wasm/measure/realms/build-engine.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..2ef0afe79c410f473ac6764d158beef04c004fa0
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/build-engine.sh
+@@ -0,0 +1,26 @@
++#!/bin/sh
++set -eu
++: "${WASI_SDK:?Set WASI_SDK to the existing WASI SDK 30 path}"
++: "${KONAE_STARLING_WASMTIME:?Set KONAE_STARLING_WASMTIME to the existing Wasmtime CLI}"
++: "${CBINDGEN:?Set CBINDGEN to a build-local cbindgen 0.29.0 binary}"
++: "${1:?Pass an empty scratch directory}"
++here=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
++mkdir -p "$1"
++work=$(CDPATH='' cd -- "$1" && pwd)
++test -z "$(ls -A "$work")"
++componentize=5be3a668d3c0612adf93592cbc8b91d4a6190c9d
++starling=9dda8ba7fcda2e17c6795d402f0478cf4c1f7f37
++curl -fsSL "https://codeload.github.com/bytecodealliance/ComponentizeJS/tar.gz/$componentize" -o "$work/componentize.tar.gz"
++tar -xzf "$work/componentize.tar.gz" --strip-components=1 -C "$work"
++curl -fsSL "https://codeload.github.com/bytecodealliance/StarlingMonkey/tar.gz/$starling" -o "$work/starling.tar.gz"
++tar -xzf "$work/starling.tar.gz" --strip-components=1 -C "$work/StarlingMonkey"
++(cd "$work" && git apply "$here/engine.patch")
++
++mkdir -p "$work/lib" "$work/wpt"
++WPT_ROOT="$work/wpt" cmake -S "$work" -B "$work/build-release" -DCMAKE_BUILD_TYPE=Release \
++    "-DCPM_wasi-sdk_SOURCE=$WASI_SDK" \
++    "-DCPM_wasmtime_SOURCE=$(dirname "$KONAE_STARLING_WASMTIME")" \
++    "-DCBINDGEN_EXECUTABLE=$CBINDGEN"
++CPLUS_INCLUDE_PATH="$WASI_SDK/share/wasi-sysroot/include/wasm32-wasi/c++/v1" \
++    cmake --build "$work/build-release" --target starlingmonkey_embedding --parallel "${KONAE_ENGINE_BUILD_JOBS:-3}"
++printf '%s\n' "$work/lib/starlingmonkey_embedding.wasm"
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/component.mjs b/kernel-rs/functions-runner-wasm/measure/realms/component.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f16af400534b6b417273710b2fd3c64e5c818c0
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/component.mjs
+@@ -0,0 +1,85 @@
++import { createHash } from 'node:crypto';
++import { readFile, writeFile } from 'node:fs/promises';
++import { createRequire } from 'node:module';
++import { resolve } from 'node:path';
++import { fileURLToPath, pathToFileURL } from 'node:url';
++
++const [input, output, expectedEngine] = process.argv.slice(2);
++const tools = process.env.KONAE_STARLING_TOOLS;
++const guest = fileURLToPath(new URL('../../guest/', import.meta.url));
++const requireTool = createRequire(resolve(tools, 'package.json'));
++const packageRoot = resolve(tools, 'node_modules/@bytecodealliance/componentize-js');
++const expectedDigest = process.env.KONAE_STARLING_REALM_ENGINE_SHA256;
++const engine = await readFile(process.env.KONAE_STARLING_REALM_ENGINE);
++const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
++if (digest(engine) !== expectedDigest) throw Error('Unexpected patched engine digest');
++const pkg = JSON.parse(await readFile(resolve(packageRoot, 'package.json'), 'utf8'));
++const stock = await readFile(resolve(packageRoot, 'lib/starlingmonkey_embedding.wasm'));
++if (`${pkg.version}:${digest(stock)}` !== expectedEngine) throw Error('Unexpected ComponentizeJS version');
++const { componentize } = await import(pathToFileURL(resolve(packageRoot, 'src/componentize.js')));
++const { build } = requireTool('esbuild');
++const { init, parse } = requireTool('es-module-lexer');
++
++await init;
++const sources = Object.entries(JSON.parse(await readFile(input, 'utf8')));
++const modules = [];
++for (const [name, source] of sources) {
++  const [imports] = parse(source);
++  if (imports.some(entry => entry.d === -1)) {
++    console.error('The bundle has a static import');
++    process.exit(65);
++  }
++  let app = source;
++  for (const entry of imports.toReversed()) {
++    if (entry.d >= 0) {
++      app = app.slice(0, entry.ss)
++        + '((..._) => Promise.reject(new TypeError("function_import_forbidden")))'
++        + app.slice(entry.ss + 'import'.length);
++    }
++  }
++
++  const [module] = (await build({
++    entryPoints: [resolve(guest, 'realm-entry.js')], bundle: true, format: 'esm',
++    absWorkingDir: guest, platform: 'neutral', mainFields: ['main', 'module'],
++    target: 'es2022', minify: true, write: false,
++    nodePaths: [resolve(tools, 'node_modules')],
++    inject: [resolve(guest, 'realm-web.js')],
++    plugins: [{
++      name: 'app-source',
++      setup(builder) {
++        builder.onResolve({ filter: /^konae:app-source$/ }, () => ({ path: name + '.mjs', namespace: 'app' }));
++        builder.onLoad({ filter: /.*/, namespace: 'app' }, () => ({ contents: app, loader: 'js' }));
++      },
++    }],
++  })).outputFiles;
++  modules.push([name, module.text]);
++}
++
++const coordinator = `
++import { opWorkerCall, opWorkerBodyRead, opWorkerFailure, nowMs } from 'konae:worker/host';
++const load = globalThis.__konaeLoadFunctionModule;
++delete globalThis.__konaeLoadFunctionModule;
++const routes = new Map();
++for (const [name, source] of ${JSON.stringify(modules)}) {
++  const loaded = load(source, name + '.mjs');
++  await loaded[1];
++  const exports = loaded[0];
++  routes.set(name, exports.configure(opWorkerCall, opWorkerBodyRead, opWorkerFailure, nowMs));
++}
++let current;
++export async function handle(encoded, limit) {
++  const [name, input] = JSON.parse(encoded);
++  current = routes.get(name);
++  if (!current) throw new Error('invalid_function_name');
++  return await current.handle(input, limit);
++}
++export function hasShutdown() { return current?.hasShutdown() ?? false; }
++export async function shutdown() { await current?.shutdown(); }
++export function spin() { while (true) {} }
++`;
++const witWorld = await readFile(resolve(guest, 'starling.wit'), 'utf8');
++const { component } = await componentize(coordinator, {
++  engine: process.env.KONAE_STARLING_REALM_ENGINE,
++  witWorld, disableFeatures: ['stdio', 'random', 'clocks', 'http', 'fetch-event'],
++});
++await writeFile(output, component);
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/component.sh b/kernel-rs/functions-runner-wasm/measure/realms/component.sh
+new file mode 100755
+index 0000000000000000000000000000000000000000..243337b103ce76618657e35b8ffd6f49d7ca490a
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/component.sh
+@@ -0,0 +1,7 @@
++#!/bin/sh
++set -eu
++here=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
++if [ ! -s "$2" ]; then
++    "${KONAE_STARLING_NODE:-node}" "$here/component.mjs" "$1" "$2" "$4"
++fi
++exec "$here/../starling-component.sh" "$@"
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/engine.patch b/kernel-rs/functions-runner-wasm/measure/realms/engine.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..48326a932b01da1902b794eef3ca851c70a041b2
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/engine.patch
+@@ -0,0 +1,132 @@
++--- a/embedding/embedding.cpp
+++++ b/embedding/embedding.cpp
++@@ -1,5 +1,10 @@
++ #include "embedding.h"
++ #include "debugger.h"
+++#include <js/Modules.h>
+++#include <js/StableStringChars.h>
+++#include <js/RealmOptions.h>
+++#include <js/SourceText.h>
+++#include <js/experimental/JSStencil.h>
++ #include "builtins/web/performance.h"
++
++ namespace builtins::web::console {
++@@ -524,10 +529,94 @@
++   return true;
++ }
++
+++static bool load_function_module(JSContext *cx, unsigned argc, JS::Value *vp) {
+++  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
+++  if (Runtime.engine->state() != api::EngineState::ScriptPreInitializing ||
+++      !args.get(0).isString() || !args.get(1).isString()) {
+++    JS_ReportErrorUTF8(cx, "Expected a function module during snapshot preparation");
+++    return false;
+++  }
+++
+++  JS::RootedString code(cx, args[0].toString());
+++  JS::RootedString name(cx, args[1].toString());
+++  auto filename = JS_EncodeStringToUTF8(cx, name);
+++  if (!filename) {
+++    return false;
+++  }
+++  JS::AutoStableStringChars chars(cx);
+++  if (!chars.initTwoByte(cx, code)) {
+++    return false;
+++  }
+++  const auto units = chars.twoByteRange();
+++  JS::SourceText<char16_t> source;
+++  if (!source.init(cx, units.begin().get(), units.length(), JS::SourceOwnership::Borrowed)) {
+++    return false;
+++  }
+++
+++  // The two realms use the same compartment so the engine can track rejected promises.
+++  static const JSClass global_class = {.name = "function global",
+++                                       .flags = JSCLASS_GLOBAL_FLAGS,
+++                                       .cOps = &JS::DefaultGlobalClassOps};
+++  JS::RealmOptions options;
+++  options.creationOptions().setExistingCompartment(Runtime.engine->global());
+++  JS::RootedObject global(
+++      cx, JS_NewGlobalObject(cx, &global_class, nullptr, JS::FireOnNewGlobalHook, options));
+++  if (!global) {
+++    return false;
+++  }
+++
+++  JSAutoRealm realm(cx, global);
+++  if (!JS::InitRealmStandardClasses(cx)) {
+++    return false;
+++  }
+++  JS::CompileOptions opts(cx);
+++  opts.setFileAndLine(filename.get(), 1).setForceFullParse();
+++  JS::RootedObject module(cx, JS::CompileModule(cx, opts, source));
+++  if (!module) {
+++    return false;
+++  }
+++  JS::RootedValue module_val(cx, JS::ObjectValue(*module));
+++  if (!JS::LoadRequestedModules(
+++          cx, module, module_val,
+++          [](JSContext *context, JS::HandleValue loaded) {
+++            JS::RootedObject object(context, &loaded.toObject());
+++            return JS::ModuleLink(context, object);
+++          },
+++          [](JSContext *context, JS::HandleValue, JS::HandleValue error) {
+++            JS_SetPendingException(context, error);
+++            return true;
+++          }) ||
+++      JS_IsExceptionPending(cx)) {
+++    return false;
+++  }
+++
+++  JS::RootedValue completion(cx);
+++  if (!JS::ModuleEvaluate(cx, module, &completion)) {
+++    return false;
+++  }
+++  JS::RootedObject exports(cx, JS::GetModuleNamespace(cx, module));
+++  if (!exports) {
+++    return false;
+++  }
+++  JS::RootedValueArray<2> result(cx);
+++  result[0].setObject(*exports);
+++  result[1].set(completion);
+++  JS::RootedObject pair(cx, JS::NewArrayObject(cx, result));
+++  if (!pair) {
+++    return false;
+++  }
+++  args.rval().setObject(*pair);
+++  return true;
+++}
+++
++ bool install(api::Engine *engine) {
++   Runtime.engine = engine;
++   Runtime.cx = engine->cx();
++   AB.init(engine->cx());
+++  if (!JS_DefineFunction(Runtime.cx, engine->global(), "__konaeLoadFunctionModule",
+++                         load_function_module, 2, 0)) {
+++    return false;
+++  }
++
++   char env_name[100];
++
++--- a/StarlingMonkey/runtime/script_loader.cpp
+++++ b/StarlingMonkey/runtime/script_loader.cpp
++@@ -310,6 +310,11 @@
++ bool module_load_hook(JSContext *cx, JS::HandleScript referrer, JS::HandleObject module_reques,
++                       JS::HandleValue hostDefined, JS::HandleValue payload, uint32_t lineNumber,
++                       JS::ColumnNumberOneOrigin columnNumber) {
+++  if (referrer && JS::GetScriptPrivate(referrer).isUndefined()) {
+++    JS_ReportErrorUTF8(cx, "A function realm must contain a self-contained module");
+++    return false;
+++  }
+++
++   RootedString specifier(cx, GetModuleRequestSpecifier(cx, module_reques));
++   if (!specifier) {
++     return false;
++@@ -362,6 +367,9 @@
++ }
++
++ bool module_metadata_hook(JSContext *cx, HandleValue ref_priv, HandleObject meta_obj) {
+++  if (ref_priv.isUndefined()) {
+++    return true;
+++  }
++   RootedObject info(cx, &ref_priv.toObject());
++   RootedValue parent_id_val(cx);
++   if (!JS_GetProperty(cx, info, "id", &parent_id_val)) {
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/fixture.py b/kernel-rs/functions-runner-wasm/measure/realms/fixture.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e291adb431323eef19511c290c6a74ff4a727523
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/fixture.py
+@@ -0,0 +1,77 @@
++#!/usr/bin/env python3
++"""Publish an app fixture with a Hono route, a zod route and simple routes."""
++import argparse
++import hashlib
++import json
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++
++HERE = Path(__file__).resolve().parent
++REPO = HERE.parents[3]
++
++
++def write_json(path, data):
++    path.write_text(json.dumps(data, indent=2) + '\n')
++
++
++def fixture(root, count):
++    app = root / 'app'
++    subprocess.run(['bun', REPO / 'scripts/konae.ts', 'init', '--dir', root,
++                    '--name', f'Realms {count}'], check=True, stdout=sys.stderr)
++    dependencies = {name: json.loads((REPO / 'node_modules' / name / 'package.json')
++                                     .read_text())['version'] for name in ('hono', 'zod')}
++    write_json(app / 'package.json', {'dependencies': dependencies})
++    (app / 'node_modules').symlink_to(REPO / 'node_modules', target_is_directory=True)
++
++    config_file = root / 'konae.json'
++    config = json.loads(config_file.read_text())
++    config.update(visibility='public', signupPolicy={'mode': 'open'},
++                  modules={name: {'on': True} for name in ('auth', 'actions', 'functions')})
++    write_json(config_file, config)
++    (app / 'schema.sql').write_text('CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, n INTEGER NOT NULL);\n')
++    write_json(app / 'actions.json', {'version': 1, 'actions': {
++        'counter.add': {'kind': 'mutation', 'access': 'authenticated',
++                        'statement': 'INSERT INTO counter VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET n=n+excluded.n',
++                        'bindings': [{'source': 'input', 'key': 'amount', 'type': 'number'}]},
++        'counter.read': {'kind': 'query', 'access': 'authenticated',
++                         'statement': 'SELECT COALESCE((SELECT n FROM counter WHERE id = 1 LIMIT 1), 0) AS n LIMIT 1',
++                         'bindings': []},
++        'counter.other': {'kind': 'query', 'access': 'authenticated',
++                          'statement': 'SELECT 7 AS n LIMIT 1', 'bindings': []},
++    }})
++    source = app / 'functions'
++    source.mkdir(exist_ok=True)
++    entries = {}
++    for index in range(count):
++        name = ['a', 'b'][index] if index < 2 else f'f{index:02}'
++        path = source / f'{name}.js'
++        if index < 2:
++            shutil.copyfile(HERE / 'fixtures' / path.name, path)
++        else:
++            path.write_text(f'export function handle() {{ return new Response({json.dumps(name)}); }}\n')
++        entries[name] = dict(entry=f'functions/{name}.js', methods=['GET'], mount=f'/api/{name}',
++                             access='authenticated', actions=[])
++    entries['a'].update(methods=['GET', 'POST'], actions=['counter.add', 'counter.read'])
++    if 'b' in entries:
++        entries['b']['actions'] = ['counter.other']
++    write_json(app / 'functions.json', {'version': 1, 'functions': entries})
++    subprocess.run(['bun', REPO / 'scripts/konae.ts', 'build', '--dir', root], check=True, stdout=sys.stderr)
++
++    server = root / 'server'
++    expected = json.loads((server / 'manifest.json').read_text())['hashes']
++    bundles = {}
++    for name, digest in expected.items():
++        bundle = (server / f'{name}.mjs').read_bytes()
++        assert hashlib.sha256(bundle).hexdigest() == digest, name
++        bundles[name] = bundle.decode()
++    write_json(root / 'bundles.json', bundles)
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('root', type=Path)
++    parser.add_argument('count', choices=(1, 3, 10, 30), type=int)
++    args = parser.parse_args()
++    fixture(args.root.resolve(), args.count)
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/fixtures/a.js b/kernel-rs/functions-runner-wasm/measure/realms/fixtures/a.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..27cc8aa97bafbd71ea707b3733648793018f8d20
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/fixtures/a.js
+@@ -0,0 +1,30 @@
++import { Hono } from 'hono';
++
++globalThis.realmProbe = 1;
++Array.prototype.realmProbe = 1;
++const init = [globalThis.realmProbe, Array.prototype.realmProbe];
++
++function state() {
++  const before = [globalThis.realmProbe, Array.prototype.realmProbe];
++  const after = [++globalThis.realmProbe, ++Array.prototype.realmProbe];
++  return { init, before, after };
++}
++
++const app = new Hono();
++app.get('/api/a', async (c) => {
++  if (c.req.query('refuse') === 'yes') {
++    try { await c.env.actions.call('counter.other'); } catch {}
++  }
++  const rows = await c.env.actions.call('counter.read');
++  return c.json({ ...state(), n: rows[0].n });
++});
++app.post('/api/a', async (c) => {
++  const { amount } = await c.req.json();
++  await c.env.actions.call('counter.add', { amount });
++  const rows = await c.env.actions.call('counter.read');
++  return c.json({ ...state(), n: rows[0].n });
++});
++
++export function handle(request, context) {
++  return app.fetch(request, context);
++}
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/fixtures/b.js b/kernel-rs/functions-runner-wasm/measure/realms/fixtures/b.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..f05c5183dcb8f458612d61b0352f943cb9f8017d
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/fixtures/b.js
+@@ -0,0 +1,13 @@
++import { z } from 'zod';
++
++const observe = () => [globalThis.realmProbe ?? null, Array.prototype.realmProbe ?? null];
++const init = observe();
++const result = z.object({ n: z.literal(7) });
++
++export async function handle(request, context) {
++  if (new URL(request.url).searchParams.has('refuse')) {
++    try { await context.actions.call('counter.read'); } catch {}
++  }
++  const rows = await context.actions.call('counter.other');
++  return Response.json({ init, seen: observe(), ...result.parse(rows[0]) });
++}
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/http-probe.py b/kernel-rs/functions-runner-wasm/measure/realms/http-probe.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a36b3277364fe2c23b4a97d66f15516f2639271
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/http-probe.py
+@@ -0,0 +1,156 @@
++#!/usr/bin/env python3
++"""Check isolation and measure one app through the real dev Kernel."""
++import argparse
++from http.client import HTTPConnection
++import json
++import os
++from pathlib import Path
++import re
++import socket
++import statistics
++import sys
++import subprocess
++import tempfile
++import time
++from urllib.parse import urlsplit
++import uuid
++
++from fixture import REPO
++
++A_STATE = {'init': [1, 1], 'before': [1, 1], 'after': [2, 2]}
++B_STATE = {'init': [None, None], 'seen': [None, None], 'n': 7}
++REFUSAL = {'code': 'function.action-not-allowed', 'error': 'The function cannot invoke this Server Action.'}
++
++
++def available_port():
++    with socket.socket() as sock:
++        sock.bind(('127.0.0.1', 0))
++        return sock.getsockname()[1]
++
++
++def children(pid, executable=None):
++    rows = subprocess.check_output(['ps', '-A', '-o', 'pid=,ppid=,rss=,comm='], text=True)
++    return {int(child): int(rss)
++            for child, parent, rss, command in (row.split(None, 3) for row in rows.splitlines())
++            if int(parent) == pid and (executable is None or Path(command).name == executable)}
++
++
++def summary(values):
++    return {'n': len(values), 'p50': statistics.median(values),
++            'p95': statistics.quantiles(values, n=100, method='inclusive')[94],
++            'max': max(values)}
++
++
++def measure(root, runner, kernel, runs):
++    port = available_port()
++    events = available_port()
++    environment = dict(os.environ, KONAE_KERNEL_BIN=str(kernel), KONAE_FUNCTIONS_RUNNER=str(runner),
++                       KONAE_FUNCTIONS_DEVELOPMENT='1')
++    with tempfile.NamedTemporaryFile(mode='w+', prefix='konae-realms-http-') as log:
++        dev = subprocess.Popen(['bun', REPO / 'scripts/konae.ts', 'dev', '--dir', root,
++                                '--port', str(port), '--events-port', str(events)],
++                               env=environment, stdout=log, stderr=log)
++        try:
++            deadline = time.monotonic() + 30
++            while True:
++                log.seek(0)
++                output = log.read()
++                ready = re.search(r'^http://[^\s]+$', output, re.M)
++                if ready:
++                    break
++                assert dev.poll() is None and time.monotonic() < deadline, output
++                time.sleep(0.05)
++            origin = ready[0]
++            host = urlsplit(origin).netloc
++            kernel_pid, = children(dev.pid, kernel.name)
++            functions = json.loads((root / 'app/functions.json').read_text())['functions']
++            connection = HTTPConnection('127.0.0.1', port, timeout=10)
++            try:
++                return round_trip(connection, host, origin, kernel_pid, runs, functions)
++            finally:
++                connection.close()
++        except Exception:
++            log.seek(0)
++            print(log.read(), file=sys.stderr)
++            raise
++        finally:
++            if dev.poll() is None:
++                dev.terminate()
++                dev.wait(timeout=10)
++
++
++def round_trip(conn, host, origin, kernel_pid, runs, functions):
++    private = {'Host': host, 'Origin': origin}
++
++    def request(method, path, payload=None):
++        headers = dict(private)
++        body = None
++        if payload is not None:
++            headers['Content-Type'] = 'application/json'
++            headers['Idempotency-Key'] = uuid.uuid4().hex
++            body = json.dumps(payload)
++        started = time.perf_counter_ns()
++        conn.request(method, path, body, headers)
++        response = conn.getresponse()
++        contents = response.read()
++        elapsed = (time.perf_counter_ns() - started) / 1e6
++        kind = response.getheader('Content-Type', '').split(';', 1)[0]
++        decoded = json.loads(contents) if kind == 'application/json' else contents.decode()
++        return response.status, decoded, elapsed, response
++
++    status, body, _, signup = request('POST', '/_konae/auth/signup', {
++        'email': f'realms-{uuid.uuid4().hex}@example.test',
++        'password': 'disposable realms benchmark',
++    })
++    assert status == 200, (status, body)
++    private['Cookie'] = signup.getheader('Set-Cookie').split(';', 1)[0]
++    assert not children(kernel_pid), 'A worker started before the cold request'
++
++    status, a, cold, _ = request('GET', '/api/a')
++    assert status == 200 and a == dict(A_STATE, n=a['n']), (status, a)
++    counter = a['n']
++    before = children(kernel_pid)
++    assert len(before) == 1, before
++    status, b, _, _ = request('GET', '/api/b')
++    assert (status, b) == (200, B_STATE), (status, b)
++    status, a_again, _, _ = request('GET', '/api/a')
++    assert (status, a_again) == (200, a), (status, a_again)
++    status, b_again, _, _ = request('GET', '/api/b')
++    assert (status, b_again) == (200, b), (status, b_again)
++    get_samples = []
++    post_samples = []
++    for _ in range(runs):
++        status, body, time_get, _ = request('GET', '/api/a')
++        assert (status, body) == (200, dict(A_STATE, n=counter)), (status, body)
++        status, body, time_post, _ = request('POST', '/api/a', {'amount': 1})
++        counter += 1
++        assert (status, body) == (200, dict(A_STATE, n=counter)), (status, body)
++        get_samples.append(time_get)
++        post_samples.append(time_post)
++
++    after = children(kernel_pid)
++    assert before.keys() == after.keys(), (before, after)
++    last_post = body
++    for name in sorted(functions.keys() - {'a', 'b'}):
++        status, body, _, _ = request('GET', functions[name]['mount'])
++        assert (status, body) == (200, name), (status, body)
++    assert after.keys() == children(kernel_pid).keys()
++    refusals = {}
++    for path in ('/api/a?refuse=yes', '/api/b?refuse=yes'):
++        status, body, _, _ = request('GET', path)
++        assert (status, body) == (403, REFUSAL), (status, body)
++        refusals[path] = {'status': status, 'body': body}
++    return dict(cold_ms=cold, get_ms=summary(get_samples), post_ms=summary(post_samples),
++                rss_cold_kib=list(before.values())[0], rss_warm_kib=list(after.values())[0],
++                worker_pid=next(iter(before)), functions_checked=len(functions),
++                a=a, b=b, refusals=refusals, last_post=last_post)
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('app', type=Path)
++    parser.add_argument('runner', type=Path)
++    parser.add_argument('kernel', type=Path)
++    parser.add_argument('--runs', type=int, default=50)
++    args = parser.parse_args()
++    print(json.dumps(measure(args.app.resolve(), args.runner.resolve(), args.kernel.resolve(), args.runs), sort_keys=True))
+diff --git a/kernel-rs/functions-runner-wasm/measure/realms/prepare.py b/kernel-rs/functions-runner-wasm/measure/realms/prepare.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..02c639bcdf6253ff878e20c6fb5d8511a0564221
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/measure/realms/prepare.py
+@@ -0,0 +1,76 @@
++#!/usr/bin/env python3
++"""Compare cold preparation costs from identical published bundles."""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++import shutil
++import subprocess
++import tempfile
++import time
++
++HERE = Path(__file__).resolve().parent
++COUNTS = (1, 3, 10, 30)
++MIN_FREE_BYTES = 15 * 1024**3
++
++
++def disk_check(directory):
++    free = shutil.disk_usage(directory).free
++    if free < MIN_FREE_BYTES:
++        raise RuntimeError(f'Stopped preparation with {free} bytes free')
++
++
++def prepare(runner, command, path, environment):
++    disk_check(path)
++    started = time.perf_counter()
++    output = subprocess.check_output([runner, command, path], env=environment, text=True)
++    result = json.loads(output)
++    assert isinstance(result['build_ms'], (int, float)), result
++    for key in ('portable', 'compiled'):
++        assert Path(result[key]).stat().st_size == result[f'{key}_bytes'] > 0
++    result['wall_ms'] = (time.perf_counter() - started) * 1000
++    return {key: result[key] for key in ('build_ms', 'wall_ms', 'portable_bytes', 'compiled_bytes')}
++
++
++def costs(work, runner):
++    maps = {count: json.loads((work / f'fixture-{count}' / 'bundles.json').read_text())
++            for count in COUNTS}
++    names = sorted(maps[30])
++    for count, bundles in maps.items():
++        assert bundles == {name: maps[30][name] for name in names[:count]}
++    baseline = []
++    environment = dict(os.environ)
++    environment.pop('KONAE_STARLING_REALM_APP_VERSION', None)
++    environment['KONAE_STARLING_BUILDER'] = str(HERE.parent / 'starling-component.sh')
++    with tempfile.TemporaryDirectory(prefix='per-bundle-', dir=work) as root:
++        for count in COUNTS:
++            for name in names[len(baseline):count]:
++                with tempfile.TemporaryDirectory(dir=root) as cache:
++                    source = Path(cache) / f'{name}.mjs'
++                    source.write_text(maps[30][name], encoding='utf-8')
++                    environment['KONAE_STARLING_CACHE'] = cache
++                    result = prepare(runner, '--prepare', source, environment)
++                print(json.dumps(dict(layout='per-bundle', name=name, **result)), flush=True)
++                baseline.append(result)
++            combined = {key: sum(component[key] for component in baseline) for key in baseline[0]}
++            print(json.dumps(dict(layout='per-bundle-total', count=count, **combined)), flush=True)
++
++            app = work / f'fixture-{count}'
++            settings = json.loads((app / 'konae.json').read_text())
++            bundle_map = app / 'bundles.json'
++            digest = hashlib.sha256(bundle_map.read_bytes()).hexdigest()
++            scope = f"{settings['id']}:{digest}"
++            with tempfile.TemporaryDirectory(prefix='realms-', dir=work) as cache:
++                env = dict(environment, KONAE_STARLING_BUILDER=str(HERE / 'component.sh'),
++                           KONAE_STARLING_CACHE=cache, KONAE_STARLING_REALM_APP_VERSION=scope)
++                result = prepare(runner, '--prepare-realms', bundle_map, env)
++            print(json.dumps(dict(layout='realms', count=count, **result)), flush=True)
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('work', type=Path)
++    parser.add_argument('runner', type=Path)
++    args = parser.parse_args()
++    costs(args.work.resolve(), args.runner.resolve())
+diff --git a/kernel-rs/functions-runner-wasm/src/main.rs b/kernel-rs/functions-runner-wasm/src/main.rs
+index f18f4fbdd64ddc04a2559c16a83fe3326726f346..d836900d7a61d390281a7c83819ca38f654aeb62 100644
+--- a/kernel-rs/functions-runner-wasm/src/main.rs
++++ b/kernel-rs/functions-runner-wasm/src/main.rs
+@@ -44,6 +44,12 @@ fn main() -> Result<()> {
+                 .next()
+                 .ok_or_else(|| anyhow::anyhow!("expected a bundle path"))?,
+         )),
++        #[cfg(feature = "realm-per-function")]
++        Some("--prepare-realms") => starling::prepare_realms(std::path::Path::new(
++            &args
++                .next()
++                .ok_or_else(|| anyhow::anyhow!("expected a bundle-map path"))?,
++        )),
+         #[cfg(feature = "quickjs-runner")]
+         Some("--engine-size") => {
+             println!("{}", runtime::COMPILED_ENGINE.len());
+@@ -174,7 +180,25 @@ fn worker() -> Result<()> {
+         }
+     });
+     let mut prepared = std::collections::BTreeMap::new();
++    #[cfg(feature = "realm-per-function")]
++    let realms = if std::env::var_os("KONAE_STARLING_REALM_APP_VERSION").is_some() {
++        Some(
++            Invocation::pack_realms(&compiler, &bundles).map_err(|error| {
++                (
++                    worker_error_code(&error).to_owned(),
++                    Some(error.to_string()),
++                )
++            }),
++        )
++    } else {
++        None
++    };
+     for (name, source) in &bundles {
++        #[cfg(feature = "realm-per-function")]
++        if let Some(realms) = &realms {
++            prepared.insert(name.clone(), realms.clone());
++            continue;
++        }
+         let compile_bridge = Bridge::new(
+             store_limits(limits.heap_bytes),
+             Instant::now() + PARENT_FAILURE_LIMIT,
+@@ -220,6 +244,9 @@ fn worker() -> Result<()> {
+             Some((function, input)) => match prepared.get(&function) {
+                 Some(Ok(component)) => Invocation::new(&compiler, bridge, &limits, component)
+                     .and_then(|mut guest| {
++                        #[cfg(feature = "realm-per-function")]
++                        let output = guest.invoke_named(&function, input, limits.response_bytes)?;
++                        #[cfg(not(feature = "realm-per-function"))]
+                         let output = guest.invoke(input, limits.response_bytes)?;
+                         last = Some(guest);
+                         Ok(output)
+diff --git a/kernel-rs/functions-runner-wasm/src/starling.rs b/kernel-rs/functions-runner-wasm/src/starling.rs
+index 623120698f64185511e96fa503d6530799e3df6e..288792009a3a32c9d032aac797756e2b71615ae3 100644
+--- a/kernel-rs/functions-runner-wasm/src/starling.rs
++++ b/kernel-rs/functions-runner-wasm/src/starling.rs
+@@ -21,6 +21,11 @@ use wasmtime::{
+     component::{Component, Instance, InstancePre, Linker, TypedFunc},
+ };
+
++#[cfg(feature = "realm-per-function")]
++mod realms;
++#[cfg(feature = "realm-per-function")]
++pub use realms::prepare_realms;
++
+ const TARGET: &str = env!("KONAE_STARLING_TARGET");
+ const STARLING: &str = "0.21.0:b45eb4dda2fed0eaecd4e5581fb26a99e642d001dbf82f3698aba27564a78ea1";
+ const WASMTIME: &str = "38.0.4";
+@@ -90,6 +95,11 @@ impl Invocation {
+         source: &str,
+     ) -> Result<InstancePre<Bridge>> {
+         let (cache, _) = cached_component(source)?;
++        Self::link(compiler, &cache)
++    }
++
++    fn link(compiler: &Compiler, cache: &Cache) -> Result<InstancePre<Bridge>> {
++        cache.check_compiled()?;
+         // Only accept native code from the operator-owned cache.
+         let component = unsafe { Component::deserialize_file(&compiler.engine, &cache.compiled) }
+             .context("Load the approved StarlingMonkey component")?;
+@@ -114,8 +124,12 @@ impl Invocation {
+         Ok(Self { instance, store })
+     }
+
++    #[cfg(not(feature = "realm-per-function"))]
+     pub fn invoke(&mut self, input: Input, limit: usize) -> Result<Output> {
+-        let input = serde_json::to_string(&input)?;
++        self.invoke_encoded(serde_json::to_string(&input)?, limit)
++    }
++
++    fn invoke_encoded(&mut self, input: String, limit: usize) -> Result<Output> {
+         let function: TypedFunc<(&str, u32), (String,)> =
+             self.instance.get_typed_func(&mut self.store, "handle")?;
+         let result = function.call(&mut self.store, (&input, limit as u32));
+@@ -210,6 +224,10 @@ struct Cache {
+
+ impl Cache {
+     fn new(source: &str) -> Result<Self> {
++        Self::with_fingerprint(source, &[])
++    }
++
++    fn with_fingerprint(source: &str, extra: &[&[u8]]) -> Result<Self> {
+         let directory = PathBuf::from(
+             std::env::var_os("KONAE_STARLING_CACHE")
+                 .context("Set KONAE_STARLING_CACHE to the operator-owned directory")?,
+@@ -238,7 +256,10 @@ impl Cache {
+             include_bytes!("../package-lock.json"),
+             include_bytes!("../measure/starling-component.mjs"),
+             include_bytes!("../measure/starling-component.sh"),
+-        ] {
++        ]
++        .into_iter()
++        .chain(extra.iter().copied())
++        {
+             version.update(Sha256::digest(bytes));
+         }
+         let key = format!("{source_hash}.{:x}", version.finalize());
+@@ -248,6 +269,15 @@ impl Cache {
+             compiled: directory.join(format!("{key}.{TARGET}.cwasm")),
+         })
+     }
++
++    fn check_compiled(&self) -> Result<()> {
++        let meta = fs::symlink_metadata(&self.compiled)?;
++        ensure!(
++            meta.is_file() && trusted(&meta),
++            "Unsafe component cache entry"
++        );
++        Ok(())
++    }
+ }
+
+ fn trusted(meta: &fs::Metadata) -> bool {
+@@ -257,11 +287,12 @@ fn trusted(meta: &fs::Metadata) -> bool {
+
+ fn cached_component(source: &str) -> Result<(Cache, Option<Duration>)> {
+     let cache = Cache::new(source)?;
+-    if let Ok(meta) = fs::symlink_metadata(&cache.compiled) {
+-        ensure!(
+-            meta.is_file() && trusted(&meta),
+-            "Unsafe component cache entry"
+-        );
++    prepare_component(cache, source)
++}
++
++fn prepare_component(cache: Cache, source: &str) -> Result<(Cache, Option<Duration>)> {
++    if fs::symlink_metadata(&cache.compiled).is_ok() {
++        cache.check_compiled()?;
+         return Ok((cache, None));
+     }
+     let builder = PathBuf::from(
+@@ -328,6 +359,10 @@ pub fn prepare(path: &Path) -> Result<()> {
+     let source = fs::read_to_string(path)?;
+     ensure!(source.len() <= MAX_SOURCE_BYTES, "Bundle is too large");
+     let (cache, built) = cached_component(&source)?;
++    print_prepared(cache, built)
++}
++
++fn print_prepared(cache: Cache, built: Option<Duration>) -> Result<()> {
+     println!(
+         "{}",
+         json!({
+diff --git a/kernel-rs/functions-runner-wasm/src/starling/realms.rs b/kernel-rs/functions-runner-wasm/src/starling/realms.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f98b03dd5a839e11aa8694dc0c145c97940966fb
+--- /dev/null
++++ b/kernel-rs/functions-runner-wasm/src/starling/realms.rs
+@@ -0,0 +1,60 @@
++use super::{Cache, Compiler, Input, Invocation, Output, prepare_component, print_prepared};
++use crate::Bridge;
++use anyhow::{Context, Result, ensure};
++use std::{collections::BTreeMap, fs, path::Path};
++use wasmtime::component::InstancePre;
++
++const APP_VERSION: &str = "KONAE_STARLING_REALM_APP_VERSION";
++
++fn cache_for(source: &str) -> Result<Cache> {
++    let scope = std::env::var(APP_VERSION).context(
++        "Set KONAE_STARLING_REALM_APP_VERSION to this app version's private cache scope",
++    )?;
++    ensure!(!scope.is_empty(), "The realm cache scope is empty");
++    let engine = std::env::var("KONAE_STARLING_REALM_ENGINE_SHA256")?;
++    ensure!(
++        engine.len() == 64 && engine.bytes().all(|byte| byte.is_ascii_hexdigit()),
++        "Expected the patched engine's SHA-256"
++    );
++    Cache::with_fingerprint(
++        source,
++        &[
++            scope.as_bytes(),
++            engine.as_bytes(),
++            include_bytes!("../../guest/realm-web.js"),
++            include_bytes!("../../guest/realm-text.js"),
++            include_bytes!("../../guest/realm-entry.js"),
++            include_bytes!("../../measure/realms/component.mjs"),
++            include_bytes!("../../measure/realms/component.sh"),
++        ],
++    )
++}
++
++impl Invocation {
++    pub fn pack_realms(
++        compiler: &Compiler,
++        bundles: &BTreeMap<String, String>,
++    ) -> Result<InstancePre<Bridge>> {
++        let source = serde_json::to_string(bundles)?;
++        let cache = cache_for(&source)?;
++        Self::link(compiler, &cache).context("Prepare this app version with --prepare-realms")
++    }
++
++    pub fn invoke_named(&mut self, function: &str, input: Input, limit: usize) -> Result<Output> {
++        let input = serde_json::to_string(&input)?;
++        let encoded = if std::env::var_os(APP_VERSION).is_some() {
++            serde_json::to_string(&(function, input))?
++        } else {
++            input
++        };
++        self.invoke_encoded(encoded, limit)
++    }
++}
++
++pub fn prepare_realms(path: &Path) -> Result<()> {
++    let bundles: BTreeMap<String, String> = serde_json::from_reader(fs::File::open(path)?)?;
++    ensure!(crate::valid_bundles(&bundles), "Invalid bundle map");
++    let source = serde_json::to_string(&bundles)?;
++    let (cache, built) = prepare_component(cache_for(&source)?, &source)?;
++    print_prepared(cache, built)
++}
