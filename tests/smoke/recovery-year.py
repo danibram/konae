@@ -173,9 +173,10 @@ def verify(binary, env, dest, model, suspended, counts):
           sorted((k, model.users[e], v, len(b)) for k, (e, v, b) in model.files.items()), "file index")
     equal({p.stem for p in assets.glob("*.blob")}, set(model.files), "blob inventory")
     if binary.name == "konae":
-        owners = query(dest / "owners.sqlite", "SELECT email, id FROM app_users")
+        catalogue = dest / "konae.sqlite"
+        owners = query(catalogue, "SELECT email, id FROM app_users")
         equal([e for e, _ in owners], ["owner@example.test"], "restored owner")
-        equal(query(dest / "mcp.sqlite", "SELECT id, owner FROM projects ORDER BY id"),
+        equal(query(catalogue, "SELECT id, owner FROM projects ORDER BY id"),
               sorted((project, owners[0][1]) for project in model.projects), "restored owner catalogue")
     local = {k: v for k, v in env.items() if not k.startswith("KONAE_S3_")}
     with server(binary, dict(local, KONAE_DATA_DIR=str(dest))) as (port, _):
