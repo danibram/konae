@@ -2,13 +2,13 @@
 
 A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request or a cron job. Functions are experimental.
 
-Start with a [Server Action](./server-actions.md). Use a Function only when you need code between the request and the rows, such as parsing a payload, a loop or an npm package. A Function cannot run SQL. It calls the Server Actions its declaration allows, and the Kernel checks each call against the caller as if the page had made it. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose.
+Start with a [Server Action](./server-actions.md). Use a Function when you need code between the request and the rows, such as parsing a payload, a loop or an npm package, or when several Actions must commit together. A Function cannot run SQL. It calls the Server Actions its declaration allows, and the Kernel checks each call against the caller as if the page had made it. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose.
 
 The Kernel owns authentication, app data, and the declared Server Actions a handler may call. The editor preview does not run Functions. `konae dev` and a Deployment need a Functions runner. The [operator guide](./operate.md#typescript-function-workers) describes runner setup and Linux requirements.
 
 ## Add a function
 
-This example answers `GET /api/hello` with JSON. It needs no sign-in, no Server Actions and no npm package.
+This example answers `GET /api/hello` with JSON. You can run it on a public app with the Functions module on.
 
 1. **Turn on the module.** For an anonymous function with no action calls, make the local app public and turn on `functions` in `konae.json`.
 
@@ -95,7 +95,7 @@ To add this recipe, turn on `auth` and `actions` alongside `functions` in `konae
 "orders": {
   "entry": "functions/orders.ts",
   "mount": "/api/orders",
-  "methods": ["POST"],
+  "methods": ["GET", "POST"],
   "access": "authenticated",
   "actions": ["orders.list", "orders.create"]
 }

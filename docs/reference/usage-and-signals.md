@@ -299,7 +299,7 @@ The Kernel reads the rows back by appending its own `RETURNING`, and the answer 
 - A guard's refusal, an `ON CONFLICT DO NOTHING` that stored nothing and a failed statement send nothing.
 - The mutation's answer never depends on the notice.
 
-Usage counts every notice under `notify`, as `bookings.create: queued` or with the reason:
+For a durable notice, Usage counts the first queue outcome for each recipient under `notify`. For example, an accepted notice counts as `bookings.create: queued`. Retries and later delivery updates leave that count unchanged. A refusal counts under its reason.
 
 | Reason | What happened |
 | --- | --- |

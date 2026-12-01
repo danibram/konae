@@ -329,7 +329,7 @@ Cancel transfers you no longer need. `transfer_status` then answers `Transfer no
 
 On an app's host, a signed-in app user may instead send the whole file as the body of `PUT /_konae/transfers/<transferId>`, with the page's own origin and session cookie. `miniapp.files.upload` uses it.
 
-The Kernel writes it from byte 0 and checks the size and SHA-256. It answers `{ "result": { "transferId", "complete": true, "sha256" } }`, or 400 with the reason. After a 400 the transfer stays open for a retry.
+For a temporary transfer, the Kernel writes from byte 0, computes the SHA-256 as it receives bytes, and holds the transfer lock through completion. It checks the size and digest against the declaration, then answers `{ "result": { "transferId", "complete": true, "sha256" } }`. A size or digest mismatch returns 400 and leaves the transfer open for a retry. If the response is lost, check `transfer_status` before sending the body again.
 
 ### Audit log
 

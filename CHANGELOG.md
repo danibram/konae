@@ -8,12 +8,14 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Added
 
-- Apps can share one FTP / FTPS listener while choosing transport per destination. `transport: "plain-allowed"` accepts unencrypted FTP when the operator enables `allowPlainFtp`; `tls-required` remains the default. FTP-only installations need no certificate. Connection details show the destination policy and available transports. [Receive files over FTP or FTPS](./docs/ftps.md)
+- An installation can keep its confirmed state, saved drafts, published sources, uploaded files and scheduled copies in one S3 bucket. After disk loss, either server binary can recover the latest confirmed point and rebuild missing artifacts from the published sources. [Installation storage in S3](./docs/operate.md#installation-storage-in-s3)
+- Operators can convert legacy single-app recovery, confirm installation configuration edits, and restore an earlier copy into existing S3 repositories. [Operate an installation](./docs/operate.md#installation-storage-in-s3)
+- Apps declare FTP / FTPS destinations in `app/ftp.json`. The operator configures the shared listener in `$KONAE_DATA_DIR/ftp.json`. A destination can accept plain FTP with `transport: "plain-allowed"` when the listener enables `allowPlainFtp`. TLS remains the default. Connection details show the destination policy and available transports. [Receive files over FTP or FTPS](./docs/ftps.md)
 
 ### Changed
 
-- Concurrent SQL mutations in the same S3-protected app can share a publication, reducing wait time under load. Each Server Action still succeeds only after S3 confirms its commit. [How writes are confirmed](./docs/app-recovery.md#how-writes-are-confirmed)
-- App destinations and installation listener settings now use `ftp.json`. Rename existing `ftps.json` files before publishing or restarting. The previous filename is no longer read.
+- Both server binaries consolidate internal installation records into `konae.sqlite` at startup. The migration keeps the original databases. Later writes go to the consolidated database. [Upgrade the internal database](./docs/operate.md#upgrade-the-internal-database)
+- Concurrent SQL mutations in the same S3-protected app can share a publication, reducing wait time under load. Each Server Action still succeeds only after S3 confirms its commit. [How protected writes are confirmed](./docs/operate.md#how-protected-writes-are-confirmed)
 
 ### Fixed
 
@@ -36,7 +38,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Server Actions can issue private PDFs with Documents. The Kernel runs up to two local Typst renders at once, with one per app. An export carries the PDF and the app's download rule. [Documents](./docs/documents.md)
 - Apps can publish selected authenticated query Actions to external MCP clients with app-scoped OAuth grants. [App MCP tools](./docs/mcp-app-tools.md)
 - File intake stores immutable versions from declared sources and resumes their pending consumers after a restart or import. [File intake](./docs/file-intake.md)
-- Apps can publish upload-only FTPS destinations in `app/ftps.json`. Members can request a one-use credential to upload a file only they can read. Project owners can issue, rotate, or revoke credentials for devices that upload regularly. [FTPS](./docs/ftps.md)
+- Apps can publish upload-only FTPS destinations. Members can request a one-use credential to upload a file only they can read. Project owners can issue, rotate, or revoke credentials for devices that upload regularly. [FTPS](./docs/ftps.md)
 - Operators can send installation copies to a dedicated S3 bucket with separate credentials while keeping active files on disk. [File storage and copies](./docs/operate.md#file-bytes-in-a-bucket)
 - Operators can protect one published app per Kernel with an encrypted S3 repository. A replacement Kernel can recover its latest confirmed rows, published code, accounts, permissions, and files on an empty volume. [Recover a published app from S3](./docs/app-recovery.md)
 

@@ -41,14 +41,14 @@
 <main id="main" tabindex="-1">
   <section class="hero" aria-labelledby="title">
     <div class="wrap">
-      <p class="chip" data-t="hero.kicker">Creador de apps de código abierto</p>
+      <p class="chip" data-t="hero.kicker">Para un club, una tienda o un equipo.</p>
       <h1 class="display" id="title" data-t="hero.title"><span>Describe una app.</span> <span>Comparte el enlace.</span> <em>Sigue siendo tuya.</em></h1>
       <p class="lede hero-lede" data-t="hero.lede">Cambia la hoja de cálculo compartida o el grupo de WhatsApp por una app de verdad, con inicio de sesión, datos guardados y su propia dirección. Si un día te vas, la app se va contigo, con sus miembros y sus datos.</p>
       <div class="actions hero-actions">
         <a class="ui-button ui-button-primary btn-lg" href="../p/invitation/" data-link="invite" data-t="cta.invite">Pide una invitación</a>
         <a class="ui-button btn-lg" href="#how" data-t="cta.how">Ver cómo funciona</a>
       </div>
-      <p class="small hero-note" data-t="hero.note">En este sitio se entra por invitación, o <a href="#developers">en tu propio servidor</a>. El asistente usa tu propia clave de IA.</p>
+      <p class="small hero-note" data-t="hero.note">En este sitio se entra por invitación, o <a href="#developers">en tu propio servidor</a>. El asistente usa tu propia clave de IA, y ese proveedor te la cobra.</p>
 
       <figure class="studio" data-studio aria-labelledby="studio-caption">
         <div class="studio-bar" aria-hidden="true">
@@ -93,7 +93,7 @@
 
       <ul class="facts" role="list">
         <li><b data-t="fact.1.t">Código abierto</b><span data-t="fact.1.p">Licencia MIT, en GitHub</span></li>
-        <li><b data-t="fact.2.t">Lo alojas tú si quieres</b><span data-t="fact.2.p">Funciona en tu servidor con Docker</span></li>
+        <li><b data-t="fact.2.t">Lo alojas tú si quieres</b><span data-t="fact.2.p">Llévate la app a un servidor que controlas</span></li>
         <li><b data-t="fact.3.t">Una carpeta por app</b><span data-t="fact.3.p">Páginas, datos y cuentas juntos</span></li>
         <li><b data-t="fact.4.t">Hecha con Konae</b><span data-t="fact.4.p">Esta página es una app de Konae</span></li>
       </ul>
@@ -132,8 +132,8 @@
   <section class="band" id="built-in" aria-labelledby="gets-title">
     <div class="wrap">
       <div class="head head-split" data-reveal>
-        <div><p class="eyebrow" data-t="gets.eyebrow">En cada app</p><h2 class="h2" id="gets-title" data-t="gets.title">Cuentas, datos y correo ya vienen hechos.</h2></div>
-        <div><p class="lede" data-t="gets.lede">No montas servidor ni construyes página de acceso. La app tiene todo esto desde que se publica.</p><a class="more" href="../docs/pieces" data-link="pieces" data-t="gets.more">Todas las piezas, y cuándo usar cada una</a></div>
+        <div><p class="eyebrow" data-t="gets.eyebrow">En cada app</p><h2 class="h2" id="gets-title" data-t="gets.title">Cada app se publica con cuentas, su base de datos y su dirección.</h2></div>
+        <div><p class="lede" data-t="gets.lede">No montas servidor ni construyes página de acceso. Desde la primera publicación la app tiene cuentas, su propia base de datos y su propia dirección, y las fotos, el correo, las tareas con horario y los avisos de otras herramientas se encienden cuando la app los necesita.</p><a class="more" href="../docs/pieces" data-link="pieces" data-t="gets.more">Todas las piezas, y cuándo usar cada una</a></div>
       </div>
       <ul class="bento" role="list">
         <li class="tile tile-auth" data-reveal>
@@ -279,7 +279,7 @@ bun run konae -- dev --dir app
 bun run konae -- publish --dir app</pre></figure>
         </article>
         <article class="tab-panel" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp">
-          <div><h3 class="h3" data-t="dev.mcp.t">Conecta un agente</h3><p data-t="dev.mcp.p">Un cliente MCP construye, comprueba y publica con las mismas reglas que el editor. Empieza por la herramienta <code class="ui-code">platform_guide</code>.</p><p class="dev-links"><a class="more" href="../docs/mcp-guide" data-link="mcp-guide" data-t="dev.mcp.more">La referencia</a> <a class="more" href="../llms.txt" data-link="llms">llms.txt</a></p></div>
+          <div><h3 class="h3" data-t="dev.mcp.t">Conecta un agente</h3><p data-t="dev.mcp.p">Conecta un cliente MCP al MCP del dueño. Con write y publish puede crear el proyecto, guardar los archivos y desplegar. Las comprobaciones coinciden con Deploy en el editor. Empieza por la herramienta <code class="ui-code">platform_guide</code>.</p><p class="dev-links"><a class="more" href="../docs/mcp-guide" data-link="mcp-guide" data-t="dev.mcp.more">La referencia</a> <a class="more" href="../llms.txt" data-link="llms">llms.txt</a></p></div>
           <figure class="ui-pre code"><figcaption><span data-t="dev.endpoint">Endpoint MCP</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre data-text="mcp">https://app.example.com/mcp</pre></figure>
         </article>
         <article class="tab-panel" id="panel-own" role="tabpanel" aria-labelledby="tab-own">
