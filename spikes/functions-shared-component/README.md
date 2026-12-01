@@ -6,7 +6,7 @@ This fixture compares two layouts using the same Kernel, preparer and StarlingMo
 
 The Kernel prepares one native component for identical ESM bytes. The runner opens the component once per worker and creates a fresh Store per invocation. The probe verifies each HTTP response, the final SQLite counters, the native object count, a sign-in requirement and refusals for actions outside the selected Function's allowlist. Each response also checks that mutations to the previous request's globals and prototypes have disappeared.
 
-This fixture uses the stock engine and one dispatch module. The earlier engine-patch experiment evaluated each bundle in its own realm during preparation. This fixture does not measure that layout, run cron jobs, or test application modules that change globals during initialization. Use it on loopback with synthetic data.
+This fixture uses the stock engine and one dispatch module. The [earlier engine-patch experiment](../../docs/architecture/functions-wasm-realms.md) evaluated each bundle in its own realm during preparation. This fixture does not measure that layout, run cron jobs, or test application modules that change globals during initialization. Use it on loopback with synthetic data.
 
 ## Run
 
