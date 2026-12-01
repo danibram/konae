@@ -1,6 +1,8 @@
 # Konae Functions and Next.js HTTP performance
 
-Next.js had lower latency for every read, write, and authenticated upload case at one or eight in-flight operations. At 24 concurrent record requests, Konae's default per-app admission limit refused part of the load. Raising admission and worker slots removed the refusals in this test. With that setting, the public read p50 was close on both servers, and Next.js completed more requests per second with a shorter tail.
+In the original macOS run, Next.js had lower latency for every read, write, and authenticated upload case at one or eight in-flight operations. At 24 concurrent record requests, Konae's default per-app admission limit refused part of the load. Raising admission and worker slots removed the refusals in this test. With that setting, the public read p50 was close on both servers, and Next.js completed more requests per second with a shorter tail.
+
+The [comparison with 0.13.0](functions-release-comparison.md) repeats the reference on Linux with the release and the current Kernel.
 
 ## Workload and verification
 

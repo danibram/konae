@@ -1,0 +1,3953 @@
+{
+  "reference": {
+    "release": {
+      "node": "v26.0.0",
+      "scenario": "functions-reference/v1",
+      "sessions": 5,
+      "profile": "reference",
+      "verified": {
+        "konae": {
+          "rows": 2906,
+          "files": 362
+        },
+        "next": {
+          "rows": 2906,
+          "files": 362
+        }
+      },
+      "platform": "Linux-7.0.14-linuxkit-aarch64-with-glibc2.36",
+      "cores": 9,
+      "layout": "separate",
+      "bootToReadyMs": 68659.079,
+      "workerSlots": 2,
+      "admissions": null,
+      "nativeObjects": 4,
+      "nativeBytes": 200495968,
+      "loadStart": [
+        0.3173828125,
+        0.82763671875,
+        0.9462890625
+      ],
+      "loadEnd": [
+        1.5654296875,
+        1.0859375,
+        1.0283203125
+      ],
+      "binaries": {
+        "kernel": "f219bebfc6758c7154863058c2b5f4566347ca2613dfe3132fcf540a3ad98a92",
+        "runner": "aa0343b76e3c51cabbf6aa020d4ca113167bf067d207f00f0a12e4f7d4541e52",
+        "preparer": "75199111227ddea74b8914fa5576a39966d48659205c5fab16b31d5557e0bda3"
+      },
+      "nextVersion": "16.4.6",
+      "checkoutCommit": "e2c85f3f65989df8aa8871488250abfaf573edd9",
+      "changedEntry": {
+        "bootToReadyMs": 17396.141,
+        "newNativeObjects": 1
+      },
+      "bootsMs": [
+        68659.079,
+        68350.264
+      ],
+      "editedBootsMs": [
+        17396.141,
+        16299.701
+      ],
+      "loadByRun": [
+        {
+          "start": [
+            0.3173828125,
+            0.82763671875,
+            0.9462890625
+          ],
+          "end": [
+            1.5654296875,
+            1.0859375,
+            1.0283203125
+          ]
+        },
+        {
+          "start": [
+            1.60009765625,
+            1.43115234375,
+            1.18701171875
+          ],
+          "end": [
+            1.6669921875,
+            1.49658203125,
+            1.23046875
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "mode": "read",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.65,
+            "p95Ms": 4.102,
+            "p99Ms": 7.066,
+            "sessionP50MinMs": 2.452,
+            "sessionP50MaxMs": 3.048,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 344.3,
+            "clientCpuPercent": 7.9,
+            "sessionP95RangeMs": [
+              2.766,
+              7.066
+            ],
+            "sessionP95MedianMs": 4.05
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.429,
+            "p95Ms": 1.13,
+            "p99Ms": 1.964,
+            "sessionP50MinMs": 0.309,
+            "sessionP50MaxMs": 0.804,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2358.9,
+            "clientCpuPercent": 22.8,
+            "sessionP95RangeMs": [
+              0.451,
+              1.813
+            ],
+            "sessionP95MedianMs": 0.586
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 3.003,
+            "p95Ms": 5.563,
+            "p99Ms": 7.328,
+            "sessionP50MinMs": 2.808,
+            "sessionP50MaxMs": 4.0,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 286.0,
+            "clientCpuPercent": 5.6,
+            "sessionP95RangeMs": [
+              3.311,
+              7.304
+            ],
+            "sessionP95MedianMs": 5.56
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.438,
+            "p95Ms": 1.067,
+            "p99Ms": 1.822,
+            "sessionP50MinMs": 0.334,
+            "sessionP50MaxMs": 0.641,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2207.8,
+            "clientCpuPercent": 21.3,
+            "sessionP95RangeMs": [
+              0.526,
+              1.757
+            ],
+            "sessionP95MedianMs": 0.652
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.135,
+            "p95Ms": 7.244,
+            "p99Ms": 14.939,
+            "sessionP50MinMs": 3.742,
+            "sessionP50MaxMs": 5.154,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 190.8,
+            "clientCpuPercent": 3.7,
+            "sessionP95RangeMs": [
+              4.963,
+              9.742
+            ],
+            "sessionP95MedianMs": 7.776
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 1.018,
+            "p95Ms": 3.649,
+            "p99Ms": 5.561,
+            "sessionP50MinMs": 0.627,
+            "sessionP50MaxMs": 2.449,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 819.5,
+            "clientCpuPercent": 7.9,
+            "sessionP95RangeMs": [
+              0.928,
+              5.317
+            ],
+            "sessionP95MedianMs": 1.869
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.158,
+            "p95Ms": 7.505,
+            "p99Ms": 12.943,
+            "sessionP50MinMs": 3.892,
+            "sessionP50MaxMs": 5.224,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 218.2,
+            "clientCpuPercent": 4.0,
+            "sessionP95RangeMs": [
+              4.586,
+              10.182
+            ],
+            "sessionP95MedianMs": 5.882
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.972,
+            "p95Ms": 3.022,
+            "p99Ms": 4.551,
+            "sessionP50MinMs": 0.744,
+            "sessionP50MaxMs": 2.726,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 972.6,
+            "clientCpuPercent": 9.5,
+            "sessionP95RangeMs": [
+              1.167,
+              3.796
+            ],
+            "sessionP95MedianMs": 1.52
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 3.173,
+            "p95Ms": 62.883,
+            "p99Ms": 112.05,
+            "sessionP50MinMs": 2.688,
+            "sessionP50MaxMs": 4.056,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 612.9,
+            "clientCpuPercent": 9.2,
+            "sessionP95RangeMs": [
+              45.065,
+              76.359
+            ],
+            "sessionP95MedianMs": 58.234
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.252,
+            "p95Ms": 5.067,
+            "p99Ms": 7.455,
+            "sessionP50MinMs": 1.636,
+            "sessionP50MaxMs": 2.693,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 3046.0,
+            "clientCpuPercent": 22.4,
+            "sessionP95RangeMs": [
+              3.629,
+              5.698
+            ],
+            "sessionP95MedianMs": 5.067
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "member",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.446,
+            "p95Ms": 58.507,
+            "p99Ms": 108.461,
+            "sessionP50MinMs": 3.499,
+            "sessionP50MaxMs": 9.94,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 603.4,
+            "clientCpuPercent": 9.3,
+            "sessionP95RangeMs": [
+              45.855,
+              59.706
+            ],
+            "sessionP95MedianMs": 53.034
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.079,
+            "p95Ms": 5.666,
+            "p99Ms": 8.218,
+            "sessionP50MinMs": 1.675,
+            "sessionP50MaxMs": 2.703,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 3278.1,
+            "clientCpuPercent": 31.8,
+            "sessionP95RangeMs": [
+              3.522,
+              8.032
+            ],
+            "sessionP95MedianMs": 4.373
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 6.399,
+            "p95Ms": 82.142,
+            "p99Ms": 150.973,
+            "sessionP50MinMs": 3.982,
+            "sessionP50MaxMs": 14.058,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 382.6,
+            "clientCpuPercent": 5.7,
+            "sessionP95RangeMs": [
+              70.017,
+              102.122
+            ],
+            "sessionP95MedianMs": 77.136
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 7.367,
+            "p95Ms": 31.469,
+            "p99Ms": 58.169,
+            "sessionP50MinMs": 3.769,
+            "sessionP50MaxMs": 17.551,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1339.2,
+            "clientCpuPercent": 8.1,
+            "sessionP95RangeMs": [
+              9.746,
+              56.482
+            ],
+            "sessionP95MedianMs": 13.197
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "member",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 5.518,
+            "p95Ms": 72.809,
+            "p99Ms": 128.8,
+            "sessionP50MinMs": 4.255,
+            "sessionP50MaxMs": 10.019,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 429.6,
+            "clientCpuPercent": 7.0,
+            "sessionP95RangeMs": [
+              46.447,
+              78.58
+            ],
+            "sessionP95MedianMs": 69.709
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 6.368,
+            "p95Ms": 15.376,
+            "p99Ms": 26.273,
+            "sessionP50MinMs": 4.94,
+            "sessionP50MaxMs": 7.393,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1041.7,
+            "clientCpuPercent": 11.1,
+            "sessionP95RangeMs": [
+              9.772,
+              25.058
+            ],
+            "sessionP95MedianMs": 14.429
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 8.603,
+            "p95Ms": 44.264,
+            "p99Ms": 70.533,
+            "sessionP50MinMs": 7.739,
+            "sessionP50MaxMs": 39.742,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 113.7,
+            "clientCpuPercent": 3.4,
+            "sessionP95RangeMs": [
+              9.322,
+              70.533
+            ],
+            "sessionP95MedianMs": 10.395
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 3.013,
+            "p95Ms": 13.531,
+            "p99Ms": 19.754,
+            "sessionP50MinMs": 2.655,
+            "sessionP50MaxMs": 9.075,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 306.3,
+            "clientCpuPercent": 5.8,
+            "sessionP95RangeMs": [
+              3.335,
+              19.754
+            ],
+            "sessionP95MedianMs": 5.105
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 3.38,
+            "p95Ms": 4.994,
+            "p99Ms": 10.052,
+            "sessionP50MinMs": 3.111,
+            "sessionP50MaxMs": 3.618,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 281.6,
+            "clientCpuPercent": 4.5,
+            "sessionP95RangeMs": [
+              4.45,
+              10.052
+            ],
+            "sessionP95MedianMs": 6.748
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 0.427,
+            "p95Ms": 0.73,
+            "p99Ms": 1.534,
+            "sessionP50MinMs": 0.381,
+            "sessionP50MaxMs": 0.496,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2149.1,
+            "clientCpuPercent": 14.4,
+            "sessionP95RangeMs": [
+              0.547,
+              1.534
+            ],
+            "sessionP95MedianMs": 0.743
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 3.468,
+            "p95Ms": 4.454,
+            "p99Ms": 6.57,
+            "sessionP50MinMs": 3.292,
+            "sessionP50MaxMs": 3.601,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 279.3,
+            "clientCpuPercent": 4.2,
+            "sessionP95RangeMs": [
+              4.229,
+              6.57
+            ],
+            "sessionP95MedianMs": 4.772
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 0.434,
+            "p95Ms": 0.854,
+            "p99Ms": 1.903,
+            "sessionP50MinMs": 0.365,
+            "sessionP50MaxMs": 0.578,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2155.8,
+            "clientCpuPercent": 14.1,
+            "sessionP95RangeMs": [
+              0.532,
+              1.903
+            ],
+            "sessionP95MedianMs": 1.131
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 30.356,
+            "p95Ms": 60.944,
+            "p99Ms": 66.605,
+            "sessionP50MinMs": 26.511,
+            "sessionP50MaxMs": 33.67,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 212.0,
+            "clientCpuPercent": 5.3,
+            "sessionP95RangeMs": [
+              38.585,
+              66.605
+            ],
+            "sessionP95MedianMs": 42.967
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 13.7,
+            "p95Ms": 18.969,
+            "p99Ms": 20.856,
+            "sessionP50MinMs": 12.111,
+            "sessionP50MaxMs": 14.912,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 560.9,
+            "clientCpuPercent": 7.4,
+            "sessionP95RangeMs": [
+              17.632,
+              20.856
+            ],
+            "sessionP95MedianMs": 18.4
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 10.617,
+            "p95Ms": 31.35,
+            "p99Ms": 37.33,
+            "sessionP50MinMs": 9.913,
+            "sessionP50MaxMs": 14.575,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 409.3,
+            "clientCpuPercent": 3.8,
+            "sessionP95RangeMs": [
+              27.854,
+              37.33
+            ],
+            "sessionP95MedianMs": 29.235
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.356,
+            "p95Ms": 3.798,
+            "p99Ms": 5.963,
+            "sessionP50MinMs": 2.058,
+            "sessionP50MaxMs": 3.774,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2577.7,
+            "clientCpuPercent": 14.2,
+            "sessionP95RangeMs": [
+              2.281,
+              5.963
+            ],
+            "sessionP95MedianMs": 2.955
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 10.969,
+            "p95Ms": 29.855,
+            "p99Ms": 31.29,
+            "sessionP50MinMs": 10.578,
+            "sessionP50MaxMs": 11.245,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 407.3,
+            "clientCpuPercent": 4.0,
+            "sessionP95RangeMs": [
+              28.823,
+              31.29
+            ],
+            "sessionP95MedianMs": 29.38
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.509,
+            "p95Ms": 3.835,
+            "p99Ms": 4.59,
+            "sessionP50MinMs": 1.817,
+            "sessionP50MaxMs": 3.646,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2506.8,
+            "clientCpuPercent": 15.2,
+            "sessionP95RangeMs": [
+              2.363,
+              4.59
+            ],
+            "sessionP95MedianMs": 3.422
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 10.058,
+            "p95Ms": 12.21,
+            "p99Ms": 15.43,
+            "sessionP50MinMs": 9.607,
+            "sessionP50MaxMs": 10.457,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 98.6,
+            "clientCpuPercent": 3.8,
+            "sessionP95RangeMs": [
+              10.701,
+              15.43
+            ],
+            "sessionP95MedianMs": 13.094
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 4.306,
+            "p95Ms": 6.956,
+            "p99Ms": 23.27,
+            "sessionP50MinMs": 3.73,
+            "sessionP50MaxMs": 4.592,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 213.4,
+            "clientCpuPercent": 5.9,
+            "sessionP95RangeMs": [
+              4.783,
+              23.27
+            ],
+            "sessionP95MedianMs": 7.376
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 6.335,
+            "p95Ms": 10.498,
+            "p99Ms": 13.97,
+            "sessionP50MinMs": 5.826,
+            "sessionP50MaxMs": 8.16,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 153.9,
+            "clientCpuPercent": 4.4,
+            "sessionP95RangeMs": [
+              6.977,
+              13.97
+            ],
+            "sessionP95MedianMs": 7.334
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 1.465,
+            "p95Ms": 1.978,
+            "p99Ms": 3.551,
+            "sessionP50MinMs": 0.665,
+            "sessionP50MaxMs": 1.755,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 615.3,
+            "clientCpuPercent": 10.8,
+            "sessionP95RangeMs": [
+              0.741,
+              3.551
+            ],
+            "sessionP95MedianMs": 1.903
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 6.62,
+            "p95Ms": 7.605,
+            "p99Ms": 11.332,
+            "sessionP50MinMs": 6.006,
+            "sessionP50MaxMs": 6.944,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 146.8,
+            "clientCpuPercent": 3.8,
+            "sessionP95RangeMs": [
+              6.849,
+              11.332
+            ],
+            "sessionP95MedianMs": 7.513
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 1.152,
+            "p95Ms": 3.339,
+            "p99Ms": 4.559,
+            "sessionP50MinMs": 0.841,
+            "sessionP50MaxMs": 1.877,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 636.6,
+            "clientCpuPercent": 14.8,
+            "sessionP95RangeMs": [
+              1.216,
+              4.559
+            ],
+            "sessionP95MedianMs": 2.417
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 36.615,
+            "p95Ms": 219.572,
+            "p99Ms": 261.258,
+            "sessionP50MinMs": 32.355,
+            "sessionP50MaxMs": 204.351,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 189.8,
+            "clientCpuPercent": 5.6,
+            "sessionP95RangeMs": [
+              47.5,
+              261.258
+            ],
+            "sessionP95MedianMs": 48.726
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 39.358,
+            "p95Ms": 92.42,
+            "p99Ms": 111.317,
+            "sessionP50MinMs": 27.349,
+            "sessionP50MaxMs": 85.772,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 196.1,
+            "clientCpuPercent": 5.4,
+            "sessionP95RangeMs": [
+              34.31,
+              111.317
+            ],
+            "sessionP95MedianMs": 54.836
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 31.881,
+            "p95Ms": 62.134,
+            "p99Ms": 70.111,
+            "sessionP50MinMs": 17.36,
+            "sessionP50MaxMs": 45.114,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 210.2,
+            "clientCpuPercent": 4.4,
+            "sessionP95RangeMs": [
+              50.543,
+              70.111
+            ],
+            "sessionP95MedianMs": 57.016
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 5.224,
+            "p95Ms": 16.841,
+            "p99Ms": 19.651,
+            "sessionP50MinMs": 4.306,
+            "sessionP50MaxMs": 16.592,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1112.9,
+            "clientCpuPercent": 19.6,
+            "sessionP95RangeMs": [
+              5.292,
+              19.651
+            ],
+            "sessionP95MedianMs": 6.027
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 15.998,
+            "p95Ms": 50.603,
+            "p99Ms": 52.975,
+            "sessionP50MinMs": 15.485,
+            "sessionP50MaxMs": 23.634,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 236.5,
+            "clientCpuPercent": 5.7,
+            "sessionP95RangeMs": [
+              45.433,
+              52.975
+            ],
+            "sessionP95MedianMs": 50.603
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 5.801,
+            "p95Ms": 10.064,
+            "p99Ms": 12.793,
+            "sessionP50MinMs": 4.013,
+            "sessionP50MaxMs": 9.898,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1002.8,
+            "clientCpuPercent": 25.1,
+            "sessionP95RangeMs": [
+              4.996,
+              12.793
+            ],
+            "sessionP95MedianMs": 8.181
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 17.364,
+            "p95Ms": 54.339,
+            "p99Ms": 72.871,
+            "sessionP50MinMs": 15.37,
+            "sessionP50MaxMs": 52.582,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 50.3,
+            "clientCpuPercent": 3.6,
+            "sessionP95RangeMs": [
+              19.259,
+              72.871
+            ],
+            "sessionP95MedianMs": 39.45
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 10.64,
+            "p95Ms": 29.697,
+            "p99Ms": 39.942,
+            "sessionP50MinMs": 8.656,
+            "sessionP50MaxMs": 20.394,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 90.8,
+            "clientCpuPercent": 5.6,
+            "sessionP95RangeMs": [
+              13.577,
+              39.942
+            ],
+            "sessionP95MedianMs": 17.827
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 16.561,
+            "p95Ms": 21.127,
+            "p99Ms": 29.005,
+            "sessionP50MinMs": 15.957,
+            "sessionP50MaxMs": 19.069,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 58.5,
+            "clientCpuPercent": 3.0,
+            "sessionP95RangeMs": [
+              20.006,
+              29.005
+            ],
+            "sessionP95MedianMs": 21.127
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.865,
+            "p95Ms": 6.17,
+            "p99Ms": 9.814,
+            "sessionP50MinMs": 2.139,
+            "sessionP50MaxMs": 3.607,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 264.9,
+            "clientCpuPercent": 16.7,
+            "sessionP95RangeMs": [
+              3.931,
+              9.814
+            ],
+            "sessionP95MedianMs": 8.132
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 16.911,
+            "p95Ms": 22.432,
+            "p99Ms": 23.209,
+            "sessionP50MinMs": 16.543,
+            "sessionP50MaxMs": 17.543,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 58.3,
+            "clientCpuPercent": 3.1,
+            "sessionP95RangeMs": [
+              17.739,
+              23.209
+            ],
+            "sessionP95MedianMs": 19.583
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.857,
+            "p95Ms": 7.821,
+            "p99Ms": 13.227,
+            "sessionP50MinMs": 2.418,
+            "sessionP50MaxMs": 4.236,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 303.0,
+            "clientCpuPercent": 12.8,
+            "sessionP95RangeMs": [
+              3.989,
+              13.227
+            ],
+            "sessionP95MedianMs": 7.821
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 50.431,
+            "p95Ms": 322.439,
+            "p99Ms": 370.449,
+            "sessionP50MinMs": 41.356,
+            "sessionP50MaxMs": 281.354,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 122.5,
+            "clientCpuPercent": 6.2,
+            "sessionP95RangeMs": [
+              62.618,
+              370.449
+            ],
+            "sessionP95MedianMs": 86.169
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 52.237,
+            "p95Ms": 127.785,
+            "p99Ms": 135.131,
+            "sessionP50MinMs": 41.733,
+            "sessionP50MaxMs": 115.617,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 150.6,
+            "clientCpuPercent": 6.1,
+            "sessionP95RangeMs": [
+              60.286,
+              135.131
+            ],
+            "sessionP95MedianMs": 66.99
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 68.892,
+            "p95Ms": 137.095,
+            "p99Ms": 157.809,
+            "sessionP50MinMs": 45.875,
+            "sessionP50MaxMs": 74.628,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 87.4,
+            "clientCpuPercent": 4.2,
+            "sessionP95RangeMs": [
+              110.564,
+              157.809
+            ],
+            "sessionP95MedianMs": 137.095
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 21.689,
+            "p95Ms": 62.397,
+            "p99Ms": 65.074,
+            "sessionP50MinMs": 14.372,
+            "sessionP50MaxMs": 61.858,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 278.2,
+            "clientCpuPercent": 11.5,
+            "sessionP95RangeMs": [
+              20.402,
+              65.074
+            ],
+            "sessionP95MedianMs": 31.877
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 49.586,
+            "p95Ms": 122.048,
+            "p99Ms": 134.165,
+            "sessionP50MinMs": 45.635,
+            "sessionP50MaxMs": 58.738,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 98.2,
+            "clientCpuPercent": 3.7,
+            "sessionP95RangeMs": [
+              120.305,
+              134.165
+            ],
+            "sessionP95MedianMs": 122.048
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 16.213,
+            "p95Ms": 28.749,
+            "p99Ms": 28.787,
+            "sessionP50MinMs": 15.419,
+            "sessionP50MaxMs": 27.244,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 404.9,
+            "clientCpuPercent": 17.4,
+            "sessionP95RangeMs": [
+              15.952,
+              28.787
+            ],
+            "sessionP95MedianMs": 25.224
+          }
+        },
+        {
+          "mode": "upload-refused",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 320,
+            "p50Ms": 0.179,
+            "p95Ms": 0.25,
+            "p99Ms": 0.403,
+            "sessionP50MinMs": 0.143,
+            "sessionP50MaxMs": 0.188,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 31.2,
+            "expectedDenials": 320,
+            "denialsPerSecond": 5189.8,
+            "sessionP95RangeMs": [
+              0.223,
+              0.292
+            ],
+            "sessionP95MedianMs": 0.243
+          },
+          "next": {
+            "offered": 320,
+            "p50Ms": 0.304,
+            "p95Ms": 0.51,
+            "p99Ms": 1.101,
+            "sessionP50MinMs": 0.263,
+            "sessionP50MaxMs": 0.377,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 19.3,
+            "expectedDenials": 320,
+            "denialsPerSecond": 2831.7,
+            "sessionP95RangeMs": [
+              0.336,
+              0.667
+            ],
+            "sessionP95MedianMs": 0.51
+          }
+        },
+        {
+          "mode": "upload-refused",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 320,
+            "p50Ms": 0.279,
+            "p95Ms": 0.685,
+            "p99Ms": 0.995,
+            "sessionP50MinMs": 0.256,
+            "sessionP50MaxMs": 0.323,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 101.2,
+            "expectedDenials": 320,
+            "denialsPerSecond": 21966.1,
+            "sessionP95RangeMs": [
+              0.542,
+              0.995
+            ],
+            "sessionP95MedianMs": 0.636
+          },
+          "next": {
+            "offered": 320,
+            "p50Ms": 1.633,
+            "p95Ms": 3.252,
+            "p99Ms": 3.672,
+            "sessionP50MinMs": 1.474,
+            "sessionP50MaxMs": 1.76,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 28.7,
+            "expectedDenials": 320,
+            "denialsPerSecond": 4247.2,
+            "sessionP95RangeMs": [
+              3.06,
+              3.672
+            ],
+            "sessionP95MedianMs": 3.382
+          }
+        },
+        {
+          "mode": "read-triplet",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 120,
+            "accepted": 120,
+            "refused": 0,
+            "p50Ms": 9.792,
+            "p95Ms": 11.213,
+            "p99Ms": 14.016,
+            "sessionP50MinMs": 9.466,
+            "sessionP50MaxMs": 10.101,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 100.1,
+            "clientCpuPercent": 3.7,
+            "sessionP95RangeMs": [
+              10.198,
+              12.997
+            ],
+            "sessionP95MedianMs": 10.677
+          },
+          "next": {
+            "offered": 120,
+            "accepted": 120,
+            "refused": 0,
+            "p50Ms": 0.914,
+            "p95Ms": 1.651,
+            "p99Ms": 3.572,
+            "sessionP50MinMs": 0.835,
+            "sessionP50MaxMs": 1.183,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1055.8,
+            "clientCpuPercent": 19.1,
+            "sessionP95RangeMs": [
+              1.084,
+              3.572
+            ],
+            "sessionP95MedianMs": 1.651
+          }
+        }
+      ]
+    },
+    "current": {
+      "node": "v26.0.0",
+      "scenario": "functions-reference/v1",
+      "sessions": 5,
+      "profile": "reference",
+      "verified": {
+        "konae": {
+          "rows": 2906,
+          "files": 362
+        },
+        "next": {
+          "rows": 2906,
+          "files": 362
+        }
+      },
+      "platform": "Linux-7.0.14-linuxkit-aarch64-with-glibc2.36",
+      "cores": 9,
+      "layout": "separate",
+      "bootToReadyMs": 68213.042,
+      "workerSlots": 2,
+      "admissions": null,
+      "nativeObjects": 4,
+      "nativeBytes": 200495968,
+      "loadStart": [
+        1.96533203125,
+        1.22265625,
+        1.0751953125
+      ],
+      "loadEnd": [
+        1.71826171875,
+        1.3125,
+        1.1181640625
+      ],
+      "binaries": {
+        "kernel": "380328d68ab4d28e88fe6fa7c93aae849e2f9360349935308ecea16909753f17",
+        "runner": "aa0343b76e3c51cabbf6aa020d4ca113167bf067d207f00f0a12e4f7d4541e52",
+        "preparer": "75199111227ddea74b8914fa5576a39966d48659205c5fab16b31d5557e0bda3"
+      },
+      "nextVersion": "16.4.6",
+      "checkoutCommit": "e2c85f3f65989df8aa8871488250abfaf573edd9",
+      "changedEntry": {
+        "bootToReadyMs": 17967.089,
+        "newNativeObjects": 1
+      },
+      "bootsMs": [
+        68213.042,
+        68345.171
+      ],
+      "editedBootsMs": [
+        17967.089,
+        17589.821
+      ],
+      "loadByRun": [
+        {
+          "start": [
+            1.96533203125,
+            1.22265625,
+            1.0751953125
+          ],
+          "end": [
+            1.71826171875,
+            1.3125,
+            1.1181640625
+          ]
+        },
+        {
+          "start": [
+            1.701171875,
+            1.33935546875,
+            1.130859375
+          ],
+          "end": [
+            1.912109375,
+            1.4697265625,
+            1.1943359375
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "mode": "read",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.898,
+            "p95Ms": 5.217,
+            "p99Ms": 6.531,
+            "sessionP50MinMs": 2.607,
+            "sessionP50MaxMs": 4.09,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 342.2,
+            "clientCpuPercent": 6.9,
+            "sessionP95RangeMs": [
+              3.316,
+              6.531
+            ],
+            "sessionP95MedianMs": 3.743
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.414,
+            "p95Ms": 3.921,
+            "p99Ms": 8.699,
+            "sessionP50MinMs": 0.321,
+            "sessionP50MaxMs": 1.989,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2391.1,
+            "clientCpuPercent": 21.0,
+            "sessionP95RangeMs": [
+              0.384,
+              8.699
+            ],
+            "sessionP95MedianMs": 0.574
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 3.213,
+            "p95Ms": 6.694,
+            "p99Ms": 9.043,
+            "sessionP50MinMs": 2.862,
+            "sessionP50MaxMs": 4.824,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 281.5,
+            "clientCpuPercent": 7.6,
+            "sessionP95RangeMs": [
+              3.886,
+              8.773
+            ],
+            "sessionP95MedianMs": 4.878
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.418,
+            "p95Ms": 1.881,
+            "p99Ms": 3.761,
+            "sessionP50MinMs": 0.334,
+            "sessionP50MaxMs": 0.976,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2016.0,
+            "clientCpuPercent": 20.0,
+            "sessionP95RangeMs": [
+              0.39,
+              3.082
+            ],
+            "sessionP95MedianMs": 0.667
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.198,
+            "p95Ms": 8.139,
+            "p99Ms": 13.325,
+            "sessionP50MinMs": 3.854,
+            "sessionP50MaxMs": 5.973,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 228.6,
+            "clientCpuPercent": 4.9,
+            "sessionP95RangeMs": [
+              4.809,
+              11.601
+            ],
+            "sessionP95MedianMs": 5.878
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.893,
+            "p95Ms": 3.187,
+            "p99Ms": 5.267,
+            "sessionP50MinMs": 0.644,
+            "sessionP50MaxMs": 2.055,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1125.1,
+            "clientCpuPercent": 9.0,
+            "sessionP95RangeMs": [
+              0.891,
+              5.188
+            ],
+            "sessionP95MedianMs": 1.66
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.415,
+            "p95Ms": 7.474,
+            "p99Ms": 13.766,
+            "sessionP50MinMs": 4.108,
+            "sessionP50MaxMs": 5.498,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 213.1,
+            "clientCpuPercent": 4.3,
+            "sessionP95RangeMs": [
+              5.731,
+              9.216
+            ],
+            "sessionP95MedianMs": 6.681
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.826,
+            "p95Ms": 3.267,
+            "p99Ms": 6.854,
+            "sessionP50MinMs": 0.659,
+            "sessionP50MaxMs": 2.098,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1132.1,
+            "clientCpuPercent": 10.5,
+            "sessionP95RangeMs": [
+              1.034,
+              6.854
+            ],
+            "sessionP95MedianMs": 1.507
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.962,
+            "p95Ms": 72.009,
+            "p99Ms": 137.733,
+            "sessionP50MinMs": 2.76,
+            "sessionP50MaxMs": 3.49,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 645.9,
+            "clientCpuPercent": 7.7,
+            "sessionP95RangeMs": [
+              62.73,
+              77.544
+            ],
+            "sessionP95MedianMs": 72.009
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.083,
+            "p95Ms": 5.289,
+            "p99Ms": 9.396,
+            "sessionP50MinMs": 1.601,
+            "sessionP50MaxMs": 2.676,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 3372.8,
+            "clientCpuPercent": 21.4,
+            "sessionP95RangeMs": [
+              3.191,
+              6.684
+            ],
+            "sessionP95MedianMs": 4.098
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "member",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 6.714,
+            "p95Ms": 64.834,
+            "p99Ms": 134.771,
+            "sessionP50MinMs": 3.45,
+            "sessionP50MaxMs": 8.873,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 552.7,
+            "clientCpuPercent": 10.8,
+            "sessionP95RangeMs": [
+              40.923,
+              128.428
+            ],
+            "sessionP95MedianMs": 46.756
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.041,
+            "p95Ms": 4.526,
+            "p99Ms": 5.991,
+            "sessionP50MinMs": 1.754,
+            "sessionP50MaxMs": 2.664,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 3322.9,
+            "clientCpuPercent": 32.3,
+            "sessionP95RangeMs": [
+              3.554,
+              5.642
+            ],
+            "sessionP95MedianMs": 4.047
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.242,
+            "p95Ms": 70.895,
+            "p99Ms": 143.993,
+            "sessionP50MinMs": 3.963,
+            "sessionP50MaxMs": 5.255,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 475.5,
+            "clientCpuPercent": 5.7,
+            "sessionP95RangeMs": [
+              65.398,
+              77.98
+            ],
+            "sessionP95MedianMs": 67.41
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.644,
+            "p95Ms": 13.466,
+            "p99Ms": 18.352,
+            "sessionP50MinMs": 3.969,
+            "sessionP50MaxMs": 5.899,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1400.6,
+            "clientCpuPercent": 9.3,
+            "sessionP95RangeMs": [
+              10.393,
+              18.352
+            ],
+            "sessionP95MedianMs": 11.291
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "member",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 5.329,
+            "p95Ms": 75.971,
+            "p99Ms": 153.207,
+            "sessionP50MinMs": 4.296,
+            "sessionP50MaxMs": 12.359,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 437.1,
+            "clientCpuPercent": 7.0,
+            "sessionP95RangeMs": [
+              61.261,
+              78.819
+            ],
+            "sessionP95MedianMs": 71.922
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 5.542,
+            "p95Ms": 10.985,
+            "p99Ms": 14.856,
+            "sessionP50MinMs": 4.593,
+            "sessionP50MaxMs": 6.434,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1260.7,
+            "clientCpuPercent": 11.1,
+            "sessionP95RangeMs": [
+              9.075,
+              12.936
+            ],
+            "sessionP95MedianMs": 11.026
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 9.191,
+            "p95Ms": 12.587,
+            "p99Ms": 16.518,
+            "sessionP50MinMs": 7.971,
+            "sessionP50MaxMs": 10.681,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 100.3,
+            "clientCpuPercent": 4.7,
+            "sessionP95RangeMs": [
+              11.814,
+              16.518
+            ],
+            "sessionP95MedianMs": 12.587
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 3.025,
+            "p95Ms": 5.151,
+            "p99Ms": 7.911,
+            "sessionP50MinMs": 2.438,
+            "sessionP50MaxMs": 4.413,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 353.9,
+            "clientCpuPercent": 6.2,
+            "sessionP95RangeMs": [
+              3.463,
+              7.911
+            ],
+            "sessionP95MedianMs": 5.151
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 3.854,
+            "p95Ms": 6.368,
+            "p99Ms": 10.109,
+            "sessionP50MinMs": 3.285,
+            "sessionP50MaxMs": 5.322,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 265.1,
+            "clientCpuPercent": 5.1,
+            "sessionP95RangeMs": [
+              5.57,
+              10.109
+            ],
+            "sessionP95MedianMs": 6.692
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 0.469,
+            "p95Ms": 1.539,
+            "p99Ms": 2.757,
+            "sessionP50MinMs": 0.384,
+            "sessionP50MaxMs": 0.857,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1560.1,
+            "clientCpuPercent": 13.1,
+            "sessionP95RangeMs": [
+              0.622,
+              2.757
+            ],
+            "sessionP95MedianMs": 1.539
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 4.003,
+            "p95Ms": 5.782,
+            "p99Ms": 7.243,
+            "sessionP50MinMs": 3.506,
+            "sessionP50MaxMs": 5.071,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 261.3,
+            "clientCpuPercent": 4.6,
+            "sessionP95RangeMs": [
+              4.555,
+              7.243
+            ],
+            "sessionP95MedianMs": 5.141
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 0.526,
+            "p95Ms": 1.155,
+            "p99Ms": 1.777,
+            "sessionP50MinMs": 0.369,
+            "sessionP50MaxMs": 0.634,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1574.9,
+            "clientCpuPercent": 14.7,
+            "sessionP95RangeMs": [
+              0.489,
+              1.777
+            ],
+            "sessionP95MedianMs": 1.155
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 34.904,
+            "p95Ms": 56.852,
+            "p99Ms": 73.993,
+            "sessionP50MinMs": 31.801,
+            "sessionP50MaxMs": 51.928,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 189.6,
+            "clientCpuPercent": 6.0,
+            "sessionP95RangeMs": [
+              46.069,
+              73.993
+            ],
+            "sessionP95MedianMs": 48.431
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 13.774,
+            "p95Ms": 26.688,
+            "p99Ms": 33.187,
+            "sessionP50MinMs": 10.274,
+            "sessionP50MaxMs": 23.842,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 524.6,
+            "clientCpuPercent": 8.0,
+            "sessionP95RangeMs": [
+              14.662,
+              33.187
+            ],
+            "sessionP95MedianMs": 19.722
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 12.415,
+            "p95Ms": 35.758,
+            "p99Ms": 37.054,
+            "sessionP50MinMs": 9.911,
+            "sessionP50MaxMs": 17.136,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 349.6,
+            "clientCpuPercent": 4.3,
+            "sessionP95RangeMs": [
+              28.255,
+              37.054
+            ],
+            "sessionP95MedianMs": 29.457
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.88,
+            "p95Ms": 3.698,
+            "p99Ms": 5.53,
+            "sessionP50MinMs": 2.055,
+            "sessionP50MaxMs": 3.607,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2416.3,
+            "clientCpuPercent": 17.7,
+            "sessionP95RangeMs": [
+              2.27,
+              5.53
+            ],
+            "sessionP95MedianMs": 3.374
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 9.646,
+            "p95Ms": 30.415,
+            "p99Ms": 37.354,
+            "sessionP50MinMs": 9.646,
+            "sessionP50MaxMs": 12.642,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 402.2,
+            "clientCpuPercent": 4.7,
+            "sessionP95RangeMs": [
+              29.243,
+              37.354
+            ],
+            "sessionP95MedianMs": 29.758
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.724,
+            "p95Ms": 4.421,
+            "p99Ms": 4.596,
+            "sessionP50MinMs": 2.245,
+            "sessionP50MaxMs": 4.231,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2328.1,
+            "clientCpuPercent": 13.6,
+            "sessionP95RangeMs": [
+              2.742,
+              4.596
+            ],
+            "sessionP95MedianMs": 3.726
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 11.441,
+            "p95Ms": 14.649,
+            "p99Ms": 16.897,
+            "sessionP50MinMs": 10.295,
+            "sessionP50MaxMs": 13.22,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 88.3,
+            "clientCpuPercent": 4.4,
+            "sessionP95RangeMs": [
+              11.831,
+              16.897
+            ],
+            "sessionP95MedianMs": 13.093
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 4.958,
+            "p95Ms": 8.319,
+            "p99Ms": 11.462,
+            "sessionP50MinMs": 4.247,
+            "sessionP50MaxMs": 6.713,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 188.7,
+            "clientCpuPercent": 6.3,
+            "sessionP95RangeMs": [
+              6.314,
+              11.462
+            ],
+            "sessionP95MedianMs": 8.837
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 7.188,
+            "p95Ms": 8.709,
+            "p99Ms": 10.115,
+            "sessionP50MinMs": 6.278,
+            "sessionP50MaxMs": 8.16,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 142.8,
+            "clientCpuPercent": 4.5,
+            "sessionP95RangeMs": [
+              7.648,
+              10.115
+            ],
+            "sessionP95MedianMs": 8.501
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 1.279,
+            "p95Ms": 3.392,
+            "p99Ms": 5.599,
+            "sessionP50MinMs": 1.031,
+            "sessionP50MaxMs": 1.885,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 628.3,
+            "clientCpuPercent": 13.5,
+            "sessionP95RangeMs": [
+              1.445,
+              5.599
+            ],
+            "sessionP95MedianMs": 3.392
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 7.191,
+            "p95Ms": 13.828,
+            "p99Ms": 21.973,
+            "sessionP50MinMs": 6.274,
+            "sessionP50MaxMs": 12.506,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 144.8,
+            "clientCpuPercent": 4.0,
+            "sessionP95RangeMs": [
+              7.476,
+              21.973
+            ],
+            "sessionP95MedianMs": 7.537
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 1.359,
+            "p95Ms": 3.738,
+            "p99Ms": 4.475,
+            "sessionP50MinMs": 1.039,
+            "sessionP50MaxMs": 1.696,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 632.0,
+            "clientCpuPercent": 16.8,
+            "sessionP95RangeMs": [
+              2.977,
+              4.475
+            ],
+            "sessionP95MedianMs": 3.82
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 39.304,
+            "p95Ms": 63.095,
+            "p99Ms": 73.678,
+            "sessionP50MinMs": 33.262,
+            "sessionP50MaxMs": 45.088,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 169.8,
+            "clientCpuPercent": 7.1,
+            "sessionP95RangeMs": [
+              49.458,
+              73.678
+            ],
+            "sessionP95MedianMs": 57.866
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 24.169,
+            "p95Ms": 68.621,
+            "p99Ms": 75.099,
+            "sessionP50MinMs": 20.071,
+            "sessionP50MaxMs": 66.28,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 306.5,
+            "clientCpuPercent": 8.0,
+            "sessionP95RangeMs": [
+              30.427,
+              75.099
+            ],
+            "sessionP95MedianMs": 32.324
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 25.066,
+            "p95Ms": 58.226,
+            "p99Ms": 62.066,
+            "sessionP50MinMs": 20.864,
+            "sessionP50MaxMs": 25.066,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 205.9,
+            "clientCpuPercent": 5.3,
+            "sessionP95RangeMs": [
+              50.309,
+              62.066
+            ],
+            "sessionP95MedianMs": 58.226
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 4.799,
+            "p95Ms": 13.67,
+            "p99Ms": 14.177,
+            "sessionP50MinMs": 4.335,
+            "sessionP50MaxMs": 13.494,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1402.2,
+            "clientCpuPercent": 17.3,
+            "sessionP95RangeMs": [
+              4.638,
+              14.177
+            ],
+            "sessionP95MedianMs": 5.611
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 21.009,
+            "p95Ms": 61.687,
+            "p99Ms": 72.483,
+            "sessionP50MinMs": 20.687,
+            "sessionP50MaxMs": 33.368,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 226.5,
+            "clientCpuPercent": 5.2,
+            "sessionP95RangeMs": [
+              45.723,
+              72.483
+            ],
+            "sessionP95MedianMs": 52.923
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 6.313,
+            "p95Ms": 13.412,
+            "p99Ms": 15.038,
+            "sessionP50MinMs": 5.021,
+            "sessionP50MaxMs": 11.13,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 677.2,
+            "clientCpuPercent": 15.7,
+            "sessionP95RangeMs": [
+              7.049,
+              15.038
+            ],
+            "sessionP95MedianMs": 14.026
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 17.258,
+            "p95Ms": 64.097,
+            "p99Ms": 95.875,
+            "sessionP50MinMs": 15.061,
+            "sessionP50MaxMs": 30.447,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 58.5,
+            "clientCpuPercent": 4.1,
+            "sessionP95RangeMs": [
+              17.484,
+              95.875
+            ],
+            "sessionP95MedianMs": 18.752
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 11.201,
+            "p95Ms": 28.024,
+            "p99Ms": 97.216,
+            "sessionP50MinMs": 9.36,
+            "sessionP50MaxMs": 13.306,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 71.0,
+            "clientCpuPercent": 5.1,
+            "sessionP95RangeMs": [
+              12.865,
+              97.216
+            ],
+            "sessionP95MedianMs": 23.381
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 18.419,
+            "p95Ms": 38.855,
+            "p99Ms": 78.985,
+            "sessionP50MinMs": 17.103,
+            "sessionP50MaxMs": 30.864,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 40.7,
+            "clientCpuPercent": 3.1,
+            "sessionP95RangeMs": [
+              21.81,
+              78.985
+            ],
+            "sessionP95MedianMs": 37.955
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 4.021,
+            "p95Ms": 13.998,
+            "p99Ms": 31.053,
+            "sessionP50MinMs": 2.575,
+            "sessionP50MaxMs": 7.214,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 252.6,
+            "clientCpuPercent": 15.0,
+            "sessionP95RangeMs": [
+              4.619,
+              31.053
+            ],
+            "sessionP95MedianMs": 8.291
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 20.419,
+            "p95Ms": 55.536,
+            "p99Ms": 92.494,
+            "sessionP50MinMs": 16.895,
+            "sessionP50MaxMs": 25.67,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 36.5,
+            "clientCpuPercent": 3.1,
+            "sessionP95RangeMs": [
+              21.08,
+              92.494
+            ],
+            "sessionP95MedianMs": 55.536
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 4.069,
+            "p95Ms": 9.742,
+            "p99Ms": 49.13,
+            "sessionP50MinMs": 2.986,
+            "sessionP50MaxMs": 8.026,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 235.0,
+            "clientCpuPercent": 16.1,
+            "sessionP95RangeMs": [
+              6.959,
+              49.13
+            ],
+            "sessionP95MedianMs": 8.601
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 53.596,
+            "p95Ms": 103.818,
+            "p99Ms": 129.873,
+            "sessionP50MinMs": 44.706,
+            "sessionP50MaxMs": 81.096,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 123.8,
+            "clientCpuPercent": 7.8,
+            "sessionP95RangeMs": [
+              78.42,
+              129.873
+            ],
+            "sessionP95MedianMs": 82.621
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 50.731,
+            "p95Ms": 137.722,
+            "p99Ms": 159.368,
+            "sessionP50MinMs": 41.617,
+            "sessionP50MaxMs": 122.008,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 147.4,
+            "clientCpuPercent": 13.2,
+            "sessionP95RangeMs": [
+              64.604,
+              159.368
+            ],
+            "sessionP95MedianMs": 77.116
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 61.933,
+            "p95Ms": 145.536,
+            "p99Ms": 213.709,
+            "sessionP50MinMs": 48.262,
+            "sessionP50MaxMs": 74.075,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 83.0,
+            "clientCpuPercent": 4.2,
+            "sessionP95RangeMs": [
+              117.145,
+              213.709
+            ],
+            "sessionP95MedianMs": 137.71
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 37.066,
+            "p95Ms": 70.079,
+            "p99Ms": 73.685,
+            "sessionP50MinMs": 21.146,
+            "sessionP50MaxMs": 50.872,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 237.4,
+            "clientCpuPercent": 15.2,
+            "sessionP95RangeMs": [
+              35.605,
+              73.685
+            ],
+            "sessionP95MedianMs": 48.339
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 58.106,
+            "p95Ms": 123.12,
+            "p99Ms": 134.827,
+            "sessionP50MinMs": 46.266,
+            "sessionP50MaxMs": 61.236,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 97.5,
+            "clientCpuPercent": 4.2,
+            "sessionP95RangeMs": [
+              114.926,
+              134.827
+            ],
+            "sessionP95MedianMs": 122.851
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 16.447,
+            "p95Ms": 26.663,
+            "p99Ms": 31.493,
+            "sessionP50MinMs": 10.803,
+            "sessionP50MaxMs": 25.098,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 388.9,
+            "clientCpuPercent": 18.1,
+            "sessionP95RangeMs": [
+              14.901,
+              31.493
+            ],
+            "sessionP95MedianMs": 21.88
+          }
+        },
+        {
+          "mode": "upload-refused",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 320,
+            "p50Ms": 0.185,
+            "p95Ms": 0.273,
+            "p99Ms": 0.459,
+            "sessionP50MinMs": 0.16,
+            "sessionP50MaxMs": 0.194,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 32.8,
+            "expectedDenials": 320,
+            "denialsPerSecond": 5156.5,
+            "sessionP95RangeMs": [
+              0.212,
+              0.291
+            ],
+            "sessionP95MedianMs": 0.251
+          },
+          "next": {
+            "offered": 320,
+            "p50Ms": 0.367,
+            "p95Ms": 0.666,
+            "p99Ms": 1.4,
+            "sessionP50MinMs": 0.3,
+            "sessionP50MaxMs": 0.401,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 18.4,
+            "expectedDenials": 320,
+            "denialsPerSecond": 2466.3,
+            "sessionP95RangeMs": [
+              0.496,
+              1.212
+            ],
+            "sessionP95MedianMs": 0.513
+          }
+        },
+        {
+          "mode": "upload-refused",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 320,
+            "p50Ms": 0.338,
+            "p95Ms": 0.811,
+            "p99Ms": 1.145,
+            "sessionP50MinMs": 0.283,
+            "sessionP50MaxMs": 0.427,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 94.2,
+            "expectedDenials": 320,
+            "denialsPerSecond": 19725.2,
+            "sessionP95RangeMs": [
+              0.567,
+              1.073
+            ],
+            "sessionP95MedianMs": 0.656
+          },
+          "next": {
+            "offered": 320,
+            "p50Ms": 2.07,
+            "p95Ms": 4.159,
+            "p99Ms": 5.248,
+            "sessionP50MinMs": 1.553,
+            "sessionP50MaxMs": 2.595,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 22.8,
+            "expectedDenials": 320,
+            "denialsPerSecond": 3339.5,
+            "sessionP95RangeMs": [
+              3.129,
+              5.248
+            ],
+            "sessionP95MedianMs": 4.035
+          }
+        },
+        {
+          "mode": "read-triplet",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 120,
+            "accepted": 120,
+            "refused": 0,
+            "p50Ms": 10.349,
+            "p95Ms": 12.119,
+            "p99Ms": 15.411,
+            "sessionP50MinMs": 9.998,
+            "sessionP50MaxMs": 10.787,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 95.4,
+            "clientCpuPercent": 5.2,
+            "sessionP95RangeMs": [
+              10.546,
+              15.411
+            ],
+            "sessionP95MedianMs": 12.291
+          },
+          "next": {
+            "offered": 120,
+            "accepted": 120,
+            "refused": 0,
+            "p50Ms": 1.212,
+            "p95Ms": 1.879,
+            "p99Ms": 2.514,
+            "sessionP50MinMs": 1.094,
+            "sessionP50MaxMs": 1.508,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 820.2,
+            "clientCpuPercent": 15.9,
+            "sessionP95RangeMs": [
+              1.349,
+              2.193
+            ],
+            "sessionP95MedianMs": 1.497
+          }
+        }
+      ]
+    },
+    "currentShared": {
+      "node": "v26.0.0",
+      "scenario": "functions-reference/v1",
+      "sessions": 5,
+      "profile": "reference",
+      "verified": {
+        "konae": {
+          "rows": 2893,
+          "files": 361
+        },
+        "next": {
+          "rows": 2893,
+          "files": 361
+        }
+      },
+      "platform": "Linux-7.0.14-linuxkit-aarch64-with-glibc2.36",
+      "cores": 9,
+      "layout": "shared",
+      "bootToReadyMs": 16317.579,
+      "workerSlots": 2,
+      "admissions": null,
+      "nativeObjects": 1,
+      "nativeBytes": 50123992,
+      "loadStart": [
+        1.5185546875,
+        1.4716796875,
+        1.22607421875
+      ],
+      "loadEnd": [
+        1.68310546875,
+        1.5107421875,
+        1.25390625
+      ],
+      "binaries": {
+        "kernel": "380328d68ab4d28e88fe6fa7c93aae849e2f9360349935308ecea16909753f17",
+        "runner": "aa0343b76e3c51cabbf6aa020d4ca113167bf067d207f00f0a12e4f7d4541e52",
+        "preparer": "75199111227ddea74b8914fa5576a39966d48659205c5fab16b31d5557e0bda3"
+      },
+      "nextVersion": "16.4.6",
+      "checkoutCommit": "e2c85f3f65989df8aa8871488250abfaf573edd9",
+      "changedEntry": {
+        "bootToReadyMs": 18743.35,
+        "newNativeObjects": 1
+      },
+      "cases": [
+        {
+          "mode": "read",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.76,
+            "p95Ms": 5.009,
+            "p99Ms": 6.631,
+            "sessionP50MinMs": 2.558,
+            "sessionP50MaxMs": 3.977,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 313.2,
+            "clientCpuPercent": 5.3,
+            "sessionP95RangeMs": [
+              2.936,
+              5.984
+            ],
+            "sessionP95MedianMs": 3.823
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.391,
+            "p95Ms": 0.826,
+            "p99Ms": 1.453,
+            "sessionP50MinMs": 0.354,
+            "sessionP50MaxMs": 0.619,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2356.9,
+            "clientCpuPercent": 18.1,
+            "sessionP95RangeMs": [
+              0.442,
+              1.066
+            ],
+            "sessionP95MedianMs": 0.559
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.799,
+            "p95Ms": 4.719,
+            "p99Ms": 6.052,
+            "sessionP50MinMs": 2.683,
+            "sessionP50MaxMs": 3.42,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 341.4,
+            "clientCpuPercent": 4.7,
+            "sessionP95RangeMs": [
+              3.152,
+              5.58
+            ],
+            "sessionP95MedianMs": 3.713
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.342,
+            "p95Ms": 0.579,
+            "p99Ms": 1.335,
+            "sessionP50MinMs": 0.324,
+            "sessionP50MaxMs": 0.497,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2655.3,
+            "clientCpuPercent": 18.4,
+            "sessionP95RangeMs": [
+              0.383,
+              0.707
+            ],
+            "sessionP95MedianMs": 0.486
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 3.816,
+            "p95Ms": 5.891,
+            "p99Ms": 7.938,
+            "sessionP50MinMs": 3.694,
+            "sessionP50MaxMs": 4.786,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 246.8,
+            "clientCpuPercent": 3.5,
+            "sessionP95RangeMs": [
+              4.629,
+              6.446
+            ],
+            "sessionP95MedianMs": 5.287
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.817,
+            "p95Ms": 2.917,
+            "p99Ms": 5.786,
+            "sessionP50MinMs": 0.647,
+            "sessionP50MaxMs": 2.301,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1069.8,
+            "clientCpuPercent": 8.7,
+            "sessionP95RangeMs": [
+              1.032,
+              4.035
+            ],
+            "sessionP95MedianMs": 1.445
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.2,
+            "p95Ms": 7.471,
+            "p99Ms": 16.553,
+            "sessionP50MinMs": 4.002,
+            "sessionP50MaxMs": 5.223,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 232.1,
+            "clientCpuPercent": 3.9,
+            "sessionP95RangeMs": [
+              4.741,
+              13.662
+            ],
+            "sessionP95MedianMs": 4.887
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 0.79,
+            "p95Ms": 1.516,
+            "p99Ms": 3.624,
+            "sessionP50MinMs": 0.679,
+            "sessionP50MaxMs": 1.014,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1070.4,
+            "clientCpuPercent": 9.1,
+            "sessionP95RangeMs": [
+              0.939,
+              2.152
+            ],
+            "sessionP95MedianMs": 1.648
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 3.629,
+            "p95Ms": 75.326,
+            "p99Ms": 186.801,
+            "sessionP50MinMs": 2.923,
+            "sessionP50MaxMs": 13.723,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 611.6,
+            "clientCpuPercent": 7.8,
+            "sessionP95RangeMs": [
+              45.911,
+              161.709
+            ],
+            "sessionP95MedianMs": 47.533
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.591,
+            "p95Ms": 14.399,
+            "p99Ms": 34.242,
+            "sessionP50MinMs": 1.57,
+            "sessionP50MaxMs": 8.401,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2608.8,
+            "clientCpuPercent": 17.5,
+            "sessionP95RangeMs": [
+              4.174,
+              34.242
+            ],
+            "sessionP95MedianMs": 9.322
+          }
+        },
+        {
+          "mode": "read",
+          "scope": "member",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 3.538,
+            "p95Ms": 72.139,
+            "p99Ms": 158.926,
+            "sessionP50MinMs": 3.029,
+            "sessionP50MaxMs": 15.104,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 630.1,
+            "clientCpuPercent": 7.7,
+            "sessionP95RangeMs": [
+              38.97,
+              127.946
+            ],
+            "sessionP95MedianMs": 60.285
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 2.242,
+            "p95Ms": 10.765,
+            "p99Ms": 26.572,
+            "sessionP50MinMs": 1.784,
+            "sessionP50MaxMs": 6.165,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 3134.0,
+            "clientCpuPercent": 33.0,
+            "sessionP95RangeMs": [
+              3.586,
+              26.572
+            ],
+            "sessionP95MedianMs": 4.643
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.4,
+            "p95Ms": 76.994,
+            "p99Ms": 145.764,
+            "sessionP50MinMs": 3.982,
+            "sessionP50MaxMs": 11.823,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 466.6,
+            "clientCpuPercent": 6.1,
+            "sessionP95RangeMs": [
+              58.688,
+              97.374
+            ],
+            "sessionP95MedianMs": 81.853
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 4.871,
+            "p95Ms": 12.993,
+            "p99Ms": 21.495,
+            "sessionP50MinMs": 4.213,
+            "sessionP50MaxMs": 8.369,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1479.7,
+            "clientCpuPercent": 9.5,
+            "sessionP95RangeMs": [
+              8.325,
+              21.495
+            ],
+            "sessionP95MedianMs": 10.895
+          }
+        },
+        {
+          "mode": "write",
+          "scope": "member",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 5.455,
+            "p95Ms": 70.047,
+            "p99Ms": 126.498,
+            "sessionP50MinMs": 4.398,
+            "sessionP50MaxMs": 9.836,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 421.3,
+            "clientCpuPercent": 6.6,
+            "sessionP95RangeMs": [
+              60.409,
+              83.278
+            ],
+            "sessionP95MedianMs": 66.235
+          },
+          "next": {
+            "offered": 720,
+            "accepted": 720,
+            "refused": 0,
+            "p50Ms": 5.159,
+            "p95Ms": 14.369,
+            "p99Ms": 20.463,
+            "sessionP50MinMs": 4.392,
+            "sessionP50MaxMs": 8.067,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1384.5,
+            "clientCpuPercent": 11.4,
+            "sessionP95RangeMs": [
+              9.027,
+              20.463
+            ],
+            "sessionP95MedianMs": 10.617
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 9.39,
+            "p95Ms": 16.358,
+            "p99Ms": 19.423,
+            "sessionP50MinMs": 8.227,
+            "sessionP50MaxMs": 10.038,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 101.6,
+            "clientCpuPercent": 3.6,
+            "sessionP95RangeMs": [
+              12.018,
+              19.423
+            ],
+            "sessionP95MedianMs": 16.358
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.654,
+            "p95Ms": 3.843,
+            "p99Ms": 5.594,
+            "sessionP50MinMs": 2.391,
+            "sessionP50MaxMs": 2.957,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 373.4,
+            "clientCpuPercent": 6.2,
+            "sessionP95RangeMs": [
+              2.884,
+              5.594
+            ],
+            "sessionP95MedianMs": 4.381
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 3.41,
+            "p95Ms": 6.78,
+            "p99Ms": 13.143,
+            "sessionP50MinMs": 3.072,
+            "sessionP50MaxMs": 5.004,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 274.6,
+            "clientCpuPercent": 4.2,
+            "sessionP95RangeMs": [
+              4.27,
+              13.143
+            ],
+            "sessionP95MedianMs": 5.03
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 0.415,
+            "p95Ms": 0.722,
+            "p99Ms": 1.324,
+            "sessionP50MinMs": 0.346,
+            "sessionP50MaxMs": 0.489,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2004.2,
+            "clientCpuPercent": 14.6,
+            "sessionP95RangeMs": [
+              0.477,
+              1.324
+            ],
+            "sessionP95MedianMs": 0.924
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 3.527,
+            "p95Ms": 4.244,
+            "p99Ms": 14.43,
+            "sessionP50MinMs": 3.31,
+            "sessionP50MaxMs": 3.684,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 272.0,
+            "clientCpuPercent": 4.8,
+            "sessionP95RangeMs": [
+              3.57,
+              14.43
+            ],
+            "sessionP95MedianMs": 4.443
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 0.528,
+            "p95Ms": 2.668,
+            "p99Ms": 4.849,
+            "sessionP50MinMs": 0.394,
+            "sessionP50MaxMs": 2.329,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1521.4,
+            "clientCpuPercent": 15.1,
+            "sessionP95RangeMs": [
+              0.619,
+              4.849
+            ],
+            "sessionP95MedianMs": 1.165
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 34.112,
+            "p95Ms": 56.551,
+            "p99Ms": 70.371,
+            "sessionP50MinMs": 26.389,
+            "sessionP50MaxMs": 46.416,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 201.7,
+            "clientCpuPercent": 4.8,
+            "sessionP95RangeMs": [
+              40.718,
+              70.371
+            ],
+            "sessionP95MedianMs": 47.489
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 15.095,
+            "p95Ms": 19.906,
+            "p99Ms": 25.802,
+            "sessionP50MinMs": 12.902,
+            "sessionP50MaxMs": 17.809,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 480.4,
+            "clientCpuPercent": 8.1,
+            "sessionP95RangeMs": [
+              15.364,
+              25.802
+            ],
+            "sessionP95MedianMs": 19.906
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 10.393,
+            "p95Ms": 28.884,
+            "p99Ms": 34.87,
+            "sessionP50MinMs": 9.858,
+            "sessionP50MaxMs": 13.467,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 409.3,
+            "clientCpuPercent": 3.6,
+            "sessionP95RangeMs": [
+              28.105,
+              34.87
+            ],
+            "sessionP95MedianMs": 28.595
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.192,
+            "p95Ms": 4.088,
+            "p99Ms": 4.385,
+            "sessionP50MinMs": 1.921,
+            "sessionP50MaxMs": 3.741,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 3066.2,
+            "clientCpuPercent": 17.9,
+            "sessionP95RangeMs": [
+              2.138,
+              4.385
+            ],
+            "sessionP95MedianMs": 2.776
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 16384,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 12.469,
+            "p95Ms": 32.624,
+            "p99Ms": 43.617,
+            "sessionP50MinMs": 10.325,
+            "sessionP50MaxMs": 19.819,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 396.9,
+            "clientCpuPercent": 4.2,
+            "sessionP95RangeMs": [
+              23.772,
+              43.617
+            ],
+            "sessionP95MedianMs": 29.929
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.358,
+            "p95Ms": 3.417,
+            "p99Ms": 3.525,
+            "sessionP50MinMs": 1.911,
+            "sessionP50MaxMs": 2.966,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 2601.3,
+            "clientCpuPercent": 17.2,
+            "sessionP95RangeMs": [
+              2.132,
+              3.525
+            ],
+            "sessionP95MedianMs": 3.101
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 10.949,
+            "p95Ms": 14.532,
+            "p99Ms": 29.626,
+            "sessionP50MinMs": 10.214,
+            "sessionP50MaxMs": 11.768,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 86.8,
+            "clientCpuPercent": 3.3,
+            "sessionP95RangeMs": [
+              11.685,
+              29.626
+            ],
+            "sessionP95MedianMs": 14.918
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 4.475,
+            "p95Ms": 15.029,
+            "p99Ms": 27.598,
+            "sessionP50MinMs": 4.159,
+            "sessionP50MaxMs": 9.789,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 168.4,
+            "clientCpuPercent": 5.2,
+            "sessionP95RangeMs": [
+              6.337,
+              27.598
+            ],
+            "sessionP95MedianMs": 17.904
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 6.511,
+            "p95Ms": 8.824,
+            "p99Ms": 14.826,
+            "sessionP50MinMs": 6.13,
+            "sessionP50MaxMs": 7.473,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 147.8,
+            "clientCpuPercent": 3.6,
+            "sessionP95RangeMs": [
+              7.518,
+              14.826
+            ],
+            "sessionP95MedianMs": 8.817
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 1.048,
+            "p95Ms": 6.914,
+            "p99Ms": 17.541,
+            "sessionP50MinMs": 0.821,
+            "sessionP50MaxMs": 4.339,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 823.8,
+            "clientCpuPercent": 12.6,
+            "sessionP95RangeMs": [
+              1.478,
+              17.541
+            ],
+            "sessionP95MedianMs": 2.995
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 6.861,
+            "p95Ms": 8.946,
+            "p99Ms": 10.567,
+            "sessionP50MinMs": 6.04,
+            "sessionP50MaxMs": 8.021,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 142.9,
+            "clientCpuPercent": 3.6,
+            "sessionP95RangeMs": [
+              7.119,
+              10.567
+            ],
+            "sessionP95MedianMs": 9.163
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 1.164,
+            "p95Ms": 2.936,
+            "p99Ms": 6.224,
+            "sessionP50MinMs": 0.958,
+            "sessionP50MaxMs": 1.767,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 768.8,
+            "clientCpuPercent": 14.2,
+            "sessionP95RangeMs": [
+              1.533,
+              6.224
+            ],
+            "sessionP95MedianMs": 2.705
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 38.983,
+            "p95Ms": 58.878,
+            "p99Ms": 67.071,
+            "sessionP50MinMs": 30.598,
+            "sessionP50MaxMs": 43.529,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 164.3,
+            "clientCpuPercent": 5.8,
+            "sessionP95RangeMs": [
+              44.669,
+              67.071
+            ],
+            "sessionP95MedianMs": 57.031
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 26.764,
+            "p95Ms": 35.801,
+            "p99Ms": 36.466,
+            "sessionP50MinMs": 20.608,
+            "sessionP50MaxMs": 30.148,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 291.9,
+            "clientCpuPercent": 8.9,
+            "sessionP95RangeMs": [
+              30.99,
+              36.466
+            ],
+            "sessionP95MedianMs": 33.105
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 14.747,
+            "p95Ms": 58.28,
+            "p99Ms": 95.835,
+            "sessionP50MinMs": 13.493,
+            "sessionP50MaxMs": 21.166,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 233.2,
+            "clientCpuPercent": 4.5,
+            "sessionP95RangeMs": [
+              49.675,
+              95.835
+            ],
+            "sessionP95MedianMs": 51.413
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 5.034,
+            "p95Ms": 21.746,
+            "p99Ms": 26.151,
+            "sessionP50MinMs": 4.358,
+            "sessionP50MaxMs": 21.511,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1252.2,
+            "clientCpuPercent": 16.2,
+            "sessionP95RangeMs": [
+              4.628,
+              26.151
+            ],
+            "sessionP95MedianMs": 6.013
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 524288,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 17.701,
+            "p95Ms": 52.019,
+            "p99Ms": 54.996,
+            "sessionP50MinMs": 13.369,
+            "sessionP50MaxMs": 24.852,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 230.3,
+            "clientCpuPercent": 5.1,
+            "sessionP95RangeMs": [
+              43.546,
+              54.996
+            ],
+            "sessionP95MedianMs": 52.019
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 6.464,
+            "p95Ms": 8.055,
+            "p99Ms": 9.942,
+            "sessionP50MinMs": 5.273,
+            "sessionP50MaxMs": 7.579,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 1217.7,
+            "clientCpuPercent": 21.8,
+            "sessionP95RangeMs": [
+              5.916,
+              9.942
+            ],
+            "sessionP95MedianMs": 7.278
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 16.757,
+            "p95Ms": 19.353,
+            "p99Ms": 20.078,
+            "sessionP50MinMs": 15.222,
+            "sessionP50MaxMs": 17.655,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 59.3,
+            "clientCpuPercent": 3.6,
+            "sessionP95RangeMs": [
+              18.443,
+              20.078
+            ],
+            "sessionP95MedianMs": 19.643
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 8.979,
+            "p95Ms": 12.777,
+            "p99Ms": 14.284,
+            "sessionP50MinMs": 8.54,
+            "sessionP50MaxMs": 10.442,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 107.6,
+            "clientCpuPercent": 5.4,
+            "sessionP95RangeMs": [
+              11.665,
+              14.284
+            ],
+            "sessionP95MedianMs": 12.777
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 17.655,
+            "p95Ms": 24.267,
+            "p99Ms": 33.924,
+            "sessionP50MinMs": 16.618,
+            "sessionP50MaxMs": 20.186,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 52.9,
+            "clientCpuPercent": 2.9,
+            "sessionP95RangeMs": [
+              17.545,
+              33.924
+            ],
+            "sessionP95MedianMs": 22.741
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 3.165,
+            "p95Ms": 5.769,
+            "p99Ms": 7.568,
+            "sessionP50MinMs": 2.708,
+            "sessionP50MaxMs": 4.728,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 310.6,
+            "clientCpuPercent": 16.4,
+            "sessionP95RangeMs": [
+              4.444,
+              7.568
+            ],
+            "sessionP95MedianMs": 4.973
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 1,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 18.406,
+            "p95Ms": 27.764,
+            "p99Ms": 30.365,
+            "sessionP50MinMs": 17.009,
+            "sessionP50MaxMs": 25.706,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 54.7,
+            "clientCpuPercent": 3.4,
+            "sessionP95RangeMs": [
+              19.006,
+              30.365
+            ],
+            "sessionP95MedianMs": 20.631
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 2.83,
+            "p95Ms": 5.626,
+            "p99Ms": 75.166,
+            "sessionP50MinMs": 2.305,
+            "sessionP50MaxMs": 4.415,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 323.1,
+            "clientCpuPercent": 18.7,
+            "sessionP95RangeMs": [
+              3.897,
+              75.166
+            ],
+            "sessionP95MedianMs": 5.357
+          }
+        },
+        {
+          "mode": "upload",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 49.579,
+            "p95Ms": 85.93,
+            "p99Ms": 91.278,
+            "sessionP50MinMs": 40.857,
+            "sessionP50MaxMs": 55.599,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 126.3,
+            "clientCpuPercent": 6.8,
+            "sessionP95RangeMs": [
+              64.699,
+              91.278
+            ],
+            "sessionP95MedianMs": 77.379
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 49.395,
+            "p95Ms": 68.452,
+            "p99Ms": 72.749,
+            "sessionP50MinMs": 41.838,
+            "sessionP50MaxMs": 59.557,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 142.3,
+            "clientCpuPercent": 10.2,
+            "sessionP95RangeMs": [
+              56.915,
+              72.749
+            ],
+            "sessionP95MedianMs": 66.575
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "public",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 68.492,
+            "p95Ms": 201.292,
+            "p99Ms": 297.845,
+            "sessionP50MinMs": 48.92,
+            "sessionP50MaxMs": 83.528,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 97.6,
+            "clientCpuPercent": 3.7,
+            "sessionP95RangeMs": [
+              119.277,
+              297.845
+            ],
+            "sessionP95MedianMs": 122.869
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 16.52,
+            "p95Ms": 71.114,
+            "p99Ms": 80.971,
+            "sessionP50MinMs": 12.04,
+            "sessionP50MaxMs": 62.23,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 453.1,
+            "clientCpuPercent": 15.6,
+            "sessionP95RangeMs": [
+              14.304,
+              80.971
+            ],
+            "sessionP95MedianMs": 21.917
+          }
+        },
+        {
+          "mode": "ingress",
+          "scope": "member",
+          "size": 2097152,
+          "concurrency": 8,
+          "konae": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 73.535,
+            "p95Ms": 128.831,
+            "p99Ms": 150.409,
+            "sessionP50MinMs": 38.82,
+            "sessionP50MaxMs": 77.813,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 93.0,
+            "clientCpuPercent": 4.0,
+            "sessionP95RangeMs": [
+              121.56,
+              150.409
+            ],
+            "sessionP95MedianMs": 128.896
+          },
+          "next": {
+            "offered": 60,
+            "accepted": 60,
+            "refused": 0,
+            "p50Ms": 18.145,
+            "p95Ms": 26.175,
+            "p99Ms": 29.911,
+            "sessionP50MinMs": 12.952,
+            "sessionP50MaxMs": 25.003,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 356.7,
+            "clientCpuPercent": 13.5,
+            "sessionP95RangeMs": [
+              17.792,
+              29.911
+            ],
+            "sessionP95MedianMs": 26.256
+          }
+        },
+        {
+          "mode": "upload-refused",
+          "scope": "public",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 320,
+            "p50Ms": 0.189,
+            "p95Ms": 0.276,
+            "p99Ms": 0.421,
+            "sessionP50MinMs": 0.163,
+            "sessionP50MaxMs": 0.205,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 31.2,
+            "expectedDenials": 320,
+            "denialsPerSecond": 5102.3,
+            "sessionP95RangeMs": [
+              0.216,
+              0.315
+            ],
+            "sessionP95MedianMs": 0.27
+          },
+          "next": {
+            "offered": 320,
+            "p50Ms": 0.356,
+            "p95Ms": 0.59,
+            "p99Ms": 2.647,
+            "sessionP50MinMs": 0.317,
+            "sessionP50MaxMs": 0.388,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 18.7,
+            "expectedDenials": 320,
+            "denialsPerSecond": 2365.8,
+            "sessionP95RangeMs": [
+              0.511,
+              0.814
+            ],
+            "sessionP95MedianMs": 0.581
+          }
+        },
+        {
+          "mode": "upload-refused",
+          "scope": "public",
+          "size": null,
+          "concurrency": 8,
+          "konae": {
+            "offered": 320,
+            "p50Ms": 0.352,
+            "p95Ms": 0.912,
+            "p99Ms": 1.08,
+            "sessionP50MinMs": 0.285,
+            "sessionP50MaxMs": 0.423,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 92.7,
+            "expectedDenials": 320,
+            "denialsPerSecond": 16997.7,
+            "sessionP95RangeMs": [
+              0.522,
+              1.08
+            ],
+            "sessionP95MedianMs": 0.85
+          },
+          "next": {
+            "offered": 320,
+            "p50Ms": 2.104,
+            "p95Ms": 4.212,
+            "p99Ms": 4.966,
+            "sessionP50MinMs": 1.726,
+            "sessionP50MaxMs": 2.431,
+            "refusalP50Ms": null,
+            "clientCpuPercent": 24.1,
+            "expectedDenials": 320,
+            "denialsPerSecond": 3541.5,
+            "sessionP95RangeMs": [
+              3.444,
+              4.966
+            ],
+            "sessionP95MedianMs": 3.871
+          }
+        },
+        {
+          "mode": "read-triplet",
+          "scope": "member",
+          "size": null,
+          "concurrency": 1,
+          "konae": {
+            "offered": 120,
+            "accepted": 120,
+            "refused": 0,
+            "p50Ms": 10.248,
+            "p95Ms": 12.293,
+            "p99Ms": 13.322,
+            "sessionP50MinMs": 9.668,
+            "sessionP50MaxMs": 11.173,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 96.7,
+            "clientCpuPercent": 5.0,
+            "sessionP95RangeMs": [
+              10.75,
+              13.322
+            ],
+            "sessionP95MedianMs": 11.853
+          },
+          "next": {
+            "offered": 120,
+            "accepted": 120,
+            "refused": 0,
+            "p50Ms": 1.246,
+            "p95Ms": 4.133,
+            "p99Ms": 6.213,
+            "sessionP50MinMs": 0.895,
+            "sessionP50MaxMs": 1.817,
+            "refusalP50Ms": null,
+            "successfulPerSecond": 771.3,
+            "clientCpuPercent": 16.7,
+            "sessionP95RangeMs": [
+              1.282,
+              6.076
+            ],
+            "sessionP95MedianMs": 2.092
+          }
+        }
+      ]
+    }
+  },
+  "legacyS3": {
+    "0/1": {
+      "release": {
+        "n": 30,
+        "p50Ms": 205.63,
+        "p95Ms": 217.342,
+        "trialP95RangeMs": [
+          207.121,
+          218.671
+        ],
+        "meanS3Requests": 6,
+        "meanHeadPublications": 1
+      },
+      "current": {
+        "n": 30,
+        "p50Ms": 206.61,
+        "p95Ms": 224.697,
+        "trialP95RangeMs": [
+          208.846,
+          234.482
+        ],
+        "meanS3Requests": 6,
+        "meanHeadPublications": 1
+      }
+    },
+    "0/8": {
+      "release": {
+        "n": 240,
+        "p50Ms": 1062.683,
+        "p95Ms": 1624.883,
+        "trialP95RangeMs": [
+          1616.637,
+          1635.414
+        ],
+        "meanS3Requests": 48,
+        "meanHeadPublications": 8
+      },
+      "current": {
+        "n": 240,
+        "p50Ms": 804.667,
+        "p95Ms": 963.2,
+        "trialP95RangeMs": [
+          957.584,
+          973.844
+        ],
+        "meanS3Requests": 24,
+        "meanHeadPublications": 2
+      }
+    },
+    "15/1": {
+      "release": {
+        "n": 30,
+        "p50Ms": 324.186,
+        "p95Ms": 335.525,
+        "trialP95RangeMs": [
+          325.621,
+          346.441
+        ],
+        "meanS3Requests": 6,
+        "meanHeadPublications": 1
+      },
+      "current": {
+        "n": 30,
+        "p50Ms": 323.287,
+        "p95Ms": 339.387,
+        "trialP95RangeMs": [
+          322.432,
+          340.184
+        ],
+        "meanS3Requests": 6,
+        "meanHeadPublications": 1
+      }
+    },
+    "15/8": {
+      "release": {
+        "n": 240,
+        "p50Ms": 1555.329,
+        "p95Ms": 2535.381,
+        "trialP95RangeMs": [
+          2049.989,
+          2563.471
+        ],
+        "meanS3Requests": 48,
+        "meanHeadPublications": 8
+      },
+      "current": {
+        "n": 240,
+        "p50Ms": 1125.792,
+        "p95Ms": 1420.36,
+        "trialP95RangeMs": [
+          1075.138,
+          1448.096
+        ],
+        "meanS3Requests": 24,
+        "meanHeadPublications": 2
+      }
+    }
+  }
+}
