@@ -1,5 +1,3 @@
-//! Immutable source versions whose references share the installation database.
-
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -225,16 +223,15 @@ async fn load(config: &StorageConfig, id: &str, reference: &str) -> Result<Versi
     Ok(version)
 }
 
-async fn restore(root: &Path, id: &str, version: &Version) -> Result<()> {
-    validate(version, id)?;
+fn draft_settings_with_recovered_publication(
+    root: &Path,
+    id: &str,
+    version: &Version,
+    recovered: Option<&Installed>,
+) -> Result<(Settings, bool)> {
     let mut settings = version.settings.clone();
-    let existing = match tokio::fs::read(layout::record(root, id)).await {
-        Ok(bytes) => Some(serde_json::from_slice::<Installed>(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
     let mut mismatch = false;
-    if let Some(existing) = &existing {
+    if let Some(existing) = recovered {
         let local = Settings::read(root, id)?;
         let released = sources::capture_released_state(root, id, &local, existing)?;
         let effective = |released: &crate::ReleasedSettings| -> Result<Value> {
@@ -255,10 +252,21 @@ async fn restore(root: &Path, id: &str, version: &Version) -> Result<()> {
             }
             None => true,
         };
-        // The app's recovered data remains bound to its own published rules.
         settings.released = Some(released);
         settings.modules = local.modules;
     }
+    Ok((settings, mismatch))
+}
+
+async fn restore(root: &Path, id: &str, version: &Version) -> Result<()> {
+    validate(version, id)?;
+    let existing = match tokio::fs::read(layout::record(root, id)).await {
+        Ok(bytes) => Some(serde_json::from_slice::<Installed>(&bytes)?),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let (settings, mismatch) =
+        draft_settings_with_recovered_publication(root, id, version, existing.as_ref())?;
     let installed = existing.as_ref().or(version.installed.as_ref());
     if mismatch || installed.is_some() && !layout::dist(root, id).is_dir() {
         tokio::fs::create_dir_all(layout::private(root, id)).await?;

@@ -1,5 +1,3 @@
-//! A per-app import resumes from confirmed staged bytes before the app serves again.
-
 use super::*;
 use crate::app_recovery::{
     StorageConfig,
@@ -58,14 +56,38 @@ pub fn has_pending(root: &Path, id: &str) -> Result<bool> {
     Ok(exists)
 }
 
-fn control(root: &Path, pending: &Pending) -> Result<()> {
-    let connection = crate::installation::database::open(root)?;
-    install(&connection)?;
-    connection.execute(
-        "INSERT INTO installation_app_imports(app_id,pending) VALUES(?1,?2)",
-        params![pending.app, serde_json::to_string(pending)?],
-    )?;
-    connection.verify_read()
+struct ConfirmedImport(Pending);
+
+impl ConfirmedImport {
+    fn register(state: &AppState, pending: Pending) -> Result<Self> {
+        let result = (|| {
+            let connection = crate::installation::database::open(&state.data_root)?;
+            install(&connection)?;
+            connection.execute(
+                "INSERT INTO installation_app_imports(app_id,pending) VALUES(?1,?2)",
+                params![pending.app, serde_json::to_string(&pending)?],
+            )?;
+            connection.verify_read()
+        })();
+        if result.is_err() {
+            state.app_recovery.mark_unavailable(&pending.app);
+        }
+        result?;
+        Ok(Self(pending))
+    }
+
+    fn recover(root: &Path) -> Result<impl Iterator<Item = Result<Self>>> {
+        let connection = crate::installation::database::open(root)?;
+        install(&connection)?;
+        let entries = connection
+            .prepare("SELECT pending FROM installation_app_imports ORDER BY app_id")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        connection.verify_read()?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| Ok(Self(serde_json::from_str(&entry)?))))
+    }
 }
 
 fn maintenance_path(root: &Path, id: &str) -> PathBuf {
@@ -345,14 +367,9 @@ async fn replace_configured(
             return Err(error);
         }
     };
-    // After this write, a restart completes the import from the immutable package.
-    if let Err(error) = control(&state.data_root, &pending) {
-        // A failed WAL acknowledgement can still have committed this control. Keep the app paused.
-        state.app_recovery.mark_unavailable(id);
-        return Err(error);
-    }
-    apply(state, &config, &pending).await?;
-    if pending.release.is_some() {
+    let confirmed = ConfirmedImport::register(state, pending)?;
+    apply(state, &config, &confirmed).await?;
+    if confirmed.0.release.is_some() {
         let activated = async {
             ensure!(crate::deployments::retain_recovered_build(&build, &layout::folder(&state.data_root, id), id).await?,
                 "The imported publication needs its build regenerated.");
@@ -374,7 +391,8 @@ async fn replace_configured(
     Ok(change)
 }
 
-async fn apply(state: &AppState, config: &StorageConfig, pending: &Pending) -> Result<()> {
+async fn apply(state: &AppState, config: &StorageConfig, confirmed: &ConfirmedImport) -> Result<()> {
+    let pending = &confirmed.0;
     ensure!(
         pending.version == 1
             && crate::runtime::valid_app_id(&pending.app)
@@ -406,7 +424,6 @@ async fn apply(state: &AppState, config: &StorageConfig, pending: &Pending) -> R
             .await?;
         let main = layout::database(&root, id);
         crate::app_recovery::repository::validate_restored(&cut_root, id, &cut, &main)?;
-        // Uploading through the live FileStore happens only after the control is confirmed.
         crate::app_recovery::repository::publish_verified_file_blobs(
             &cut_root,
             id,
@@ -438,7 +455,7 @@ async fn apply(state: &AppState, config: &StorageConfig, pending: &Pending) -> R
         )
         .await?;
         crate::files::invalidate_file_index(&live_files);
-        crate::app_recovery::repository::validate_auxiliary_state(&state.data_root, id)?;
+        crate::app_recovery::repository::verify_file_owners_against_identity(&state.data_root, id)?;
         state.app_recovery.verify_available(id).await?;
         if let Some(release) = &pending.release {
             let marker = layout::private(&state.data_root,id).join(crate::installation::source_objects::REBUILD_PENDING);
@@ -487,19 +504,8 @@ pub async fn resume_pending(state: &AppState) -> Result<()> {
 }
 
 async fn resume_configured(state: &AppState, config: &StorageConfig) -> Result<()> {
-    let entries = {
-        let connection = crate::installation::database::open(&state.data_root)?;
-        install(&connection)?;
-        let entries = connection
-            .prepare("SELECT pending FROM installation_app_imports ORDER BY app_id")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        connection.verify_read()?;
-        entries
-    };
-    for entry in entries {
-        let pending: Pending = serde_json::from_str(&entry)?;
-        apply(state, &config, &pending).await?;
+    for confirmed in ConfirmedImport::recover(&state.data_root)? {
+        apply(state, config, &confirmed?).await?;
     }
     restore_backup_catalogue(state)?;
     Ok(())
@@ -717,31 +723,53 @@ mod tests {
             repository,
             database,
         )?;
+        let identity = root.join("incoming-identity.sqlite");
+        let usage = root.join("incoming-usage.sqlite");
+        AuthService::open(&layout::identity(&original, id))?;
+        AuthService::open(&identity)?;
+        for (path, value) in [
+            (layout::identity(&original, id), "before"),
+            (layout::usage(&original, id), "before"),
+            (identity.clone(), "imported"),
+            (usage.clone(), "imported"),
+        ] {
+            let connection = Connection::open(path)?;
+            connection.execute_batch("CREATE TABLE import_fixture(value TEXT);")?;
+            connection.execute("INSERT INTO import_fixture VALUES (?1)", [value])?;
+        }
         auxiliary::enroll_app(&original, &state.app_recovery, &config, id).await?;
         let incoming = root.join("incoming.sqlite");
         Connection::open(&incoming)?.execute_batch(
             "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('imported');",
         )?;
-        // Auxiliary replacements finish, then the held main reader makes its replacement fail.
         let held = crate::app_recovery::open_read_only(&layout::database(&original, id))?;
-        let failed = replace_configured(
+        let error = replace_configured(
             &state,
             &deployment,
             Incoming {
                 database: Some(incoming),
-                identity: None,
+                identity: Some(identity),
                 files: None,
-                usage: None,
+                usage: Some(usage),
             },
             None,
             &config,
             None,
         )
-        .await;
-        assert!(
-            failed.is_err(),
-            "The held main reader must prevent image replacement."
-        );
+        .await
+        .err()
+        .context("The held main reader allowed image replacement.")?;
+        assert!(error.is::<tokio::sync::TryLockError>(), "{error:#}");
+        for kind in [Kind::Identity, Kind::Usage] {
+            let connection =
+                crate::app_recovery::open_read_only(&auxiliary::path(&original, id, kind)?)?;
+            let value: String =
+                connection.query_row("SELECT value FROM import_fixture", [], |row| row.get(0))?;
+            connection.verify_read()?;
+            assert_eq!(value, "imported");
+        }
+        let value: String = held.query_row("SELECT value FROM fixture", [], |row| row.get(0))?;
+        assert_eq!(value, "before");
         assert!(has_pending(&original, id)?);
         assert!(crate::maintenance::pause(&original, id).is_some());
         drop(held);

@@ -129,7 +129,6 @@ impl<B: Backend> Session<B> {
         }
     }
 
-    /// Both the installation and the authenticated user can require TLS.
     fn requires_tls(&self) -> bool {
         self.config.require_tls || match &self.login {
             Login::SignedIn { user, .. } => self.backend.user_requires_tls(user),
@@ -137,8 +136,10 @@ impl<B: Backend> Session<B> {
         }
     }
 
-    /// Checks protection at passive setup and again before each transfer.
-    pub(super) fn data_policy(&self) -> Option<Reply> {
-        (self.requires_tls() && !self.data_private).then(|| Reply::new(534, "Data connections must be encrypted. Use PROT P."))
+    pub(super) fn admit_data_connection(&self) -> Result<(), Reply> {
+        if self.requires_tls() && !self.data_private {
+            return Err(Reply::new(534, "Data connections must be encrypted. Use PROT P."));
+        }
+        Ok(())
     }
 }

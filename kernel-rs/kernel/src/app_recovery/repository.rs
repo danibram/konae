@@ -780,8 +780,7 @@ fn app_files(root: &Path) -> Result<Vec<String>> {
     Ok(output)
 }
 
-/// Validate file ownership against the independently recovered identity head.
-pub(crate) fn validate_auxiliary_state(root: &Path, app_id: &str) -> Result<()> {
+pub(crate) fn verify_file_owners_against_identity(root: &Path, app_id: &str) -> Result<()> {
     let settings = Settings::read(root, app_id)?;
     let identity = layout::identity(root, app_id);
     let fence = super::open_read_only(&identity)?;

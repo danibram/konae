@@ -32,7 +32,6 @@ async fn exercise_listener(tls: bool) {
     a.manifest["ftps"] = json!({"version":1,"destinations":{
         "meter":{"kind":"device","folder":"readings","transport":"plain-allowed"}
     }});
-    // The default on an existing declaration remains TLS-required.
     let mut b = a.clone();
     b.id = Uuid::new_v4().to_string();
     b.project_id = b.id.clone();

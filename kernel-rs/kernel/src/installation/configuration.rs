@@ -1,5 +1,3 @@
-//! Installation-owned configuration backed by an encrypted immutable object.
-
 use std::{
     collections::BTreeMap,
     fs,
@@ -183,7 +181,6 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
     }
-    // Consumers start only after every file has been restored successfully.
     for name in FILES {
         let destination = root.join(name);
         if !snapshot.files.contains_key(*name) {
