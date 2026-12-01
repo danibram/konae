@@ -1,0 +1,372 @@
+use std::{
+    cell::Cell,
+    collections::{HashMap, VecDeque, hash_map::Entry},
+    ffi::{c_char, c_int, c_void},
+    path::Path,
+    rc::Rc,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use axum::{http::StatusCode, response::Response};
+use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi, types::Value};
+use tokio::{runtime::Handle, sync::oneshot};
+
+use crate::server::{ACTION_REQUEST, ActionRequest};
+use crate::{ActionDefinition, ActionLock, AppState, Deployment, Ran, action_lock};
+
+const MAX_QUEUED: usize = 64;
+const MAX_BATCH: usize = 8;
+
+type Reply = std::result::Result<Result<Ran>, Response>;
+
+#[derive(Default)]
+pub(crate) struct Queues(Mutex<HashMap<String, VecDeque<Job>>>);
+
+impl Queues {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, VecDeque<Job>>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+struct Job {
+    revision: String,
+    private: bool,
+    action: ActionDefinition,
+    params: Vec<Value>,
+    request: ActionRequest,
+    reply: oneshot::Sender<Reply>,
+}
+
+impl Job {
+    fn cancelled(&self) -> bool {
+        self.reply.is_closed() || self.request.cancellation.is_cancelled()
+    }
+
+    fn matches(&self, deployment: &Deployment) -> bool {
+        self.revision == deployment.artifact_version
+            && self.private == crate::is_private(deployment)
+            && crate::modules::is_on(&deployment.modules, "actions")
+    }
+}
+
+pub(super) fn eligible_request(
+    state: &AppState,
+    deployment: &Deployment,
+    action: &ActionDefinition,
+) -> Option<ActionRequest> {
+    if !eligible(action) || !state.app_recovery.protects(&deployment.id) {
+        return None;
+    }
+    ACTION_REQUEST.try_with(Clone::clone).ok()
+}
+
+fn eligible(action: &ActionDefinition) -> bool {
+    action.kind == "mutation"
+        && action.issue.is_none()
+        && action.signal.is_none()
+        && action.notify.is_none()
+        && action.subscribe.is_none()
+}
+
+pub(super) async fn submit(
+    state: &AppState,
+    deployment: &Deployment,
+    action: &ActionDefinition,
+    params: Vec<Value>,
+    request: ActionRequest,
+) -> Reply {
+    let (reply, response) = oneshot::channel();
+    let job = Job {
+        revision: deployment.artifact_version.clone(),
+        private: crate::is_private(deployment),
+        action: action.clone(),
+        params,
+        request,
+        reply,
+    };
+    let app = &deployment.id;
+    let writer = {
+        let mut queues = state.guards.action_commits.lock();
+        match queues.entry(app.clone()) {
+            Entry::Vacant(entry) => {
+                entry.insert(VecDeque::from([job]));
+                Some(Writer {
+                    state: state.clone(),
+                    app: app.clone(),
+                    registered: true,
+                })
+            }
+            Entry::Occupied(mut entry) => {
+                let queue = entry.get_mut();
+                if queue.len() == MAX_QUEUED {
+                    queue.retain(|job| !job.cancelled());
+                    if queue.len() == MAX_QUEUED {
+                        return Err(crate::http::rate_limited(crate::limits::STATEMENT_WAIT));
+                    }
+                }
+                queue.push_back(job);
+                None
+            }
+        }
+    };
+    if let Some(writer) = writer {
+        tokio::spawn(writer.serve());
+    }
+    response
+        .await
+        .unwrap_or_else(|_| Err(unavailable("The action writer stopped.")))
+}
+
+struct Writer {
+    state: AppState,
+    app: String,
+    registered: bool,
+}
+
+impl Writer {
+    fn has_work(&mut self) -> bool {
+        let mut queues = self.state.guards.action_commits.lock();
+        if queues[&self.app].is_empty() {
+            queues.remove(&self.app);
+            self.registered = false;
+            return false;
+        }
+        true
+    }
+
+    async fn serve(mut self) {
+        while self.has_work() {
+            let lock = action_lock(&self.state, &self.app, "mutation").await;
+            let mut jobs = {
+                let mut queues = self.state.guards.action_commits.lock();
+                let queue = queues.get_mut(&self.app).expect("registered writer");
+                queue.retain(|job| !job.cancelled());
+                // Start with the jobs that are already waiting when the lock becomes available.
+                queue
+                    .drain(..queue.len().min(MAX_BATCH))
+                    .collect::<Vec<_>>()
+            };
+            let current = crate::deployment_by_id(&self.state, &self.app).await;
+            for job in jobs.extract_if(.., |job| {
+                !current
+                    .as_ref()
+                    .is_some_and(|deployment| job.matches(deployment))
+            }) {
+                let _ = job.reply.send(Err(crate::error(
+                    StatusCode::CONFLICT,
+                    "The app changed while the action was waiting. Retry the request.",
+                )));
+            }
+            if jobs.is_empty() {
+                continue;
+            }
+
+            let state = self.state.clone();
+            let app = self.app.clone();
+            if tokio::task::spawn_blocking(move || publish_batch(state, &app, jobs, lock))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if self.registered {
+            self.state.guards.action_commits.lock().remove(&self.app);
+        }
+    }
+}
+
+fn unavailable(message: &str) -> Response {
+    crate::error(StatusCode::SERVICE_UNAVAILABLE, message)
+}
+
+enum Outcome {
+    Sql(Result<Ran>),
+    Busy(Duration),
+    Cancelled,
+}
+
+fn publish_batch(state: AppState, app: &str, mut jobs: Vec<Job>, _lock: ActionLock) {
+    // The blocking task owns the app lock and each request's copy gate through publication.
+    match execute_batch(&state, app, &mut jobs) {
+        Ok(outcomes) => {
+            for (job, outcome) in jobs.into_iter().zip(outcomes) {
+                let response = match outcome {
+                    Outcome::Sql(result) => Ok(result),
+                    Outcome::Busy(wait) => Err(crate::http::rate_limited(wait)),
+                    Outcome::Cancelled => continue,
+                };
+                let _ = job.reply.send(response);
+            }
+        }
+        Err(error) => {
+            state.app_recovery.mark_unavailable(app);
+            eprintln!("Could not confirm grouped SQLite actions for app {app}: {error:#}");
+            for job in jobs {
+                let _ = job.reply.send(Err(unavailable(
+                    "The app database could not confirm its S3 commit.",
+                )));
+            }
+        }
+    }
+}
+
+fn execute_batch(state: &AppState, app: &str, jobs: &mut [Job]) -> Result<Vec<Outcome>> {
+    let runtime = Handle::current();
+    state.app_recovery.ensure_available(app)?;
+    let database = state
+        .app_recovery
+        .database(app)
+        .context("The app has no S3 writer.")?;
+    let mut external = None;
+    let mut connection = None;
+    let mut frames = Vec::with_capacity(jobs.len());
+    let mut outcomes = Vec::with_capacity(jobs.len());
+
+    for job in jobs {
+        if job.cancelled() {
+            outcomes.push(Outcome::Cancelled);
+            continue;
+        }
+        let permit = match runtime.block_on(state.guards.statement_permit(app)) {
+            Ok(permit) => permit,
+            Err(wait) => {
+                outcomes.push(Outcome::Busy(wait));
+                continue;
+            }
+        };
+        if job.cancelled() {
+            outcomes.push(Outcome::Cancelled);
+            continue;
+        }
+        state.app_recovery.ensure_available(app)?;
+        if connection.is_none() {
+            external = Some(runtime.block_on(database.begin_external_commit())?);
+            connection = Some(BatchConnection::open(&crate::layout::database(
+                &state.data_root,
+                app,
+            ))?);
+        }
+        let outcome = if job.cancelled() {
+            Outcome::Cancelled
+        } else {
+            let connection = connection.as_mut().expect("group connection is open");
+            Outcome::Sql(connection.transaction(
+                &mut frames,
+                &job.action,
+                std::mem::take(&mut job.params),
+            )?)
+        };
+        drop(permit);
+        outcomes.push(outcome);
+    }
+
+    if let Some(external) = external {
+        if !frames.is_empty() {
+            runtime.block_on(database.confirm_external_commits(frames))?;
+        }
+        drop(connection);
+        runtime.block_on(database.verify_reader())?;
+        state.app_recovery.ensure_available(app)?;
+        external.finish();
+    }
+    Ok(outcomes)
+}
+
+#[derive(Default)]
+struct WalCapture {
+    frame: Cell<u32>,
+    invalid: Cell<bool>,
+}
+
+unsafe extern "C" fn observe_commit(
+    context: *mut c_void,
+    _database: *mut ffi::sqlite3,
+    _name: *const c_char,
+    frames: c_int,
+) -> c_int {
+    let capture = unsafe { &*context.cast::<WalCapture>() };
+    if frames <= 0 || capture.frame.replace(frames as u32) != 0 {
+        capture.invalid.set(true);
+    }
+    ffi::SQLITE_OK
+}
+
+struct BatchConnection {
+    // SQLite closes before the memory used by its WAL hook is freed.
+    connection: Connection,
+    capture: Rc<WalCapture>,
+}
+
+impl BatchConnection {
+    fn open(path: &Path) -> Result<Self> {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        ensure!(
+            mode.eq_ignore_ascii_case("wal"),
+            "The app database is outside WAL mode."
+        );
+        crate::app_data::restrict_app_database(&connection, Default::default())?;
+
+        let capture = Rc::new(WalCapture::default());
+        // Installing the hook disables SQLite's automatic checkpoint on this connection.
+        unsafe {
+            ffi::sqlite3_wal_hook(
+                connection.handle(),
+                Some(observe_commit),
+                Rc::as_ptr(&capture).cast_mut().cast(),
+            );
+        }
+        Ok(Self {
+            connection,
+            capture,
+        })
+    }
+
+    fn transaction(
+        &mut self,
+        frames: &mut Vec<u32>,
+        action: &ActionDefinition,
+        params: Vec<Value>,
+    ) -> Result<Result<Ran>> {
+        let connection = &mut self.connection;
+        crate::app_data::arm_deadline(connection)?;
+        unsafe { ffi::sqlite3_set_last_insert_rowid(connection.handle(), 0) };
+        let result = (|| {
+            let tx = connection.transaction()?;
+            let ran = super::run_mutation_on_connection(&tx, action, params)?;
+            tx.commit()?;
+            Ok(ran)
+        })();
+
+        ensure!(
+            connection.is_autocommit(),
+            "The action left a transaction open."
+        );
+        ensure!(
+            !self.capture.invalid.get(),
+            "The action emitted an invalid WAL boundary."
+        );
+        let frame = self.capture.frame.replace(0);
+        if frame != 0 {
+            ensure!(result.is_ok(), "A failed action emitted a WAL boundary.");
+            ensure!(
+                frames.last().is_none_or(|last| *last < frame),
+                "WAL boundaries did not increase."
+            );
+            frames.push(frame);
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -53,6 +53,10 @@ After enrollment and after a replacement, an existing user signs in, reads their
 
 The Kernel confirms a Server Action, Function or Files write only after S3 records the recovery point.
 
+When several SQL mutations are waiting to write to the same protected app, the Kernel can publish up to eight in one batch. Each Server Action keeps its own SQLite transaction and result. A single mutation starts as soon as the writer is available. This applies to mutations without a Signal, notification, document issue or subscription.
+
+The Kernel splits the batch at transaction boundaries when the encoded write-ahead log would exceed 64 MiB per segment. If the writer stops during publication, the replacement recovers the commits that the S3 head already includes. A client that lost its response can therefore find its change after recovery. Use an app-level idempotency key for operations a client may retry.
+
 When the Kernel prepares a new recovery point, it reuses encrypted blocks from the last confirmed point. An indexed file with the same ID, size and SHA-256 keeps its block references. So the Kernel can confirm the change without reading that file again from active storage.
 
 Server Action queries and GET Functions with database access read confirmed data from local SQLite. The Kernel checks the current S3 head once before it replies. Responses ready before the check starts can share it. If the Kernel cannot verify the head, or finds that another Kernel took over, it returns HTTP 503.
