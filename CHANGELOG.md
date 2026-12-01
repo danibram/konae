@@ -12,6 +12,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Changed
 
+- Concurrent SQL mutations in the same S3-protected app can share a publication, reducing wait time under load. Each Server Action still succeeds only after S3 confirms its commit. [How writes are confirmed](./docs/app-recovery.md#how-writes-are-confirmed)
 - App destinations and installation listener settings now use `ftp.json`. Rename existing `ftps.json` files before publishing or restarting. The previous filename is no longer read.
 
 ### Fixed

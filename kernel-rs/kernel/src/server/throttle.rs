@@ -157,6 +157,7 @@ impl RateLimiter {
 }
 
 pub struct Guards {
+    pub(crate) action_commits: crate::actions::group_commit::Queues,
     pub anonymous_actions: RateLimiter,
     pub signed_in_actions: RateLimiter,
     pub registrations: RateLimiter,
@@ -181,6 +182,7 @@ pub struct StatementPermit {
 impl Guards {
     pub fn new(trusted_proxies: Vec<IpAddr>) -> Self {
         Self {
+            action_commits: Default::default(),
             anonymous_actions: RateLimiter::new(
                 ANONYMOUS_ACTIONS,
                 ANONYMOUS_ACTIONS_PERIOD,

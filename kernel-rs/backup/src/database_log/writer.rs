@@ -271,16 +271,61 @@ impl Writer {
         frames: u32,
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
-        self.require_ready()?;
-        ensure!(
-            self.external.active.load(Ordering::Acquire),
-            "External SQLite commit has no active database guard."
-        );
+        self.require_external_commit()?;
         self.usable = false;
         let sequence = self.capture_and_publish(frames, app_cut).await?;
         self.usable = true;
         self.external.update_deadline(self.lease.deadline());
         Ok(sequence)
+    }
+
+    pub(super) async fn confirm_external_commits(&mut self, frames: &[u32]) -> Result<u64> {
+        self.require_external_commit()?;
+        if frames.is_empty() {
+            return Ok(self.sequence());
+        }
+
+        self.usable = false;
+        let result = self.publish_external_commits(frames).await;
+        if result.is_ok() {
+            self.usable = true;
+        } else {
+            self.external.lost.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    fn require_external_commit(&self) -> Result<()> {
+        self.require_ready()?;
+        ensure!(
+            self.external.active.load(Ordering::Acquire),
+            "External SQLite commit has no active database guard."
+        );
+        Ok(())
+    }
+
+    async fn publish_external_commits(&mut self, frames: &[u32]) -> Result<u64> {
+        let (mut input, mut cursor) = self.open_wal()?;
+        for boundaries in cursor.plan_segments(frames)? {
+            let segment = cursor.capture_commits(&mut input, boundaries)?;
+            self.repository.renew_if_due(&mut self.lease).await?;
+            self.repository.append(&mut self.lease, &segment).await?;
+            self.wal = Some(cursor.clone());
+            self.external.update_deadline(self.lease.deadline());
+        }
+        self.repository.require_writer(&self.lease)?;
+        Ok(self.sequence())
+    }
+
+    fn open_wal(&self) -> Result<(File, WalCursor)> {
+        let mut wal_path = self.path.as_os_str().to_os_string();
+        wal_path.push("-wal");
+        let mut input = File::open(wal_path).context("Could not open the committed SQLite WAL.")?;
+        let cursor = match &self.wal {
+            Some(cursor) => cursor.clone(),
+            None => WalCursor::open(&mut input)?,
+        };
+        Ok((input, cursor))
     }
 
     async fn capture_and_publish(
@@ -291,17 +336,10 @@ impl Writer {
         let segment = if frames == 0 {
             None
         } else {
-            let mut wal_path = self.path.as_os_str().to_os_string();
-            wal_path.push("-wal");
-            let mut input =
-                File::open(wal_path).context("Could not open the committed SQLite WAL.")?;
-            if self.wal.is_none() {
-                self.wal = Some(WalCursor::open(&mut input)?);
-            }
-            self.wal
-                .as_mut()
-                .expect("open cursor")
-                .capture(&mut input, frames)?
+            let (mut input, mut cursor) = self.open_wal()?;
+            let segment = cursor.capture(&mut input, frames)?;
+            self.wal = Some(cursor);
+            segment
         };
         let sequence = match segment {
             Some(segment) => {

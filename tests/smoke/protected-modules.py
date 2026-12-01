@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import sqlite3
@@ -84,7 +85,6 @@ def publish(port, owner):
 
 
 def install_ftps(root):
-    control, passive = smoke["reserve_port"](), smoke["reserve_port"]()
     openssl = root / "openssl.cnf"
     openssl.write_text("[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n"
                        "[dn]\nCN=module-drill\n[ext]\nsubjectAltName=IP:127.0.0.1\n")
@@ -93,11 +93,16 @@ def install_ftps(root):
                     "-keyout", str(root / "ftps-key.pem")], check=True, capture_output=True)
     (root / "ftps-key.pem").chmod(0o600)
     settings = root / "ftp.json"
-    settings.write_text(json.dumps({"bind": f"127.0.0.1:{control}", "passivePorts": [passive, passive],
+    settings.write_text(json.dumps({"bind": "127.0.0.1:0", "passivePorts": [30000, 30031],
                                     "certificate": "ftps.pem", "privateKey": "ftps-key.pem",
                                     "credentials": [LEGACY]}))
     settings.chmod(0o600)
-    return control
+
+
+def ftps_control_port(log):
+    listener = re.compile(r"FTPS listener is accepting explicit TLS connections at 127\.0\.0\.1:(\d+),")
+    smoke["cut"]["wait"](lambda: listener.search(log.read_text()), "FTPS listener did not start")
+    return int(listener.search(log.read_text()).group(1))
 
 
 def upload(root, port, username, password):
@@ -191,7 +196,7 @@ def run_case(args, env, root, source, host, owner, kind, phase, typst):
     root.mkdir()
     original = root / "writer"
     shutil.copytree(source, original)
-    ftp_port = install_ftps(original)
+    install_ftps(original)
     bucket = f"module-{kind}-{phase}"
     subprocess.run(["mc", "mb", f"lab/{bucket}"], check=True, capture_output=True)
     base = dict(env, KONAE_TEST_S3_BUCKET=bucket, KONAE_DATA_DIR=str(original))
@@ -211,7 +216,8 @@ def run_case(args, env, root, source, host, owner, kind, phase, typst):
     ticket = None
     with smoke["S3Gate"](base["KONAE_TEST_S3_ENDPOINT"]) as gate:
         bootstrap = smoke["durability_settings"](base, app_id=APP, bootstrap=True, endpoint=gate.endpoint)
-        with smoke["server"](args.binary, bootstrap) as (port, process):
+        writer_log = root / "writer.log"
+        with smoke["server"](args.binary, bootstrap, log_path=writer_log) as (port, process):
             _, member = smoke["app_login"](port, host, smoke["ACCOUNTS"][0])
             if kind == "ftps-member":
                 ticket = smoke["call"](port, host, "ftps_upload_create", {"destination": "photos"}, member)
@@ -231,6 +237,7 @@ def run_case(args, env, root, source, host, owner, kind, phase, typst):
                         "name": "invoices.issue", "input": {"id": "invoice"},
                     }, member)
             else:
+                ftp_port = ftps_control_port(writer_log)
                 credential = ticket or LEGACY
 
                 def submit():
