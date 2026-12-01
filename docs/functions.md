@@ -85,6 +85,8 @@ This example answers `GET /api/hello` with JSON. It needs no sign-in, no Server 
 - Access defaults to `authenticated`. `actions` defaults to an empty list.
 - The entry must name a source file under `app/functions/`.
 
+Several HTTP Functions can use the same `entry`. Export one `handle` and route requests by `new URL(request.url).pathname`. Give each mount its own methods, access, and Server Actions in `functions.json`. The Kernel applies the declaration for the matched mount. The StarlingMonkey runner can reuse the prepared component when the bundled bytes match, and each request still gets a fresh instance.
+
 When a function uses Server Actions, its allowlist can name queries and mutations without external effects. It cannot name actions with `notify`, `issue`, `signal`, `schedule`, `subscribe`, HTTP routes, grants, granted access, or a `then` target of an outgoing call. The build and Kernel check the declaration and artifact. The Kernel checks the allowlist, action schema, action access and actor bindings on every call.
 
 ## Call Server Actions from a function
