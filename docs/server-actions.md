@@ -2,7 +2,7 @@
 
 A Server Action is a named SQL statement declared in `actions.json`, and the only way a published app reaches its database. The page sends the name and an input. The SQL stays on the Kernel.
 
-Start here for any read or write. Small declarations on an action add a guard, an email, a timer, a webhook route or an outgoing call. Reach for a [server function](./functions.md) only when you need code between the request and the rows. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose. A function can call the Server Actions its allowlist names. The Kernel still checks each action's access and bindings, and the function cannot run SQL of its own.
+Start here for any read or write. Small declarations on an action add a guard, an email, a timer, a webhook route or an outgoing call. Use a [server function](./functions.md) when you need code between the request and the rows, or when several Actions must commit together. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose. A function can call the Server Actions its allowlist names. The Kernel still checks each action's access and bindings, and the function cannot run SQL of its own.
 
 ## What happens on a call
 

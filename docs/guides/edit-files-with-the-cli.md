@@ -101,7 +101,7 @@ bun run konae -- tool app_invitations_create '{"projectId":"app_...","emails":["
 
 ## What differs from the editor preview
 
-`dev` runs the same Kernel as a Deployment, so HTTP routes, the schedule timer, notice email, Usage and the call outbox all work there. The editor preview has none of them. The Validation Gate checks the schema, `actions.json` and whether any page runs the app. It also refuses a Capsule that uses `miniapp.files` while the `files` module is off.
+`konae dev` runs HTTP routes and records Usage locally. It captures email and outbound calls as test events. To run a scheduled mutation or cron job locally, use `konae test schedule`. See [Preview and Deployment differences](../divergences.md) for what you can test in each place.
 
 ## Read next
 
