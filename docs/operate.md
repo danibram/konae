@@ -27,7 +27,7 @@ One process answers every host of the installation. In local mode, the data dire
 5. **Turn on copies.** Installation storage enables copies in its bucket. In local mode, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both. See [Data directory and copies](#data-directory-and-copies).
 6. **Choose where file bytes live.** Installation storage uses its bucket. In local mode, leave bytes in each app folder or set `KONAE_S3_BUCKET`. See [File bytes in a bucket](#file-bytes-in-a-bucket).
 7. **Admit owners.** On `konae`, the setup key creates the first owner. Every later owner needs an invitation code you issue. See [Owner admission](#owner-admission).
-8. **Add what the apps need.** Documents, FTPS, App MCP and Functions each need operator setup. See [Configure Documents, FTPS and App MCP](#configure-documents-ftps-and-app-mcp) and [Function workers](#function-workers). [Owner sign-in with Clerk](./clerk-owner-access.md) and [S3 app recovery](./app-recovery.md) are optional.
+8. **Add what the apps need.** Documents, FTP / FTPS, App MCP and Functions each need operator setup. See [Configure Documents, FTPS and App MCP](#configure-documents-ftps-and-app-mcp), [Function workers](#function-workers) and [Owner sign-in with Clerk](./clerk-owner-access.md).
 
 ## Check it worked
 
@@ -55,7 +55,7 @@ The defaults suit one machine. Do these before another machine can reach the ins
 - **Put a proxy in front.** The proxy terminates TLS for the domain, for `*.<domain>` and for every custom domain, and forwards `Host` unchanged. The Kernel issues no certificate. `ops/nginx.local.conf` is the local stack's proxy, without TLS.
 - **Trust the proxy.** List the proxy's address in `KONAE_TRUSTED_PROXIES`. Otherwise every visitor shares one rate-limit bucket.
 - **Require verified email.** Set `KONAE_ACCOUNT_VERIFICATION=required` and a mail transport, so nobody holds an account for an email they did not prove. On `konae`, set `KONAE_MAIL_SECRET` as well.
-- **Turn on copies.** Set `KONAE_COPY_DIR` or `KONAE_COPY_S3=1`, with `KONAE_COPY_SECRET` for S3. Local storage needs a copy that survives loss of its disk.
+- **Turn on copies.** Installation storage schedules encrypted copies in its bucket. For local storage, set `KONAE_COPY_DIR` or `KONAE_COPY_S3=1`, with `KONAE_COPY_SECRET` for S3. Keep the copy off the live volume.
 - **Pick a home app.** To serve an app at the domain's root, give its path address the name `konae-home`. Without an app on that name, the root answers not found. [`examples/site`](../examples/site/README.md) is a home ready to publish, with the docs inside it.
 
 ## Data directory and copies
@@ -97,22 +97,31 @@ Stop the old server and keep a copy of its data directory before starting the ne
 
 Migration writes a temporary database, checks schema objects, row values, integrity and foreign keys, then installs `konae.sqlite`. It preserves the original databases. An interrupted migration restarts from those originals. A schema collision or unsupported version stops startup without replacing them.
 
-If `konae.sqlite` already exists beside legacy databases, startup requires a completed migration record. It does not merge later changes from those legacy files or overwrite an unrelated destination. Preserve both if startup reports a conflict. After migration, sign in, inspect an existing project and conversation, then restart and repeat those reads before retiring the originals. On a standalone Kernel, verify an app instead of an owner project.
+If `konae.sqlite` already exists beside legacy databases, startup requires a completed migration record. It does not merge later changes from those legacy files or overwrite an unrelated destination. Preserve both if startup reports a conflict. After migration, sign in, inspect an existing project and conversation, then restart and repeat those reads before retiring the originals. On a standalone Kernel, sign in to an app and read a known row. Later writes go to `konae.sqlite`. Rolling back the binary requires a compatible backup from before the upgrade.
 
 ### Installation storage in S3
 
-Set `KONAE_DATA_DIR` and one private bucket with the `KONAE_STORAGE_*` settings below. S3 holds the confirmed installation and app state, sources, uploaded files and scheduled copies. A persistent write succeeds only after S3 confirms it. Each database has its own confirmation record; writes do not require a transaction across all apps.
+Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports conditional writes with ETags. The bucket holds confirmed installation and app state, saved drafts, published sources, uploaded files and scheduled copies. SQLite still runs on local disk. Each protected database has its own S3 confirmation record.
 
-Keep the bucket credentials and encryption secret outside the local directory. Provider credentials and the files named by the FTP listener's TLS certificate and private-key paths still need external configuration. The installation snapshot includes `ftp.json`, `mcp-app-clients.json` and the optional `mail-key`.
+Keep the bucket credentials and encryption secret outside the local directory. The configuration snapshot includes `ftp.json`, `mcp-app-clients.json` and the optional `mail-key`. Supply the server's environment settings, provider credentials and the TLS certificate and key files separately on the replacement.
 
-Both binaries have passed recovery from an empty directory with two apps, app accounts, rows, private files and distinct saved and published sources. The checks rebuilt the published apps and served them after restarting. Installation tests also cover owner accounts, projects, conversations, source upload failure, a second writer, S3 outage and a lost commit response. Rehearse recovery with your own apps before changing a live destination.
+Choose the operation by the state you need. To recover the latest confirmed state after disk loss, start the server with the same bucket and secret. To rewind to a named scheduled copy, run [Restore an earlier S3 copy](#restore-an-earlier-s3-copy).
 
-1. Stop the server and preserve its original directory and any existing storage destinations.
-2. For first adoption without legacy durability, set `KONAE_STORAGE_SECRET`, the bucket connection settings and `KONAE_STORAGE_BOOTSTRAP=1`. Bootstrap creates a new recovery point; it does not overwrite an existing one. If it refuses unavailable published sources or an existing file destination, resolve that refusal before proceeding.
-3. After successful adoption, remove `KONAE_STORAGE_BOOTSTRAP`. If the result was ambiguous, remove it and recover with the same bucket and secret before retrying a write.
-4. To rehearse disk loss, stop the original server and start the replacement with an empty directory, the same storage settings and bootstrap unset. Rebuild any pending apps, then check login, rows and private files. On Konae, also inspect projects, saved sources and conversations.
+#### Enable installation storage
 
-An enrolled directory refuses to open as local storage when its S3 settings are missing. Changing a bucket name is not a migration. The file-only `KONAE_S3_*` and copy-only `KONAE_COPY_S3_*` settings do not activate installation recovery.
+1. Stop the server. Preserve the data directory and any existing file or copy destinations. If you already use `KONAE_DURABILITY_*`, follow [Convert legacy app recovery](#convert-legacy-app-recovery). Migrate any legacy Calls rows before enrolling the installation. [Queue migration](./architecture.md#migrating-the-legacy-queues)
+2. Set `KONAE_STORAGE_SECRET` and the [bucket connection settings](#environment-variables). Set `KONAE_STORAGE_BOOTSTRAP=1` for the first start. Bootstrap creates a new recovery point. If it refuses missing published sources or a different file destination, resolve that refusal before continuing.
+3. Check that the server starts, then remove `KONAE_STORAGE_BOOTSTRAP` from its configuration. If startup reports an ambiguous result, try recovery with bootstrap unset and the same bucket and secret before retrying bootstrap.
+
+An enrolled directory requires its original bucket settings. `KONAE_S3_*` and `KONAE_COPY_S3_*` configure the file and copy stores for installations that keep their authoritative state on disk.
+
+#### Recover the latest confirmed state
+
+1. Stop the original server if it is still running. On the replacement, set `KONAE_DATA_DIR` to an empty directory and supply the same `KONAE_STORAGE_*` settings, with bootstrap unset.
+2. Start the server. If it reports an existing writer, confirm the original server has stopped. Retry after its lease expires.
+3. If any app is waiting for its published build, follow [Rebuild a recovered publication](#rebuild-a-recovered-publication). Before routing traffic, sign in to each app and check a known row and a private file. On Konae, also inspect projects, saved drafts and conversations.
+
+[ADR-0021](./adr/0021-s3-holds-the-confirmed-sqlite-history.md#verification-and-limits) records the empty-directory recovery checks on both binaries and their limits.
 
 #### Convert legacy app recovery
 
@@ -122,10 +131,15 @@ The command retains the original app repository, bucket and encryption secret. I
 
 #### Rebuild a recovered publication
 
-Recovery preserves saved drafts separately from published sources. New recovery points omit `dist/` and `server/`; an app without its build stays unavailable until reconstructed. Stop the server and use its binary to extract the published sources into a new folder. From a Konae source checkout, this sequence builds and installs them:
+Recovery preserves saved drafts separately from published sources. New recovery points omit `dist/` and `server/`. An app stays unavailable until its published build is ready. Stop the server and extract the published sources into a new folder.
 
 ```sh
 kernel rebuild --app <id> --sources-out /tmp/published-app
+```
+
+If the Capsule uses npm packages, install them in the extracted folder's `app/` directory as you would for a normal build. From a Konae source checkout, build the folder and install the artifacts.
+
+```sh
 bun run konae -- build --dir /tmp/published-app
 kernel rebuild --app <id> --folder /tmp/published-app
 ```
@@ -134,21 +148,28 @@ Use the `konae` server binary in place of `kernel` for a Konae installation. Kee
 
 #### Configuration and historical copies
 
-To change the captured installation configuration, stop the server, edit its files and run `konae storage-config-save` or `kernel storage-config-save` with bootstrap unset. The command confirms and reads back the new snapshot before the next start. An ordinary recovery restores the confirmed configuration; editing local files alone does not update S3.
+To change the captured installation configuration, stop the server and edit its files. Run `konae storage-config-save` or `kernel storage-config-save` with bootstrap unset. The command confirms and reads back the new snapshot. Restart the server to apply it. Recovery reads the confirmed snapshot, so on its own a local edit is lost on restart.
 
-Historical restore writes new versions to the existing storage heads. It keeps a record in S3 so an interrupted restore can resume even after losing its local staging directory. If startup reports that it completed a pending restore, restart before serving. Apps restored from the copy must already have S3 repositories. Apps absent from the restored catalog stay unavailable even if their newer folders remain on disk. Rebuild publications whose artifacts are missing.
+Follow [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) to return to a scheduled point.
 
-Recovery retires queued deliveries whose outcome is unknown. Tests cover the SQLite state changes; they do not cover killing a process immediately after a real external SMTP or HTTP provider accepts a delivery.
+#### How protected writes are confirmed
+
+The Kernel acknowledges protected app writes after S3 confirms them. When several browser or runtime MCP SQL mutations wait for the same app's writer, the Kernel can publish up to eight together. Each Action has its own SQLite transaction and result. A lone mutation starts as soon as the writer is available. The group excludes mutations that declare a Signal, notice or document issue.
+
+The Kernel splits the write-ahead log at transaction boundaries to fit the 64 MiB segment limit. After a lost response, check the app before retrying. Any commit already recorded in S3 can reappear after recovery. For a retriable mutation, design its SQL around a unique operation ID supplied by the caller.
+
+Recovery retires queued deliveries whose outcome is unknown. Check the recipient service before replacing an uncertain delivery. [Recovery verification and limits](./adr/0021-s3-holds-the-confirmed-sqlite-history.md#verification-and-limits)
 
 
 ### Scheduled copies
 
-Installation storage schedules copies in its bucket. For local storage, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default. Each copy does this:
+Installation storage schedules copies in its bucket. For local storage, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default.
 
-1. It takes every app's data and identity locks in turn.
-2. It snapshots the app's SQLite files with `VACUUM INTO`.
-3. It copies the app's folder.
-4. It writes `manifest.json` with the size and SHA-256 of every file.
+1. The Kernel pauses writers while it opens SQLite snapshot readers and stages files that can change in place.
+2. It lets writers resume, then copies and compacts the SQLite images from that point.
+3. It publishes the verified files and writes `manifest.json` with the size and SHA-256 of each file.
+
+[How a copy admits writers](./reference/store-inventory.md#how-a-copy-admits-writers)
 
 A directory copy appears under its final name only when it is complete. An S3 copy is complete once its manifest is uploaded.
 
@@ -227,7 +248,7 @@ To repair the history:
 
 ### Restore
 
-To move to a new volume or machine, restore a copy into an empty data directory, then start the Kernel.
+If the live data directory was authoritative, restore its copy into an empty directory, then start the server. If you use `KONAE_STORAGE_*`, follow [Recover the latest confirmed state](#recover-the-latest-confirmed-state) for disk loss, or [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) to rewind the existing repositories.
 
 ```sh
 KONAE_DATA_DIR=/data konae restore --from /mnt/copies
@@ -287,9 +308,23 @@ Stop the Kernel before you run `reconcile`. For a held restore of an encrypted S
 
 An app that was in maintenance before the copy stays in maintenance after a restore, because its state travels in the copy.
 
+#### Restore an earlier S3 copy
+
+This command rewinds the installation's confirmed state, including app data, by writing new versions to the existing S3 heads. Every app in the selected copy must already have its S3 repository. The copy must have a revocation record the Kernel can reconcile.
+
+1. Stop the server. Keep its `KONAE_STORAGE_*` settings with bootstrap unset. If the copy was written with a separate `KONAE_COPY_SECRET`, supply that secret too.
+2. Set `COPY_ID` to the intended copy ID and run the installed server binary. Use `kernel` in place of `konae` on a standalone installation.
+
+    ```sh
+    konae restore --from "s3://${KONAE_STORAGE_S3_BUCKET}/copies/" --copy "$COPY_ID"
+    ```
+
+3. Start the server. If it reports that it finished an interrupted restore, start it again. The restore record lives in S3, so this also works after loss of local staging.
+4. Rebuild any pending publications. Sign in again and check the apps, rows and private files you expected at that point. On Konae, check the project list too. An app absent from the restored catalog stays unavailable even if its folder still exists.
+
 ### File bytes in a bucket
 
-With `KONAE_S3_BUCKET` set, the installation keeps live files under `files/` in that bucket. Otherwise it keeps them in each app's `data/files/`. The app's `data/files/index.json` records which files exist and who may read them. The browser transfers files through the Kernel. See the [file store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md).
+With installation storage, the Kernel keeps live files under `files/` in the `KONAE_STORAGE_S3_BUCKET` bucket. In local mode, it keeps bytes in each app's `data/files/` unless you set `KONAE_S3_BUCKET` for files alone. The app's `data/files/index.json` records which Files entries exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
 
 To keep live files on disk and send encrypted copies to S3:
 
@@ -698,7 +733,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_DURABILITY_S3_REGION` | `us-east-1` | Region of the recovery bucket. |
 | `KONAE_DURABILITY_S3_PATH_STYLE` | `1` | Set to `0` to address the recovery bucket by hostname. |
 | `KONAE_COPY_DIR` | unset | Directory, on another disk, that receives scheduled copies of the data directory. It must be outside `KONAE_DATA_DIR`. |
-| `KONAE_COPY_S3` | unset | `1` sends scheduled copies to `copies/` in the copy destination bucket. Dedicated `KONAE_COPY_S3_*` settings select that destination. Without them, copies use the legacy `KONAE_S3_*` bucket and credentials. |
+| `KONAE_COPY_S3` | `1` with installation storage, unset otherwise | `1` sends scheduled copies to `copies/`. Installation storage uses its own bucket. In local mode, copies use the dedicated `KONAE_COPY_S3_*` settings or fall back to `KONAE_S3_*`. |
 | `KONAE_COPY_S3_BUCKET` | unset | Bucket for remote copies and their revocation records. Set with `KONAE_COPY_S3_ENDPOINT`, `KONAE_COPY_S3_ACCESS_KEY` and `KONAE_COPY_S3_SECRET_KEY`. The live file store still follows `KONAE_S3_BUCKET`. |
 | `KONAE_COPY_S3_ENDPOINT` | unset | Endpoint for the dedicated copy bucket. |
 | `KONAE_COPY_S3_REGION` | `us-east-1` | Region for the dedicated copy bucket. |
@@ -708,7 +743,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_COPY_HEALTH_DIR` | `$KONAE_DATA_DIR/.copy-health` | Directory for per-target attempt records and verified restore receipts. |
 | `KONAE_COPY_STAGE_BYTES` | available staging space | Upper bound in bytes for the local staging area of a copy. Available disk space can lower the bound. |
 | `KONAE_COPY_READERS` | `512` | Maximum number of open file readers the Kernel can hold while preparing a copy. |
-| `KONAE_COPY_SECRET` | unset | Secret of at least 32 characters that encrypts every file of a copy sent to S3 with AES-256-GCM. `restore` needs the same secret to open such a copy. The secret also signs each copy's manifest and each revocation entry sent to S3, and `restore` from S3 refuses a copy or an entry whose signature is missing or wrong. Directory copies stay unencrypted and unsigned. |
+| `KONAE_COPY_SECRET` | `KONAE_STORAGE_SECRET` with installation storage, unset otherwise | Secret of at least 32 bytes. It encrypts S3 copies with AES-256-GCM and signs their manifests and revocation entries. Supply the same secret for restore. Ordinary directory copies are unencrypted and unsigned. |
 | `KONAE_COPY_V3_DIR` | unset | Local block-copy repository outside the data directory. The path ends in `copies-v3/<32 lowercase hex digits>`. Requires `KONAE_COPY_SECRET`. |
 | `KONAE_COPY_V3_S3` | unset | 32-digit lowercase hex ID for a block-copy repository in the configured copy bucket. Use a different ID for each repository. Requires `KONAE_COPY_SECRET`. |
 | `KONAE_COPY_V3_SECRET` | derived from `KONAE_COPY_SECRET` | Optional data secret for new v3 blocks. Use at least 32 bytes. |

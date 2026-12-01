@@ -14,7 +14,7 @@ flowchart LR
   end
   subgraph app["The app, on the Kernel"]
     SA["Server Actions<br/>named SQL"]
-    FN["Functions<br/>TypeScript code"]
+    FN["Functions<br/>JavaScript or TypeScript"]
     DB[("Database, accounts, files")]
   end
   subgraph out["What the app sends out"]
@@ -27,7 +27,7 @@ flowchart LR
   B -->|"/api/..."| FN
   S -->|"HTTP route on an action"| SA
   S -->|"/api/..."| FN
-  D -->|"FTPS"| DB
+  D -->|"FTP / FTPS"| DB
   M -->|"App MCP, read-only"| SA
   FN -->|"allowlisted actions"| SA
   SA --> DB
@@ -36,7 +36,7 @@ flowchart LR
   SA -.->|"issue"| P
 ```
 
-Server Actions sit in the middle. Almost every path to the rows goes through one, including the paths from Functions and from MCP clients. That is why the rules in `actions.json` hold whoever calls: a browser, a service, a device or an agent.
+The Kernel checks the rules in `actions.json` whenever it runs a Server Action. Those checks apply to Action calls from pages, HTTP routes, Functions and App MCP. The file store checks upload credentials and file access separately.
 
 ## The base: Server Actions
 
@@ -74,7 +74,7 @@ Small additions to an action cover the common needs, with no code:
 
 ## Server Actions or Functions
 
-A Function is TypeScript the Kernel runs for an HTTP request or a cron job. It exists for logic that one SQL statement cannot express. A Function still cannot touch the database directly. It calls the Server Actions its declaration allows, and the Kernel checks each call as if the page had made it.
+A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request or a cron job. Use one when you need to parse input, use an npm package or run several Actions in one transaction. The Kernel applies each Action's rules to the caller the Function represents.
 
 ```mermaid
 flowchart TB
@@ -82,19 +82,19 @@ flowchart TB
   Q1 -->|"yes"| SA["Server Action"]
   Q1 -->|"no"| Q2{"Do you need to parse a payload,<br/>loop, branch or use an npm package<br/>between the request and the rows?"}
   Q2 -->|"yes"| FN["Function that calls<br/>Server Actions"]
-  Q2 -->|"no"| Q3{"Can the page call<br/>two actions in a row?"}
-  Q3 -->|"yes"| SA2["Two Server Actions"]
-  Q3 -->|"no"| FN
+  Q2 -->|"no"| Q3{"Must several writes<br/>commit together?"}
+  Q3 -->|"yes"| FN
+  Q3 -->|"no"| SA2["Two Server Actions"]
 ```
 
-Start with a Server Action. Reach for a Function only when you need code between the request and the rows.
+Start with a Server Action. Use a Function when the work needs code between the request and the rows, or when several Actions must commit together.
 
 | | Server Action | Function |
 | --- | --- | --- |
-| What you write | One SQL statement in `actions.json` | A TypeScript handler in `app/functions/` |
+| What you write | One SQL statement per query or mutation in `actions.json` | A JavaScript or TypeScript handler in `app/functions/` |
 | Who calls it | The page, an HTTP route, the timer, an MCP client | An HTTP request to its mount, or a cron job |
 | Reaches the database | Directly, with its one statement | Only through allowlisted Server Actions |
-| Checked before Apply | Yes, against `schema.sql` | Its declaration. The build checks its bundle |
+| Checked before Apply | Yes, against `schema.sql` | Its declaration. A local build also type-checks TypeScript handlers and their imports |
 | Runs in the editor preview | Yes | No. Use `konae dev` or a Deployment |
 | Status | Stable | Experimental. The operator must set up a runner |
 
@@ -102,7 +102,7 @@ A Function cannot send email, record a Signal, issue a document or make an outgo
 
 ### Example: import a list of tasks
 
-One SQL statement cannot split a pasted list into rows. A Function can, and it still writes each row through `tasks.add`.
+Turn on `functions`, `auth` and `actions`. Save this declaration as `app/functions.json` in an app without Functions. The handler splits a pasted list into titles and calls `tasks.add` for each one.
 
 ```json
 {
@@ -119,15 +119,25 @@ One SQL statement cannot split a pasted list into rows. A Function can, and it s
 }
 ```
 
+Save the handler as `app/functions/import.ts`.
+
 ```ts
-export async function handle(request, context) {
-  const lines = (await request.text()).split("\n").map((line) => line.trim()).filter(Boolean);
-  for (const title of lines) await context.actions.call("tasks.add", { title });
-  return Response.json({ added: lines.length });
+import { actions, type FunctionContext } from "konae:actions";
+
+export async function handle(request: Request, context: FunctionContext<"import">) {
+	const titles = (await request.text()).split("\n").map((line) => line.trim()).filter(Boolean);
+	if (titles.some((title) => title.length > 200)) {
+		return Response.json({ error: "title_too_long" }, { status: 400 });
+	}
+	const client = actions(context);
+	for (const title of titles) {
+		await client.call("tasks.add", { title });
+	}
+	return Response.json({ added: titles.length });
 }
 ```
 
-The Kernel fixes the caller before the handler runs, so `tasks.add` binds the same user the session names. The handler cannot pass another user's ID. A POST to a Function that calls actions needs an `Idempotency-Key` header, so a retry does not add the rows twice. See [Server functions](./functions.md).
+The Kernel binds `tasks.add` to the signed-in user and commits the rows together after a successful response. Send an `Idempotency-Key` with the POST. If you lose the response, repeat the same request with the same key. If the rows committed, the Kernel answers `409 idempotency_replay`. [Function transactions and retries](./functions.md#transactions-and-retries)
 
 ## Run work on a timer: schedule or cron
 
@@ -175,7 +185,7 @@ The three store bytes in the same app file store, so an export carries them all.
 | [FTP / FTPS](./ftps.md) | A signed-in app user with a 10-minute credential, or a device with a permanent credential the owner issues | The upload, kept in the app's file store | A meter that uploads a reading file every hour |
 | [File intake](./file-intake.md) | A declared source. Today its bytes arrive through a legacy FTPS binding or `konae test intake` | One version per new content, and a mutation that records it in a row | A camera that overwrites `latest.jpg`, where each new image becomes a row |
 
-Use Files unless the sender has no browser. FTP / FTPS destinations receive files from devices and tools. TLS is required by default; an older sender can use FTP when both its destination and the installation allow it. File intake exists when each new version of a file must become a row, exactly once, even after a crash or a retry.
+Use Files for uploads from an app page. FTP / FTPS destinations receive files from devices and tools. The destination requires TLS by default. A sender can use plain FTP when both its destination and the installation allow it. Use File intake when the app must keep each new version and run a mutation once for that version.
 
 ## Send things out of the app
 
@@ -190,7 +200,7 @@ App MCP is read-only and works per app user. The agent signs in as that user and
 
 ## Turn a piece on
 
-Each piece beyond pages and Server Actions belongs to a module the owner turns on: `actions`, `auth`, `files`, `http`, `calls`, `functions`, `documents`, `file-intake`, `mcp` and others. Both the Gate and the Kernel refuse an app that uses a module that is off. Turn one on in App settings under Modules, or with `module_set`, then read it back with `modules_read`. See [Manage app modules](./guides/manage-modules.md).
+Server Actions use `actions` and app accounts use `auth`. Other pieces such as Files, Documents and App MCP have their own modules. In a local folder, set modules in `konae.json`. On a published app, use **App settings > Modules** or call `module_set` and read it back with `modules_read`. A cron declaration enables Functions and the Actions it needs at publish. FTP / FTPS has its own destination declaration and listener settings. [Manage app modules](./guides/manage-modules.md)
 
 Every piece on this page travels in the app folder. An export carries its declarations, its rows and its files, and another Kernel runs them the same way. Signing secrets and FTPS credentials stay behind, and API keys arrive revoked. The owner sets or issues them again on the new installation.
 

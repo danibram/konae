@@ -8,6 +8,7 @@ These are not bugs to paper over. Say them when they matter.
 | --- | --- | --- |
 | [Content Security Policy](#preview-and-published-app) | Applies none | Refuse inline handlers, other-origin fetches, WebAssembly and `eval` |
 | [Routes, timers, email, Usage and calls](#what-the-preview-lacks) | Has none of them | A Deployment runs them. `konae dev` captures email and calls, pauses schedule timers and has test controls |
+| [Functions](./functions.md#build-and-run) | Does not run Functions | Both use the configured Functions runner |
 | [Page paths and `<head>` tags](#what-the-preview-lacks) | One `srcDoc` document with no app URL | Resolve declared page paths and write the head |
 | [Email](#email-on-konae-dev) | Sends none | `konae dev` writes it to a local file. A Deployment sends it |
 | [File size](#file-size) | Refuses a file over 2 MiB | Refuse at `KONAE_FILE_MAX_BYTES`, 2 MiB by default |

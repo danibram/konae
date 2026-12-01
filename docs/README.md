@@ -1,36 +1,24 @@
 # Konae overview
 
-Konae lets a person who does not write code, and a person who does, make the same small app and take it to another machine with its accounts, its data and its rules.
+Konae turns a sentence into a small web app with sign-in, saved data and its own address. The app is one folder, so you can take it to another machine with its accounts, its data and its rules. A person who does not write code describes it. A person who writes code edits the same files. Both hit the same checks.
 
 ## What you get
 
-A Konae app is a small web app kept in one folder. The folder holds the pages, the database, the app's accounts, and its files.
+A Konae app keeps its pages, database, accounts and uploaded files in one folder. Both ways to build it use that same folder.
 
-## How the pieces fit
-
-A page uses [Server Actions](./server-actions.md) to read or change rows. Each Action has a name, inputs, and rules about who can call it. The Kernel applies those rules when an Action runs.
-
-| When you need to | Use | How it fits |
-| --- | --- | --- |
-| Run code for an HTTP request or cron job | [Functions](./functions.md) | A JavaScript or TypeScript handler can parse input or run several steps. It reads and writes rows through the Server Actions you allow it to call. |
-| Let an app user's assistant read their rows | [App MCP](./mcp-app-tools.md) | Expose a chosen authenticated query Action as a read-only MCP tool. The query runs as the signed-in app user. |
-| Issue an invoice or certificate as a private PDF | [Documents](./documents.md) | A mutation freezes the row values for the PDF. A query decides who can download it. |
-| Accept an upload from someone using the app | [Files](./guides/upload-files.md) | The page uploads to the app's file store and can save the returned file ID in a row with an Action. |
-| Receive files from a scanner or another FTPS client | [FTPS](./ftps.md) | The installation's TLS listener accepts uploads at destinations the app declares and stores the files in the app's file store. |
-| Keep each new version a source sends for the same path | [File intake](./file-intake.md) | The app stores each accepted version and can run a named mutation once per version. A legacy FTPS binding or a local test supplies the file. |
-
-The [owner's MCP](./mcp-tools.md) manages the project and publishes it. App MCP exposes the app's chosen queries to its users.
-
-[What Konae offers](./what-konae-offers.md) shows the paths between callers, Actions, and data, with examples for each choice.
-
-## Make an app
-
-Both ways to make an app end up with the same folder.
-
-- **In the editor.** Describe the app in plain words. A build agent writes the files, and you press Deploy.
+- **In the editor.** Describe the app in plain words. A build agent writes the files, and you press **Deploy**.
 - **In a folder.** Write the files yourself with the `konae` CLI, run them on your machine, and publish them.
 
-The editor and the server run the same checks on the app, and refuse a broken app with the same sentence. An app that passes in the editor also runs on another machine.
+An agent uses the owner's MCP at `/mcp` to do the same work. With `write` it creates the project and saves the files. With `publish` it deploys. [MCP tools and guide topics](./mcp-tools.md) lists the calls, and the read-back for each one.
+
+From the first publish the app has accounts, its database and an address. Photos, email, timers and webhooks are pieces you add. [What Konae offers](./what-konae-offers.md) shows when to pick each one.
+
+## Start
+
+- [Make your first app in the editor](./guides/first-app-from-the-editor.md). You need an API key from Anthropic, OpenAI or OpenRouter for the build agent.
+- [Make your first app with the CLI](./guides/edit-files-with-the-cli.md). Run the app locally before you sign in to publish.
+
+To run Konae yourself, start with the repository's [README](../README.md#run-it-locally), then [Operate an installation](./operate.md).
 
 ```mermaid
 flowchart TB
@@ -53,7 +41,7 @@ flowchart TB
   APP -->|"export"| ELSE["Another machine<br/>the kernel binary alone, or another Konae"]
 ```
 
-Both paths end at the same app folder. The editor's Validation Gate checks a change before you apply it. The Kernel checks the app again at every publish, and again when it starts the folder on another machine.
+The editor and the CLI both publish through that MCP. An outside agent can call it directly. The editor's Validation Gate checks a change before you apply it. The Kernel enforces the same app rules when you publish and when you run the folder elsewhere. [Preview and Deployment differences](./divergences.md) names what the editor preview cannot run.
 
 ## Five words to know
 
@@ -62,17 +50,6 @@ Both paths end at the same app folder. The editor's Validation Gate checks a cha
 - **The [app folder](./architecture.md#the-app-folder)** is the app: `konae.json`, the sources in `app/`, the built pages in `dist/` and the data in `data/`.
 - **The [Capsule](./capsule.md)** is the part you edit, `app/`: pages, scripts, `schema.sql` and `actions.json`.
 - **A [Server Action](./server-actions.md)** is how a page reads or writes the database. It is a named SQL statement in `actions.json`. The page sends the name and the input, and the SQL stays on the server.
-
-[Concepts](./concepts.md) has the rest of the words.
-
-## Start
-
-Pick the path that fits you. You can switch later, because both work on the same files.
-
-- [Make your first app in the editor](./guides/first-app-from-the-editor.md). No code. You need an API key from Anthropic, OpenAI or OpenRouter for the build agent.
-- [Make your first app with the CLI](./guides/edit-files-with-the-cli.md). You write the files and publish from a terminal.
-
-To run Konae yourself, start with the repository's [README](../README.md#run-it-locally), then [Operate an installation](./operate.md).
 
 ## Check that it works
 
@@ -90,7 +67,7 @@ Export the app folder with its data. Run it on the `kernel` binary, or import it
 
 ## For agents
 
-An agent that connects over MCP calls `platform_describe` and `projects_list` first. Then it reads the `rules` and `pieces` topics of `platform_guide`. [MCP tools and guide topics](./mcp-tools.md) lists every topic. The docs site publishes `llms.txt`, which links to the markdown of each page.
+An agent calls `platform_describe` and `projects_list` first, then the `rules` and `pieces` topics of `platform_guide`. Creating a project and saving files needs `write`. Deploying needs `publish`. Call `release_plan`, then `release_apply`, then `project_inspect` to read the Deployment back. [MCP tools and guide topics](./mcp-tools.md) lists every topic. The docs site publishes `llms.txt`, which links to the markdown of each page.
 
 ## What Konae is for
 
