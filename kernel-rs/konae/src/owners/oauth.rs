@@ -532,10 +532,9 @@ async fn token(
         )?;
         let code: Value = serde_json::from_str(&body)?;
         if let Some(config) = super::clerk::ClerkConfig::from_env()? {
-            let owners = kernel::installation::database::open_path(state.data_root.join("konae.sqlite"))?;
-            anyhow::ensure!(super::clerk::owner_allowed(&owners, &config, code["owner"].as_str().unwrap_or(""))?, "Owner is not admitted.");
+            anyhow::ensure!(super::clerk::owner_allowed(&tx, &config, code["owner"].as_str().unwrap_or(""))?, "Owner is not admitted.");
         } else {
-            anyhow::ensure!(super::creator_store(&state)?.is_active(code["owner"].as_str().unwrap_or(""))?, "Owner is not active.");
+            anyhow::ensure!(AuthService::is_active_in(&tx, code["owner"].as_str().unwrap_or(""))?, "Owner is not active.");
         }
         anyhow::ensure!(
             code["client_id"] == get("client_id")
