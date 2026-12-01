@@ -384,3 +384,96 @@ index ad396cc9..2411cde0 100644
  }
  
  static BUNDLE_CACHE: OnceLock<
+diff --git a/kernel-rs/functions-executor/src/timing.rs b/kernel-rs/functions-executor/src/timing.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0b8bca566f7e7110fe1dd6ae3e491a49f91adde
+--- /dev/null
++++ b/kernel-rs/functions-executor/src/timing.rs
+@@ -0,0 +1,87 @@
++// TEMPORARY measurement instrumentation. Not for merge.
++// Each process appends JSON lines to $KONAE_TIMING_DIR/<name>-<pid>.jsonl.
++// Timestamps use CLOCK_UPTIME_RAW on macOS so the Kernel, the worker and the client share one clock.
++use std::{
++    io::Write,
++    sync::{Mutex, OnceLock},
++    time::Duration,
++};
++
++struct Sink {
++    buffer: Mutex<Vec<u8>>,
++    pid: u32,
++}
++
++static SINK: OnceLock<Option<Sink>> = OnceLock::new();
++
++fn sink() -> Option<&'static Sink> {
++    SINK.get_or_init(|| {
++        let dir = std::env::var_os("KONAE_TIMING_DIR")?;
++        let name = std::env::args()
++            .next()
++            .and_then(|path| {
++                std::path::Path::new(&path)
++                    .file_name()
++                    .map(|name| name.to_string_lossy().into_owned())
++            })
++            .unwrap_or_else(|| "process".into());
++        let pid = std::process::id();
++        let path = std::path::Path::new(&dir).join(format!("{name}-{pid}.jsonl"));
++        let mut file = std::fs::OpenOptions::new()
++            .create(true)
++            .append(true)
++            .open(path)
++            .ok()?;
++        std::thread::spawn(move || {
++            loop {
++                std::thread::sleep(Duration::from_millis(250));
++                flush_into(&mut file);
++            }
++        });
++        Some(Sink {
++            buffer: Mutex::new(Vec::with_capacity(1 << 16)),
++            pid,
++        })
++    })
++    .as_ref()
++}
++
++fn flush_into(file: &mut std::fs::File) {
++    let Some(Some(sink)) = SINK.get() else {
++        return;
++    };
++    let bytes = std::mem::take(&mut *sink.buffer.lock().unwrap());
++    if !bytes.is_empty() {
++        let _ = file.write_all(&bytes);
++    }
++}
++
++pub fn now_ns() -> u64 {
++    let mut ts = libc::timespec {
++        tv_sec: 0,
++        tv_nsec: 0,
++    };
++    #[cfg(target_os = "macos")]
++    let clock = libc::CLOCK_UPTIME_RAW;
++    #[cfg(not(target_os = "macos"))]
++    let clock = libc::CLOCK_MONOTONIC;
++    unsafe { libc::clock_gettime(clock, &mut ts) };
++    ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
++}
++
++pub fn enabled() -> bool {
++    sink().is_some()
++}
++
++/// Record event `ev` for request `req` with an optional numeric detail.
++pub fn mark(ev: &str, req: u64, x: u64) {
++    let Some(sink) = sink() else {
++        return;
++    };
++    let t = now_ns();
++    let line = format!(
++        "{{\"pid\":{},\"t\":{},\"ev\":\"{}\",\"req\":{},\"x\":{}}}\n",
++        sink.pid, t, ev, req, x
++    );
++    sink.buffer.lock().unwrap().extend_from_slice(line.as_bytes());
++}
