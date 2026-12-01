@@ -654,7 +654,12 @@ impl AuthService {
     /// Whether an account exists and is active. Delegated credentials that
     /// name an account check this on every use.
     pub fn is_active(&self, user_id: &str) -> Result<bool, AuthError> {
-        self.connection()?
+        let connection = self.connection()?;
+        Self::is_active_in(&connection, user_id)
+    }
+
+    pub fn is_active_in(connection: &Connection, user_id: &str) -> Result<bool, AuthError> {
+        connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM app_users WHERE id = ?1 AND state = 'active')",
                 [user_id],
