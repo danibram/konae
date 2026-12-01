@@ -19,6 +19,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 ### Fixed
 
 - The rebuild command accepts a recovered app with matching legacy S3 durability settings. It validates the build against the confirmed publication before restoring the page and Functions.
+- S3-protected File Intake can initialize and commit an upload while other requests read the app. Its writes wait for active readers before entering the durable writer queue.
 - TLS-required destinations and legacy credentials require encryption for authentication and data transfers, including after PASV or EPSV. `PROT C` cannot downgrade those sessions.
 - App imports preserve the published FTP destination declaration and each destination's transport policy.
 
