@@ -1,6 +1,6 @@
 
 use anyhow::Context;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -83,7 +83,7 @@ fn ensure_intent_schema(connection: &Connection) -> rusqlite::Result<()> {
 
 /// Pauses pending deliveries in an exported database until the receiving Kernel imports it.
 pub(crate) fn pause_exported_intents(path: &std::path::Path) -> anyhow::Result<()> {
-    let connection = rusqlite::Connection::open(path)?;
+    let connection = crate::app_recovery::open_read_write(path)?;
     if !connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents'")?.exists([])? { return Ok(()) }
     ensure_intent_schema(&connection)?;
     connection.execute("UPDATE __konae_notify_intents SET transfer_state='paused' WHERE state='pending'", [])?;
@@ -92,7 +92,7 @@ pub(crate) fn pause_exported_intents(path: &std::path::Path) -> anyhow::Result<(
 
 /// Marks pending deliveries in the staged database ready for the receiving Kernel.
 pub(crate) fn resume_imported_intents(path: &std::path::Path) -> anyhow::Result<()> {
-    let connection = rusqlite::Connection::open(path)?;
+    let connection = crate::app_recovery::open_read_write(path)?;
     if !connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents'")?.exists([])? { return Ok(()) }
     ensure_intent_schema(&connection)?;
     connection.execute("UPDATE __konae_notify_intents SET transfer_state=NULL WHERE state='pending' AND transfer_state='paused'", [])?;
@@ -139,7 +139,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> anyhow::Result<()
 
 fn ensure_transfer_results(path: &Path) -> anyhow::Result<()> {
     if !path.is_file() { return Ok(()); }
-    let connection = Connection::open(path)?;
+    let connection = crate::app_recovery::open_read_write(path)?;
     if !connection.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents'")?.exists([])? {
         return Ok(());
     }
@@ -167,7 +167,7 @@ pub async fn record_intent(state: &AppState, deployment: &Deployment, _id: &str)
 }
 
 pub(crate) async fn handle_intent(state: &AppState, deployment: &Deployment, id: &str) {
-    if state.app_recovery.protects(&deployment.id) { return; }
+    if state.app_recovery.allow_store_change(&deployment.id, "deliver app notices").is_err() { return; }
     let _data = crate::database_lock(state, &deployment.id).await;
     if crate::maintenance::pause(&state.data_root, &deployment.id).is_some() { return; }
     let path = crate::layout::data(&state.data_root, &deployment.id).join("database.sqlite");
@@ -278,7 +278,7 @@ pub fn spawn_worker(state: AppState) {
             };
             let app = turn.app().to_owned();
             timers.cancel(&app);
-            if state.app_recovery.protects(&app) {
+            if state.app_recovery.allow_store_change(&app, "deliver app notices").is_err() {
                 timers.remove(&app);
                 continue;
             }
@@ -364,7 +364,7 @@ pub fn spawn_worker(state: AppState) {
 pub(crate) async fn wake_pending(state: &AppState) {
     let deployments: Vec<Deployment> = state.deployments.read().await.values().cloned().collect();
     for deployment in deployments {
-        if state.app_recovery.protects(&deployment.id) { continue; }
+        if state.app_recovery.allow_store_change(&deployment.id, "deliver app notices").is_err() { continue; }
         let root = state.data_root.clone();
         let app = deployment.id.clone();
         let pending = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
@@ -395,7 +395,7 @@ pub(crate) async fn wake_pending(state: &AppState) {
 pub(crate) fn record_delivery_result(data_root: &std::path::Path, scope: &str, intent_id: &str, recipient: &str, result: &str) -> anyhow::Result<Option<bool>> {
     let Some(app) = scope.strip_prefix("deployment:") else { return Ok(None) };
     let path = crate::layout::data(data_root, app).join("database.sqlite");
-    crate::app_recovery::reject_path_cut_change(&path, "record an email delivery result")?;
+    crate::app_recovery::allow_path_store_change(&path, "record an email delivery result")?;
     if !path.is_file() { return Ok(None) }
     let mut connection = crate::app_recovery::open_read_write(&path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -890,11 +890,11 @@ fn queue_notices(
     }
 }
 
-fn read_only(path: &std::path::Path) -> anyhow::Result<Option<Connection>> {
+fn read_only(path: &std::path::Path) -> anyhow::Result<Option<crate::app_recovery::ProtectedConnection>> {
     if !path.is_file() {
         return Ok(None);
     }
-    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = crate::app_recovery::open_read_only(path)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(Some(connection))
 }

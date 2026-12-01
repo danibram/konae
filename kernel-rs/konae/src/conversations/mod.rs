@@ -241,7 +241,7 @@ async fn owner_request(
     state: &Konae,
     headers: HeaderMap,
     project: &str,
-) -> Result<(String, Connection), Response> {
+) -> Result<(String, kernel::installation::database::ProtectedConnection), Response> {
     if !kernel::same_origin(&headers)
         || !kernel::runtime::valid_host(&state.kernel, &headers)
         || super::security::from_app_origin(state, &headers).await

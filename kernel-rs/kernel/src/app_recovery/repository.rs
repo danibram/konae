@@ -56,7 +56,15 @@ pub async fn prepare(
     files: &dyn FileStore,
     previous: Option<AppCutReuse>,
 ) -> Result<PreparedAppCut> {
-    prepare_with_blob_change(repository, root, app_id, files, previous, BlobChange::default()).await
+    prepare_with_blob_change(
+        repository,
+        root,
+        app_id,
+        files,
+        previous,
+        BlobChange::default(),
+    )
+    .await
 }
 
 pub(crate) async fn prepare_with_blob_change(
@@ -76,7 +84,9 @@ pub(crate) async fn prepare_with_blob_change(
     .context("Installed app record is invalid.")?;
     let released = published_settings(&settings, &installed)?;
     let release_at = released_at(&installed, released);
-    let artifacts = artifact_digests(&app_folder, released)?;
+    if app_folder.join("dist").is_dir() {
+        artifact_digests(&app_folder, released)?;
+    }
     let permissions_sha256 = permissions_digest(&settings, &installed, released)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
     let sources_digest = crate::sources::digest_folder(&layout::sources(root, app_id)).await?;
@@ -111,9 +121,7 @@ pub(crate) async fn prepare_with_blob_change(
     let metadata = json!({
         "appId": app_id,
         "artifactVersion": installed.artifact_version,
-        "artifactSha256": artifacts.static_sha256,
-        "serverArtifactSha256": artifacts.server_sha256,
-        "serverArtifactDigests": artifacts.server_hashes,
+        "buildsOmitted": true,
         "publishedRevision": release_at,
         "releasedAt": release_at,
         "sourcesDigest": sources_digest,
@@ -172,14 +180,21 @@ pub fn validate_restored(
         package.metadata["artifactVersion"].as_str() == Some(installed.artifact_version.as_str()),
         "App-cut artifact version differs from the Installed record."
     );
-    let artifacts = artifact_digests(&app_folder, released)?;
-    ensure!(
-        package.metadata["artifactSha256"].as_str() == Some(artifacts.static_sha256.as_str())
-            && package.metadata["serverArtifactSha256"].as_str()
-                == artifacts.server_sha256.as_deref()
-            && package.metadata["serverArtifactDigests"] == json!(artifacts.server_hashes),
-        "Restored Build Artifact digests differ from the published records."
-    );
+    if package.metadata["buildsOmitted"].as_bool() == Some(true) {
+        ensure!(
+            !app_folder.join("dist").exists() && !app_folder.join("server").exists(),
+            "A rebuild-only app cut must not include executable artifacts."
+        );
+    } else {
+        let artifacts = artifact_digests(&app_folder, released)?;
+        ensure!(
+            package.metadata["artifactSha256"].as_str() == Some(artifacts.static_sha256.as_str())
+                && package.metadata["serverArtifactSha256"].as_str()
+                    == artifacts.server_sha256.as_deref()
+                && package.metadata["serverArtifactDigests"] == json!(artifacts.server_hashes),
+            "Restored Build Artifact digests differ from the published records."
+        );
+    }
     let sources_digest = source_digest_sync(&layout::sources(staging_root, app_id))?;
     ensure!(
         package.metadata["sourcesDigest"].as_str() == Some(sources_digest.as_str()),
@@ -203,6 +218,16 @@ pub fn validate_restored(
     )?;
     validate_database(replayed_database, &released.schema_sql)?;
     validate_files(staging_root, app_id, replayed_database, package)?;
+    if package.metadata["buildsOmitted"].as_bool() == Some(true) {
+        fs::create_dir_all(app_folder.join(".konae"))?;
+        fs::write(
+            app_folder.join(".konae/rebuild-pending.json"),
+            serde_json::to_vec(&json!({
+                "version": 1, "appId": app_id, "artifactVersion": installed.artifact_version,
+                "publishedRevision": release_at,
+            }))?,
+        )?;
+    }
     Ok(())
 }
 
@@ -453,8 +478,10 @@ fn excluded_app_path(path: &Path) -> bool {
         && parts
             .get(1)
             .is_some_and(|part| part.starts_with("dist-") || part.starts_with("server-"));
-    parts.starts_with(&[".konae", "backups"])
+    matches!(parts.first(), Some(&"dist" | &"server"))
+        || parts.starts_with(&[".konae", "backups"])
         || parts == [".konae", "function-traces.jsonl"]
+        || parts == [".konae", "rebuild-pending.json"]
         || staged_artifact
         || source_generated
         || parts.starts_with(&["data", "files"])
@@ -515,8 +542,11 @@ fn snapshot_app_databases(source: &Path, target: &Path) -> Result<()> {
             continue;
         }
         let to = target.join(name);
+        let fence = super::open_read_only(&from)?;
         copies::vacuum_into(&from, &to)
             .with_context(|| format!("Could not snapshot app data {name}."))?;
+        fence.verify_read()?;
+        drop(fence);
         if name == "identity.sqlite" {
             invalidate_sessions_and_links(&to)?;
         } else if name == crate::layout::SECRETS_DATABASE {
@@ -578,12 +608,16 @@ async fn capture_files(
 ) -> Result<(BTreeMap<String, Option<String>>, Vec<String>)> {
     fs::create_dir_all(directory)?;
     let index: Vec<Value> = if let Some(index) = next_index {
-        fs::write(directory.join("index.json"), serde_json::to_vec_pretty(index)?)?;
+        fs::write(
+            directory.join("index.json"),
+            serde_json::to_vec_pretty(index)?,
+        )?;
         index.to_vec()
     } else {
         match fs::read(source_directory.join("index.json")) {
             Ok(index) => {
-                let entries = serde_json::from_slice(&index).context("App Files index is invalid.")?;
+                let entries =
+                    serde_json::from_slice(&index).context("App Files index is invalid.")?;
                 fs::write(directory.join("index.json"), index)?;
                 entries
             }
@@ -616,7 +650,10 @@ async fn capture_files(
             }
             && let Some(version) = previous.file_version(&reference.id)
         {
-            versions.insert(reference.id.clone(), serde_json::from_value(version.clone())?);
+            versions.insert(
+                reference.id.clone(),
+                serde_json::from_value(version.clone())?,
+            );
             reused.push(relative);
             continue;
         }
@@ -741,6 +778,18 @@ fn app_files(root: &Path) -> Result<Vec<String>> {
     }
     output.sort();
     Ok(output)
+}
+
+pub(crate) fn verify_file_owners_against_identity(root: &Path, app_id: &str) -> Result<()> {
+    let settings = Settings::read(root, app_id)?;
+    let identity = layout::identity(root, app_id);
+    let fence = super::open_read_only(&identity)?;
+    validate_identity(
+        &identity,
+        &layout::files(root, app_id),
+        modules::is_on(&settings.modules, "auth"),
+    )?;
+    fence.verify_read()
 }
 
 fn validate_identity(identity: &Path, files_dir: &Path, required: bool) -> Result<()> {
@@ -1056,6 +1105,24 @@ mod tests {
         install(&app_folder, &installed_folder)?;
         ensure!(installed_folder.join("dist/index.html").is_file());
         ensure!(!app_folder.exists());
+        let mut without_build = package.clone();
+        without_build.metadata["buildsOmitted"] = json!(true);
+        without_build.files.retain(|file| {
+            !file.path.starts_with(&format!("apps/{app_id}/dist/"))
+                && !file.path.starts_with(&format!("apps/{app_id}/server/"))
+        });
+        fs::remove_dir_all(installed_folder.join("dist"))?;
+        validate_restored(
+            &root.join("installed"),
+            app_id,
+            &without_build,
+            &replayed_database,
+        )?;
+        ensure!(
+            installed_folder
+                .join(".konae/rebuild-pending.json")
+                .is_file()
+        );
         Ok(())
     }
 

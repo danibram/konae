@@ -158,7 +158,7 @@ async fn validate_release_inner(state: &AppState, input: &DeployInput, against: 
         else { crate::functions::validate(manifest, &files, &candidate_modules, &actions["actions"], &paths)?; }
     }
     crate::functions::validate_artifact(functions.as_ref(), input.server_artifact.as_ref())?;
-    crate::calls::check_release(&crate::domain::Rules::of(state), &crate::http::read_secrets(&state.data_root, &input.project.id)?, &program)?;
+    crate::calls::check_release(&crate::domain::Rules::of(state), &*crate::http::read_secrets(&state.data_root, &input.project.id)?, &program)?;
     let _guard = database_lock(state, &format!("release:{}", input.project.id)).await;
     let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
     anyhow::ensure!(

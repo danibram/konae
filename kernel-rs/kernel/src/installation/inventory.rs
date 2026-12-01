@@ -128,7 +128,7 @@ fn matches(row: &Policy, name: &str) -> bool {
 }
 
 fn database(kind: &str) -> bool {
-    matches!(kind, "root-db" | "app-db" | "sqlite" | "scratch-db")
+    matches!(kind, "root-db" | "app-db" | "sqlite" | "scratch-db" | "legacy-db")
 }
 
 fn auxiliary(scope: &[&Policy], name: &str, entries: &BTreeMap<String, fs::FileType>) -> Option<&'static str> {

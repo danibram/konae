@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -63,7 +63,7 @@ fn now_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-fn database(root: &Path, app_id: &str) -> Result<Connection> {
+fn database(root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     let directory = crate::layout::data(root, app_id);
     std::fs::create_dir_all(&directory)?;
     let path = crate::layout::secrets(root, app_id);
@@ -72,12 +72,12 @@ fn database(root: &Path, app_id: &str) -> Result<Connection> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let file = std::fs::OpenOptions::new()
             .append(true)
-            .create(true)
+            .create(!crate::app_recovery::protects_path(&path))
             .mode(0o600)
             .open(&path)?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    let db = Connection::open(&path).with_context(|| {
+    let db = crate::app_recovery::open_read_write(&path).with_context(|| {
         format!(
             "Could not open private FTPS credential store {}.",
             path.display()
@@ -308,6 +308,13 @@ fn map_credential(row: &rusqlite::Row<'_>) -> rusqlite::Result<Credential> {
     })
 }
 
+pub(super) fn destination_for_login(root: &Path, app_id: &str, username: &str) -> Result<Option<String>> {
+    database(root, app_id)?.query_row(
+        "SELECT destination FROM __konae_ftps_credentials WHERE app_id=?1 AND username=?2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?3)",
+        params![app_id, username, now_ms()], |row| row.get(0),
+    ).optional().map_err(Into::into)
+}
+
 pub(super) fn verify(
     root: &Path,
     app_id: &str,
@@ -406,7 +413,7 @@ pub(super) fn clear_stopped_reservations(root: &Path, app_id: &str) -> Result<us
     if !path.is_file() {
         return Ok(0);
     }
-    let connection = Connection::open(path)?;
+    let connection = crate::app_recovery::open_read_write(&path)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='__konae_ftps_credentials' AND type='table')",
         [], |row| row.get(0),
@@ -518,6 +525,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn login_lookup_is_scoped_and_excludes_expired_or_revoked_credentials() {
+        let root = temp_root();
+        let issued = issue_member(&root, "app", "app", "photos", "alice").unwrap();
+        let username = &issued.credential.username;
+        assert_eq!(destination_for_login(&root, "app", username).unwrap().as_deref(), Some("photos"));
+        assert!(destination_for_login(&root, "other-app", username).unwrap().is_none());
+        assert!(verify(&root, "other-app", username, &issued.password).unwrap().is_none());
+        database(&root, "app").unwrap().execute("UPDATE __konae_ftps_credentials SET expires_at=0 WHERE id=?1", [&issued.credential.id]).unwrap();
+        assert!(destination_for_login(&root, "app", username).unwrap().is_none());
+        assert!(verify(&root, "app", username, &issued.password).unwrap().is_none());
+        let device = create_device(&root, "app", "app", "meters", "fixture").unwrap();
+        revoke(&root, "app", &device.credential.id).unwrap();
+        assert!(destination_for_login(&root, "app", &device.credential.username).unwrap().is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 

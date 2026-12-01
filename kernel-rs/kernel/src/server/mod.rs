@@ -9,7 +9,7 @@ pub mod transfers;
 mod startup;
 mod http;
 
-pub use startup::{Startup, Running, start, start_locked, state_from_env, bind};
+pub use startup::{Startup, Running, start, start_locked, state_from_env, bind, enroll_storage_app};
 pub use http::{listen, serve, shutdown_signal, stack, health, same_origin};
 pub(crate) use http::{ACTION_REQUEST, ActionRequest, DatabaseReadResponse, Operation};
 pub use state::{AppState};

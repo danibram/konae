@@ -101,7 +101,7 @@ pub use deployments::write_record_for_test;
 pub use app_accounts::{SignInMethod, default_sign_in_methods, PASSWORD_REQUIRED, sign_in_methods_from_input, SignupMode, SignupPolicy, MAX_ALLOWLIST_ENTRIES, SIGNUP_REFUSED, signup_policy_value, set_signup_policy};
 pub use app_accounts::{session, AuthInput, signup, login, auth_request, blocking, too_many_attempts, logout, cleared_app_cookie, cookie_secure, auth_error};
 pub use app_accounts::{open_auth, authenticate_deployment, app_cookie_name, cookie_value};
-pub use server::{Startup, Running, start, start_locked, state_from_env, bind};
+pub use server::{Startup, Running, start, start_locked, state_from_env, bind, enroll_storage_app};
 pub use server::{listen, serve, shutdown_signal, stack, health, same_origin};
 pub(crate) use server::Operation;
 pub use routing::{serve_root, login_page, serve_artifact, serve_key, count_page_view, read_artifact, private_login_page, ArtifactCache, etag_matches, artifact_response};
@@ -123,7 +123,11 @@ pub use server::operator::operator_command;
 /// The client and bucket of copies and the revocation record, or `None`
 /// when no S3 endpoint is set.
 pub fn copy_bucket_from_env() -> Result<Option<(S3Client, String)>> {
-    Ok(file_store::S3Settings::copies(&file_store::env_var)?.map(|settings| (file_store::s3_client(&settings), settings.bucket)))
+    let settings = match app_recovery::StorageConfig::from_env()? {
+        Some(config) => Some(config.s3),
+        None => file_store::S3Settings::copies(&file_store::env_var)?,
+    };
+    Ok(settings.map(|settings| (file_store::s3_client(&settings), settings.bucket)))
 }
 
 /// Writes a sibling temp file and renames it over `path`, so readers never see

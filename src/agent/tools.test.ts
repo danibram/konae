@@ -344,16 +344,16 @@ describe("validate_capsule", () => {
     expect(textOf(written)).toContain("Call validate_capsule now.");
   });
 
-  test("reads and writes ftps.json through the editor tools and prompts for validation", async () => {
+  test("reads and writes ftp.json through the editor tools and prompts for validation", async () => {
     const { tools } = setup({});
     const written = await call(tools, "write", {
-      path: "/workspace/ftps.json",
+      path: "/workspace/ftp.json",
       content: JSON.stringify({ version: 1, destinations: { meters: { kind: "device", folder: "readings" } } }),
     });
     expect(textOf(written)).toContain("Call validate_capsule now.");
-    const read = await call(tools, "read", { path: "/workspace/ftps.json" });
+    const read = await call(tools, "read", { path: "/workspace/ftp.json" });
     expect(JSON.parse(textOf(read))).toEqual({ version: 1, destinations: { meters: { kind: "device", folder: "readings" } } });
-    expect(tool(tools, "write").description).toContain("ftps.json");
+    expect(tool(tools, "write").description).toContain("ftp.json");
   });
 
   test("creates, edits, reads back and validates a cron through the editor tools", async () => {

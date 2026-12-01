@@ -660,18 +660,38 @@ async fn local_bytes_remain(data_root: &Path) -> Result<bool> {
     Ok(false)
 }
 
+async fn local_files_empty(data_root: &Path) -> Result<bool> {
+    if local_bytes_remain(data_root).await? { return Ok(false); }
+    for id in LocalFolder::new(data_root).deployments().await? {
+        if indexed_files(data_root, &id).await?.is_some_and(|files| !files.is_empty()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn configured_s3() -> Result<Option<S3Settings>> {
+    match crate::app_recovery::StorageConfig::from_env()? {
+        Some(config) => Ok(Some(config.s3)),
+        None => S3Settings::from_env(),
+    }
+}
+
 impl Files {
     /// The store and limits the environment names, checked against the store
     /// `files-store.json` records. A Kernel never starts on a store that does
     /// not hold its files.
     pub async fn from_env(data_root: &Path) -> Result<Self> {
-        Self::open(data_root, FileLimits::from_env()?, S3Settings::from_env()?).await
+        Self::open(data_root, FileLimits::from_env()?, configured_s3()?).await
     }
 
     pub async fn open(data_root: &Path, limits: FileLimits, settings: Option<S3Settings>) -> Result<Self> {
         let wanted = describe(settings.as_ref());
         match read_marker(data_root).await? {
             Some(recorded) if recorded == wanted => {}
+            Some(recorded) if recorded["store"] == "local" && settings.is_some() && local_files_empty(data_root).await? => {
+                write_marker(data_root, &wanted).await?;
+            }
             Some(recorded) => {
                 let command = match (recorded["store"].as_str(), settings.is_some()) {
                     (Some("s3"), false) => format!("Set the S3 settings it was started with again, or run {} files-migrate --to local with them set.", crate::program()),
@@ -787,7 +807,7 @@ pub async fn save_blob(mut blob: Blob, target: &Path) -> Result<(u64, String)> {
     Ok((length, hex::encode(sha2::Digest::finalize(hasher))))
 }
 
-async fn blob_digest(mut blob: Blob) -> Result<(u64, String)> {
+pub(crate) async fn blob_digest(mut blob: Blob) -> Result<(u64, String)> {
     let mut hasher = sha2::Sha256::default();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut length = 0u64;
@@ -814,6 +834,17 @@ pub struct Migrated {
 /// `files-store.json`, and only then removes the files from `source`. Any
 /// mismatch or missing file stops it before the record changes.
 pub async fn migrate(data_root: &Path, source: &dyn FileStore, target: &dyn FileStore, target_marker: &serde_json::Value) -> Result<Migrated> {
+    migrate_files(data_root, source, target, target_marker, true).await
+}
+
+pub(crate) async fn convert_files(data_root: &Path, source: &dyn FileStore, settings: &S3Settings) -> Result<()> {
+    let desired = describe(Some(settings));
+    if read_marker(data_root).await?.as_ref() == Some(&desired) { return Ok(()); }
+    migrate_files(data_root, source, &S3Store::new(settings.clone()), &desired, false).await?;
+    Ok(())
+}
+
+async fn migrate_files(data_root: &Path, source: &dyn FileStore, target: &dyn FileStore, target_marker: &serde_json::Value, remove_source: bool) -> Result<Migrated> {
     let scratch = data_root.join("transfers");
     tokio::fs::create_dir_all(&scratch).await?;
     let mut summary = Migrated::default();
@@ -847,7 +878,7 @@ pub async fn migrate(data_root: &Path, source: &dyn FileStore, target: &dyn File
             let _ = tokio::fs::remove_file(&temp).await;
             summary.bytes += copied?;
             summary.files += 1;
-            moved.push((deployment.clone(), id));
+            if remove_source { moved.push((deployment.clone(), id)); }
         }
     }
     write_marker(data_root, target_marker).await?;
@@ -970,7 +1001,17 @@ fn reconcile_usage() -> String {
 
 /// `files-migrate` and `files-reconcile`. Both read `KONAE_DATA_DIR` and
 /// the `KONAE_S3_*` settings.
-pub async fn operator_command() -> Result<bool> {
+async fn recover_files_command(root: &Path, installation: &crate::installation::Installation) -> Result<crate::AppState> {
+    let startup = crate::Startup::from_env()?;
+    let state = crate::state_from_env(&startup, installation.clone(), &crate::operator::mail_key(root)?, Vec::new(), None).await?.0;
+    state.app_recovery.verify_available("installation").await?;
+    for id in crate::app_recovery::storage::list_apps(root)? {
+        state.app_recovery.verify_available(&id).await?;
+    }
+    Ok(state)
+}
+
+pub async fn operator_command(installation: &crate::installation::Installation) -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let data_root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
     match args.first().map(String::as_str) {
@@ -980,7 +1021,12 @@ pub async fn operator_command() -> Result<bool> {
                 _ => bail!("{}", migrate_usage()),
             };
             let _stopped = hold_while_stopped(&data_root, "files-migrate")?;
-            let settings = S3Settings::from_env()?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
+            let storage = crate::app_recovery::StorageConfig::from_env()?;
+            ensure!(storage.is_none() || to == "s3", "Installation S3 storage keeps its live files in its bucket. Export app folders to carry local files elsewhere.");
+            let _state = if storage.as_ref().is_some_and(|config| !config.bootstrap) {
+                Some(recover_files_command(&data_root, installation).await?)
+            } else { None };
+            let settings = configured_s3()?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
             let local = LocalFolder::new(&data_root);
@@ -1016,6 +1062,10 @@ pub async fn operator_command() -> Result<bool> {
                 _ => bail!("{}", reconcile_usage()),
             };
             let _stopped = hold_while_stopped(&data_root, "files-reconcile")?;
+            let storage = crate::app_recovery::StorageConfig::from_env()?;
+            let _state = if storage.is_some() {
+                Some(recover_files_command(&data_root, installation).await?)
+            } else { None };
             let files = Files::from_env(&data_root).await?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
             let summary = reconcile(&data_root, files.store.as_ref(), now, dry_run).await?;
@@ -1354,6 +1404,22 @@ pub mod tests {
         drop(migrating);
         assert!(hold_kernel_lock(&root).is_ok());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn an_empty_local_store_can_adopt_s3_but_missing_indexed_bytes_cannot() {
+        let root = std::env::temp_dir().join(format!("konae-empty-files-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let settings = S3Settings { endpoint: "http://127.0.0.1:1".into(), region: "us-east-1".into(), bucket: "fixture".into(),
+            prefix: String::new(), access_key: "fixture".into(), secret_key: "fixture-secret".into(), path_style: true };
+        write_marker(&root, &describe(None)).await.unwrap();
+        Files::open(&root, FileLimits::default(), Some(settings.clone())).await.unwrap();
+        assert_eq!(read_marker(&root).await.unwrap(), Some(describe(Some(&settings))));
+        write_marker(&root, &describe(None)).await.unwrap();
+        index(&root, "app", &[("a19dbf22-1024-4010-8111-123456789012", 10)]);
+        assert!(Files::open(&root, FileLimits::default(), Some(settings)).await.is_err());
+        assert_eq!(read_marker(&root).await.unwrap(), Some(describe(None)));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

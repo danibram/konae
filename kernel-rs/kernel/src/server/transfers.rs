@@ -37,10 +37,10 @@ pub const ADMIN_TRANSFER_TTL_MS: u64 = 60 * 60 * 1000;
 pub const RUNTIME_TRANSFER_TTL_MS: u64 = 10 * 60 * 1000;
 
 /// The database of transfers and file upload receipts, under the data root.
-pub const TRANSFERS_DATABASE: &str = "transfers.sqlite";
+pub const TRANSFERS_DATABASE: &str = crate::installation::database::FILE;
 
-pub fn store(state: &AppState) -> Result<Connection> {
-    let db = Connection::open(state.data_root.join(TRANSFERS_DATABASE))?;
+pub fn store(state: &AppState) -> Result<crate::installation::database::ProtectedConnection> {
+    let db = crate::installation::database::open_path(state.data_root.join(TRANSFERS_DATABASE))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, principal TEXT NOT NULL, body TEXT NOT NULL, expires INTEGER NOT NULL);

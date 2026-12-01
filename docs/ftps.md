@@ -1,32 +1,34 @@
-# Receive files over FTPS
+# Receive files over FTP or FTPS
 
-An app can take uploads over FTPS from an app user or from a device. The app declares where uploads go, and the operator runs one listener.
+An app can take uploads over FTP or FTPS from an app user or from a device. The app declares where uploads go, and the operator runs one listener.
 
-Pick FTPS when the sender has no browser and speaks only FTP, such as a meter or a scanner. A person on the app's page uses [Files](./guides/upload-files.md). A source whose every new version must become a row uses [File intake](./file-intake.md). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
+Use FTPS for senders that support TLS. For an older meter or scanner that speaks only unencrypted FTP, explicitly allow FTP on its destination and on the installation. A person on the app's page uses [Files](./guides/upload-files.md). A source whose every new version must become a row uses [File intake](./file-intake.md). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
 
-FTPS accepts uploads only. It does not list, download, append, rename or delete files. The listener requires TLS on the control connection and on the data connection.
+The listener accepts uploads only. It does not list, download, append, rename or delete files. Destinations require TLS on the control and data connections by default. A destination with `transport: "plain-allowed"` also accepts unencrypted FTP when the operator enables it. Apps with different policies can share one listener and port.
 
-Two people set it up. The app owner declares destinations in `app/ftps.json` and issues device credentials. The operator configures the listener once in `$KONAE_DATA_DIR/ftps.json`.
+Two people set it up. The app owner declares destinations in `app/ftp.json` and issues device credentials. The operator configures the listener once in `$KONAE_DATA_DIR/ftp.json`.
+
+Both locations require the filename `ftp.json`. Rename existing `ftps.json` files before publishing the app or restarting the listener.
 
 ## Steps
 
-1. **Declare the destinations.** Add `app/ftps.json` to the app folder. Each destination accepts uploads from a signed-in app user (`member`) or from a device credential the owner issues (`device`).
+1. **Declare the destinations.** Add `app/ftp.json` to the app folder. Each destination accepts uploads from a signed-in app user (`member`) or from a device credential the owner issues (`device`).
 
    ```json
    {
      "version": 1,
      "destinations": {
        "photos": { "kind": "member" },
-       "meters": { "kind": "device", "folder": "readings" }
+       "meters": { "kind": "device", "folder": "readings", "transport": "plain-allowed" }
      }
    }
    ```
 
 2. **Turn on the modules a member destination needs.** A member destination needs `auth` and `files`. A device destination needs neither `file-intake` nor `actions`.
 3. **Publish the app.** Publishing applies the destinations.
-4. **Issue a credential.** For a device, open **Access > Integrations > FTPS device credentials** in the editor and create one. Copy the password when Konae shows it, because Konae shows it once. For an app user, the app's page asks the app's runtime MCP for a 10-minute credential. [Credentials](#credentials) has the tools for both.
-5. **Configure the listener.** The operator writes `$KONAE_DATA_DIR/ftps.json`, opens the ports and restarts the Kernel. See [Configure the installation](#configure-the-installation).
-6. **Upload.** Point an FTPS client at the listener with the credential. See [Connect and upload](#connect-and-upload).
+4. **Issue a credential.** For a device, open **Access > Integrations > FTP / FTPS device credentials** in the editor and create one. Copy the password when Konae shows it, because Konae shows it once. For an app user, the app's page asks the app's runtime MCP for a 10-minute credential. [Credentials](#credentials) has the tools for both.
+5. **Configure the listener.** The operator writes `$KONAE_DATA_DIR/ftp.json`, opens the ports and restarts the Kernel. See [Configure the installation](#configure-the-installation).
+6. **Upload.** Point an FTP or FTPS client at the listener with the credential, using the transport its connection response permits. See [Connect and upload](#connect-and-upload).
 
 ## Check it worked
 
@@ -41,9 +43,10 @@ Read `ftps_credentials_list` after you create, rotate or revoke a device credent
 
 ## Declare destinations
 
-- `app/ftps.json` has `version` 1 and declares between 1 and 32 destinations. The file holds at most 65536 bytes.
+- `app/ftp.json` has `version` 1 and declares between 1 and 32 destinations. The file holds at most 65536 bytes.
 - A destination ID uses 1 to 64 ASCII letters, digits, `_` or `-`.
 - `kind` is `member` or `device`.
+- `transport` is `tls-required` or `plain-allowed`. Omission means `tls-required`, including existing declarations. `plain-allowed` permits both FTP and FTPS. Enabling FTP on the installation never relaxes a destination that requires TLS.
 - A device `folder` is optional. It is a normalized relative path of at most 1024 bytes. It cannot start with `/`, contain `\\`, contain an empty, `.` or `..` path component, or contain control characters. The server puts the uploaded relative path beneath that folder.
 
 A file that breaks a rule is refused with code `ftps.invalid`.
@@ -52,7 +55,8 @@ A file that breaks a rule is refused with code `ftps.invalid`.
 
 A member credential is temporary and belongs to one upload. The app's runtime MCP provides `ftps_upload_create { destination }` and `ftps_upload_status { uploadId }`.
 
-- The create response contains `credentialId`, `host`, `port`, `username`, `password`, optional `expiresAt` and optional `uploadId`.
+- The create response contains `credentialId`, `host`, `port`, `username`, `password`, optional `expiresAt` and optional `uploadId`. It also names `destination`, `transport`, `tlsAvailable`, `plainFtpAvailable` and `available`.
+- `transport` is the app policy. `tlsAvailable` reports whether the installation has configured TLS. `plainFtpAvailable` is true only when both the destination and installation permit FTP. `available` is false when the operator must configure TLS before this destination can receive files.
 - The status response never contains the password.
 - Call both tools from the app's own origin with its current app session. Send a `tools/call` request to `/_konae/mcp`, under the app's base path when it has a path address.
 - Keep the returned `uploadId` to check the result after the client uploads.
@@ -72,11 +76,12 @@ Konae stores salted password hashes in the private `data/secrets.sqlite` databas
 
 The operator owns TLS certificates, port exposure, listener limits and any advertised address. App owners manage destinations and device credentials through the app tools.
 
-1. **Write the installation file.** Create `$KONAE_DATA_DIR/ftps.json` with mode `0600`.
+1. **Write the installation file.** Create `$KONAE_DATA_DIR/ftp.json` with mode `0600`.
 
    ```json
    {
      "bind": "0.0.0.0:2121",
+     "allowPlainFtp": true,
      "passivePorts": [31000, 31010],
      "certificate": "certs/ftps.pem",
      "privateKey": "certs/ftps-key.pem",
@@ -86,7 +91,7 @@ The operator owns TLS certificates, port exposure, listener limits and any adver
    }
    ```
 
-2. **Store the certificate and key.** Put them under the installation data directory, outside app folders. Only the installation owner may read the private key.
+2. **Store the certificate and key for FTPS.** Put them under the installation data directory, outside app folders. Only the installation owner may read the private key.
 3. **Open the ports.** Open the control port and the full passive port range in the host firewall and in any router. In a container, publish those ports to the Kernel container.
 4. **Restart the Kernel.** The Kernel reads the installation file when it starts.
 
@@ -94,12 +99,15 @@ The file sets the bind address, the passive port range, the certificate, the pri
 
 - `advertisedHost` and `advertisedPort` set the control address Konae returns with a credential.
 - Set `passiveHost` when a NAT or proxy needs the listener to announce a different passive data address.
-- Clients use explicit TLS, with `AUTH TLS` for control and `PROT P` for file data.
+- `allowPlainFtp` defaults to `false`. With certificates and `allowPlainFtp: true`, one listener accepts FTP for destinations that allow it and FTPS for every destination.
+- To run FTP without certificates, set `allowPlainFtp: true` and omit both `certificate` and `privateKey`. Destinations that require TLS and legacy credentials cannot log in there. The listener does not advertise FTPS.
+- Set both certificate and key, or neither. An installation that disables plain FTP requires both.
+- FTPS uses explicit TLS, with `AUTH TLS` for control and `PROT P` for file data. For a required destination, Konae refuses USER before requesting a password on an unencrypted connection. After login it refuses unprotected data connections and `PROT C`, including after PASV or EPSV.
 
 Each kind of change applies at its own time:
 
-- A change to `$KONAE_DATA_DIR/ftps.json` applies when the Kernel restarts.
-- A change to `app/ftps.json` applies when the app is published.
+- A change to `$KONAE_DATA_DIR/ftp.json` applies when the Kernel restarts.
+- A change to `app/ftp.json` applies when the app is published.
 - Creating, rotating or revoking a credential applies on the running listener. Rotation invalidates the previous password.
 
 ## Connect and upload
@@ -111,13 +119,15 @@ curl --fail --ssl-reqd --user 'k1.<appKey>.<credentialId>' \
   --upload-file sample.txt ftp://ftps.example.com:2121/sample.txt
 ```
 
+For a destination whose connection response permits plain FTP, omit `--ssl-reqd`. FTP sends the password and file contents without encryption. Use this only for a sender and network where you accept that exposure.
+
 A member credential covers one confirmed upload. If the client loses the final `226` response, read `ftps_upload_status` before you retry.
 
 The listener stages bytes in a private installation directory. It confirms only complete uploads that the destination accepts. A device credential can send many files to its destination, including separate deliveries with identical bytes.
 
 ## Move an app
 
-The destination declaration travels with the app folder. Use `konae pull` to bring the published declaration into a local folder. Then use `konae export` or the app-folder export to carry it to another installation.
+The destination declaration, including each transport policy, travels with the app folder. Use `konae pull` to bring the published declaration into a local folder. Then use `konae export` or the app-folder export to carry it to another installation.
 
 - The receiving operator configures that installation's listener and TLS settings.
 - A normal app export leaves device credentials in the source installation. Issue new credentials on the destination.
@@ -127,7 +137,7 @@ The destination declaration travels with the app folder. Use `konae pull` to bri
 
 ## Legacy intake credentials
 
-Installations that already use the legacy `credentials` entries in `$KONAE_DATA_DIR/ftps.json` keep working. Those entries bind a username and password to a published `file-intake` source.
+Installations that already use the legacy `credentials` entries in `$KONAE_DATA_DIR/ftp.json` keep working. Those entries bind a username and password to a published `file-intake` source. They always require TLS on control and data connections, even when `allowPlainFtp` is true.
 
 Keep them only as a migration path. Replace each binding with a destination declaration and an owner-issued device credential. The legacy format has no app-scoped lifecycle and no one-time password handling.
 

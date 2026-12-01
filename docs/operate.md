@@ -11,23 +11,21 @@ An installation runs as one of two binaries, both built from `kernel-rs`:
 flowchart TB
   NET["Browsers, agents<br/>and other services"] --> PX["Your proxy<br/>TLS for the domain, its subdomains<br/>and every custom domain"]
   PX -->|"Host unchanged"| KN["konae or kernel<br/>one process"]
-  KN --> DD[("KONAE_DATA_DIR<br/>one app folder per app,<br/>the email and call queues,<br/>owners and projects under konae")]
-  KN -.->|"KONAE_S3_BUCKET"| FB[("Private bucket<br/>live files under files/")]
-  KN -.->|"KONAE_COPY_S3_BUCKET"| BK[("Private bucket<br/>scheduled copies")]
-  KN -.->|"KONAE_COPY_DIR"| CD[("Another disk<br/>scheduled copies")]
+  KN --> DD[("KONAE_DATA_DIR<br/>one app folder per app,<br/>konae.sqlite for internal records")]
+  KN -.->|"KONAE_STORAGE_S3_BUCKET"| ST[("Private bucket<br/>confirmed data, files and copies")]
   KN -.->|"KONAE_MAIL_TRANSPORT"| ML["Resend, SMTP<br/>or mailbox.jsonl"]
 ```
 
-One process answers every host of the installation. Every installation has the two solid arrows, a proxy in front and the data directory. The data directory is the authority for every app. The dashed arrows are settings an operator may add. They are an S3 bucket for live files, an S3 or disk destination for copies, and a mail transport. The S3 destinations can share a bucket.
+One process answers every host of the installation. In local mode, the data directory holds the authoritative state. With [installation storage in S3](#installation-storage-in-s3), one private bucket holds confirmed data, sources, uploaded files and scheduled copies. The local directory runs SQLite and holds generated builds. Existing file-only and copy-only configurations remain documented below for upgrades.
 
 ## Set up an installation
 
 1. **Pick the binary.** Run `konae` when owners make and manage apps on this installation. Run `kernel` to serve exported app folders with no owners. Each release publishes both as images. See [Use a published image](./releasing.md#use-a-published-image).
-2. **Set the data directory.** Set `KONAE_DATA_DIR`. Every app folder lives there, and it is the only place the apps live. See [Data directory and copies](#data-directory-and-copies).
+2. **Set the data directory.** Set `KONAE_DATA_DIR`. Every app has a folder there. Choose local storage or review the verified scope of [installation storage in S3](#installation-storage-in-s3). See [Data directory and copies](#data-directory-and-copies).
 3. **Make it reachable.** Set the setup key, the domain, the proxy and the trusted proxies. See [Before a Kernel is reachable](#before-a-kernel-is-reachable).
 4. **Set up email.** Pick a mail transport and require verified accounts. [The first email](#the-first-email) gives the order.
-5. **Turn on copies.** Set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both. See [Data directory and copies](#data-directory-and-copies).
-6. **Choose where file bytes live.** Leave them in each app folder, or set `KONAE_S3_BUCKET`. See [File bytes in a bucket](#file-bytes-in-a-bucket).
+5. **Turn on copies.** Installation storage enables copies in its bucket. In local mode, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both. See [Data directory and copies](#data-directory-and-copies).
+6. **Choose where file bytes live.** Installation storage uses its bucket. In local mode, leave bytes in each app folder or set `KONAE_S3_BUCKET`. See [File bytes in a bucket](#file-bytes-in-a-bucket).
 7. **Admit owners.** On `konae`, the setup key creates the first owner. Every later owner needs an invitation code you issue. See [Owner admission](#owner-admission).
 8. **Add what the apps need.** Documents, FTPS, App MCP and Functions each need operator setup. See [Configure Documents, FTPS and App MCP](#configure-documents-ftps-and-app-mcp) and [Function workers](#function-workers). [Owner sign-in with Clerk](./clerk-owner-access.md) and [S3 app recovery](./app-recovery.md) are optional.
 
@@ -57,7 +55,7 @@ The defaults suit one machine. Do these before another machine can reach the ins
 - **Put a proxy in front.** The proxy terminates TLS for the domain, for `*.<domain>` and for every custom domain, and forwards `Host` unchanged. The Kernel issues no certificate. `ops/nginx.local.conf` is the local stack's proxy, without TLS.
 - **Trust the proxy.** List the proxy's address in `KONAE_TRUSTED_PROXIES`. Otherwise every visitor shares one rate-limit bucket.
 - **Require verified email.** Set `KONAE_ACCOUNT_VERIFICATION=required` and a mail transport, so nobody holds an account for an email they did not prove. On `konae`, set `KONAE_MAIL_SECRET` as well.
-- **Turn on copies.** Set `KONAE_COPY_DIR` or `KONAE_COPY_S3=1`, with `KONAE_COPY_SECRET` for S3. The data directory is the only place the apps live.
+- **Turn on copies.** Set `KONAE_COPY_DIR` or `KONAE_COPY_S3=1`, with `KONAE_COPY_SECRET` for S3. Local storage needs a copy that survives loss of its disk.
 - **Pick a home app.** To serve an app at the domain's root, give its path address the name `konae-home`. Without an app on that name, the root answers not found. [`examples/site`](../examples/site/README.md) is a home ready to publish, with the docs inside it.
 
 ## Data directory and copies
@@ -66,12 +64,9 @@ Each app is one app folder in the data directory. `kernel-rs/kernel/src/app_fold
 
 ```text
 <KONAE_DATA_DIR>/
-├── mail.sqlite             # the email queue
+├── konae.sqlite            # internal installation records
 ├── calls.sqlite            # legacy Calls rows awaiting migration
-├── transfers.sqlite        # unfinished MCP transfers and the receipts of file uploads
 ├── transfers/              # the bytes of unfinished MCP uploads and downloads
-├── owners.sqlite           # konae only: owner accounts, sessions and invitation codes
-├── mcp.sqlite              # konae only: projects, agent credentials, OAuth and the audit log
 ├── mail-key                # private fallback for kernel mail, created by kernel startup or app commands
 └── apps/<id>/              # one app folder (ADR-0001)
     ├── konae.json          # name, visibility, Signup Policy, sign-in methods, contact email
@@ -80,6 +75,8 @@ Each app is one app folder in the data directory. `kernel-rs/kernel/src/app_fold
     ├── data/               # database.sqlite, identity.sqlite, usage.sqlite, files/, secrets.sqlite
     └── .konae/             # the installation's part: the Deployment record, addresses, maintenance and backups
 ```
+
+`konae.sqlite` holds installation mail, transfer records and App MCP grants. Konae also keeps owner accounts, admission, projects, conversations, credentials and audit records there. Each app keeps its own databases under `apps/<id>/data/`. The 64 MiB limit on a separate app identity database does not limit the shared installation database.
 
 The data root may also hold these:
 
@@ -93,9 +90,60 @@ Restore leaves the copy cache and attempt records on the original installation. 
 
 Run `inventory` with the installation's server binary to classify a volume in read-only mode. `inventory --policy` shows what each writer persists and how restore treats it. See [Installation store inventory](./reference/store-inventory.md).
 
+
+### Upgrade the internal database
+
+Stop the old server and keep a copy of its data directory before starting the new binary. Startup holds the installation lock and consolidates `owners.sqlite`, `mcp.sqlite`, `mail.sqlite`, `transfers.sqlite` and `mcp-app-oauth.sqlite` before workers open them. There is no separate migration command.
+
+Migration writes a temporary database, checks schema objects, row values, integrity and foreign keys, then installs `konae.sqlite`. It preserves the original databases. An interrupted migration restarts from those originals. A schema collision or unsupported version stops startup without replacing them.
+
+If `konae.sqlite` already exists beside legacy databases, startup requires a completed migration record. It does not merge later changes from those legacy files or overwrite an unrelated destination. Preserve both if startup reports a conflict. After migration, sign in, inspect an existing project and conversation, then restart and repeat those reads before retiring the originals. On a standalone Kernel, verify an app instead of an owner project.
+
+### Installation storage in S3
+
+Set `KONAE_DATA_DIR` and one private bucket with the `KONAE_STORAGE_*` settings below. S3 holds the confirmed installation and app state, sources, uploaded files and scheduled copies. A persistent write succeeds only after S3 confirms it. Each database has its own confirmation record; writes do not require a transaction across all apps.
+
+Keep the bucket credentials and encryption secret outside the local directory. Provider credentials and the files named by the FTP listener's TLS certificate and private-key paths still need external configuration. The installation snapshot includes `ftp.json`, `mcp-app-clients.json` and the optional `mail-key`.
+
+Both binaries have passed recovery from an empty directory with two apps, app accounts, rows, private files and distinct saved and published sources. The checks rebuilt the published apps and served them after restarting. Installation tests also cover owner accounts, projects, conversations, source upload failure, a second writer, S3 outage and a lost commit response. Rehearse recovery with your own apps before changing a live destination.
+
+1. Stop the server and preserve its original directory and any existing storage destinations.
+2. For first adoption without legacy durability, set `KONAE_STORAGE_SECRET`, the bucket connection settings and `KONAE_STORAGE_BOOTSTRAP=1`. Bootstrap creates a new recovery point; it does not overwrite an existing one. If it refuses unavailable published sources or an existing file destination, resolve that refusal before proceeding.
+3. After successful adoption, remove `KONAE_STORAGE_BOOTSTRAP`. If the result was ambiguous, remove it and recover with the same bucket and secret before retrying a write.
+4. To rehearse disk loss, stop the original server and start the replacement with an empty directory, the same storage settings and bootstrap unset. Rebuild any pending apps, then check login, rows and private files. On Konae, also inspect projects, saved sources and conversations.
+
+An enrolled directory refuses to open as local storage when its S3 settings are missing. Changing a bucket name is not a migration. The file-only `KONAE_S3_*` and copy-only `KONAE_COPY_S3_*` settings do not activate installation recovery.
+
+#### Convert legacy app recovery
+
+Stop the server. Keep the original `KONAE_DURABILITY_*` settings and configured file and copy destinations, with `KONAE_DURABILITY_BOOTSTRAP` unset. Do not set `KONAE_STORAGE_*` yet. Run `konae storage-convert`, or `kernel storage-convert` for the standalone binary.
+
+The command retains the original app repository, bucket and encryption secret. It copies configured files and historical copies and reads back the destinations before confirming conversion. It preserves the originals. After success, replace `KONAE_DURABILITY_*` with the equivalent `KONAE_STORAGE_*` connection settings and secret, leave bootstrap unset and start the server. The two configurations cannot be combined. If conversion is interrupted, rerun the command with its original settings and directory.
+
+#### Rebuild a recovered publication
+
+Recovery preserves saved drafts separately from published sources. New recovery points omit `dist/` and `server/`; an app without its build stays unavailable until reconstructed. Stop the server and use its binary to extract the published sources into a new folder. From a Konae source checkout, this sequence builds and installs them:
+
+```sh
+kernel rebuild --app <id> --sources-out /tmp/published-app
+bun run konae -- build --dir /tmp/published-app
+kernel rebuild --app <id> --folder /tmp/published-app
+```
+
+Use the `konae` server binary in place of `kernel` for a Konae installation. Keep the same data directory and storage settings for both rebuild commands. The build may have different bytes from the original build. Rebuild checks its source version and function declarations, then installs new artifact hashes without applying schema changes or replacing rows or the draft. A later restart retains the local build only when it matches the recovered publication and passes its hash checks.
+
+#### Configuration and historical copies
+
+To change the captured installation configuration, stop the server, edit its files and run `konae storage-config-save` or `kernel storage-config-save` with bootstrap unset. The command confirms and reads back the new snapshot before the next start. An ordinary recovery restores the confirmed configuration; editing local files alone does not update S3.
+
+Historical restore writes new versions to the existing storage heads. It keeps a record in S3 so an interrupted restore can resume even after losing its local staging directory. If startup reports that it completed a pending restore, restart before serving. Apps restored from the copy must already have S3 repositories. Apps absent from the restored catalog stay unavailable even if their newer folders remain on disk. Rebuild publications whose artifacts are missing.
+
+Recovery retires queued deliveries whose outcome is unknown. Tests cover the SQLite state changes; they do not cover killing a process immediately after a real external SMTP or HTTP provider accepts a delivery.
+
+
 ### Scheduled copies
 
-Set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default. Each copy does this:
+Installation storage schedules copies in its bucket. For local storage, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both to copy the data directory off the volume. A copy runs every hour by default. Each copy does this:
 
 1. It takes every app's data and identity locks in turn.
 2. It snapshots the app's SQLite files with `VACUUM INTO`.
@@ -284,7 +332,7 @@ The Kernel makes the switch the first time it opens each identity database in th
 
 ## Account email
 
-Signup, recovery and invitation links, and notices, leave through a queue in `mail.sqlite` in the data directory. The Kernel stores the job in the same transaction as the link's challenge, so a request stores both or neither. A worker inside the Kernel sends due jobs every few seconds and whenever a job arrives. A request never waits for the provider.
+Signup, recovery and invitation links, and notices, leave through the mail queue in `konae.sqlite` in the data directory. The Kernel stores the job in the same transaction as the link's challenge, so a request stores both or neither. A worker inside the Kernel sends due jobs every few seconds and whenever a job arrives. A request never waits for the provider.
 
 Choose a transport with `KONAE_MAIL_TRANSPORT`:
 
@@ -331,7 +379,7 @@ Notices from a mutation's `notify` count apart, with 200 a day per app, 500 per 
 
 The address and client limits count requests, including those for addresses with no account, so a refusal never tells who has one. The `KONAE_MAIL_LIMIT_*` variables change the limits.
 
-`mail.sqlite` travels in copies with its links still encrypted. A restore ends every pending job, because the restore invalidates the challenges their links carry. An export does not carry the queue.
+The mail tables travel in copies of `konae.sqlite` with their links still encrypted. A restore ends every pending job, because the restore invalidates the challenges their links carry. An export does not carry the queue.
 
 ### The first email
 
@@ -368,7 +416,7 @@ konae owner-code-list
 konae owner-code-revoke code_1a2b3c4d5e6f
 ```
 
-`owner-code-create` prints the code once, with its ID and expiry. Konae stores only a SHA-256 hash of it in `owners.sqlite`.
+`owner-code-create` prints the code once, with its ID and expiry. Konae stores only a SHA-256 hash of it in `konae.sqlite`.
 
 - A code has 25 characters from Crockford's base32 alphabet, about 125 random bits. Case, dashes and spaces do not matter.
 - A code expires after 14 days by default. `--expires-in` takes hours or days from `1h` to `90d`.
@@ -387,7 +435,7 @@ Browser sign-in establishes the owner's session. From that session, the owner ca
 
 ### The setup key
 
-The setup key creates an account only while `owners.sqlite` holds no account and no code has ever been issued. A first owner whose verification link was lost can sign up again with the key for a new link, or use **Forgot your password?**.
+The setup key creates an account only while the owner tables in `konae.sqlite` hold no account and no code has ever been issued. A first owner whose verification link was lost can sign up again with the key for a new link, or use **Forgot your password?**.
 
 Once a second account exists or the first code is issued, the key creates no account. Revoking every code does not bring it back, so a leaked key does not open owner signup. The owner sign-in page asks for the key only while it can still create an account, and asks for a code otherwise.
 
@@ -414,7 +462,7 @@ Each app database is capped at 256 MiB and each identity database at 64 MiB. Wri
 ## Configure Documents, FTPS and App MCP
 
 - [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
-- [FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftps.json`. The operator exposes the control port and the full passive range. Publish the app to apply destinations in `app/ftps.json`. Credential changes take effect on the running listener. Existing credentials bound to File intake also work.
+- [FTP / FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftp.json`. The operator exposes the control port and the full passive range. Publish the app to apply destinations in `app/ftp.json`. Credential changes take effect on the running listener. Enable `allowPlainFtp` only for destinations that declare `transport: "plain-allowed"`. Omit both TLS files for an FTP-only listener, or configure both for FTPS. Existing credentials bound to File intake still require TLS.
 - [App MCP](./mcp-app-tools.md#connect-an-external-client) reads public client registrations from `mcp-app-clients.json` in `KONAE_DATA_DIR`. Each app user signs in and grants specific Action tools.
 
 ## Function workers
@@ -572,7 +620,7 @@ Compose publishes the gateway and the S3 API on `127.0.0.1` only. The Konae cont
 
 The S3 store is RustFS, in the Compose service named `minio`. Its API answers at [http://localhost:9000](http://localhost:9000) with the development credentials `konae` and `konae-secret`. Compose creates one private `konae` bucket and names it in `KONAE_S3_BUCKET`, so file bytes go under `files/`. Set `KONAE_COPY_S3=1` to send copies under `copies/` as well. The bucket must exist before the Kernel starts. `docker compose down -v` starts the stack with empty volumes.
 
-The Kernel's volume stays the authority. Every app folder lives there, and mutations run against the live database. A Kernel started on an empty volume serves nothing until `restore` installs a copy. See [Data directory and copies](#data-directory-and-copies).
+Without `KONAE_STORAGE_*`, the Kernel's volume stays the authority. Every app folder lives there, and mutations run against the live database. A Kernel started on an empty volume serves nothing until `restore` installs a copy. See [Data directory and copies](#data-directory-and-copies).
 
 ## Environment variables
 
@@ -606,7 +654,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_ALLOW_DEFAULT_KEY` | unset | `konae` only. Set to `1` to let Konae start on a non-loopback address with the development setup key. Compose sets it for the local stack. |
 | `KONAE_CONFIRM_SCHEMA` | unset | `kernel` only. The confirmation of a schema change that loses data, as the Kernel printed it, for the app folder it opens at startup. It fits only the plan it came from. |
 | `KONAE_ACCOUNT_VERIFICATION` | `local` | `required` makes new owner and app accounts prove their email before they are active, and moves accounts that never verified to pending with their sessions revoked. `local` keeps unverified signup for development. See [Verified accounts](#verified-accounts). |
-| `KONAE_MAIL_TRANSPORT` | unset (`development` under `bun run dev:local` and `konae dev`) | How email leaves: `resend`, `smtp` or `development`. Every transport sends through the queue in `mail.sqlite`. `development` appends each message to `mailbox.jsonl` in the data directory; `konae dev` writes test mail to `.konae/kernel/mail-testbox.jsonl`. Unset means no email, so signup under required verification, recovery and invitations are refused. See [Account email](#account-email). |
+| `KONAE_MAIL_TRANSPORT` | unset (`development` under `bun run dev:local` and `konae dev`) | How email leaves: `resend`, `smtp` or `development`. Every transport sends through the queue in `konae.sqlite`. `development` appends each message to `mailbox.jsonl` in the data directory; `konae dev` writes test mail to `.konae/kernel/mail-testbox.jsonl`. Unset means no email, so signup under required verification, recovery and invitations are refused. See [Account email](#account-email). |
 | `KONAE_MAIL_FROM` | `Konae <konae@localhost>` for `development`; required otherwise | Sender address, such as `Konae <no-reply@mail.example.com>`. The sender preflight checks its domain. |
 | `KONAE_MAIL_SECRET` | unset | Secret of at least 32 characters from which the Kernel derives the key that encrypts queued links. When it is unset, `konae` derives the key from `KONAE_SETUP_KEY` and refuses to start `resend` or `smtp` while that is the development default. The `kernel` server and its app commands create or reuse the owner-only `mail-key` file in the data directory, including when an operator runs `kernel import` on a Konae volume. They use that key when `KONAE_MAIL_SECRET` is unset. |
 | `KONAE_RESEND_API_KEY` | unset | Resend API key for `resend`. A sending-only key is enough to send. |
@@ -631,11 +679,17 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FILES_QUOTA_BYTES` | `20971520` (20 MiB) | Bytes the files of one Deployment may hold together. An upload past it is refused with the configured number, and so is an import whose files exceed it. |
 | `KONAE_FILE_MAX_BYTES` | `2097152` (2 MiB) | Bytes one file may hold. It must not exceed `KONAE_FILES_QUOTA_BYTES`, or the Kernel refuses to start. A browser upload sends the file in one request. An owner's transfers over MCP, exports among them, move in 4 MiB blocks, and `files.list` and copies read in 64 KiB blocks, so a larger file takes more calls there. The proxy in front of `/mcp` must accept bodies of about 5.4 MiB. |
 | `KONAE_SQLITE_HEAP_BYTES` | Half of available memory, including Linux cgroup limits; 256 MiB when unknown | Ceiling on the memory SQLite may hold across every app of the process. A statement that passes it fails with SQLite's out-of-memory error, and the process keeps running. The figure is one for the whole process, so while one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The installation's own stores, owner sign-in and the mail queue, share the figure. The Kernel refuses to start on a value that is not a whole number of bytes above 0. |
-| `KONAE_S3_BUCKET` | unset | The live file bucket. File bytes go under `files/` as `files/<app id>/<file id>`. Unset keeps file bytes in each app folder's `data/files/`. Legacy copy settings also use this bucket when no `KONAE_COPY_S3_*` settings are set. The index, databases, accounts, sources and `dist/` stay in the data directory either way. See [File bytes in a bucket](#file-bytes-in-a-bucket). |
+| `KONAE_S3_BUCKET` | unset | The live file bucket. File bytes go under `files/` as `files/<app id>/<file id>`. Unset keeps file bytes in each app folder's `data/files/`. Legacy copy settings also use this bucket when no `KONAE_COPY_S3_*` settings are set. This file-only setting does not protect databases, accounts or sources. Installation recovery uses `KONAE_STORAGE_*`. See [File bytes in a bucket](#file-bytes-in-a-bucket). |
 | `KONAE_S3_ENDPOINT` | unset | S3 endpoint URL of `KONAE_S3_BUCKET`. |
 | `KONAE_S3_REGION` | `us-east-1` | S3 region. |
 | `KONAE_S3_ACCESS_KEY`, `KONAE_S3_SECRET_KEY` | required with `KONAE_S3_BUCKET` | The key pair for the bucket. |
 | `KONAE_S3_PATH_STYLE` | `1` | `1` addresses the bucket as `<endpoint>/<bucket>`, `0` as `<bucket>.<endpoint host>`. |
+| `KONAE_STORAGE_SECRET` | required for installation storage | Encryption secret of at least 32 bytes. Keep the same secret for recovery. See [Installation storage in S3](#installation-storage-in-s3) for the verified scope. |
+| `KONAE_STORAGE_S3_BUCKET`, `KONAE_STORAGE_S3_ENDPOINT` | required for installation storage | Existing private bucket and its S3 endpoint. |
+| `KONAE_STORAGE_S3_ACCESS_KEY`, `KONAE_STORAGE_S3_SECRET_KEY` | required for installation storage | Credentials for that bucket. |
+| `KONAE_STORAGE_S3_REGION` | `us-east-1` | Region of the storage bucket. |
+| `KONAE_STORAGE_S3_PATH_STYLE` | `1` | Set to `0` to address the bucket by hostname. |
+| `KONAE_STORAGE_BOOTSTRAP` | `0` | Set to `1` for first adoption, then remove it. Recovery uses the existing confirmed state. |
 | `KONAE_DURABILITY_APP_ID` | unset | Published app whose confirmed state the Kernel records in S3. See [Recover a published app](app-recovery.md). |
 | `KONAE_DURABILITY_BOOTSTRAP` | unset | Set to `1` on the first start that enrolls an existing app. Remove it for later starts and recovery. |
 | `KONAE_DURABILITY_SECRET` | required for app recovery | Encryption secret of at least 32 bytes. The replacement Kernel needs the same secret. |

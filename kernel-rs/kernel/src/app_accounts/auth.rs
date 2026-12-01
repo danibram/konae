@@ -99,9 +99,9 @@ pub struct IssuedChallenge {
 }
 
 /// Where a challenge's message is recorded in the transaction that stores
-/// the challenge. The identity connection attaches `database()` as
-/// `outbox`, and `record` writes there before the commit; an error rolls
-/// both back. `token_hash` is the hash the identity database keeps.
+/// the challenge. Installation accounts write the job in the same database.
+/// Separate identity databases attach the queue as `outbox` before recording
+/// the job. `token_hash` is the hash the identity database keeps.
 pub trait ChallengeOutbox {
     fn database(&self) -> &Path;
     fn record(&self, transaction: &Connection, challenge: &IssuedChallenge, token_hash: &str) -> Result<(), AuthError>;
@@ -877,7 +877,7 @@ impl AuthService {
 
     /// Reads this store outside any transaction.
     pub fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T, AuthError>) -> Result<T, AuthError> {
-        work(&self.connection()?)
+        work(&*self.connection()?)
     }
 
     /// Stores a new challenge and invalidates the account's earlier open
@@ -923,24 +923,28 @@ impl AuthService {
         })
     }
 
-    fn connection_with(&self, outbox: Option<&dyn ChallengeOutbox>) -> Result<Connection, AuthError> {
-        let connection = self.connection()?;
-        if let Some(outbox) = outbox {
-            connection
-                .execute("ATTACH DATABASE ?1 AS outbox", [outbox.database().to_string_lossy()])
-                .map_err(AuthError::Storage)?;
+    fn connection_with(&self, outbox: Option<&dyn ChallengeOutbox>) -> Result<crate::installation::database::ProtectedConnection, AuthError> {
+        let mut connection = self.connection()?;
+        if let Some(outbox) = outbox.filter(|outbox| outbox.database() != self.path &&
+            !std::fs::canonicalize(outbox.database()).ok().zip(std::fs::canonicalize(&self.path).ok()).is_some_and(|(left, right)| left == right)) {
+            connection.attach_protected(outbox.database(), "outbox")
+                .map_err(|error| AuthError::Storage(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR), Some(format!("{error:#}")))))?;
         }
         Ok(connection)
     }
 
-    fn connection(&self) -> Result<Connection, AuthError> {
-        let connection = Connection::open(&self.path).map_err(AuthError::Storage)?;
+    fn connection(&self) -> Result<crate::installation::database::ProtectedConnection, AuthError> {
+        let connection = crate::installation::database::open_path(&self.path).map_err(AuthError::Storage)?;
         connection
             .busy_timeout(std::time::Duration::from_secs(5))
             .map_err(AuthError::Storage)?;
         connection
             .execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(AuthError::Storage)?;
+        if self.path.file_name().is_some_and(|name| name == crate::installation::database::FILE) {
+            return Ok(connection);
+        }
         let page_size: u64 = connection
             .query_row("PRAGMA page_size", [], |row| row.get(0))
             .map_err(AuthError::Storage)?;
@@ -1464,6 +1468,19 @@ mod tests {
             auth.signup("PERSON@example.test", "another correct password"),
             Err(AuthError::EmailTaken)
         ));
+    }
+
+    #[test]
+    fn installation_accounts_do_not_cap_projects_and_conversations() {
+        let root = std::env::temp_dir().join(format!("konae-auth-shared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let auth = AuthService::open(root.join(crate::installation::database::FILE)).unwrap();
+        let connection = auth.connection().unwrap();
+        let page_size: u64 = connection.query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap();
+        let pages: u64 = connection.query_row("PRAGMA max_page_count", [], |row| row.get(0)).unwrap();
+        assert!(pages * page_size > MAX_IDENTITY_DATABASE_BYTES);
+        drop(connection);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -394,7 +394,7 @@ pub fn scrub_legacy_function_details(path: &Path) -> Result<()> {
     if !path.is_file() {
         return Ok(());
     }
-    let mut db = Connection::open(path)?;
+    let mut db = crate::app_recovery::open_read_write(path)?;
     let transaction = db.transaction()?;
     function_latency::clear_legacy_details(&transaction)?;
     transaction.commit()?;
@@ -671,7 +671,7 @@ fn record_completed_trace(
 }
 
 struct UsageConnection {
-    connection: Connection,
+    connection: crate::app_recovery::ProtectedConnection,
     _file: RwLockReadGuard<'static, ()>,
 }
 
@@ -728,7 +728,7 @@ fn open(path: &Path) -> Result<UsageConnection> {
     let _opening = OPEN_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let connection = Connection::open(path)?;
+    let connection = crate::app_recovery::open_read_write(path)?;
     connection.busy_timeout(Duration::from_secs(5))?;
     super::use_wal(&connection);
     connection.execute_batch(
@@ -1363,7 +1363,7 @@ pub fn read_summary(
         "accounts": read_accounts(&path, &crate::layout::identity(data_root, &deployment.id), from, to)?,
         "storage": storage(data_root, &deployment.id),
         "calls": retained_states(&crate::layout::database(data_root, &deployment.id), "__konae_calls", "deployment", &deployment.id, start, end)?,
-        "mail": retained_states(&data_root.join("mail.sqlite"), "jobs", "scope", &format!("deployment:{}", deployment.id), start, end)?,
+        "mail": retained_states(&data_root.join(crate::installation::database::FILE), "jobs", "scope", &format!("deployment:{}", deployment.id), start, end)?,
         "coverage": {"startedAt": started_at, "earliestMetricDay": earliest_day, "prunedThrough": pruned_through, "retentionDays": USAGE_DAYS,
             "approximate": true, "previewIncluded": false, "queueFlushed": flushed,
             "installationDroppedSinceRestart": DROPPED.load(Ordering::Relaxed),

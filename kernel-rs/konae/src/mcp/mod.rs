@@ -118,23 +118,16 @@ async fn admin_guard(state: &Konae, name: &str, a: &Value) -> Result<()> {
 
 
 pub(super) fn installation() -> super::installation::Installation {
-    use super::installation::{AccountDatabase, RootDatabase};
+    use super::installation::AccountDatabase;
     let mut installation = super::installation::Installation::kernel();
-    installation.databases.splice(0..0, [
-        RootDatabase {
-            file: "owners.sqlite",
-            sign_out: &["app_sessions", "creator_sessions", "account_challenges", "entry_links"],
-        },
-        RootDatabase {
-            file: "mcp.sqlite",
-            sign_out: &[
-                "credentials", "oauth_codes", "plans", "source_read_requests", "package_imports",
-                "conversation_live_authority", "conversation_execution_leases", "conversation_stop_requests",
-            ],
-        },
-    ]);
-    installation.accounts.push(AccountDatabase { scope: super::owners::CREATOR_SCOPE, kind: "creator", file: "owners.sqlite" });
-    installation.accounts.push(AccountDatabase { scope: super::owners::CREATOR_SCOPE, kind: "clerk-owner", file: "owners.sqlite" });
+    installation.databases[0].sign_out = &[
+        "transfers", "app_oauth_codes", "app_oauth_tokens",
+        "app_sessions", "creator_sessions", "account_challenges", "entry_links",
+        "credentials", "oauth_codes", "plans", "source_read_requests", "package_imports",
+        "conversation_live_authority", "conversation_execution_leases", "conversation_stop_requests",
+    ];
+    installation.accounts.push(AccountDatabase { scope: super::owners::CREATOR_SCOPE, kind: "creator", file: "konae.sqlite" });
+    installation.accounts.push(AccountDatabase { scope: super::owners::CREATOR_SCOPE, kind: "clerk-owner", file: "konae.sqlite" });
     installation.mail_group = project_owner;
     installation.check_catalog = check_restored_catalog;
     installation.check_cut = super::owners::check_suspensions;
@@ -142,25 +135,37 @@ pub(super) fn installation() -> super::installation::Installation {
 }
 
 
+pub(super) fn check_storage_catalog(state: &Konae) -> Result<()> {
+    if kernel::app_recovery::StorageConfig::from_env()?.is_none() { return Ok(()); }
+    drop(store(state)?);
+    check_restored_catalog(&state.data_root)?;
+    let db = kernel::installation::database::open(&state.data_root)?;
+    kernel::installation::source_objects::install(&db)?;
+    let missing: Option<String> = db.query_row(
+        "SELECT p.id FROM projects p LEFT JOIN source_versions v ON v.project=p.id AND v.kind='draft' WHERE v.project IS NULL LIMIT 1",
+        [], |row| row.get(0)).optional()?;
+    anyhow::ensure!(missing.is_none(), "Project {} has no confirmed source reference.", missing.unwrap_or_default());
+    Ok(())
+}
+
 fn check_restored_catalog(root: &Path) -> Result<()> {
-    let path = root.join("mcp.sqlite");
+    let path = root.join("konae.sqlite");
     if !path.try_exists()? {
         return Ok(());
     }
     let read = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-    let catalog = Connection::open_with_flags(path, read)?;
-    if !catalog.query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |row| row.get::<_, bool>(0))? {
+    let catalog = kernel::installation::database::open_with_flags(path, read)?;
+    if !crate::table_exists(&catalog, "projects")? || !catalog.query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |row| row.get::<_, bool>(0))? {
         return Ok(());
     }
-    let owners = Connection::open_with_flags(root.join("owners.sqlite"), read)?;
     let mut owner_tables = Vec::new();
     for (table, column) in [("app_users", "id"), ("creator_identities", "owner")] {
-        if crate::table_exists(&owners, table)? {
+        if crate::table_exists(&catalog, table)? {
             owner_tables.push(format!("SELECT 1 FROM {table} WHERE {column}=?1"));
         }
     }
     anyhow::ensure!(!owner_tables.is_empty(), "The project catalog has no owner store.");
-    let mut owner = owners.prepare(&format!("SELECT EXISTS({})", owner_tables.join(" UNION ALL ")))?;
+    let mut owner = catalog.prepare(&format!("SELECT EXISTS({})", owner_tables.join(" UNION ALL ")))?;
     let mut projects = catalog.prepare("SELECT id, owner FROM projects")?;
     let mut rows = projects.query([])?;
     while let Some(row) = rows.next()? {
@@ -170,11 +175,12 @@ fn check_restored_catalog(root: &Path) -> Result<()> {
             "Catalog project {id} has no matching app folder.");
         anyhow::ensure!(owner.query_row([account], |r| r.get::<_, bool>(0))?, "Catalog project {id} has no matching owner.");
     }
+    catalog.verify_read()?;
     Ok(())
 }
 
 fn project_owner(root: &Path, project_id: &str) -> Option<String> {
-    let connection = Connection::open_with_flags(root.join("mcp.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let connection = kernel::installation::database::open_with_flags(root.join("konae.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     connection
         .query_row("SELECT owner FROM projects WHERE id = ?1", [project_id], |row| row.get(0))
         .optional()
@@ -182,12 +188,12 @@ fn project_owner(root: &Path, project_id: &str) -> Option<String> {
         .flatten()
 }
 
-pub(super) fn store(state: &Konae) -> Result<Connection> {
+pub(super) fn store(state: &Konae) -> Result<kernel::installation::database::ProtectedConnection> {
     store_at(&state.data_root)
 }
 
-fn store_at(root: &Path) -> Result<Connection> {
-    let db = Connection::open(root.join("mcp.sqlite"))?;
+fn store_at(root: &Path) -> Result<kernel::installation::database::ProtectedConnection> {
+    let db = kernel::installation::database::open_path(root.join("konae.sqlite"))?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, owner TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, sources INTEGER NOT NULL DEFAULT 0);
@@ -288,7 +294,7 @@ pub(super) fn authenticate_owner(state: &Konae, headers: &HeaderMap) -> Result<O
             })
             .map(|r| {
                 if let Some(config) = &clerk {
-                    let db = Connection::open(state.data_root.join("owners.sqlite"))?;
+                    let db = kernel::installation::database::open_path(state.data_root.join("konae.sqlite"))?;
                     anyhow::ensure!(super::owners::clerk::owner_allowed(&db, config, &r.0)?, "Owner is not admitted.");
                 } else {
                     anyhow::ensure!(super::owners::creator_store(state)?.is_active(&r.0)?, "Owner is not active.");
@@ -305,7 +311,7 @@ pub(super) fn authenticate_owner(state: &Konae, headers: &HeaderMap) -> Result<O
     }
     let cookie = cookie_value(headers, owner_cookie_name(state));
     let user = if let Some(config) = &clerk {
-        let db = Connection::open(state.data_root.join("owners.sqlite"))?;
+        let db = kernel::installation::database::open_path(state.data_root.join("konae.sqlite"))?;
         super::owners::clerk::authenticate(&db, config, cookie.as_deref(), (now_ms() / 1000) as i64)?
     } else {
         super::owners::creator_store(state)?.authenticate(cookie.as_deref())?
@@ -427,6 +433,12 @@ async fn delete_project(state: &Konae, id: &str) -> Result<Vec<String>> {
             tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [id])?;
         }
     }
+    if crate::table_exists(&tx, "source_versions")? {
+        tx.execute("DELETE FROM source_versions WHERE project=?1", [id])?;
+    }
+    for table in ["installation_storage_apps", "installation_storage_pending_apps", "installation_storage_auxiliary", "installation_app_imports", "installation_app_import_backups"] {
+        if crate::table_exists(&tx, table)? { tx.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [id])?; }
+    }
     tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
     tx.commit()?;
     pending.finish()?;
@@ -443,7 +455,7 @@ fn route_secret_reused(state: &Konae, owner: &str, project: &str, value: &str) -
     let mut query = db.prepare("SELECT id FROM projects WHERE owner = ?1 AND id <> ?2")?;
     let others = query.query_map(params![owner, project], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for other in others {
-        if crate::layout::secrets(&state.data_root, &other).is_file() && super::http::holds_route_secret(&super::http::read_secrets(&state.data_root, &other)?, value)? {
+        if crate::layout::secrets(&state.data_root, &other).is_file() && super::http::holds_route_secret(&*super::http::read_secrets(&state.data_root, &other)?, value)? {
             return Ok(true);
         }
     }
@@ -575,8 +587,8 @@ pub(super) fn admin_tools(owner: &Owner) -> Vec<Value> {
     if owner.scopes.iter().any(|s| s == "manage_users") {
         tools.extend(invitations_tools());
         tools.extend([
-            tool("ftps_credentials_list", "List this deployment's FTPS destinations and credentials without passwords.", json!({"projectId":text}), &["projectId"], true),
-            tool("ftps_device_create", "Issue a permanent FTPS credential for one device destination. The password appears once in this answer. Read back with ftps_credentials_list.", json!({"projectId":text,"destination":{"type":"string","minLength":1,"maxLength":100},"label":{"type":"string","minLength":1,"maxLength":80}}), &["projectId","destination","label"], false),
+            tool("ftps_credentials_list", "List this deployment's FTP / FTPS destinations and credentials without passwords.", json!({"projectId":text}), &["projectId"], true),
+            tool("ftps_device_create", "Issue a permanent FTP / FTPS credential for one device destination. The password appears once in this answer. transport names the destination policy; tlsAvailable and plainFtpAvailable name usable transports. Read back with ftps_credentials_list.", json!({"projectId":text,"destination":{"type":"string","minLength":1,"maxLength":100},"label":{"type":"string","minLength":1,"maxLength":80}}), &["projectId","destination","label"], false),
             tool("ftps_device_rotate", "Replace a device FTPS password. The new password appears once in this answer. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
             tool("ftps_credential_revoke", "Revoke an FTPS credential. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
         ]);
@@ -1276,6 +1288,9 @@ async fn admin_call(
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("app_{}", Uuid::new_v4()));
+            if kernel::app_recovery::StorageConfig::from_env()?.is_some() {
+                anyhow::ensure!(kernel::app_recovery::storage::valid_app_identity(&id), "This app ID is reserved by installation storage.");
+            }
             owner.require("write", Some(&id))?;
             anyhow::ensure!(valid_app_id(&id), "Invalid project ID. Use lowercase letters, digits, \"_\" and \"-\".");
             let initial_sources = if let Some(transfer_id) = a["sourcesTransferId"].as_str() {
@@ -1298,18 +1313,26 @@ async fn admin_call(
                     r.get(0)
                 })
                 .optional()?;
+            drop(db);
             if let Some(existing) = existing {
                 anyhow::ensure!(existing == owner.id, "Project not found or access denied.");
                 let mut project = owned_project(state, owner, &id, "read")?.0;
                 if let Some(source) = initial_sources {
-                    let revision: u64 = db.query_row("SELECT sources FROM projects WHERE id=?1", [&id], |r| r.get(0))?;
+                    let revision: u64 = store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [&id], |r| r.get(0))?;
                     let revision = if revision > 0 {
                         let saved = super::sources::read(&state.data_root, &id).await?;
                         anyhow::ensure!(saved.as_ref() == Some(&source), "This project already has saved sources. Reload before saving.");
                         revision
                     } else {
                         let pending = super::sources::stage_write(&state.data_root, &id, &source).await?;
-                        db.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
+                        let reference = kernel::installation::source_objects::capture(&state.data_root, &id).await?;
+                        {
+                            let mut db = store(state)?;
+                            let tx = db.transaction()?;
+                            tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
+                            kernel::installation::source_objects::set_reference(&tx, &id, "draft", reference.as_deref())?;
+                            tx.commit()?;
+                        }
                         pending.commit().await?;
                         1
                     };
@@ -1343,11 +1366,13 @@ async fn admin_call(
                     super::sources::write(&state.data_root, &id, source).await?;
                     project["sourcesRevision"] = json!(1);
                 }
-                Ok::<_, anyhow::Error>(())
+                kernel::installation::source_objects::capture(&state.data_root, &id).await
             }
             .await
-            .and_then(|()| {
-                db.execute(
+            .and_then(|reference| {
+                let mut db = store(state)?;
+                let tx = db.transaction()?;
+                tx.execute(
                     "INSERT INTO projects(id,owner,body,sources) VALUES(?1,?2,?3,?4)",
                     params![id, owner.id, {
                         let mut metadata = project.clone();
@@ -1357,6 +1382,8 @@ async fn admin_call(
                         metadata.to_string()
                     }, u64::from(initial_sources.is_some())],
                 )?;
+                kernel::installation::source_objects::set_reference(&tx, &id, "draft", reference.as_deref())?;
+                tx.commit()?;
                 Ok(())
             });
             if let Err(error_value) = created {
@@ -1388,7 +1415,10 @@ async fn admin_call(
             let _guard = database_lock(state, &format!("project:{id}")).await;
             let (project, _) = owned_project(state, owner, id, "write")?;
             anyhow::ensure!(project["name"] == a["name"], "{}", DELETE_NAME_MISMATCH);
+            let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
+            let _serve = kernel::named_lock(state, &format!("serve:{id}"), true).await;
             let deleted = delete_project(state, id).await?;
+            if state.kernel.app_recovery.protects(id) { state.kernel.app_recovery.mark_unavailable(id); }
             Ok(json!({"deleted":true,"projectId":id,"deployments":deleted}))
         }
         "tokens_list" => {
@@ -1526,23 +1556,14 @@ async fn admin_call(
             let registry: Value = serde_json::from_str(include_str!("../../../kernel/src/modules.json"))?;
             let scope = registry["modules"][module]["permission"].as_str().ok_or_else(|| anyhow::Error::new(kernel::refusal::refuse("module.unknown", format!("Unknown module {module}."))))?;
             let deployment = owned_deployment(state, owner, id, scope).await?;
-            let _release_guard = kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
             let _guard = database_lock(state, &format!("project:{}", deployment.project_id)).await;
+            let _release_guard = kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
             if module == "auth" {
                 if let Some(methods) = a.get("options").and_then(|options| options.get("signInMethods")) {
                     requested_sign_in_methods(state, &deployment, methods)?;
                 }
             }
-            let result = kernel::modules::set(&state.data_root, &deployment.id, module, a["on"].as_bool(), a.get("options"), a.get("expected")).await?;
-            let mut deployments = state.deployments.write().await;
-            if let Some(current) = deployments.values_mut().find(|current| current.id == deployment.id) {
-                current.modules.insert(module.to_owned(), result["state"].clone());
-                if module == "auth" {
-                    if let Some(policy) = result["state"].get("signupPolicy").filter(|value| !value.is_null()) { current.signup_policy = serde_json::from_value(policy.clone())?; }
-                    if let Some(methods) = result["state"].get("signInMethods") { current.sign_in_methods = serde_json::from_value(methods.clone())?; }
-                    persist_deployment(state, current).await?;
-                }
-            }
+            let result = kernel::modules::set_for_app(&state.kernel, &deployment.id, module, a["on"].as_bool(), a.get("options"), a.get("expected")).await?;
             Ok(result)
         }
         "contact_email_set" => {
@@ -1550,6 +1571,7 @@ async fn admin_call(
             let deployment = owned_deployment(state, owner, id, "publish").await?;
 
             let _guard = database_lock(state, &format!("project:{}", deployment.project_id)).await;
+            let _publication = kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
             let current = owned_deployment(state, owner, id, "publish").await?;
             super::refusal::check_setting_expected_read(a.get("expected"), json!(current.contact_email), owner.scopes.iter().any(|scope| scope == "read"))?;
             super::notify::set_contact_email(state, &current, a["email"].as_str()).await
@@ -1563,7 +1585,7 @@ async fn admin_call(
             let on = a["on"].as_bool().ok_or_else(|| anyhow::anyhow!("on must be true or false."))?;
             let current = super::maintenance::read(&state.data_root, &deployment.id)["maintenance"].clone();
             super::refusal::check_setting_expected(a.get("expected"), current)?;
-            super::maintenance::set(&state.data_root, &deployment.id, on)
+            super::maintenance::set_for_app(state, &deployment.id, on).await
         }
         "database_execute" => {
             let id = a["projectId"].as_str().unwrap();
@@ -1662,7 +1684,16 @@ async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a:
         && state.kernel.app_recovery.protects(&deployment.id)
     {
         owned_project(state, owner, &project, &scope)?;
-        state.kernel.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
+        if matches!(name, "release_apply" | "project_sources_save" | "project_delete" | "module_set" | "contact_email_set" | "maintenance_set" | "domain_set" | "domain_clear" | "path_set" | "path_clear" | "hostname_set" | "hostname_clear") || (name == "project_create" && a["sourcesTransferId"].is_null())
+            || name == "project_import" {
+            state.kernel.app_recovery.ensure_available(&deployment.id)?;
+        } else if (name == "database_execute" && matches!(a["operation"].as_str(), Some("sql" | "update-cell" | "insert-row" | "delete-row" | "create-backup" | "restore-backup"))) || matches!(name, "secret_set" | "secret_delete" | "api_keys_create" | "api_keys_revoke"
+            | "app_user_enter" | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
+            | "app_invitation_resend" | "app_invitation_revoke") {
+            state.kernel.app_recovery.allow_store_change(&deployment.id, "change app state")?;
+        } else {
+            state.kernel.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
+        }
     }
     Ok(())
 }
@@ -1704,7 +1735,7 @@ mod recovery_write_tests {
 }
 
 pub(super) fn inviter_email(state: &Konae, owner_id: &str) -> Option<String> {
-    let db = Connection::open_with_flags(state.data_root.join("owners.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let db = kernel::installation::database::open_with_flags(state.data_root.join("konae.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     db.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
     db.query_row("SELECT email FROM app_users WHERE id = ?1", [owner_id], |row| row.get(0)).optional().ok().flatten()
 }
@@ -1814,7 +1845,7 @@ async fn owner_clerk(State(state): State<Konae>, request: Request) -> Response {
     let bytes = match axum::body::to_bytes(request.into_body(), 20_000).await { Ok(bytes) => bytes, Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response() };
     let body: Value = match serde_json::from_slice(&bytes) { Ok(body) => body, Err(_) => return error(StatusCode::BAD_REQUEST, "Invalid sign-in request.") };
     let Some(token) = body["token"].as_str() else { return error(StatusCode::BAD_REQUEST, "Sign-in token required."); };
-    let mut db = match Connection::open(state.data_root.join("owners.sqlite")) { Ok(db) => db, Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
+    let mut db = match kernel::installation::database::open_path(state.data_root.join("konae.sqlite")) { Ok(db) => db, Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
     let session = match super::owners::clerk::exchange(&mut db, &config, token, origin, (now_ms() / 1000) as i64) {
         Ok(session) => session,
         Err(_) => return error(StatusCode::UNAUTHORIZED, "Sign-in failed or this account has not been admitted to the beta."),
@@ -1937,8 +1968,7 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Response {
 
 async fn claim_for_first_owner(state: &Konae, user_id: &str) {
     if let Ok(db) = store(state) {
-        let owner_db = Connection::open(state.data_root.join("owners.sqlite")).unwrap();
-        let owners: u64 = owner_db
+        let owners: u64 = db
             .query_row("SELECT COUNT(*) FROM app_users", [], |r| r.get(0))
             .unwrap_or(0);
         if owners == 1 {
@@ -1982,7 +2012,7 @@ async fn owner_logout(State(state): State<Konae>, headers: HeaderMap) -> Respons
     }
     let cookie_name = owner_cookie_name(&state);
     if super::owners::clerk::ClerkConfig::from_env().ok().flatten().is_some() {
-        if let Ok(db) = Connection::open(state.data_root.join("owners.sqlite")) {
+        if let Ok(db) = kernel::installation::database::open_path(state.data_root.join("konae.sqlite")) {
             let _ = super::owners::clerk::revoke(&db, cookie_value(&headers, cookie_name).as_deref());
         }
     }
@@ -2033,9 +2063,9 @@ mod tests {
         crate::Settings::new("notes", "Notes", "notes", &json!({})).write(&root).await.unwrap();
         let db = store_at(&root).unwrap();
         check_restored_catalog(&root).unwrap();
-        assert!(!root.join("owners.sqlite").exists());
+        assert!(!root.join("konae.sqlite").exists());
         db.execute("INSERT INTO projects(id,owner,body) VALUES('notes','fixture','{}')", []).unwrap();
-        let owners = Connection::open(root.join("owners.sqlite")).unwrap();
+        let owners = Connection::open(root.join("konae.sqlite")).unwrap();
         super::super::owners::clerk::install(&owners).unwrap();
         assert!(check_restored_catalog(&root).unwrap_err().to_string().contains("no matching owner"));
         owners.execute("INSERT INTO creator_identities(owner,provider,subject) VALUES('fixture','lab','person')", []).unwrap();
@@ -2053,7 +2083,7 @@ mod tests {
     async fn saved_sources_from_an_older_project_revision_remain_readable() {
         let root = std::env::temp_dir().join(format!("konae-old-sources-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(&root).await.unwrap();
-        Connection::open(root.join("mcp.sqlite")).unwrap().execute_batch(
+        Connection::open(root.join("konae.sqlite")).unwrap().execute_batch(
             "CREATE TABLE projects(id TEXT PRIMARY KEY, owner TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0);
              INSERT INTO projects(id,owner,body) VALUES('app_existing','o','{}');",
         ).unwrap();
@@ -2355,7 +2385,7 @@ mod tests {
         let project = json!({"projectId":"app_modules"});
         let guide = admin_call(&state, &publisher, "owner:o", "platform_guide", json!({"topic":"pieces"})).await.unwrap();
         let setup = &guide["moduleSetup"];
-        assert!(setup["ftps"]["operator"].as_str().unwrap().contains("ftps.json"));
+        assert!(setup["ftps"]["operator"].as_str().unwrap().contains("ftp.json"));
         assert!(setup["ftps"]["declare"].as_str().unwrap().contains("kind device"));
         assert!(setup["ftps"]["credentials"].as_str().unwrap().contains("ftps_device_rotate"));
         assert!(setup["ftps"]["portable"].as_str().unwrap().contains("konae pull and export"));

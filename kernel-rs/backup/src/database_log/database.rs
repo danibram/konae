@@ -8,7 +8,8 @@ use serde_json::Value;
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, mpsc, oneshot};
 
-type Work = Box<dyn for<'a> FnOnce(&'a mut Writer) -> Pin<Box<dyn Future<Output = ()> + 'a>> + Send>;
+type Work =
+    Box<dyn for<'a> FnOnce(&'a mut Writer) -> Pin<Box<dyn Future<Output = ()> + 'a>> + Send>;
 type ReadCheck = oneshot::Sender<std::result::Result<(), Arc<str>>>;
 
 enum Job {
@@ -196,10 +197,7 @@ impl Database {
         waiting
             .await
             .context("Durable database stopped during recovery.")??;
-        Ok(Self {
-            requests,
-            external,
-        })
+        Ok(Self { requests, external })
     }
 
     /// Checks the local lease deadline and actor state without blocking.
@@ -345,6 +343,16 @@ impl Database {
         .await
     }
 
+    /// Replaces a standalone store without introducing an app-cut contract.
+    pub async fn replace_image(&self, image: PathBuf) -> Result<()> {
+        self.run(move |writer, reply| {
+            Box::pin(async move {
+                let _ = reply.send(writer.replace_image(&image).await);
+            })
+        })
+        .await
+    }
+
     /// Installs an actor guard before the Kernel opens an external SQLite connection.
     pub async fn begin_external_commit(&self) -> Result<ExternalCommitGuard> {
         if !self.is_ready_for_read() {
@@ -442,7 +450,8 @@ impl Database {
         + 'static,
     ) -> Result<T> {
         let (reply, waiting) = oneshot::channel();
-        self.send(Job::Run(Box::new(move |writer| work(writer, reply)))).await?;
+        self.send(Job::Run(Box::new(move |writer| work(writer, reply))))
+            .await?;
         waiting
             .await
             .context("Durable database stopped before returning a result.")?

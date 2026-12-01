@@ -93,7 +93,7 @@ fn now_seconds() -> i64 {
 }
 
 fn owners_path(root: &Path) -> PathBuf {
-    root.join("owners.sqlite")
+    root.join("konae.sqlite")
 }
 
 pub(crate) fn read(state: &Konae, body: &Value) -> std::result::Result<Admission, AuthError> {
@@ -171,7 +171,7 @@ fn store_counts(root: &Path) -> rusqlite::Result<(i64, i64)> {
     if !path.exists() {
         return Ok((0, 0));
     }
-    let connection = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let connection = kernel::installation::database::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let count = |table: &str| -> rusqlite::Result<i64> {
         let exists: bool = connection.query_row(
@@ -296,10 +296,10 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
     }
 }
 
-fn open_store(root: &Path) -> Result<Connection> {
+fn open_store(root: &Path) -> Result<kernel::installation::database::ProtectedConnection> {
     std::fs::create_dir_all(root)?;
     AuthService::open(owners_path(root))?;
-    let connection = Connection::open(owners_path(root))?;
+    let connection = kernel::installation::database::open_path(owners_path(root))?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     install(&connection)?;
     Ok(connection)

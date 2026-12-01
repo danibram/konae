@@ -430,6 +430,22 @@ impl Writer {
         image: &Path,
         app_cut: PreparedAppCut,
     ) -> Result<()> {
+        self.replace_image_inner(image, Some(app_cut)).await
+    }
+
+    pub async fn replace_image(&mut self, image: &Path) -> Result<()> {
+        ensure!(
+            self.lease.app_cut_ref().is_none(),
+            "An app database replacement requires its matching app cut."
+        );
+        self.replace_image_inner(image, None).await
+    }
+
+    async fn replace_image_inner(
+        &mut self,
+        image: &Path,
+        app_cut: Option<PreparedAppCut>,
+    ) -> Result<()> {
         self.require_ready()?;
         let _access = self.external.access.clone().try_write_owned()?;
         ensure!(
@@ -446,7 +462,7 @@ impl Writer {
 
         self.usable = false;
         self.repository
-            .replace_with_app_cut(&mut self.lease, &staged.0, app_cut)
+            .checkpoint_with_app_cut(&mut self.lease, &staged.0, app_cut)
             .await?;
         self.connection.take();
         for suffix in ["-wal", "-shm", "-journal"] {

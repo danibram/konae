@@ -28,7 +28,7 @@ pub(super) enum ListKind {
 impl<B: Backend> Session<B> {
     /// PASV and EPSV: a new listener, and the old one is closed first, so a session never holds two ports (RFC 959 section 4.1.2, RFC 2428)
     pub(super) async fn passive_mode(&mut self, extended: bool) -> Outcome {
-        if let Some(reply) = self.data_policy() {
+        if let Err(reply) = self.admit_data_connection() {
             self.data_port = None;
             return self.send_reply(reply).await;
         }
@@ -86,7 +86,7 @@ impl<B: Backend> Session<B> {
         if !self.config.active_mode {
             return self.reply(502, "Active mode is not supported.").await;
         }
-        if let Some(reply) = self.data_policy() {
+        if let Err(reply) = self.admit_data_connection() {
             self.data_port = None;
             return self.send_reply(reply).await;
         }
@@ -145,12 +145,17 @@ impl<B: Backend> Session<B> {
         Ok((entries, is_directory))
     }
 
-    pub(super) async fn listing(&mut self, user: &Arc<B::User>, kind: ListKind, argument: Option<String>) -> Outcome {
-        if let Some(reply) = self.data_policy() {
-            return self.send_reply(reply).await;
-        }
+    fn admit_transfer(&self) -> Result<(), Reply> {
+        self.admit_data_connection()?;
         if self.data_port.is_none() {
-            return self.reply(425, self.use_pasv_first()).await;
+            return Err(Reply::new(425, self.use_pasv_first()));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn listing(&mut self, user: &Arc<B::User>, kind: ListKind, argument: Option<String>) -> Outcome {
+        if let Err(reply) = self.admit_transfer() {
+            return self.send_reply(reply).await;
         }
         let path = match &argument {
             Some(argument) => match self.resolve(argument).await? {
@@ -180,11 +185,8 @@ impl<B: Backend> Session<B> {
     }
 
     pub(super) async fn retrieve(&mut self, user: &Arc<B::User>, argument: &str, offset: u64) -> Outcome {
-        if let Some(reply) = self.data_policy() {
+        if let Err(reply) = self.admit_transfer() {
             return self.send_reply(reply).await;
-        }
-        if self.data_port.is_none() {
-            return self.reply(425, self.use_pasv_first()).await;
         }
         let Some(path) = self.resolve(argument).await? else { return Ok(None) };
         let size = match self.within(self.backend.metadata(user, &path)).await {
@@ -202,11 +204,8 @@ impl<B: Backend> Session<B> {
     }
 
     pub(super) async fn store(&mut self, user: &Arc<B::User>, argument: &str, offset: u64) -> Outcome {
-        if let Some(reply) = self.data_policy() {
+        if let Err(reply) = self.admit_transfer() {
             return self.send_reply(reply).await;
-        }
-        if self.data_port.is_none() {
-            return self.reply(425, self.use_pasv_first()).await;
         }
         let Some(path) = self.resolve(argument).await? else { return Ok(None) };
         if path.is_root() {
