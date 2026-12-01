@@ -117,20 +117,15 @@ def owner_cookie(port):
     return headers["Set-Cookie"].split(";")[0]
 
 
-def publish(port, cookie, function_writes=False):
-    call(port, "localhost", "project_create", {
-        "projectId": APP_ID, "name": "Recovery drill", "slug": "recovery-drill",
-    }, cookie, owner=True)
+def published_build(function_writes):
+    page = f"<!doctype html><main>{RELEASE_MARKER}</main>"
     project = {
         "id": APP_ID, "name": "Recovery drill", "slug": "recovery-drill",
         "manifest": {"version": 1, "visibility": "public"},
-        "files": {"schema.sql": SCHEMA, "actions.json": json.dumps(ACTION_DOCUMENT)},
+        "files": {"index.html": page, "schema.sql": SCHEMA, "actions.json": json.dumps(ACTION_DOCUMENT)},
     }
-    modules = {"actions": {"on": True}, "auth": {"on": True}, "files": {"on": True}}
-    artifact = {"version": 1, "entrypoint": "index.html",
-                "files": {"index.html": f"<!doctype html><main>{RELEASE_MARKER}</main>"}}
-    release = {"project": project, "visibility": "public",
-               "initialModules": modules, "artifact": artifact}
+    artifact = {"version": 1, "entrypoint": "index.html", "files": {"index.html": page}}
+    build = {"project": project, "visibility": "public", "artifact": artifact}
     if function_writes:
         entry = "functions/add.js"
         read_entry = "functions/read.js"
@@ -155,10 +150,19 @@ def publish(port, cookie, function_writes=False):
         }}
         project["files"].update({"functions.json": json.dumps(manifest), entry: bundle,
                                  read_entry: read_bundle})
-        release["serverArtifact"] = {"version": 1, "abi": "konae-functions/1",
-                                     "manifest": manifest, "bundles": {"add": bundle, "read": read_bundle}}
+        build["serverArtifact"] = {"version": 1, "abi": "konae-functions/1",
+                                   "manifest": manifest, "bundles": {"add": bundle, "read": read_bundle}}
+    return build
+
+
+def publish(port, cookie, function_writes=False):
+    call(port, "localhost", "project_create", {
+        "projectId": APP_ID, "name": "Recovery drill", "slug": "recovery-drill",
+    }, cookie, owner=True)
+    modules = {"actions": {"on": True}, "auth": {"on": True}, "files": {"on": True}}
+    if function_writes:
         modules["functions"] = {"on": True}
-    payload = json.dumps(release).encode()
+    payload = json.dumps(dict(published_build(function_writes), initialModules=modules)).encode()
     transfer = upload(port, "localhost", cookie, payload, APP_ID)
     try:
         observed = call(port, "localhost", "project_inspect", {"projectId": APP_ID}, cookie, owner=True)
@@ -419,7 +423,7 @@ def terminate(process):
 
 @contextmanager
 def start_after_takeover(binary, env, root, timeout=90):
-    root.mkdir()
+    root.mkdir(exist_ok=True)
     deadline = time.monotonic() + timeout
     last_log = ""
     while time.monotonic() < deadline:
@@ -459,6 +463,36 @@ def start_after_takeover(binary, env, root, timeout=90):
             raise AssertionError(f"Takeover failed for a reason other than the old lease: {last_log[-1200:]}")
         time.sleep(0.25)
     raise AssertionError(f"The old lease did not expire in {timeout}s. Last startup error: {last_log[-1200:]}")
+
+
+@contextmanager
+def restore_published_app(binary, env, root, host, rebuild_input):
+    app = root / "apps" / APP_ID
+    pending = app / ".konae" / "rebuild-pending.json"
+    with start_after_takeover(binary, env, root) as (port, _):
+        assert pending.is_file(), "Fresh recovery did not mark the published build as missing."
+        assert not (app / "dist").exists() and not (app / "server").exists()
+        try:
+            app_request(port, host, "/")
+        except HTTPError as error:
+            assert error.code == 404, error.code
+        else:
+            raise AssertionError("The recovered app served a page before rebuilding.")
+
+    def rebuild():
+        result = subprocess.run([str(binary), "rebuild", "--app", APP_ID, "--input", str(rebuild_input)],
+                                env=dict(env, KONAE_DATA_DIR=str(root)), capture_output=True,
+                                text=True, timeout=30)
+        if result.returncode == 0:
+            assert json.loads(result.stdout)["rebuilt"] is True
+            return True
+        assert "Durable database already has a writer." in result.stderr, result.stderr
+        return False
+
+    cut["wait"](rebuild, "The old writer lease did not expire before rebuilding.", 90)
+    with start_after_takeover(binary, env, root) as (port, process):
+        assert not pending.exists(), "Restart lost the rebuilt publication."
+        yield port, process
 
 
 def expect_fenced(label, operation):
@@ -529,6 +563,8 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
     read = partial(read_entries, function_reads=function_writes)
     durable = durability_settings(env, endpoint=gate.endpoint)
     lab_root.mkdir()
+    rebuild_input = lab_root / "published-build.json"
+    rebuild_input.write_text(json.dumps(published_build(function_writes)))
     initial = dict(durable, KONAE_DATA_DIR=str(source_root), KONAE_DURABILITY_BOOTSTRAP="1")
     files = [(file_id, SEED_ATTACHMENT)]
     with tempfile.TemporaryDirectory(prefix="konae-protected-copy-") as copy_root, server(
@@ -628,7 +664,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         for indexed_id, _ in files:
             delete_lab_object(env, f"files/{APP_ID}/{indexed_id}")
     recovered_root = lab_root / "recovered-before-pointer"
-    with start_after_takeover(binary, durable, recovered_root) as (port, replacement):
+    with restore_published_app(binary, durable, recovered_root, host, rebuild_input) as (port, replacement):
         cookie, _ = check_app_state(port, host, files, set(confirmed))
         try:
             app_request(port, host, f"/_konae/files/{discarded}", cookie=cookie)
@@ -670,7 +706,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         gate.open()
     final_root = lab_root / "recovered-after-pointer"
     final_start = len(gate.observe())
-    with start_after_takeover(binary, durable, final_root) as (port, final_process):
+    with restore_published_app(binary, durable, final_root, host, rebuild_input) as (port, final_process):
         old_cookie, _ = check_app_state(port, host, files, set(confirmed) | {"published-response-lost"})
         write(port, host, old_cookie, {
             "key": "published-response-lost", "fileId": file_id, "body": "retry is idempotent",
@@ -680,7 +716,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         os.kill(final_process.pid, signal.SIGSTOP)
         try:
             takeover_root = lab_root / "paused-writer-takeover"
-            with start_after_takeover(binary, durable, takeover_root) as (takeover_port, _takeover):
+            with restore_published_app(binary, durable, takeover_root, host, rebuild_input) as (takeover_port, _takeover):
                 takeover_cookie, _ = check_app_state(
                     takeover_port, host, files, set(confirmed) | {"published-response-lost"}
                 )
@@ -744,6 +780,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
         "phase": "app-recovery", "confirmed": len(confirmed),
         "writePath": "function" if function_writes else "action",
         "publishedRevision": published_revision, "publishedMarker": RELEASE_MARKER,
+        "publishedBuildRebuilt": True,
         "unconfirmedBeforePointerExcluded": True, "commitAfterPointerRecovered": True,
         "retryIdempotent": True, "privateFileBytesAndPermissionsRecovered": True,
         "confirmedRowInInstallationCopy": True, "outsideCutWritesRefused": True,
