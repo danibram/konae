@@ -76,6 +76,7 @@ async fn main() -> Result<()> {
     };
     owners::recover_suspensions(&startup.data_root)?;
     owners::creator_store(&konae)?;
+    mcp::initialize_store(&startup.data_root)?;
     mcp::check_storage_catalog(&konae)?;
     running.start_copies();
     let editor = editor::Editor::from_env(&running.state.public_origin, security::https(&running.state))?;

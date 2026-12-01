@@ -667,7 +667,7 @@ def recovery_drill(binary, env, lab_root, source_root, host, file_id, published_
 
     if env.get("KONAE_S3_BUCKET"):
         for indexed_id, _ in files:
-            delete_lab_object(env, f"files/{APP_ID}/{indexed_id}")
+            delete_lab_object(env, f"{APP_ID}/{indexed_id}")
     recovered_root = lab_root / "recovered-before-pointer"
     with restore_published_app(binary, durable, recovered_root, host, rebuild_input) as (port, replacement):
         cookie, _ = check_app_state(port, host, files, set(confirmed))

@@ -137,7 +137,6 @@ pub(super) fn installation() -> super::installation::Installation {
 
 pub(super) fn check_storage_catalog(state: &Konae) -> Result<()> {
     if kernel::app_recovery::StorageConfig::from_env()?.is_none() { return Ok(()); }
-    drop(store(state)?);
     check_restored_catalog(&state.data_root)?;
     let db = kernel::installation::database::open(&state.data_root)?;
     kernel::installation::source_objects::install(&db)?;
@@ -193,8 +192,11 @@ pub(super) fn store(state: &Konae) -> Result<kernel::installation::database::Pro
 }
 
 fn store_at(root: &Path) -> Result<kernel::installation::database::ProtectedConnection> {
-    let db = kernel::installation::database::open_path(root.join("konae.sqlite"))?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(kernel::installation::database::open(root)?)
+}
+
+pub(super) fn initialize_store(root: &Path) -> Result<()> {
+    let db = store_at(root)?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, owner TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, sources INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS credentials(hash TEXT PRIMARY KEY, owner TEXT NOT NULL, scopes TEXT NOT NULL, projects TEXT NOT NULL, expires INTEGER NOT NULL, audience TEXT);
@@ -246,7 +248,7 @@ fn store_at(root: &Path) -> Result<kernel::installation::database::ProtectedConn
     db.execute("CREATE INDEX IF NOT EXISTS audit_at ON audit(at)", [])?;
     super::owners::oauth::install(&db)?;
     super::projects::release::install_imports(&db)?;
-    Ok(db)
+    db.verify_read()
 }
 
 #[derive(Clone)]
@@ -2061,9 +2063,10 @@ mod tests {
     async fn restored_catalog_requires_the_app_and_its_local_or_hosted_owner() {
         let root = std::env::temp_dir().join(format!("konae-catalog-{}", Uuid::new_v4()));
         crate::Settings::new("notes", "Notes", "notes", &json!({})).write(&root).await.unwrap();
-        let db = store_at(&root).unwrap();
         check_restored_catalog(&root).unwrap();
         assert!(!root.join("konae.sqlite").exists());
+        initialize_store(&root).unwrap();
+        let db = store_at(&root).unwrap();
         db.execute("INSERT INTO projects(id,owner,body) VALUES('notes','fixture','{}')", []).unwrap();
         let owners = Connection::open(root.join("konae.sqlite")).unwrap();
         super::super::owners::clerk::install(&owners).unwrap();
