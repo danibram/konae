@@ -7,7 +7,7 @@ use konae_backup::{
 };
 
 use super::AppRecovery;
-use crate::file_store::{S3Settings, Vars};
+use crate::file_store::{self, S3Settings, Vars};
 
 pub const INSTALLATION_ID: &str = "installation";
 const MARKER: &str = ".s3-storage-enrollment";
@@ -86,6 +86,18 @@ impl StorageConfig {
             s3: self.s3.clone(),
             key: self.key.clone(),
         })
+    }
+
+    pub(crate) async fn files(&self, root: &Path) -> Result<S3Settings> {
+        let mut settings = self.s3.clone();
+        let root_store = file_store::describe(Some(&settings));
+        if root.join(MARKER).is_file()
+            && file_store::read_marker(root).await?.as_ref() == Some(&root_store)
+        {
+            return Ok(settings);
+        }
+        settings.prefix = file_store::FILES_PREFIX.into();
+        Ok(settings)
     }
 
     pub fn repository(&self, identity: &str) -> Result<Repository> {
@@ -412,6 +424,29 @@ mod tests {
             })
             .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn installation_storage_adopts_existing_s3_files_and_preserves_enrolled_root_files() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-storage-files-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let _cleanup = Staging(root.clone());
+        let config = StorageConfig::parse(&settings)?.unwrap();
+
+        let mut files = config.s3.clone();
+        files.prefix = file_store::FILES_PREFIX.into();
+        file_store::write_marker(&root, &file_store::describe(Some(&files))).await?;
+        let configured = config.files(&root).await?;
+        assert_eq!(configured.prefix, file_store::FILES_PREFIX);
+        file_store::Files::open(&root, file_store::FileLimits::from_env()?, Some(configured)).await?;
+
+        file_store::write_marker(&root, &file_store::describe(Some(&config.s3))).await?;
+        assert_eq!(config.files(&root).await?.prefix, file_store::FILES_PREFIX);
+        enroll(&root, &config)?;
+        let configured = config.files(&root).await?;
+        assert!(configured.prefix.is_empty());
+        file_store::Files::open(&root, file_store::FileLimits::from_env()?, Some(configured)).await?;
         Ok(())
     }
 
