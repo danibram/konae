@@ -1,7 +1,9 @@
 use super::*;
 use super::runtime::origin;
+use anyhow::Context;
 use axum::Extension;
 use axum::extract::{ConnectInfo, Form, Query};
+use kernel::installation::database;
 use rusqlite::params;
 use sha2::{Digest, Sha256};
 
@@ -144,7 +146,7 @@ async fn register(
             .insert(header::RETRY_AFTER, HeaderValue::from(wait.as_secs().max(1)));
         return response;
     }
-    let result = (|| -> Result<Value> {
+    let result: Result<Value> = async {
         let redirects = a["redirect_uris"]
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("redirect_uris is required."))?;
@@ -160,17 +162,18 @@ async fn register(
             a["token_endpoint_auth_method"].as_str().unwrap_or("none") == "none",
             "Only public PKCE clients are supported."
         );
-        let db = mcp::store(&state)?;
-        expire_clients(&db)?;
-        make_room_for_client(&db, MAX_UNUSED_CLIENTS)?;
         let id = Uuid::new_v4().to_string();
         let body = json!({"client_id":id,"redirect_uris":redirects,"client_name":a["client_name"].as_str().unwrap_or("MCP client").chars().take(100).collect::<String>(),"token_endpoint_auth_method":"none","grant_types":["authorization_code"],"response_types":["code"]});
-        db.execute(
-            "INSERT INTO oauth_clients(id,body,created) VALUES(?1,?2,?3)",
-            params![id, body.to_string(), now_ms()],
-        )?;
-        Ok(body)
-    })();
+        database::transaction(&state, move |transaction| {
+            expire_clients(transaction)?;
+            make_room_for_client(transaction, MAX_UNUSED_CLIENTS)?;
+            transaction.execute(
+                "INSERT INTO oauth_clients(id,body,created) VALUES(?1,?2,?3)",
+                params![id, body.to_string(), now_ms()],
+            )?;
+            Ok(body)
+        }).await
+    }.await;
     match result {
         Ok(v) => (StatusCode::CREATED, Json(v)).into_response(),
         Err(e) => oauth_error("invalid_client_metadata", &e.to_string()),
@@ -201,7 +204,7 @@ fn expire_clients(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn authorization(
+async fn authorization(
     state: &Konae,
     headers: &HeaderMap,
     a: &HashMap<String, String>,
@@ -218,14 +221,14 @@ fn authorization(
                 .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
         "Invalid PKCE challenge."
     );
-    let body: String = mcp::store(state)?
-        .query_row(
+    let client_id = get("client_id").to_owned();
+    let body: String = database::read(state, move |connection| {
+        connection.query_row(
             "SELECT body FROM oauth_clients WHERE id=?1",
-            [get("client_id")],
+            [client_id],
             |r| r.get(0),
-        )
-        .optional()?
-        .ok_or_else(|| anyhow::anyhow!("Unknown client. Its registration expired or never existed; the client must register again."))?;
+        ).optional()?.context("Unknown client. Its registration expired or never existed; the client must register again.")
+    }).await?;
     let client: Value = serde_json::from_str(&body)?;
     anyhow::ensure!(
         client["redirect_uris"]
@@ -265,7 +268,7 @@ async fn authorize_page(
     if !valid_owner_host(&state, &headers).await {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let client = match authorization(&state, &headers, &a) {
+    let client = match authorization(&state, &headers, &a).await {
         Ok(c) => c,
         // A browser gets the same words on a page with a way back; an agent
         // or script keeps the JSON answer.
@@ -460,8 +463,8 @@ async fn authorize(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let result = (|| -> Result<String> {
-        authorization(&state, &headers, &a)?;
+    let result: Result<String> = async {
+        authorization(&state, &headers, &a).await?;
         let owner = mcp::authenticate_owner(&state, &headers)?
             .ok_or_else(|| anyhow::anyhow!("Sign in first."))?;
         anyhow::ensure!(
@@ -474,8 +477,11 @@ async fn authorize(
         let code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let mut body = serde_json::to_value(&a)?;
         body["owner"] = json!(owner.id);
-        let mut db = mcp::store(&state)?;
-        issue_code(&mut db, a.get("client_id").map(String::as_str).unwrap_or(""), &code, &body)?;
+        let client_id = a.get("client_id").cloned().unwrap_or_default();
+        let code = database::transaction(&state, move |transaction| {
+            issue_code(transaction, &client_id, &code, &body)?;
+            Ok(code)
+        }).await?;
         let mut redirect = url::Url::parse(a.get("redirect_uri").unwrap())?;
         redirect
             .query_pairs_mut()
@@ -483,15 +489,14 @@ async fn authorize(
             .append_pair("state", a.get("state").map(String::as_str).unwrap_or(""))
             .append_pair("iss", &origin(&state, &headers));
         Ok(redirect.to_string())
-    })();
+    }.await;
     match result {
         Ok(uri) => (StatusCode::SEE_OTHER, [(header::LOCATION, uri)]).into_response(),
         Err(e) => oauth_error("invalid_request", &e.to_string()),
     }
 }
 
-fn issue_code(db: &mut Connection, client_id: &str, code: &str, body: &Value) -> Result<()> {
-    let tx = db.transaction()?;
+fn issue_code(tx: &rusqlite::Transaction<'_>, client_id: &str, code: &str, body: &Value) -> Result<()> {
     tx.execute("DELETE FROM oauth_codes WHERE expires<=?1", [now_ms()])?;
     let updated = tx.execute(
         "UPDATE oauth_clients SET used=1,last_used=?2 WHERE id=?1",
@@ -505,7 +510,6 @@ fn issue_code(db: &mut Connection, client_id: &str, code: &str, body: &Value) ->
         "INSERT INTO oauth_codes(hash,body,expires) VALUES(?1,?2,?3)",
         params![crate::digest(code.as_bytes()), body.to_string(), now_ms() + 120_000],
     )?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -517,14 +521,13 @@ async fn token(
     if !valid_owner_host(&state, &headers).await || !same_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let result = (|| -> Result<Value> {
+    let resource = format!("{}/mcp", origin(&state, &headers));
+    let result = database::transaction(&state, move |tx| {
         let get = |key: &str| a.get(key).map(String::as_str).unwrap_or("");
         anyhow::ensure!(
             get("grant_type") == "authorization_code",
             "Only authorization_code grants are supported."
         );
-        let mut db = mcp::store(&state)?;
-        let tx = db.transaction()?;
         let body: String = tx.query_row(
             "SELECT body FROM oauth_codes WHERE hash=?1 AND expires>?2",
             params![crate::digest(get("code").as_bytes()), now_ms()],
@@ -532,15 +535,15 @@ async fn token(
         )?;
         let code: Value = serde_json::from_str(&body)?;
         if let Some(config) = super::clerk::ClerkConfig::from_env()? {
-            anyhow::ensure!(super::clerk::owner_allowed(&tx, &config, code["owner"].as_str().unwrap_or(""))?, "Owner is not admitted.");
+            anyhow::ensure!(super::clerk::owner_allowed(tx, &config, code["owner"].as_str().unwrap_or(""))?, "Owner is not admitted.");
         } else {
-            anyhow::ensure!(AuthService::is_active_in(&tx, code["owner"].as_str().unwrap_or(""))?, "Owner is not active.");
+            anyhow::ensure!(AuthService::is_active_in(tx, code["owner"].as_str().unwrap_or(""))?, "Owner is not active.");
         }
         anyhow::ensure!(
             code["client_id"] == get("client_id")
                 && code["redirect_uri"] == get("redirect_uri")
                 && code["resource"] == get("resource")
-                && get("resource") == format!("{}/mcp", origin(&state, &headers)),
+                && get("resource") == resource,
             "Code binding does not match the request."
         );
         let verifier = get("code_verifier");
@@ -575,11 +578,10 @@ async fn token(
             "DELETE FROM oauth_codes WHERE hash=?1",
             [crate::digest(get("code").as_bytes())],
         )?;
-        tx.commit()?;
         Ok(
             json!({"access_token":token,"token_type":"Bearer","expires_in":lifetime / 1000,"scope":scopes.join(" ")}),
         )
-    })();
+    }).await;
     let mut response = match result {
         Ok(v) => Json(v).into_response(),
         Err(e) => oauth_error("invalid_grant", &e.to_string()),
@@ -887,11 +889,15 @@ mod tests {
         db.execute_batch("CREATE TABLE credentials(hash TEXT PRIMARY KEY, owner TEXT NOT NULL, scopes TEXT NOT NULL, projects TEXT NOT NULL, expires INTEGER NOT NULL, audience TEXT);").unwrap();
         install(&db).unwrap();
         db.execute("INSERT INTO oauth_clients(id,body,created,used) VALUES('live','{}',?1,0)", [now_ms()]).unwrap();
-        issue_code(&mut db, "live", "code-1", &json!({})).unwrap();
+        let transaction = db.transaction().unwrap();
+        issue_code(&transaction, "live", "code-1", &json!({})).unwrap();
+        transaction.commit().unwrap();
         let used: i64 = db.query_row("SELECT used FROM oauth_clients WHERE id='live'", [], |r| r.get(0)).unwrap();
         assert_eq!(used, 1);
 
-        let error = issue_code(&mut db, "gone", "code-2", &json!({})).unwrap_err();
+        let transaction = db.transaction().unwrap();
+        let error = issue_code(&transaction, "gone", "code-2", &json!({})).unwrap_err();
+        transaction.rollback().unwrap();
         assert!(error.to_string().contains("no longer registered"), "{error}");
         let codes: u64 = db.query_row("SELECT COUNT(*) FROM oauth_codes", [], |r| r.get(0)).unwrap();
         assert_eq!(codes, 1, "only the live client got a code");

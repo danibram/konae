@@ -354,7 +354,6 @@ mod tests {
             s3: crate::file_store::S3Settings {
                 endpoint,
                 region: "us-east-1".into(),
-                prefix: String::new(),
                 path_style: true,
                 bucket: std::env::var("KONAE_TEST_S3_BUCKET")?,
                 access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,

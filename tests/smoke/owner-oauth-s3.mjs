@@ -76,8 +76,13 @@ try {
   const consent = await form('/oauth/authorize', { ...args, csrf }, { cookie });
   assert.equal(consent.status, 303);
   const code = new URL(consent.headers.get('location')).searchParams.get('code');
-  const token = await form('/oauth/token', { grant_type: 'authorization_code', client_id, redirect_uri: redirect, resource: args.resource, code_verifier: verifier, code });
-  assert.equal(token.status, 200);
+  const exchange = { grant_type: 'authorization_code', client_id, redirect_uri: redirect, resource: args.resource, code_verifier: verifier, code };
+  const exchanged = await Promise.all([
+    form('/oauth/token', exchange),
+    form('/oauth/token', exchange),
+  ]);
+  assert.deepEqual(exchanged.map(response => response.status).sort(), [200, 400]);
+  const token = exchanged.find(response => response.status === 200);
   const { access_token } = await token.json();
   assert.equal(typeof access_token, 'string');
   assert.equal((await request('/_konae/owner/config')).status, 200);
