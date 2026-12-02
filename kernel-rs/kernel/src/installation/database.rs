@@ -72,8 +72,6 @@ fn local_write_transaction(connection: &mut Connection) -> rusqlite::Result<Tran
 
 fn quoted(name: &str) -> String { format!("\"{}\"", name.replace('"', "\"\"")) }
 
-/// The caller holds the installation lock before any module opens its store.
-/// Interrupted copies restart from the unchanged originals.
 pub fn migrate(root: &Path) -> Result<()> {
     std::fs::create_dir_all(root)?;
     let sources: Vec<_> = LEGACY.iter().filter(|name| root.join(name).exists()).copied().collect();
@@ -278,7 +276,6 @@ mod tests {
     }
 }
 
-/// Owns the recovery writer for one offline installation operation.
 pub struct OfflineStore {
     _lock: std::fs::File,
     _recovery: crate::app_recovery::AppRecovery,
@@ -292,7 +289,7 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
         migrate(root)?;
         drop(open(root)?);
         super::source_objects::bootstrap_all(root).await?;
-        if let Some(config) = config.as_ref() { super::configuration::bootstrap(root, config).await?; }
+        if let Some(config) = config.as_ref() { super::configuration::preserve(root, config).await?; }
     }
     let recovery = crate::app_recovery::AppRecovery::default();
     crate::app_recovery::start_installation(root, &recovery).await?;
@@ -305,7 +302,6 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
     Ok(OfflineStore { _lock: lock, _recovery: recovery })
 }
 
-/// Transfer payloads and in-flight grants cannot outlive recovery of their metadata.
 pub fn retire_recovered_work(root: &Path, installation: &super::Installation) -> Result<()> {
     let mut db = open(root)?;
     let tx = db.transaction()?;
@@ -313,10 +309,7 @@ pub fn retire_recovered_work(root: &Path, installation: &super::Installation) ->
         if crate::table_exists(&tx, table)? { tx.execute(&format!("DELETE FROM {table}"), [])?; }
     }
     (installation.retire_work)(&tx)?;
-    if crate::table_exists(&tx, "jobs")? {
-        tx.execute("UPDATE jobs SET state='failed', error_kind='delivery-uncertain', link_nonce=NULL, link_sealed=NULL,
-            leased_until=NULL WHERE state='pending' AND leased_until IS NOT NULL", [])?;
-    }
+    super::mail::retire_inflight_after_recovery(&tx)?;
     tx.commit()?;
-    Ok(())
+    db.verify_read()
 }

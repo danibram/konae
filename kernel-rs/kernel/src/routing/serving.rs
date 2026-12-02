@@ -59,13 +59,7 @@ pub(crate) async fn serve_key_with_routes(
         Some(deployment) => deployment.id,
         None => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
     };
-    // Not `publish:{id}`. A function call or an MCP call holds that name shared
-    // for its whole run, and tokio's lock queues every new reader behind a
-    // waiting publisher, so a long call would stall static pages. `serve:{id}`
-    // is held alone by a release only from before it takes the database lock
-    // until the Deployment, `dist/` and routes are replaced. Take it before the
-    // database lock, never after.
-    let _release = crate::named_lock(&state, &format!("serve:{selected_id}"), false).await;
+    let _serving = crate::AppLock::Serving.acquire(&state, &selected_id, false).await;
     let deployment = match deployment_for(&state, &headers).await {
         Some(value) if value.id == selected_id => value,
         _ => return error(StatusCode::NOT_FOUND, "Konae deployment not found."),
@@ -96,37 +90,38 @@ async fn serve_deployment(
     if artifact::kernel_path(&path) {
         return artifact::not_found_page();
     }
-    let seo_on = modules::is_on(&deployment.modules, "seo");
-    let address = seo_on.then(|| seo::address(&state, &deployment));
+    let address = modules::is_on(&deployment.modules, "seo").then(|| seo::address(&state, &deployment));
     let cache = ArtifactCache::of(&deployment);
-
-    let navigation = headers
-        .get("sec-fetch-dest")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.eq_ignore_ascii_case("document"));
+    let navigation = is_document_navigation(&headers);
     let routing = artifact::routing(&deployment.manifest);
-    let html_candidate = artifact::candidates(&path, routing).iter().any(|candidate| {
-        candidate.to_ascii_lowercase().ends_with(".html") || candidate.to_ascii_lowercase().ends_with(".htm")
-    });
-    let spa_fallback = seo_on && routing == artifact::Routing::Spa
-        && (!safe_relative_path(&path) || tokio::fs::metadata(crate::layout::dist(&state.data_root, &deployment.id).join(&path)).await.is_err());
-    let may_be_page = seo_on && (html_candidate || spa_fallback || path == "robots.txt" || path == "sitemap.xml");
-    if !navigation && etag_matches(&headers, &cache.version_tag()) && (!seo_on || !may_be_page) {
-        return cache.not_modified(cache.version_tag());
+    let candidates = artifact::candidates(&path, routing);
+    let seo_document = if address.is_some() {
+        candidates.iter().any(|candidate| is_html_file(candidate))
+            || matches!(path.as_str(), "robots.txt" | "sitemap.xml")
+            || (routing == artifact::Routing::Spa
+                && (!safe_relative_path(&path) || tokio::fs::metadata(layout::dist(&state.data_root, &deployment.id).join(&path)).await.is_err()))
+    } else {
+        false
+    };
+    let tag = cache.version_tag();
+    if !navigation && !seo_document && etag_matches(&headers, &tag) {
+        return cache.not_modified(tag);
     }
-    if seo_on && path == "robots.txt" {
-        return seo::robots_response(&deployment, &path, read_artifact(&state, &deployment, &path).await.ok(), address.as_ref().unwrap(), &headers, &cache, navigation).unwrap();
+    if let Some(address) = &address {
+        if path == "robots.txt" {
+            return seo::robots_response(&deployment, &path, read_artifact(&state, &deployment, &path).await.ok(), address, &headers, &cache, navigation).unwrap();
+        }
+        if path == "sitemap.xml" {
+            return seo::sitemap_response(&state, &deployment, &path, read_artifact(&state, &deployment, &path).await.ok(), address, &headers, &cache).await.unwrap();
+        }
     }
-    if seo_on && path == "sitemap.xml" {
-        return seo::sitemap_response(&state, &deployment, &path, read_artifact(&state, &deployment, &path).await.ok(), address.as_ref().unwrap(), &headers, &cache).await.unwrap();
-    }
-    for candidate in artifact::candidates(&path, routing) {
+    for candidate in candidates {
         if let Ok(bytes) = read_artifact(&state, &deployment, &candidate).await {
             count_page_view(&state, &deployment, &headers, &candidate).await;
-            if seo_on {
-                if let Some(response) = seo::html_response(&deployment, &candidate, &bytes, address.as_ref().unwrap(), &headers, &cache) {
-                    return response;
-                }
+            if let Some(response) = address.as_ref().and_then(|address| {
+                seo::html_response(&deployment, &candidate, &bytes, address, &headers, &cache)
+            }) {
+                return response;
             }
             return cache.respond(&headers, bytes, &candidate);
         }
@@ -151,7 +146,7 @@ async fn serve_deployment(
             Ok(bytes) => {
                 count_page_view(&state, &deployment, &headers, "index.html").await;
                 let mut response = cache.respond(&headers, bytes, "index.html");
-                if seo_on { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
+                if address.is_some() { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
                 response
             }
             Err(_) => {
@@ -171,29 +166,28 @@ async fn serve_deployment(
     }
 }
 
-/// Counts a page view when a browser navigates to one of the artifact's HTML
-/// pages. Only a navigation carries `Sec-Fetch-Dest: document`, so assets, a
-/// script's fetch, a HEAD request, curl and most crawlers count nothing, and a
-/// prefetch is skipped. The name is the file served, never the address asked
-/// for: the artifact bounds the names, so no visitor can grow the store by
-/// inventing paths. A single-page app's client-side navigation is invisible
-/// here, and a view is a load, not a person (ADR-0010, page views).
-pub async fn count_page_view(state: &AppState, deployment: &Deployment, headers: &HeaderMap, file: &str) {
-    let lower = file.to_ascii_lowercase();
-    if !(lower.ends_with(".html") || lower.ends_with(".htm")) {
+pub(super) fn is_html_file(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.ends_with(".html") || path.ends_with(".htm")
+}
+
+fn is_document_navigation(headers: &HeaderMap) -> bool {
+    headers.get("sec-fetch-dest").and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("document"))
+}
+
+pub async fn count_page_view(state: &AppState, deployment: &Deployment, headers: &HeaderMap, served_file: &str) {
+    if !is_html_file(served_file) || !is_document_navigation(headers) {
         return;
     }
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
-    if !header("sec-fetch-dest").eq_ignore_ascii_case("document") {
-        return;
-    }
     if header("sec-purpose").contains("prefetch") || header("purpose").contains("prefetch") {
         return;
     }
     if headers.contains_key(header::COOKIE) && enter::entered_request(state, deployment, headers).await {
         return;
     }
-    usage::count(&state.data_root, &deployment.id, usage::Operation::PageView(file.to_owned()));
+    usage::count(&state.data_root, &deployment.id, usage::Operation::PageView(served_file.to_owned()));
 }
 
 pub async fn read_artifact(state: &AppState, deployment: &Deployment, path: &str) -> Result<Vec<u8>> {
@@ -263,11 +257,6 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
     response
 }
 
-/// How a browser may keep a Deployment's files. Every file is stored but
-/// checked on each use (`no-cache`), so a publish shows at once and an
-/// unchanged file costs a 304. A private app's files are `private` so no shared
-/// cache holds a page that sits behind its login. File names are not
-/// guaranteed to carry a content hash, so nothing is marked `immutable`.
 pub struct ArtifactCache {
     pub version: String,
     pub private: bool,
@@ -276,6 +265,13 @@ pub struct ArtifactCache {
 impl ArtifactCache {
     pub fn of(deployment: &Deployment) -> Self {
         Self { version: deployment.artifact_version.clone(), private: is_private(deployment) }
+    }
+
+    pub(crate) fn for_document(&self, deployment: &Deployment, digest: impl AsRef<[u8]>) -> Self {
+        Self {
+            version: format!("{}-{}", deployment.artifact_version, hex::encode(digest)),
+            private: self.private,
+        }
     }
 
     pub fn version_tag(&self) -> String {
@@ -309,8 +305,6 @@ impl ArtifactCache {
     }
 }
 
-/// `If-None-Match` holds a list of tags, possibly weak. A browser never sends
-/// `*` on a GET, so it matches nothing here.
 pub fn etag_matches(headers: &HeaderMap, tag: &str) -> bool {
     headers
         .get_all(header::IF_NONE_MATCH)
@@ -357,6 +351,16 @@ pub(crate) fn not_found_response(bytes: Option<Vec<u8>>, private: bool, noindex:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artifact_etags_match_explicit_tags_including_weak_tags() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        assert!(!etag_matches(&headers, "\"current\""));
+
+        headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("\"old\", W/\"current\""));
+        assert!(etag_matches(&headers, "\"current\""));
+    }
 
     #[test]
     fn private_not_found_responses_are_never_stored() {

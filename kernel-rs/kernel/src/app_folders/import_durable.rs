@@ -52,6 +52,7 @@ fn install(connection: &Connection) -> Result<()> {
 }
 
 pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
+    super::local::delete_confirmation(db, app)?;
     for table in ["installation_app_imports", "installation_app_import_backups"] {
         if crate::table_exists(db, table)? {
             db.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [app])?;
@@ -321,8 +322,9 @@ async fn replace_configured(
             (Some(_),Some((target,confirmation)),None)=>schema_change::apply_with_transforms(&main,&target.sql,&target.program,target.schema_transforms.as_deref(),Mode::Apply(confirmation))?,
             _=>Change::default(),
         };
-        crate::notify::validate_imported_intents(&main)?;
-        crate::modules::resume_imported_work(&main)?;
+        if incoming.database.is_some() {
+            crate::modules::resume_imported_work(&main, id)?;
+        }
         if let Some(source)=&incoming.identity {
             let identity=layout::identity(&stage,id);
             fs::copy(source,&identity)?;
@@ -341,10 +343,11 @@ async fn replace_configured(
             let accounts=crate::app_db::read_optional(&layout::identity(&stage,id))?;
             let files=layout::files(&stage,id);
             let local=Arc::new(file_store::LocalFolder::new(&stage));
-            let blobs=file_store::BlockingFiles::new(local,id);
             let references=package::references_for_archive(archive,Some(&main),&stage)?;
             let (archive,limits)=(archive.clone(),state.files.limits);
-            tokio::task::spawn_blocking(move || package::unpack_files_with_references(&archive,accounts.as_deref(),Some((&files,&blobs)),&limits,&references)).await??;
+            file_store::BlockingFiles::run(local, id, move |blobs| {
+                package::unpack_files_with_references(&archive, accounts.as_deref(), Some((&files, &blobs)), &limits, &references)
+            }).await??;
         }
         fill_missing_blobs(state,id,&stage).await?;
         let release = match release {
@@ -469,6 +472,13 @@ async fn apply(
             .await?;
         let main = layout::database(&root, id);
         crate::app_recovery::repository::validate_restored(&cut_root, id, &cut, &main)?;
+        if let Some(release) = &pending.release {
+            crate::installation::source_objects::verify_publication(
+                config, &cut_root, id,
+                cut.metadata["sourcesDigest"].as_str().context("Confirmed app cut has no sources digest.")?,
+                &release.reference, &release.reference,
+            ).await?;
+        }
         crate::app_recovery::repository::publish_verified_file_blobs(
             &cut_root,
             id,
@@ -502,7 +512,7 @@ async fn apply(
         crate::files::invalidate_file_index(&live_files);
         crate::app_recovery::repository::verify_file_owners_against_identity(&state.data_root, id)?;
         state.app_recovery.verify_available(id).await?;
-        if let Some(release) = &pending.release {
+        if pending.release.is_some() {
             let marker = layout::private(&state.data_root,id).join(crate::installation::source_objects::REBUILD_PENDING);
             let settings = Settings::read(&root,id)?;
             let record = fs::read(layout::record(&root,id))?;
@@ -513,15 +523,13 @@ async fn apply(
             for path in [layout::dist(&state.data_root,id), layout::server(&state.data_root,id)] {
                 if path.exists() { fs::remove_dir_all(path)?; }
             }
-            ensure!(!release.reference.is_empty(), "Missing imported source reference.");
         }
         let mut connection = crate::installation::database::open(&state.data_root)?;
         let tx = connection.transaction()?;
         if let Some(release) = &pending.release {
             (state.installation.confirm_import)(&tx, id, &release.owner, release.revision, &release.metadata)?;
-            for kind in ["draft", "released"] {
-                crate::installation::source_objects::set_reference(&tx,id,kind,Some(&release.reference))?;
-            }
+            let reference = Some(release.reference.as_str());
+            crate::installation::source_objects::record_versions(&tx, id, reference, reference)?;
         }
         ensure!(tx.execute(
             "DELETE FROM installation_app_imports WHERE app_id=?1 AND pending=?2",
@@ -692,6 +700,7 @@ mod tests {
             &json!({"visibility":"private"}),
         );
         settings.modules.get_mut("auth").unwrap()["on"] = json!(false);
+        let actions = json!({"version": 1, "actions": {}}).to_string();
         let released = crate::ReleasedSettings {
             name: settings.name.clone(),
             slug: settings.slug.clone(),
@@ -700,7 +709,7 @@ mod tests {
             sign_in_methods: settings.sign_in_methods.clone(),
             contact_email: None,
             manifest: settings.manifest.clone(),
-            actions: "{}".into(),
+            actions: actions.clone(),
             schema_sql: schema.into(),
             schema_transforms: None,
             server: None,
@@ -715,7 +724,7 @@ mod tests {
             created_at: 1,
             released_at: Some(1),
             source_digest: Some(digest),
-            actions: "{}".into(),
+            actions,
             artifact_version: "fixture-v1".into(),
             released: Some(released),
         };
@@ -754,6 +763,15 @@ mod tests {
         fs::create_dir(&original)?;
         let id = "app_import_recovery";
         let deployment = seed(&original, id).await?;
+        let receipt = json!({"app": id, "results": {"member": "refused:unverified-email"}}).to_string();
+        {
+            let db = Connection::open(layout::database(&original, id))?;
+            db.execute_batch(
+                "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
+                  state TEXT NOT NULL, created_at INTEGER NOT NULL, transfer_state TEXT);",
+            )?;
+            db.execute("INSERT INTO __konae_notify_intents VALUES ('partial', ?1, 'pending', 1, NULL)", [&receipt])?;
+        }
         let state = AppState::for_test(&original);
         let seed = root.join("installation-seed.sqlite");
         Connection::open(&seed)?.execute_batch("VACUUM;")?;
@@ -810,6 +828,29 @@ mod tests {
             connection.execute("INSERT INTO import_fixture VALUES (?1)", [value])?;
         }
         auxiliary::enroll_app(&original, &state.app_recovery, &config, id).await?;
+        crate::notify::prepare_transfer(&state, id)?;
+        replace_configured(&state, &deployment, Incoming::default(), None, &config, None).await?;
+        let usage_path = layout::usage(&original, id);
+        assert!(usage_path.is_file());
+        let summary = crate::usage::read_summary(&original, &deployment, "2026-01-01", "2026-01-01", true)?;
+        assert_eq!(summary["usage"]["totals"], json!([]));
+        assert_eq!(crate::usage::read_signals(&usage_path, None, None)?, json!({"signals": [], "nextCursor": null}));
+        let action: crate::ActionDefinition = serde_json::from_value(json!({
+            "kind": "signal", "access": "anonymous", "bindings": [],
+            "signal": {"name": "import.completed", "properties": []}
+        }))?;
+        crate::usage::confirmed_signals(async {
+            crate::usage::signal(&original, id, "import.completed", &action, &json!({}), None);
+        }).await?;
+        assert_eq!(crate::usage::read_signals(&usage_path, None, None)?["signals"][0]["name"], "import.completed");
+        {
+            let db = crate::app_recovery::open_read_only(&layout::database(&original, id))?;
+            let preserved: (String, String, Option<String>) = db.query_row(
+                "SELECT payload_json,state,transfer_state FROM __konae_notify_intents WHERE id='partial'",
+                [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            assert_eq!(preserved, (receipt, "pending".to_owned(), None));
+        }
         let incoming = root.join("incoming.sqlite");
         Connection::open(&incoming)?.execute_batch(
             "CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('imported');",

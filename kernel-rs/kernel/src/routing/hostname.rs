@@ -13,8 +13,6 @@ pub struct Record {
     pub previous: Vec<String>,
 }
 
-/// The hostname `raw` names under `suffix`, in its stored form, or the
-/// refusal. `raw` is one label, such as `notes`, or the whole name.
 pub fn check_name(raw: &str, suffix: &str) -> std::result::Result<String, Refusal> {
     let suffix = suffix.trim_start_matches('.').to_ascii_lowercase();
     let trimmed = raw.trim();
@@ -40,8 +38,6 @@ pub fn check_name(raw: &str, suffix: &str) -> std::result::Result<String, Refusa
     Ok(format!("{label}.{suffix}"))
 }
 
-/// Whether `hostname` is free for this Deployment: not the installation's
-/// own host, and not a name another app holds now or held before.
 pub fn check_free(hostname: &str, installation_hosts: &[String], taken: bool) -> std::result::Result<(), Refusal> {
     if installation_hosts.iter().any(|host| host == hostname) {
         return Err(refuse("hostname.installation-host", format!("{hostname} is this installation's own host. Choose another name.")));
@@ -113,7 +109,6 @@ async fn write_record(state: &AppState, id: &str, record: &Record) -> Result<()>
     Ok(())
 }
 
-/// The Deployment that held `host` before its current name.
 pub fn held_by(state: &AppState, host: &str) -> Option<String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     if is_installation_host(state, &host) {
@@ -133,8 +128,6 @@ fn taking_set() -> std::sync::MutexGuard<'static, HashSet<(PathBuf, String)>> {
     TAKING.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// A name a first publish or a move holds until it serves on it. Dropping it
-/// lets the name go.
 pub struct Taking {
     key: (PathBuf, String),
 }
@@ -147,10 +140,7 @@ impl Drop for Taking {
 
 fn take(state: &AppState, hostname: &str) -> Option<Taking> {
     let key = (state.data_root.clone(), hostname.to_owned());
-    // Build the Taking only when this call inserted the name. Dropping one
-    // frees the name, which would release another caller's hold.
-    let inserted = taking_set().insert(key.clone());
-    if inserted { Some(Taking { key }) } else { None }
+    taking_set().insert(key.clone()).then(|| Taking { key })
 }
 
 async fn held_by_other(state: &AppState, hostname: &str, id: &str) -> bool {
@@ -176,9 +166,6 @@ fn candidates(state: &AppState, slug: &str, id: &str) -> [String; 2] {
     [format!("{stem}.{}", state.host_suffix), format!("{stem}-{}.{}", &code[..6], state.host_suffix)]
 }
 
-/// The generated hostname a first publish of the app `id` would take now, as
-/// `release_plan` shows it. None when both names are taken; the release then
-/// takes one with a random code.
 pub async fn planned(state: &AppState, slug: &str, id: &str) -> Option<String> {
     for name in candidates(state, slug, id) {
         let busy = taking_set().contains(&(state.data_root.clone(), name.clone()));
@@ -189,13 +176,10 @@ pub async fn planned(state: &AppState, slug: &str, id: &str) -> Option<String> {
     None
 }
 
-/// The generated hostname for a first publish of the app `id`, held until
-/// the caller serves on it. It is the first of `candidates` that is free and not
-/// the installation's own host, else one with a random code.
 pub async fn choose(state: &AppState, slug: &str, id: &str) -> (String, Taking) {
-    let mut names: Vec<String> = candidates(state, slug, id).into_iter().rev().collect();
+    let mut names = candidates(state, slug, id).into_iter();
     loop {
-        let name = names.pop().unwrap_or_else(|| {
+        let name = names.next().unwrap_or_else(|| {
             let code = Uuid::new_v4().simple().to_string();
             format!("{}-{}.{}", stem(slug), &code[..6], state.host_suffix)
         });
@@ -206,16 +190,15 @@ pub async fn choose(state: &AppState, slug: &str, id: &str) -> (String, Taking) 
     }
 }
 
-/// Frees a deleted Deployment's previous names.
 pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     let _names = database_lock(state, "hostnames").await;
     write_record(state, id, &Record::default()).await
 }
 
 
-pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
+pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value, can_read: bool) -> Result<Value> {
     match name {
-        "hostname_set" => set_expected(state, &deployment.id, a["name"].as_str().unwrap_or_default(), a.get("expected")).await,
+        "hostname_set" => set_expected(state, &deployment.id, a["name"].as_str().unwrap_or_default(), a.get("expected"), can_read).await,
         _ => anyhow::bail!("Unknown tool."),
     }
 }
@@ -231,19 +214,18 @@ fn view(state: &AppState, deployment: &Deployment, changed: bool) -> Value {
     })
 }
 
-/// Moves the Deployment `id` to the generated hostname `raw` names.
 pub async fn set(state: &AppState, id: &str, raw: &str) -> Result<Value> {
-    set_expected(state, id, raw, None).await
+    set_expected(state, id, raw, None, true).await
 }
 
-async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&Value>) -> Result<Value> {
+async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&Value>, can_read: bool) -> Result<Value> {
     let hostname = check_name(raw, &state.host_suffix)?;
     let found = deployment_by_id(state, id).await.ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))?;
     let _project = database_lock(state, &format!("project:{}", found.project_id)).await;
     let _publication = crate::named_lock(state, &format!("publish:{}", found.id), true).await;
     let _names = database_lock(state, "hostnames").await;
     let current = deployment_by_id(state, id).await.ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))?;
-    crate::refusal::check_setting_expected(expected, json!(current.hostname))?;
+    crate::refusal::check_setting_expected(expected, json!(current.hostname), can_read)?;
     if current.hostname == hostname {
         return Ok(view(state, &current, false));
     }
@@ -278,10 +260,6 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// Answers a request on a name a Deployment held before with a permanent
-/// redirect to the same path and query on its current name. A 308 keeps the
-/// method and body, and the browser keeps the fragment, so an invitation
-/// link sent before the move still opens.
 pub async fn redirect(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let Some(host) = request_host(request.headers()) else { return next.run(request).await };
     if state.deployments.read().await.contains_key(&host) {
@@ -325,6 +303,19 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_str(name).unwrap());
         headers
+    }
+
+    #[test]
+    fn failed_reservation_leaves_the_name_held_until_its_guard_drops() {
+        let root = std::env::temp_dir().join(format!("konae-hostname-{}", Uuid::new_v4()));
+        let state = test_state(&root);
+        let name = "notes.apps.example.com";
+
+        let reservation = take(&state, name).unwrap();
+        assert!(take(&state, name).is_none());
+        assert!(take(&state, name).is_none());
+        drop(reservation);
+        assert!(take(&state, name).is_some());
     }
 
     #[test]

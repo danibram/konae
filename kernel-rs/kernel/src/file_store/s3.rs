@@ -12,10 +12,6 @@ fn immutable_version(version: Option<&str>) -> Option<&str> {
     version.filter(|id| !id.is_empty() && *id != "null")
 }
 
-/// An S3-compatible bucket. Each file is the object
-/// `<deployment id>/<file id>`. A copy can use `HeadObject` to
-/// confirm the current version before reusing verified bytes. A store that
-/// cannot confirm the version gets a full read.
 pub struct S3Store {
     pub(super) client: S3Client,
     pub settings: S3Settings,
@@ -32,7 +28,6 @@ pub struct S3Settings {
     pub path_style: bool,
 }
 
-/// Looks up one setting by name, from the environment or a test's table.
 fn path_style(get: Vars<'_>, name: &str) -> Result<bool> {
     match get(name).as_deref() {
         None | Some("1") | Some("true") => Ok(true),
@@ -42,8 +37,6 @@ fn path_style(get: Vars<'_>, name: &str) -> Result<bool> {
 }
 
 impl S3Settings {
-    /// File bytes use `<app id>/<file id>` in `KONAE_S3_BUCKET`. `None` keeps
-    /// them in the data directory.
     pub fn from_env() -> Result<Option<Self>> {
         Self::files(&env_var)
     }
@@ -52,48 +45,33 @@ impl S3Settings {
         let Some(bucket) = get("KONAE_S3_BUCKET") else {
             return Ok(None);
         };
-        let required = |name: &str| {
-            get(name).with_context(|| format!("KONAE_S3_BUCKET is set, so {name} is required."))
-        };
-        Ok(Some(Self {
-            endpoint: required("KONAE_S3_ENDPOINT")?,
-            region: get("KONAE_S3_REGION").unwrap_or_else(|| "us-east-1".into()),
-            bucket,
-            access_key: required("KONAE_S3_ACCESS_KEY")?,
-            secret_key: required("KONAE_S3_SECRET_KEY")?,
-            path_style: path_style(get, "KONAE_S3_PATH_STYLE")?,
-        }))
+        Self::read_bucket(get, "KONAE_S3", bucket).map(Some)
     }
 
-    /// Copies and their revocation record use dedicated settings when any
-    /// `KONAE_COPY_S3_*` value is set. Otherwise they retain the legacy
-    /// `KONAE_S3_*` settings. `None` when neither configuration exists.
     pub fn copies(get: Vars<'_>) -> Result<Option<Self>> {
-        const COPY_NAMES: [&str; 6] = [
-            "KONAE_COPY_S3_BUCKET",
-            "KONAE_COPY_S3_ENDPOINT",
-            "KONAE_COPY_S3_REGION",
-            "KONAE_COPY_S3_ACCESS_KEY",
-            "KONAE_COPY_S3_SECRET_KEY",
-            "KONAE_COPY_S3_PATH_STYLE",
-        ];
-        if !COPY_NAMES.iter().any(|name| get(name).is_some()) {
+        const PREFIX: &str = "KONAE_COPY_S3";
+        const FIELDS: [&str; 6] = ["BUCKET", "ENDPOINT", "REGION", "ACCESS_KEY", "SECRET_KEY", "PATH_STYLE"];
+        if !FIELDS.iter().any(|field| get(&format!("{PREFIX}_{field}")).is_some()) {
             return Self::files(get);
         }
         let bucket = get("KONAE_COPY_S3_BUCKET")
             .context("KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.")?;
-        let required = |name: &str| {
-            get(name)
-                .with_context(|| format!("KONAE_COPY_S3_BUCKET is set, so {name} is required."))
+        Self::read_bucket(get, PREFIX, bucket).map(Some)
+    }
+
+    fn read_bucket(get: Vars<'_>, prefix: &str, bucket: String) -> Result<Self> {
+        let required = |field: &str| {
+            let name = format!("{prefix}_{field}");
+            get(&name).with_context(|| format!("{prefix}_BUCKET is set, so {name} is required."))
         };
-        Ok(Some(Self {
-            endpoint: required("KONAE_COPY_S3_ENDPOINT")?,
-            region: get("KONAE_COPY_S3_REGION").unwrap_or_else(|| "us-east-1".into()),
+        Ok(Self {
+            endpoint: required("ENDPOINT")?,
+            region: get(&format!("{prefix}_REGION")).unwrap_or_else(|| "us-east-1".into()),
             bucket,
-            access_key: required("KONAE_COPY_S3_ACCESS_KEY")?,
-            secret_key: required("KONAE_COPY_S3_SECRET_KEY")?,
-            path_style: path_style(get, "KONAE_COPY_S3_PATH_STYLE")?,
-        }))
+            access_key: required("ACCESS_KEY")?,
+            secret_key: required("SECRET_KEY")?,
+            path_style: path_style(get, &format!("{prefix}_PATH_STYLE"))?,
+        })
     }
 }
 
@@ -116,7 +94,13 @@ impl S3Store {
     }
 
     fn key(&self, deployment: &str, file: &str) -> String {
-        format!("{}{deployment}/{file}", self.key_prefix)
+        let mut key = self.deployment_prefix(deployment);
+        key.push_str(file);
+        key
+    }
+
+    fn deployment_prefix(&self, deployment: &str) -> String {
+        format!("{}{deployment}/", self.key_prefix)
     }
 
     async fn read_object(
@@ -223,7 +207,6 @@ impl S3Store {
     }
 }
 
-/// The one client builder for files, copies and the revocation record.
 pub fn s3_client(settings: &S3Settings) -> S3Client {
     let credentials = aws_credential_types::Credentials::new(
         &settings.access_key,
@@ -348,7 +331,7 @@ impl FileStore for S3Store {
 
     fn objects<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<StoredObject>>> {
         Box::pin(async move {
-            let folder = format!("{}{deployment}/", self.key_prefix);
+            let folder = self.deployment_prefix(deployment);
             let (keys, _) = self.keys(&folder).await?;
             let mut objects: Vec<StoredObject> = keys
                 .into_iter()

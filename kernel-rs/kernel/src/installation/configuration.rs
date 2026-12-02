@@ -94,12 +94,6 @@ fn capture(root: &Path) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
-/// Upload before creating the installation head. The caller holds the installation lock.
-/// The same operation preserves a later explicit configuration change through a protected connection.
-pub async fn bootstrap(root: &Path, config: &StorageConfig) -> Result<()> {
-    preserve(root, config).await
-}
-
 pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
     let snapshot = capture(root)?;
     let reference = config
@@ -127,29 +121,55 @@ pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
     connection.verify_read()
 }
 
-fn saved_reference(root: &Path) -> Result<String> {
+fn saved_reference(root: &Path) -> Result<Option<String>> {
     let connection = database::open_with_flags(
         database::path(root),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    let reference = connection.query_row("SELECT reference FROM installation_configuration WHERE id=1", [], |row| row.get::<_, String>(0))
-        .optional().context("Installation has no saved configuration snapshot. Capture its configuration explicitly before recovery.")?
-        .context("Installation configuration reference is missing.")?;
+    let reference = if crate::table_exists(&connection, "installation_configuration")? {
+        Some(connection.query_row(
+            "SELECT reference FROM installation_configuration WHERE id=1",
+            [],
+            |row| row.get::<_, String>(0),
+        ).optional()?.context("Installation configuration reference is missing.")?)
+    } else {
+        None
+    };
     connection.verify_read()?;
     Ok(reference)
 }
 
-/// Restore after recovering konae.sqlite and before starting FTP or reading OAuth client registrations.
-/// An absent entry removes the corresponding stale local file; remote configuration is authoritative.
-pub async fn restore(root: &Path, config: &StorageConfig) -> Result<()> {
-    let reference = saved_reference(root)?;
+async fn load(config: &StorageConfig, reference: &str) -> Result<Snapshot> {
     let bytes = config
         .repository("installation")?
-        .read_source_object(&reference)
+        .read_source_object(reference)
         .await?;
-    let snapshot: Snapshot =
-        serde_json::from_slice(&bytes).context("Invalid saved installation configuration.")?;
-    materialize(root, &snapshot)
+    serde_json::from_slice(&bytes).context("Invalid saved installation configuration.")
+}
+
+pub(super) async fn preserve_historical(root: &Path, config: &StorageConfig) -> Result<()> {
+    match saved_reference(root)? {
+        Some(reference) => {
+            let snapshot = load(config, &reference).await
+                .context("The historical installation configuration could not be read.")?;
+            validate(&snapshot)
+        }
+        None => preserve(root, config).await,
+    }
+}
+
+async fn load_saved(root: &Path, config: &StorageConfig) -> Result<Snapshot> {
+    let reference = saved_reference(root)?
+        .context("Installation has no saved configuration snapshot. Capture its configuration explicitly before recovery.")?;
+    load(config, &reference).await
+}
+
+pub(super) async fn verify_saved(root: &Path, config: &StorageConfig) -> Result<()> {
+    validate(&load_saved(root, config).await?)
+}
+
+pub async fn restore(root: &Path, config: &StorageConfig) -> Result<()> {
+    materialize(root, &load_saved(root, config).await?)
 }
 
 fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
@@ -348,7 +368,7 @@ mod tests {
         )?;
         let mail_key = b"original-internal-mail-key-fixture";
         fs::write(original.0.join("mail-key"), mail_key)?;
-        bootstrap(&original.0, &config).await?;
+        preserve(&original.0, &config).await?;
         let reference = saved_reference(&original.0)?;
         {
             let connection = database::open(&original.0)?;

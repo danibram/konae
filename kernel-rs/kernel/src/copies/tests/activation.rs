@@ -79,6 +79,44 @@ fn a_failed_final_sync_restores_the_startup_guard() {
 }
 
 #[tokio::test]
+async fn cancelling_restore_keeps_the_volume_locked_until_activation_finishes() {
+    let root = scratch("activation-cancel");
+    let stage = root.join(".restore-staged");
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("fixture"), b"whole file").unwrap();
+    let volume = crate::file_store::hold_while_stopped(&root, "restore").unwrap();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let mut pause = Some((started, wait));
+    let activation = tokio::spawn(activate_stopped(stage, root.clone(), volume, move |path| {
+        if let Some((started, wait)) = pause.take() {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+        }
+        sync_path(path)
+    }));
+    tokio::time::timeout(Duration::from_secs(5), running).await.unwrap().unwrap();
+    activation.abort();
+    assert!(activation.await.unwrap_err().is_cancelled());
+    let refused = crate::file_store::hold_while_stopped(&root, "files-reconcile").unwrap_err();
+    assert!(refused.to_string().contains("A Kernel is running"));
+    release.send(()).unwrap();
+
+    let volume = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(volume) = crate::file_store::hold_while_stopped(&root, "restore") {
+                break volume;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    check_activation(&root).unwrap();
+    assert_eq!(fs::read(root.join("fixture")).unwrap(), b"whole file");
+    drop(volume);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn restore_checks_the_cut_before_signing_out() {
     let root = scratch("invalid-cut");
     let live = root.join("live");

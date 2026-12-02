@@ -1,0 +1,23 @@
+import { expect, test } from "bun:test";
+import { createSavedProject, readDescribeDraft } from "./project-draft";
+
+test("a new Project becomes available only after the source save confirms", async () => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  };
+  const save = Promise.withResolvers<number>();
+  let complete = false;
+  const creating = createSavedProject(storage, { save: () => save.promise }, [], "First app", "scratch", "Keep a list")
+    .then((result) => { complete = true; return result; });
+
+  await Promise.resolve();
+  expect(complete).toBe(false);
+  save.resolve(1);
+  const result = await creating;
+  expect(result.entry).toBe("agent");
+  expect(result.project.name).toBe("First app");
+  expect(readDescribeDraft(storage, result.project.id)).toBe("Keep a list");
+});

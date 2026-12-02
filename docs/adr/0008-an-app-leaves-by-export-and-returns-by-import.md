@@ -8,19 +8,20 @@ Job 4 asks that either person can take the app to another machine with its accou
 
 ### Export hands over the app folder
 
-`project_export` hands over the app folder of ADR-0001 as transfers in blocks of the `chunkBytes` that `transfer_begin` answers, 4 MiB for an owner, so no part of it sits whole in memory at either end. The `folder` download holds `konae.json`, `app/` and `dist/`. Each part of `data/` is one component: database, identity, files and usage. The Kernel captures them under the app's locks, as a scheduled copy does. A manifest lists every component with its size and SHA-256 and names the revisions that produced the app.
+`project_export` hands over the app folder of ADR-0001 in block transfers. The `folder` download holds `konae.json`, the saved `app/` sources, and the published `dist/` and `server/` when present. The sources can be ahead of the release. Each part of `data/` is a separate component: database, identity, files, and usage. The Kernel captures them under the app's locks. The manifest lists each component's size and SHA-256 along with the source and publication revisions.
 
 - The export carries everything of the app and nothing of Konae: no owner account, no credential, no project record, no secret and none of the installation's `.konae/`.
 - The identity component leaves without sessions, email links or entry links. Each API key travels with its name, actions, file visibilities and hash, marked revoked with the reason `import`, so the export opens nothing even on a Kernel that would not revoke it. The editor lists such keys under "Revoked at import" with what each could call.
 - Downloading accounts and data needs `export_data`. OAuth offers it only to a client that redirects to this machine (ADR-0002).
-- `konae pull` downloads the published sources, artifact, settings and data into `.konae/pull/`. It replaces local `app/` and `konae.json` only when their digests match the last recorded state. Otherwise it stages incoming `app/`, `dist/` and `konae.json`, preserves local edits and leaves the revision marker pending. The reader can save local edits, copy the staged `app/` and `konae.json` into place, then pull again to record the observed revision. `dev --reset` imports the pulled data after a local backup. A pending data import blocks `push` until the import completes. The revision marker is scoped to one installation and project.
+- `konae pull` stages the saved sources, published artifacts, settings and data in `.konae/pull/`. It applies the local source and settings checks before replacing `app/` and `konae.json`. `dev --reset` imports the pulled data after a local backup. A pending data import blocks `push` until the import completes. [Pull and reconcile local edits](../cli.md#pull)
 - `konae pull --data-only` refreshes the immutable data snapshot without replacing local sources, settings or their recorded source baseline. `rehearse` builds current sources in scratch and checks their import against that snapshot, not hand-fixed local rows. A rehearsal schema confirmation belongs to that snapshot; a production release plans against current Deployment rows. `publish` sends sources and the built artifact, never local rows. `push` remains the separate, explicit data replacement after a backup.
 - Local work never reaches the published app on its own. `konae dev` serves the folder's own `data/` on the `kernel` binary, `pull` runs only when asked, and `konae sql` and `konae events` read the published app only with `--prod`.
 
 ### Import takes a folder
 
 - Into a new app, the components travel as transfers named in the release payload as `initialPackage`. `release_plan` checks the manifest, the checksums, SQLite integrity, the files against the accounts they name and the free space before any Deployment exists. Konae assigns the app to the owner who imports it.
-- Into an existing app, `project_import` or the `kernel` binary's `import` replaces the sources, the data or both, as the owner chooses, after a backup the Data panel lists and `restore-backup` brings back. It never merges rows. The database takes the schema the app will run. Sessions and API keys of the live app survive, as after a restore, and sessions of accounts the new data does not hold end.
+- Into an existing app, `project_import` can replace the sources, the data, or both. It takes a backup of what it replaces. The Data panel lists the backup. In local storage, `restore-backup` can restore it. With S3 storage protection, that command only accepts data backups. A data replacement checks the schema the app will run and replaces rows as a set. It keeps existing API keys and sessions for accounts that are still active. If the imported release takes a public app private, an Open Signup Policy becomes Closed.
+- On the standalone binary, `kernel import <folder>` replaces an existing app's data after a backup. To start a new app from its complete export, place the folder under `apps/<id>/` and start `kernel`.
 - An import that replaces data is the way local rows reach a published app. The owner decides that, and the backup is how they undo it.
 
 ### Maintenance pauses an app
@@ -48,11 +49,6 @@ Moving an app with no lost write is maintenance on the origin, export, import on
 ## Consequences
 
 - An app imported into a new installation needs its secrets set again (ADR-0013), its custom domain proved again and its path name claimed again if another app holds it there (ADR-0014).
-- Pending email and queued calls stay on the installation that queued them, so an imported app sends none of its origin's.
+- Installation mail jobs stay on the installation that queued them. The app database carries its Calls outbox, including pending calls. For a move, put the origin in maintenance before the final export and keep it paused while the destination delivers.
 - A key revoked at import shows to the new owner, who issues new keys.
 - A copy target that cannot be written makes suspensions and revocations report an error until it can.
-
-
-## Superseding note, 2026-11-15
-
-`konae pull` now downloads sources, the built artifact, settings and data. It stages the published sources and settings when local edits no longer match their recorded digests. The revision marker belongs to one installation and project. `konae push` refuses while a pull is pending, until `dev --reset` imports its data after a backup.

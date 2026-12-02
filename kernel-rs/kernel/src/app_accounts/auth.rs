@@ -6,38 +6,32 @@ use std::{
 };
 
 use ring::{
-    pbkdf2,
     rand::{SecureRandom, SystemRandom},
 };
+#[cfg(test)]
+use ring::pbkdf2;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
-const MAX_SESSIONS_PER_ACCOUNT: i64 = 20;
-/// A verification link stays valid for 24 hours.
-pub const VERIFICATION_TTL_SECONDS: i64 = 24 * 60 * 60;
-/// An invitation link stays valid for seven days.
-pub const INVITATION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
-/// A recovery link stays valid for 30 minutes.
-pub const RECOVERY_TTL_SECONDS: i64 = 30 * 60;
-/// Stored as the password of an account created pending. It is not a valid
-/// encoding, so no password matches it; the person sets one when they verify.
-pub const NO_PASSWORD: &str = "unset";
-const MIN_PASSWORD_BYTES: usize = 8;
-const MAX_PASSWORD_BYTES: usize = 1024;
-const MAX_EMAIL_BYTES: usize = 254;
-const PASSWORD_HASH_ITERATIONS: u32 = 600_000;
-const WRITTEN_HASH_ITERATIONS: &[u32] = &[PASSWORD_HASH_ITERATIONS];
-const PASSWORD_HASH_BYTES: usize = 32;
-const PASSWORD_SALT_BYTES: usize = 16;
-/// Each identity database may grow to this size. Writes past it fail with
-/// "database or disk is full".
-pub const MAX_IDENTITY_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
-const DUMMY_PASSWORD_HASH: &str = "pbkdf2-sha256$600000$6c6974746c65626f782d64756d6d7921$0000000000000000000000000000000000000000000000000000000000000000";
+mod password;
 
-/// The scope of one Deployment's app accounts.
+pub use password::{NO_PASSWORD, NewAccount, NewPassword, is_stored_password_hash, validate_password};
+pub(super) use password::check_password;
+use password::{StoredLogin, VerifiedPassword, unusable_password_hash};
+#[cfg(test)]
+use password::{DUMMY_PASSWORD_HASH, PASSWORD_HASH_BYTES,
+    PASSWORD_SALT_BYTES, hash_password, parse_password_hash, verify_password};
+
+pub(super) const SESSION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
+const MAX_SESSIONS_PER_ACCOUNT: i64 = 20;
+pub const VERIFICATION_TTL_SECONDS: i64 = 24 * 60 * 60;
+pub const INVITATION_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
+pub const RECOVERY_TTL_SECONDS: i64 = 30 * 60;
+const MAX_EMAIL_BYTES: usize = 254;
+pub const MAX_IDENTITY_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn deployment_scope(deployment_id: &str) -> String {
     format!("deployment:{deployment_id}")
 }
@@ -49,8 +43,6 @@ pub enum Verification {
 }
 
 impl Verification {
-    /// Reads `KONAE_ACCOUNT_VERIFICATION`: `required`, or `local` and unset
-    /// for local development.
     pub fn from_env() -> Result<Self, String> {
         match std::env::var("KONAE_ACCOUNT_VERIFICATION").as_deref() {
             Err(_) | Ok("") | Ok("local") => Ok(Self::Local),
@@ -69,7 +61,6 @@ impl Verification {
     }
 }
 
-/// What a challenge proves. A token answers only the purpose it was issued for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Purpose {
@@ -113,18 +104,11 @@ pub fn restore_suspension(db: &Connection, user: &str) -> anyhow::Result<usize> 
     Ok(changed)
 }
 
-/// Where a challenge's message is recorded in the transaction that stores
-/// the challenge. Installation accounts write the job in the same database.
-/// Separate identity databases attach the queue as `outbox` before recording
-/// the job. `token_hash` is the hash the identity database keeps.
 pub trait ChallengeOutbox {
     fn database(&self) -> &Path;
     fn record(&self, transaction: &Connection, challenge: &IssuedChallenge, token_hash: &str) -> Result<(), AuthError>;
 }
 
-/// One scope's account, password, challenge and session store: a Deployment's
-/// `identity.sqlite` or an account database the installation lists. The
-/// caller must pass the store that belongs to the resolved app or scope.
 pub struct AuthService {
     path: PathBuf,
     scope: String,
@@ -135,8 +119,6 @@ pub struct AuthService {
 pub struct AuthUser {
     pub user_id: String,
     pub name: String,
-    /// Who entered the app as this account through a one-time link
-    /// (`enter.rs`). None when the person signed in themselves.
     pub entered_by: Option<String>,
 }
 
@@ -175,7 +157,6 @@ pub enum AuthError {
     MailBlocked(String),
     VerificationRequired,
     AdmissionRefused(&'static str),
-    /// An invitation answered with an identity for another email.
     InvitedEmailDiffers,
     Storage(rusqlite::Error),
     PasswordHash,
@@ -235,15 +216,10 @@ impl From<rusqlite::Error> for AuthError {
 }
 
 impl AuthService {
-    /// Opens or creates an identity database and installs its tables, without
-    /// a scope for challenges. Used where the caller only installs or reads
-    /// the schema, such as importing a portable identity database.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AuthError> {
         Self::install(path, "", Verification::Local, false)
     }
 
-    /// Opens the store of one scope. In `Required` mode this also moves
-    /// accounts that never verified to pending, once per switch to that mode.
     pub fn open_in(
         path: impl AsRef<Path>,
         scope: &str,
@@ -292,31 +268,22 @@ impl AuthService {
         Ok(service)
     }
 
-    /// Creates a member account and immediately issues its session.
-    /// The caller enforces the app's signup policy before calling this.
     #[cfg(any(test, feature = "testing"))]
     pub fn signup(&self, email: &str, password: &str) -> Result<AuthSession, AuthError> {
         let account = NewAccount::prepare(email, password)?;
         self.create_account(account)
     }
 
-    /// Checks credentials without revealing whether the email exists.
     pub fn login(&self, email: &str, password: &str) -> Result<AuthSession, AuthError> {
         let stored = self.find_login(email, password)?;
-        let user = check_password(password, stored)?;
-        self.start_session(user)
+        let verified = check_password(password, stored)?;
+        self.start_password_session(verified)
     }
 
-    /// Stores an account whose password was hashed by `NewAccount::prepare`,
-    /// and issues its first session. The UNIQUE email column decides races
-    /// between two signups for one address.
     pub fn create_account(&self, account: NewAccount) -> Result<AuthSession, AuthError> {
         self.create_account_admitted(account, |_, _| Ok(()))
     }
 
-    /// `create_account` with an admission check that runs inside the same
-    /// transaction, after the account row is written. A refusal rolls the
-    /// account back.
     pub fn create_account_admitted(
         &self,
         account: NewAccount,
@@ -349,53 +316,57 @@ impl AuthService {
         Ok(session)
     }
 
-    /// Reads the stored login for an email. Malformed input reads nothing and
-    /// fails as wrong credentials, so it reveals nothing either.
-    pub fn find_login(&self, email: &str, password: &str) -> Result<Option<StoredLogin>, AuthError> {
+    pub(super) fn find_login(&self, email: &str, password: &str) -> Result<Option<StoredLogin>, AuthError> {
         let email = normalize_email(email).map_err(|_| AuthError::InvalidCredentials)?;
         validate_password(password).map_err(|_| AuthError::InvalidCredentials)?;
         let connection = self.connection()?;
         let record = connection.query_row(
-            "SELECT id, email, password_hash FROM app_users WHERE email = ?1 COLLATE NOCASE",
+            "SELECT id, password_hash FROM app_users WHERE email = ?1 COLLATE NOCASE",
             [&email],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+            |row| Ok(StoredLogin { user_id: row.get(0)?, password_hash: row.get(1)? }),
         ).optional().map_err(AuthError::Storage)?;
-        Ok(record.map(|(user_id, email, password_hash)| StoredLogin {
-            user: AuthUser {
-                user_id,
-                name: email,
-                entered_by: None,
-            },
-            password_hash,
-        }))
+        Ok(record)
     }
 
-    /// Issues a session for a user whose password was checked. Fails as wrong
-    /// credentials if the user was deleted since the check, and refuses an
-    /// account that is pending or suspended.
-    pub fn start_session(&self, user: AuthUser) -> Result<AuthSession, AuthError> {
-        let mut connection = self.connection()?;
-        let transaction = connection.transaction().map_err(AuthError::Storage)?;
-        let state: Option<String> = transaction
-            .query_row(
-                "SELECT state FROM app_users WHERE id = ?1",
-                [&user.user_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(AuthError::Storage)?;
-        match state.as_deref() {
-            None => return Err(AuthError::InvalidCredentials),
-            Some("active") => {}
-            Some("suspended") => return Err(AuthError::AccountSuspended),
-            Some(_) => return Err(AuthError::AccountPending),
-        }
-        let session = issue_session(&transaction, user)?;
-        transaction.commit().map_err(AuthError::Storage)?;
-        Ok(session)
+    pub(super) fn start_password_session(&self, verified: VerifiedPassword) -> Result<AuthSession, AuthError> {
+        let StoredLogin { user_id, password_hash } = verified.0;
+        self.transaction(|tx| {
+            let (name, state) = tx.query_row(
+                "SELECT email, state FROM app_users WHERE id=?1 AND password_hash=?2",
+                params![user_id, password_hash],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            ).optional()?.ok_or(AuthError::InvalidCredentials)?;
+            require_active(&state)?;
+            issue_session(tx, AuthUser { user_id, name, entered_by: None })
+        })
     }
 
-    /// Resolves a token only inside this app's identity database.
+    pub(super) fn redeem_entry(&self, token: &str) -> Result<AuthSession, AuthError> {
+        self.transaction(|tx| {
+            let Some((user_id, entered_by, expires_at)) = tx.query_row(
+                "DELETE FROM entry_links WHERE token_hash=?1 RETURNING user_id, entered_by, expires_at",
+                [hash_token(token)],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?)),
+            ).optional()? else {
+                return Ok(Err(AuthError::InvalidChallenge));
+            };
+            if expires_at <= now_seconds() {
+                return Ok(Err(AuthError::InvalidChallenge));
+            }
+            let Some((name, state)) = tx.query_row(
+                "SELECT email, state FROM app_users WHERE id=?1",
+                [&user_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            ).optional()? else {
+                return Ok(Err(AuthError::InvalidChallenge));
+            };
+            if let Err(refusal) = require_active(&state) {
+                return Ok(Err(refusal));
+            }
+            issue_session(tx, AuthUser { user_id, name, entered_by: Some(entered_by) }).map(Ok)
+        })?
+    }
+
     pub fn authenticate(&self, token: Option<&str>) -> Result<Option<AuthUser>, AuthError> {
         let Some(token) = token.filter(|value| value.len() <= 128 && !value.is_empty()) else {
             return Ok(None);
@@ -438,7 +409,6 @@ impl AuthService {
         }))
     }
 
-    /// Revokes a token. Repeated logout calls are harmless.
     pub fn logout(&self, token: Option<&str>) -> Result<(), AuthError> {
         let Some(token) = token.filter(|value| value.len() <= 128 && !value.is_empty()) else {
             return Ok(());
@@ -466,12 +436,6 @@ impl AuthService {
         self.request_signup_with(email, None, admit)
     }
 
-    /// `request_signup` with an outbox and an admission check, both inside
-    /// the transaction that stores the challenge. The outbox records the
-    /// challenge's message so neither commits without the other. `admit`
-    /// receives the account the request created or re-linked, or `None` when
-    /// the email is active or suspended; a refusal rolls back the pending
-    /// account and its challenge.
     pub fn request_signup_with(
         &self,
         email: &str,
@@ -522,9 +486,6 @@ impl AuthService {
         self.request_recovery_with(email, None)
     }
 
-    /// Records the message for a challenge another transaction already
-    /// issued, such as an invitation, through the same outbox that signup and
-    /// recovery use. The job commits on its own; the challenge exists already.
     pub fn record_issued(&self, outbox: &dyn ChallengeOutbox, challenge: &IssuedChallenge) -> Result<(), AuthError> {
         let mut connection = self.connection_with(Some(outbox))?;
         let transaction = immediate(&mut connection)?;
@@ -532,7 +493,6 @@ impl AuthService {
         transaction.commit().map_err(AuthError::Storage)
     }
 
-    /// `request_recovery` with an outbox, as `request_signup_with`.
     pub fn request_recovery_with(
         &self,
         email: &str,
@@ -565,12 +525,6 @@ impl AuthService {
         Ok(Some(challenge))
     }
 
-    /// Answers a verification or recovery challenge with the password the
-    /// person sets now. One transaction consumes the token, sets the
-    /// password, activates a pending account, revokes every earlier session
-    /// and issues a new one. Verification needs a pending account and
-    /// `admits(email)` to hold, so the caller can recheck its signup policy;
-    /// recovery needs an active account. Any refusal leaves the token unused.
     pub fn complete_challenge(
         &self,
         purpose: Purpose,
@@ -584,11 +538,6 @@ impl AuthService {
         self.complete_challenge_with(purpose, token, password, admits, |_, _, _| Ok(()))
     }
 
-    /// `complete_challenge` for every purpose, with `on_consumed(transaction,
-    /// user_id, token_hash)` run inside the transaction before it commits.
-    /// An invitation, like a verification, needs a pending account and
-    /// `admits(email)`; an active account is told to sign in instead, and a
-    /// suspended one is refused, both inside the transaction.
     pub fn complete_challenge_with(
         &self,
         purpose: Purpose,
@@ -666,8 +615,6 @@ impl AuthService {
         Ok(session)
     }
 
-    /// Whether an account exists and is active. Delegated credentials that
-    /// name an account check this on every use.
     pub fn is_active(&self, user_id: &str) -> Result<bool, AuthError> {
         let connection = self.connection()?;
         Self::is_active_in(&connection, user_id)
@@ -683,8 +630,6 @@ impl AuthService {
             .map_err(AuthError::Storage)
     }
 
-    /// Suspends an account by email. Its sessions and open challenges end at
-    /// once; its ID, password and rows stay. Returns the account ID.
     pub fn suspend(&self, email: &str) -> Result<String, AuthError> {
         self.suspend_with(email, |_, _| Ok(()))
     }
@@ -719,9 +664,6 @@ impl AuthService {
         Ok(user_id)
     }
 
-    /// Lifts a suspension. The account returns to active if it ever verified,
-    /// or if this installation does not require verification; otherwise it
-    /// returns to pending and must verify. Returns the account ID and state.
     pub fn resume(&self, email: &str) -> Result<(String, String), AuthError> {
         let email = normalize_email(email)?;
         let mut connection = self.connection()?;
@@ -750,17 +692,6 @@ impl AuthService {
         Ok((user_id, state))
     }
 
-    /// Signs in or creates an account for an email an outside issuer
-    /// vouched for, in one write transaction.
-    ///
-    /// The account is the one that holds the email, matched without regard
-    /// to case as `app_users.email` is. `SignIn` signs an active account in
-    /// and creates one for an email no account holds only when
-    /// `admits_new(email)` holds; a pending account keeps waiting for its
-    /// email link. `Invitation` answers that invitation when the email is the
-    /// invited one, under `admits_invited(email)`.
-    /// `on_invitation(transaction, user_id, token_hash)` runs before the
-    /// commit, as in `complete_challenge_with`. Any refusal rolls back.
     pub fn sign_in_with_identity(
         &self,
         identity: &VerifiedIdentity,
@@ -811,7 +742,8 @@ impl AuthService {
                 on_invitation(&transaction, &user_id, token_hash)?;
                 transaction
                     .execute(
-                        "UPDATE app_users SET password_hash = CASE WHEN password_hash = ?1 THEN ?2 ELSE password_hash END,
+                        "UPDATE app_users SET password_hash = CASE
+                           WHEN verified_at IS NULL OR password_hash = ?1 THEN ?2 ELSE password_hash END,
                            state = 'active', verified_at = COALESCE(verified_at, ?3)
                          WHERE id = ?4",
                         params![NO_PASSWORD, unusable_password_hash()?, now, user_id],
@@ -881,9 +813,6 @@ impl AuthService {
         Ok(outcome)
     }
 
-    /// Runs `work` in one write transaction on this store that takes the
-    /// lock at BEGIN, for flows such as invitations that keep their own rows
-    /// beside the accounts.
     pub fn transaction<T>(
         &self,
         work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AuthError>,
@@ -895,13 +824,10 @@ impl AuthService {
         Ok(value)
     }
 
-    /// Reads this store outside any transaction.
     pub fn read<T>(&self, work: impl FnOnce(&Connection) -> Result<T, AuthError>) -> Result<T, AuthError> {
         work(&*self.connection()?)
     }
 
-    /// Stores a new challenge and invalidates the account's earlier open
-    /// challenges of the same purpose, so only the newest link works.
     pub fn issue_challenge(
         &self,
         transaction: &Connection,
@@ -1000,68 +926,12 @@ pub struct IdentitySignIn {
     pub outcome: IdentityOutcome,
 }
 
-fn unusable_password_hash() -> Result<String, AuthError> {
-    let mut hash = [0_u8; PASSWORD_HASH_BYTES];
-    let mut salt = [0_u8; PASSWORD_SALT_BYTES];
-    let random = SystemRandom::new();
-    random.fill(&mut hash).map_err(|_| AuthError::PasswordHash)?;
-    random.fill(&mut salt).map_err(|_| AuthError::PasswordHash)?;
-    Ok(format!("pbkdf2-sha256${PASSWORD_HASH_ITERATIONS}${}${}", hex::encode(salt), hex::encode(hash)))
-}
-
-/// A signup whose input passed validation and whose password is hashed.
-/// Hashing is slow, so callers prepare this before taking any lock.
-pub struct NewAccount {
-    email: String,
-    password_hash: String,
-}
-
-impl NewAccount {
-    pub fn email(&self) -> &str {
-        &self.email
+fn require_active(state: &str) -> Result<(), AuthError> {
+    match state {
+        "active" => Ok(()),
+        "suspended" => Err(AuthError::AccountSuspended),
+        _ => Err(AuthError::AccountPending),
     }
-
-    pub fn prepare(email: &str, password: &str) -> Result<Self, AuthError> {
-        let email = normalize_email(email)?;
-        validate_password(password)?;
-        Ok(Self {
-            email,
-            password_hash: hash_password(password)?,
-        })
-    }
-}
-
-/// A password chosen while answering a challenge, checked and hashed before
-/// any lock is taken.
-pub struct NewPassword {
-    hash: String,
-}
-
-impl NewPassword {
-    pub fn prepare(password: &str) -> Result<Self, AuthError> {
-        validate_password(password)?;
-        Ok(Self {
-            hash: hash_password(password)?,
-        })
-    }
-}
-
-/// A user record read for a login, before the password check.
-pub struct StoredLogin {
-    user: AuthUser,
-    password_hash: String,
-}
-
-/// Runs the password check. Unknown emails check against a dummy hash, so
-/// they take as long as known ones. This is the slow step; run it without
-/// holding a lock.
-pub fn check_password(password: &str, stored: Option<StoredLogin>) -> Result<AuthUser, AuthError> {
-    let Some(stored) = stored.filter(|stored| stored.password_hash != NO_PASSWORD) else {
-        let _ = verify_password(password, DUMMY_PASSWORD_HASH);
-        return Err(AuthError::InvalidCredentials);
-    };
-    verify_password(password, &stored.password_hash)?;
-    Ok(stored.user)
 }
 
 fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession, AuthError> {
@@ -1189,8 +1059,6 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>) -> R
     transaction.commit().map_err(AuthError::Storage)
 }
 
-/// Reads the current session under the app's identity lock. A store that
-/// needs initialization or a verification-mode change uses the normal account path.
 pub(crate) fn runtime_session(
     path: &Path,
     scope: &str,
@@ -1259,96 +1127,11 @@ pub fn normalize_email(email: &str) -> Result<String, AuthError> {
         || domain.contains('@')
         || !domain.contains('.')
         || email.chars().any(char::is_whitespace)
-        // Mail libraries and providers read `name<a@b>`, comments and lists
-        // as address syntax, so `x<victim@b>` would reach victim@b as another
-        // account with its own limits. A plain address has none of these.
         || email.chars().any(|c| c.is_control() || "<>()[],;:\\\"".contains(c))
     {
         return Err(AuthError::InvalidEmail);
     }
     Ok(email.to_lowercase())
-}
-
-pub fn validate_password(password: &str) -> Result<(), AuthError> {
-    if !(MIN_PASSWORD_BYTES..=MAX_PASSWORD_BYTES).contains(&password.len()) {
-        return Err(AuthError::WeakPassword);
-    }
-    Ok(())
-}
-
-fn hash_password(password: &str) -> Result<String, AuthError> {
-    let mut salt = [0_u8; PASSWORD_SALT_BYTES];
-    SystemRandom::new()
-        .fill(&mut salt)
-        .map_err(|_| AuthError::PasswordHash)?;
-    let mut hash = [0_u8; PASSWORD_HASH_BYTES];
-    pbkdf2::derive(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        std::num::NonZeroU32::new(PASSWORD_HASH_ITERATIONS).ok_or(AuthError::PasswordHash)?,
-        &salt,
-        password.as_bytes(),
-        &mut hash,
-    );
-    Ok(format!(
-        "pbkdf2-sha256${PASSWORD_HASH_ITERATIONS}${}${}",
-        hex::encode(salt),
-        hex::encode(hash)
-    ))
-}
-
-/// Parses a stored hash only when its work matches a count the Kernel wrote.
-fn parse_password_hash(encoded: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
-    // A u32 has at most ten digits. Check the encoded size before decoding
-    // any bytes from a file an owner may have imported.
-    if encoded.len()
-        > "pbkdf2-sha256".len() + 3 + 10 + PASSWORD_SALT_BYTES * 2 + PASSWORD_HASH_BYTES * 2
-    {
-        return None;
-    }
-    let mut parts = encoded.split('$');
-    if parts.next() != Some("pbkdf2-sha256") {
-        return None;
-    }
-    let iterations = parts
-        .next()
-        .and_then(|value| value.parse::<u32>().ok())
-        .filter(|value| WRITTEN_HASH_ITERATIONS.contains(value))?;
-    let salt = parts
-        .next()
-        .and_then(|value| hex::decode(value).ok())
-        .filter(|value| value.len() == PASSWORD_SALT_BYTES)?;
-    let expected = parts
-        .next()
-        .and_then(|value| hex::decode(value).ok())
-        .filter(|value| value.len() == PASSWORD_HASH_BYTES)?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((iterations, salt, expected))
-}
-
-/// Whether a stored `password_hash` is one this Kernel writes: the "no
-/// password" marker, or a well-formed hash with an iteration count it has
-/// written. An imported accounts file may hold anything else.
-pub fn is_stored_password_hash(hash: &str) -> bool {
-    hash == NO_PASSWORD || parse_password_hash(hash).is_some()
-}
-
-fn verify_password(password: &str, encoded: &str) -> Result<(), AuthError> {
-    let Some((iterations, salt, expected)) = parse_password_hash(encoded) else {
-        // Invalid encodings and counts run the same bounded work as an
-        // unknown email, then give the same answer.
-        let _ = verify_password(password, DUMMY_PASSWORD_HASH);
-        return Err(AuthError::InvalidCredentials);
-    };
-    pbkdf2::verify(
-        pbkdf2::PBKDF2_HMAC_SHA256,
-        std::num::NonZeroU32::new(iterations).ok_or(AuthError::PasswordHash)?,
-        &salt,
-        password.as_bytes(),
-        &expected,
-    )
-    .map_err(|_| AuthError::InvalidCredentials)
 }
 
 pub fn hash_token(token: &str) -> String {
@@ -1522,8 +1305,25 @@ mod tests {
         let stored = auth.find_login("gone@example.test", "correct horse battery").unwrap();
         let user = check_password("correct horse battery", stored).unwrap();
         auth.connection().unwrap().execute("DELETE FROM app_users", []).unwrap();
-        assert!(matches!(auth.start_session(user), Err(AuthError::InvalidCredentials)));
+        assert!(matches!(auth.start_password_session(user), Err(AuthError::InvalidCredentials)));
         assert!(matches!(check_password("correct horse battery", None), Err(AuthError::InvalidCredentials)));
+    }
+
+    #[test]
+    fn a_password_session_requires_the_credential_that_was_checked() {
+        let app = TempDb::new();
+        let auth = app.scoped("deployment:app-one", Verification::Local);
+        let email = "changed@example.test";
+        auth.signup(email, PASSWORD).unwrap();
+        let old = check_password(PASSWORD, auth.find_login(email, PASSWORD).unwrap()).unwrap();
+
+        let recovery = auth.request_recovery(email).unwrap().unwrap();
+        let replacement = password("a new password");
+        let session = auth.complete_challenge(Purpose::Recovery, &recovery.token, replacement, |_| true).unwrap();
+
+        assert!(matches!(auth.start_password_session(old), Err(AuthError::InvalidCredentials)));
+        assert!(auth.authenticate(Some(&session.token)).unwrap().is_some());
+        assert!(auth.login(email, "a new password").is_ok());
     }
 
     const PASSWORD: &str = "correct horse battery";
@@ -1553,9 +1353,7 @@ mod tests {
     }
 
     fn sign_in(auth: &AuthService, email: &str, password: &str) -> Result<AuthSession, AuthError> {
-        let stored = auth.find_login(email, password)?;
-        let user = check_password(password, stored)?;
-        auth.start_session(user)
+        auth.login(email, password)
     }
 
     #[test]
@@ -1572,8 +1370,6 @@ mod tests {
         assert_eq!(state_of(&app, "new@example.test").1, "pending");
         // No password was stored at signup, so none signs in.
         assert!(matches!(sign_in(&auth, "new@example.test", PASSWORD), Err(AuthError::InvalidCredentials)));
-        let user = AuthUser { user_id: state_of(&app, "new@example.test").0, name: "new@example.test".into(), entered_by: None };
-        assert!(matches!(auth.start_session(user), Err(AuthError::AccountPending)));
         let session = auth
             .complete_challenge(Purpose::Verification, &challenge.token, password(PASSWORD), |_| true)
             .unwrap();

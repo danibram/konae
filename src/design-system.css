@@ -361,9 +361,11 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; }
 .preview-panel-body { display: flex; flex-direction: column; min-height: 0; }
 .preview-panel-body > .preview-canvas { flex: 1 1 auto; min-height: 0; }
 .preview-problems {
-  flex: 0 0 auto;
-  max-height: 40%;
-  overflow: auto;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: min(36dvh, 12rem);
   margin: 12px 12px 0;
   padding: 10px 12px;
   border: 1px solid #ad4937;
@@ -372,7 +374,8 @@ button:disabled, input:disabled, select:disabled { cursor: not-allowed; }
   color: var(--ds-danger);
   font-size: 12px;
 }
-.preview-problems header { display: flex; align-items: center; gap: 6px; }
+.preview-problems header { display: flex; flex: none; align-items: center; gap: 6px; }
+.preview-problem-details { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .preview-problems header strong { font-weight: 700; }
 .preview-problems header button {
   display: inline-flex;

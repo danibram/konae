@@ -114,14 +114,10 @@ fn phase(root: &Path, pending: &Pending, name: &str) -> Result<()> {
     db.verify_read()
 }
 
-/// The caller holds the stopped installation lock and starts no consumers.
-/// The copy flow has already verified the staged tree, invalidated sessions and
-/// retired uncertain work, then reconciled the current revocation record.
-/// Discard `state` after this operation, including after an error.
-pub async fn publish(state: &AppState, staged_root: &Path) -> Result<()> {
+pub async fn publish(state: AppState, staged_root: &Path) -> Result<()> {
     let config =
         StorageConfig::from_env()?.context("Historical S3 restore needs installation storage.")?;
-    publish_configured(state, staged_root, &config, test_stop_after()).await
+    publish_configured(&state, staged_root, &config, test_stop_after()).await
 }
 
 async fn publish_configured(
@@ -200,7 +196,7 @@ impl RestoreStaging {
             "The historical copy contains an unfinished restore. Resolve that operation before using this copy."
         );
         super::source_objects::preserve_historical(staged_root).await?;
-        super::configuration::preserve(staged_root, config).await?;
+        super::configuration::preserve_historical(staged_root, config).await?;
 
         let operation = uuid::Uuid::new_v4().to_string();
         let stores = prepare_targets(staged_root, config).await?;
@@ -224,9 +220,6 @@ impl RestoreStaging {
     }
 }
 
-/// Run immediately after installation recovery, before configuration, accounts,
-/// app recovery or workers. A true result requires ending this startup and
-/// starting again so every consumer loads the new heads. Errors also stop startup.
 pub async fn resume(root: &Path, stores: &AppRecovery, config: &StorageConfig) -> Result<bool> {
     require_writer(root, stores).await?;
     let Some(confirmed) = read_pending(root)? else {
@@ -453,6 +446,9 @@ async fn apply(
         plan.operation == pending.operation,
         "Historical restore package belongs to another operation."
     );
+    super::configuration::verify_saved(&staged, config)
+        .await
+        .context("The historical installation configuration could not be verified.")?;
     let mut writers = Vec::new();
     for (index, target) in plan.stores.iter().enumerate() {
         phase(root, pending, &format!("replacing {}", target.identity))?;
@@ -673,6 +669,12 @@ mod tests {
         let _cleanup = Scratch(root.clone());
         let historical = root.join("historical");
         seed_historical_app(&historical).await?;
+        let historical_clients = br#"{"version":1,"clients":[]}"#;
+        fs::write(historical.join("mcp-app-clients.json"), historical_clients)?;
+        super::super::configuration::preserve(&historical, &config).await?;
+        fs::remove_file(historical.join("mcp-app-clients.json"))?;
+        let configuration_reference: String = Connection::open(database::path(&historical))?
+            .query_row("SELECT reference FROM installation_configuration WHERE id=1", [], |row| row.get(0))?;
         let live = root.join("live");
         fs::create_dir(&live)?;
         let state = AppState::for_test(&live);
@@ -725,6 +727,8 @@ mod tests {
                 .app_recovery
                 .install_database(identity, path, repository, writer)?;
         }
+        fs::write(live.join("mcp-app-clients.json"), br#"{"version":1,"clients":["current"]}"#)?;
+        super::super::configuration::preserve(&live, &config).await?;
         crate::app_recovery::storage::register_app(&live, "app_created_after_copy")?;
         crate::app_recovery::storage::begin_app_enrollment(&live, "app_pending_after_copy")?;
         database::open(&live)?.execute_batch("CREATE TABLE installation_storage_auxiliary(
@@ -754,6 +758,18 @@ mod tests {
         let resumed = root.join("resumed");
         let stores = recover_installation(&resumed, &config).await?;
         let pending = read_pending(&resumed)?.context("Disk loss erased the restore journal.")?;
+        let repository = config.repository("installation")?;
+        let configuration = repository.read_source_object(&configuration_reference).await?;
+        crate::file_store::s3_client(&config.s3)
+            .delete_object()
+            .bucket(&config.s3.bucket)
+            .key(format!("sqlite-wal/v1/installation/sources/{configuration_reference}"))
+            .send()
+            .await?;
+        let error = apply(&resumed, &stores, &config, &pending, None).await.unwrap_err();
+        assert!(error.to_string().contains("historical installation configuration"), "{error:#}");
+        assert!(read_pending(&resumed)?.is_some());
+        assert_eq!(repository.put_source_object(&configuration).await?, configuration_reference);
         let mut unavailable = config.clone();
         unavailable.s3.secret_key = "wrong-fixture-secret".into();
         assert!(
@@ -783,6 +799,8 @@ mod tests {
         let completed = root.join("completed");
         let stores = recover_installation(&completed, &config).await?;
         assert!(resume(&completed, &stores, &config).await?);
+        super::super::configuration::restore(&completed, &config).await?;
+        assert_eq!(fs::read(completed.join("mcp-app-clients.json"))?, historical_clients);
         assert!(read_pending(&completed)?.is_none());
         assert_eq!(
             crate::app_recovery::storage::list_apps(&completed)?,

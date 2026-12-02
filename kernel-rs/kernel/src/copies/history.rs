@@ -4,8 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fs, io::ErrorKind, path::Path};
 
-// A manifest lists files. This zero-byte entry preserves a data snapshot with all modules off.
-const EMPTY: &str = ".empty-data";
+const EMPTY_DATA_PAYLOAD: &str = ".empty-data";
 
 fn check_id(id: &str) -> Result<()> {
     ensure!(safe_relative_path(id) && !id.contains('/') && !id.contains("..") && !id.chars().any(char::is_control), "Invalid backup ID.");
@@ -51,9 +50,7 @@ impl std::fmt::Display for Missing {
 }
 impl std::error::Error for Missing {}
 
-// Older records specify a total across optional components. Only the import writer's
-// names count toward it. Files beside or below them never enter a copy.
-fn contents(record: &DatabaseBackup, id: &str, size: impl Fn(&str) -> Result<Option<u64>>) -> Result<Vec<String>> {
+fn recorded_payload(record: &DatabaseBackup, id: &str, size: impl Fn(&str) -> Result<Option<u64>>) -> Result<Vec<String>> {
     let mut files = Vec::new();
     let mut total = 0u64;
     for (path, required) in paths(record, id)? {
@@ -98,7 +95,7 @@ fn disk_record(dir: &Path, id: &str) -> Result<(DatabaseBackup, Vec<String>, Vec
             let metadata = fs::symlink_metadata(dir.join(id))?;
             ensure!(metadata.is_dir(), "Expected a backup payload directory.");
         }
-        contents(&record, id, |path| regular_size(&dir.join(path)))
+        recorded_payload(&record, id, |path| regular_size(&dir.join(path)))
     })().with_context(|| format!("Backup {id} ({})", scope(&record)))?;
     Ok((record, files, bytes))
 }
@@ -112,7 +109,7 @@ pub(crate) fn add_empty_copy_marker(dir: &Path, id: &str) -> Result<()> {
     if files.is_empty() {
         let payload = dir.join(id);
         fs::create_dir_all(&payload)?;
-        fs::write(payload.join(EMPTY), [])?;
+        fs::write(payload.join(EMPTY_DATA_PAYLOAD), [])?;
     }
     Ok(())
 }
@@ -142,7 +139,7 @@ pub(super) fn stage_records_excluding(
         let (backup, files, _) = disk_record(source, id).with_context(|| format!("Internal backup {id}"))?;
         if files.is_empty() {
             fs::create_dir(target.join(id))?;
-            fs::write(target.join(id).join(EMPTY), [])?;
+            fs::write(target.join(id).join(EMPTY_DATA_PAYLOAD), [])?;
         }
         let mut copied = 0u64;
         for path in files {
@@ -181,8 +178,6 @@ fn missing(error: &anyhow::Error) -> bool {
         || error.downcast_ref::<SdkError<GetObjectError>>().and_then(|e| e.as_service_error()).is_some_and(|e| e.is_no_such_key())
 }
 
-// Open only entries named by the manifest. Follow S3 home references under
-// the same signature and checksum rules as restore.
 pub(super) async fn audit(source: &Source, copy: &str, key: Option<&CopyKey>) -> Result<(Value, bool)> {
     ensure!(parse_copy_id(copy).is_some(), "Invalid copy ID.");
     let manifest = read_manifest(source, copy).await?.map_err(anyhow::Error::msg)?;
@@ -211,12 +206,12 @@ pub(super) async fn audit(source: &Source, copy: &str, key: Option<&CopyKey>) ->
             held = scope(&record);
             let dir = format!("apps/{app}/.konae/backups/");
             let lookup = |p: &str| -> Option<&ManifestFile> { index.get(format!("{dir}{p}").as_str()).copied() };
-            let mut files = contents(&record, id, |p| Ok(lookup(p).map(|f| f.size)))?;
-            if files.is_empty() { files.push(format!("{id}/{EMPTY}")); }
+            let mut files = recorded_payload(&record, id, |p| Ok(lookup(p).map(|f| f.size)))?;
+            if files.is_empty() { files.push(format!("{id}/{EMPTY_DATA_PAYLOAD}")); }
             for path in files {
                 let component = lookup(&path).ok_or_else(|| Missing(format!("Missing {path}.")))?;
                 let bytes = verified_bytes(source, copy, &manifest, component, key).await?;
-                ensure!(!path.ends_with(EMPTY) || bytes.is_empty(), "Invalid empty data marker.");
+                ensure!(!path.ends_with(EMPTY_DATA_PAYLOAD) || bytes.is_empty(), "Invalid empty data marker.");
             }
             Ok(())
         }.await;

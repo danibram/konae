@@ -1,7 +1,7 @@
 import { Check, Copy, Download, ExternalLink, Globe2 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { clearDomain, domainTrafficTarget, readDomain, setDomain, type DomainView } from "../deployments/domains";
-import { hostnameLabel, setHostname } from "../deployments/hostnames";
+import { hostnameLabel, readGeneratedAddress, setHostname, type HostnameMove } from "../deployments/hostnames";
 import { isSharedOriginRefusal, pathAddressLabel, pathNeedsDomain, readPath, setPath, type PathChange, type PathView } from "../deployments/paths";
 import { checkHostname } from "../lib/domain-name";
 import { checkPathName } from "../lib/path-name";
@@ -17,6 +17,7 @@ import { Badge, Button, Dialog, Field, Input, LoadingBlock, Switch, TabBar } fro
 import "./app-settings.css";
 
 type Props = {
+  projectId: string;
   projectName: string;
   section: Section;
   onSectionChange: (section: Section) => void;
@@ -44,7 +45,7 @@ const sections: { id: Section; label: string }[] = [
 
 export type AppSettingsSection = Section;
 
-export function AppSettingsDialog({ projectName, section, onSectionChange, modules, files, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
+export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
   const initialModules = modules ?? Object.fromEntries(sdkContract.modules.filter((module) => module.switch).map((module) => [module.name, { on: false, ...Object.fromEntries(module.options.map((option) => [option.key, option.default])) }]));
   const [view, setView] = useState<DomainView | null>(null);
   const [hostname, setHostname] = useState("");
@@ -90,27 +91,45 @@ export function AppSettingsDialog({ projectName, section, onSectionChange, modul
     setBusy(true);
     setError("");
     setNotice("");
+    let awaitingObservation = false;
     try {
-      const result = operation === "remove" ? await clearDomain(deploymentId, view?.hostname ?? null) : await setDomain(deploymentId, nextHostname, view?.hostname ?? null);
+      let written: DomainView | null = null;
+      if (operation === "remove") await clearDomain(deploymentId, view?.hostname ?? null);
+      else written = await setDomain(deploymentId, nextHostname, view?.hostname ?? null);
+      awaitingObservation = true;
+      const observed = await readDomain(deploymentId);
       if (!alive.current) return;
-      if (operation === "remove") {
-        setView({ deploymentId, hostname: null, status: "none", generatedUrl: result.generatedUrl, rules: view?.rules });
-        setHostname("");
-        setNotice("Domain removed. The generated address still works.");
-      } else {
-        const domain = result as DomainView;
-        setView({ ...domain, rules: view?.rules });
-        setHostname(domain.hostname ?? "");
-        setNotice(domain.status === "active" ? "Ownership verified. Your hosting provider must also connect traffic and HTTPS." : "Ownership is still pending. Check the TXT record below and try again.");
+      if (observed.deploymentId !== deploymentId) {
+        throw new Error("The domain does not show the change yet. Reload the app settings and check it again.");
       }
+      awaitingObservation = false;
+      const dns = written?.hostname === observed.hostname && written?.record?.name === observed.record?.name
+        && written?.record?.value === observed.record?.value && written?.status === observed.status ? written?.dns : undefined;
+      setView(dns ? { ...observed, dns } : observed);
+      setHostname(observed.hostname ?? "");
       setConfirmation(null);
+      if (observed.hostname !== (written?.hostname ?? null)) {
+        throw new Error("The domain does not show the change yet. Reload the app settings and check it again.");
+      }
+      setNotice(operation === "remove"
+        ? "Domain removed. The generated address still works."
+        : observed.status === "active"
+          ? "Ownership verified. Your hosting provider must also connect traffic and HTTPS."
+          : "Ownership is still pending. Check the TXT record below and try again.");
     } catch (cause) {
       if (!alive.current) return;
+      if (awaitingObservation) { setView(null); setConfirmation(null); }
       if (isSettingChanged(cause)) {
         try {
           const current = await readDomain(deploymentId);
           if (alive.current) { setView(current); setHostname(current.hostname ?? ""); setConfirmation(null); }
-        } catch {  }
+        } catch (readError) {
+          if (alive.current) {
+            setView(null);
+            setConfirmation(null);
+            if (isSignedOutError(readError)) { setSignedOut(true); onSignedOut(); }
+          }
+        }
       }
       setError(cause instanceof Error ? cause.message : String(cause));
       if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
@@ -155,7 +174,7 @@ export function AppSettingsDialog({ projectName, section, onSectionChange, modul
             <h4>Generated address</h4>
             <a className="domain-address" href={view.generatedUrl} target="_blank" rel="noreferrer">{view.generatedUrl}<ExternalLink size={14} /></a>
             <p>Always on. Sessions on this address stay on this app's own origin.</p>
-            <GeneratedAddressName key={deploymentId} deploymentId={deploymentId} url={view.generatedUrl} disabled={busy || signedOut} onSignedOut={() => { setSignedOut(true); onSignedOut(); }} onMoved={(url) => { setView((current) => current && { ...current, generatedUrl: url }); onAddressMoved?.(url); }} />
+            <GeneratedAddressName key={deploymentId} projectId={projectId} deploymentId={deploymentId} url={view.generatedUrl} disabled={busy || signedOut} onSignedOut={() => { setSignedOut(true); onSignedOut(); }} onMoved={(url) => { setView((current) => current && { ...current, generatedUrl: url }); onAddressMoved?.(url); }} />
           </section>
           <section className="domain-step" aria-label="Custom domain">
             <h4>Custom domain</h4>
@@ -218,8 +237,7 @@ export function AppSettingsDialog({ projectName, section, onSectionChange, modul
   </Dialog>;
 }
 
-/** Moves the generated address to another name. The Kernel checks the name and its refusal is shown as it comes; the change counts once domain_read shows the new address. */
-function GeneratedAddressName({ deploymentId, url, disabled, onMoved, onSignedOut }: { deploymentId: string; url: string; disabled: boolean; onMoved: (url: string) => void; onSignedOut: () => void }) {
+function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved, onSignedOut }: { projectId: string; deploymentId: string; url: string; disabled: boolean; onMoved: (url: string) => void; onSignedOut: () => void }) {
   const current = hostnameLabel(url);
   const [name, setName] = useState(current);
   useEffect(() => { setName(current); }, [current]);
@@ -227,6 +245,7 @@ function GeneratedAddressName({ deploymentId, url, disabled, onMoved, onSignedOu
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [unobserved, setUnobserved] = useState<{ moved: HostnameMove; previousUrl: string } | null>(null);
   const confirmationRef = useRef<HTMLElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
   const alive = useRef(true);
@@ -237,24 +256,29 @@ function GeneratedAddressName({ deploymentId, url, disabled, onMoved, onSignedOu
   const ready = Boolean(wanted) && wanted !== current;
 
   const move = async () => {
-    if (busy) return;
+    if (disabled || busy) return;
     setBusy(true);
     setError("");
     try {
-      const moved = await setHostname(deploymentId, wanted, new URL(url).hostname);
-      const readBack = await readDomain(deploymentId);
+      const evidence = unobserved ?? { moved: await setHostname(deploymentId, wanted, new URL(url).hostname), previousUrl: url };
       if (!alive.current) return;
-      if (readBack.generatedUrl !== moved.url) throw new Error("The address does not show the change yet. Reload the app settings and check it again.");
+      setUnobserved(evidence);
+      const readBack = await readGeneratedAddress(projectId, deploymentId);
+      if (!alive.current) return;
       setConfirming(false);
-      setNotice(`This app now answers at ${moved.url}. ${url} redirects there. If the app offers Google sign-in, add ${moved.googleCallback} to its Google client's redirect URIs.`);
-      onMoved(moved.url);
+      if (readBack) {
+        setUnobserved(null);
+        onMoved(readBack);
+      }
+      if (readBack !== evidence.moved.url) throw new Error("The address does not show the change yet. Reload the app settings and check it again.");
+      setNotice(`This app now answers at ${readBack}. ${evidence.previousUrl} redirects there. If the app offers Google sign-in, add ${evidence.moved.googleCallback} to its Google client's redirect URIs.`);
     } catch (cause) {
       if (!alive.current) return;
       setConfirming(false);
       if (isSettingChanged(cause)) {
         try {
-          const readBack = await readDomain(deploymentId);
-          if (alive.current) onMoved(readBack.generatedUrl);
+          const readBack = await readGeneratedAddress(projectId, deploymentId);
+          if (alive.current && readBack) onMoved(readBack);
         } catch {  }
       }
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -263,13 +287,14 @@ function GeneratedAddressName({ deploymentId, url, disabled, onMoved, onSignedOu
   };
 
   return <>
-    <form className="domain-form" onSubmit={(event) => { event.preventDefault(); if (ready) { setError(""); setNotice(""); setConfirming(true); } }}>
+    <form className="domain-form" onSubmit={(event) => { event.preventDefault(); if (ready && !unobserved) { setError(""); setNotice(""); setConfirming(true); } }}>
       <Field label="Name" help="Letters, digits and hyphens, such as notes. Another app's name, now or before, is refused.">
-        <Input value={name} onChange={(event) => { setName(event.target.value); setConfirming(false); setError(""); }} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder="notes" disabled={disabled || busy} />
+        <Input value={name} onChange={(event) => { setName(event.target.value); setConfirming(false); setError(""); }} autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder="notes" disabled={disabled || busy || Boolean(unobserved)} />
       </Field>
-      <Button type="submit" disabled={disabled || busy || confirming || !ready}>Change address</Button>
+      <Button type="submit" disabled={disabled || busy || confirming || !ready || Boolean(unobserved)}>Change address</Button>
     </form>
     {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
+    {unobserved && !confirming && <Button disabled={disabled} loading={busy} onClick={() => void move()}>Retry loading</Button>}
     {notice && <p className="domain-notice" role="status">{notice}</p>}
     {confirming && <section className="domain-confirm" aria-label="Confirm address change" tabIndex={-1} ref={confirmationRef}>
       <h4>Move this app to {wanted}?</h4>
@@ -284,7 +309,6 @@ function GeneratedAddressName({ deploymentId, url, disabled, onMoved, onSignedOu
 
 type PathConfirmation = { kind: "accept"; change: PathChange; message: string } | { kind: "remove-name" };
 
-/** The path address of the app: its switch, its addresses and its name. Each change reads the path back before it reports success. */
 function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: string; signInHref: string; onSignedOut: () => void }) {
   const [view, setView] = useState<PathView | null>(null);
   const [reading, setLoading] = useState(true);
@@ -320,25 +344,33 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
     return () => { current = false; };
   }, [deploymentId, reload, onSignedOut]);
 
-  // A change counts only when path_read shows it. A shared-origin refusal asks the owner, and the Kernel's words are the ones shown.
-  const apply = async (next: PathChange, operation: () => Promise<unknown> = () => setPath(deploymentId, next, { enabled: view!.enabled, name: view!.name, acceptSharedOrigin: view!.acceptSharedOrigin })) => {
+  const apply = async (next: PathChange) => {
     if (!view || busy) return;
     setBusy(true);
     setError("");
     setNotice("");
+    let awaitingObservation = false;
     try {
-      await operation();
+      await setPath(deploymentId, next, { enabled: view.enabled, name: view.name, acceptSharedOrigin: view.acceptSharedOrigin });
+      awaitingObservation = true;
       const readBack = await readPath(deploymentId);
       if (!alive.current) return;
-      if (readBack.enabled !== next.enabled || (next.name !== undefined && readBack.name !== next.name)) {
+      if (readBack.deploymentId !== deploymentId) {
         throw new Error("The path address does not show the change yet. Reload the app settings and check it again.");
       }
+      awaitingObservation = false;
       setView(readBack);
       setName(readBack.name ?? "");
       setConfirmation(null);
+      if (readBack.enabled !== next.enabled
+        || (next.name !== undefined && readBack.name !== next.name)
+        || (next.acceptSharedOrigin !== undefined && readBack.acceptSharedOrigin !== next.acceptSharedOrigin)) {
+        throw new Error("The path address does not show the change yet. Reload the app settings and check it again.");
+      }
       setNotice(next.name === null ? "Name removed. The id address keeps answering." : next.name !== undefined ? "Name saved." : readBack.enabled ? "Path address on." : "Path address off. Its name is free for another app.");
     } catch (cause) {
       if (!alive.current) return;
+      if (awaitingObservation) { setView(null); setConfirmation(null); }
       if (isSharedOriginRefusal(cause)) {
         setConfirmation({ kind: "accept", change: next, message: cause instanceof Error ? cause.message : String(cause) });
       } else {
@@ -346,16 +378,19 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
           try {
             const readBack = await readPath(deploymentId);
             if (alive.current) { setView(readBack); setName(readBack.name ?? ""); setConfirmation(null); }
-          } catch { /* Keep the refusal visible if the read-back fails. */ }
+          } catch (readError) {
+            if (alive.current) {
+              setView(null);
+              setConfirmation(null);
+              if (isSignedOutError(readError)) { setSignedOut(true); onSignedOut(); }
+            }
+          }
         }
         setError(cause instanceof Error ? cause.message : String(cause));
       }
       if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
     } finally { if (alive.current) setBusy(false); }
   };
-
-  // The Kernel decides whether this app has accounts; its path.shared-origin refusal opens the confirmation with its own words.
-  const turnOn = (next: PathChange) => { void apply(next); };
 
   const checked = name.trim() ? checkPathName(name) : null;
   const nameError = checked && !checked.ok ? checked.message : "";
@@ -364,7 +399,7 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
   const saveName = (event: FormEvent) => {
     event.preventDefault();
     if (!checked?.ok || !nameReady) return;
-    turnOn({ enabled: true, name: checked.name });
+    void apply({ enabled: true, name: checked.name });
   };
 
   return <section className="domain-step" aria-label="Path address" aria-busy={busy || loading}>
@@ -376,10 +411,7 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
     {!loading && view && pathNeedsDomain(view) && <p className="domain-notice" role="status">This installation has no short links. Its operator turns them on.</p>}
     {!loading && view && !pathNeedsDomain(view) && <>
       <p>Answers on the installation's domain, under /p/. Other apps on that domain share its origin.</p>
-      <Switch checked={view.enabled} label="Answer on the path" disabled={busy || signedOut || Boolean(confirmation)} onChange={(next) => {
-        if (next) turnOn({ enabled: true });
-        else void apply({ enabled: false });
-      }} />
+      <Switch checked={view.enabled} label="Answer on the path" disabled={busy || signedOut || Boolean(confirmation)} onChange={(enabled) => void apply({ enabled })} />
       {view.enabled && <>
         <dl className="domain-record">
           {view.addresses.map((url, index) => <div key={url}>

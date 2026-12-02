@@ -10,21 +10,20 @@ use uuid::Uuid;
 
 use crate::{
     AppState, DeployInput,
-    copies, database_lock, deployment_url,
+    copies, deployment_url,
     error, file_store, find_project_deployment, folder, functions, http, initialize_database,
     layout, modules, open_auth, package, path,
-    refusal, refusal_error, runtime, schema_change, size,
+    refusal, refusal_error, schema_change, size,
 };
 use super::failure::{FailureKind, ReleaseFailure, failed, refused};
 use super::release_files::{remove_database_files, restore_database, stage_database, swap_database, write_artifact};
 use super::records::Recorded;
 use super::publication::{ProjectRelease, Publication};
+use super::validation::{ReleaseValidation, validate_candidate};
 
-/// Installs a release from its JSON payload: the project, the build and
-/// what a first release imports.
 pub async fn deploy(state: &AppState, body: &[u8]) -> Response {
-    if body.len() > size::RELEASE_BYTES {
-        return error(StatusCode::BAD_REQUEST, &size::release_refused(body.len()));
+    if let Err(message) = size::check_release_json_bytes(body.len() as u64) {
+        return error(StatusCode::BAD_REQUEST, &message);
     }
     let input: DeployInput = match serde_json::from_slice(body).map_err(anyhow::Error::from).and_then(functions::parse_deploy_input) {
         Ok(value) => value,
@@ -39,18 +38,16 @@ pub async fn deploy(state: &AppState, body: &[u8]) -> Response {
     deploy_input(state, input).await
 }
 
-/// Installs a release and confirms its app cut before serving the new version.
 pub async fn deploy_input(state: &AppState, input: DeployInput) -> Response {
-    release_response(deploy_input_in(state, input, false, None).await)
+    release_response(deploy_input_in(state, input, ReleaseEntry::Publish(None)).await)
 }
 
 pub async fn deploy_project(state: &AppState, input: DeployInput, project: ProjectRelease) -> Result<Value> {
-    deploy_input_in(state, input, false, Some(project)).await.map_err(ReleaseFailure::into_error)
+    deploy_input_in(state, input, ReleaseEntry::Publish(Some(project))).await.map_err(ReleaseFailure::into_error)
 }
 
-/// The owner import door calls this after checking its project permission and package.
 pub async fn deploy_import_held(state: &AppState, input: DeployInput) -> Response {
-    release_response(deploy_input_in(state, input, true, None).await)
+    release_response(deploy_input_in(state, input, ReleaseEntry::HeldImport).await)
 }
 
 type ReleaseResult = std::result::Result<Value, ReleaseFailure>;
@@ -71,7 +68,38 @@ fn release_response(result: ReleaseResult) -> Response {
     }
 }
 
-async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import: bool, project: Option<ProjectRelease>) -> ReleaseResult {
+pub(crate) async fn deploy_import_in_switch(
+    state: &AppState,
+    release: crate::import::ImportRelease,
+    switch: &crate::app_data::ReleaseSwitch,
+    journal: &crate::import::LocalImport,
+) -> Result<Value> {
+    let crate::import::ImportRelease { input, owner, revision, metadata } = release;
+    deploy_input_in(state, input, ReleaseEntry::ConfirmImport {
+        switch, journal, owner, revision, metadata,
+    }).await.map_err(ReleaseFailure::into_error)
+}
+
+enum ReleaseEntry<'a> {
+    Publish(Option<ProjectRelease>),
+    HeldImport,
+    ConfirmImport {
+        switch: &'a crate::app_data::ReleaseSwitch,
+        journal: &'a crate::import::LocalImport,
+        owner: String,
+        revision: u64,
+        metadata: Value,
+    },
+}
+
+async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEntry<'_>) -> ReleaseResult {
+    let (validation, project, import) = match entry {
+        ReleaseEntry::Publish(project) => (ReleaseValidation::Publish, project, None),
+        ReleaseEntry::HeldImport => (ReleaseValidation::HeldImport, None, None),
+        ReleaseEntry::ConfirmImport { switch, journal, owner, revision, metadata } => {
+            (ReleaseValidation::HeldImport, None, Some((switch, journal, owner, revision, metadata)))
+        }
+    };
     if let Err(failure) = state.app_recovery.ensure_available(&input.project.id) {
         return failed(FailureKind::Unavailable, &failure.to_string());
     }
@@ -85,9 +113,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
     if storage && !crate::app_recovery::storage::valid_app_identity(&input.project.id) {
         return failed(FailureKind::Invalid, "This app ID is reserved by installation storage.");
     }
-    let validation = if restoring_import { runtime::validate_import_release(state, &input, None).await }
-        else { runtime::validate_release(state, &input, None).await };
-    if let Err(error_value) = validation {
+    if let Err(error_value) = validate_candidate(state, &input, None, validation).await {
         return match refusal::of(&error_value) {
             Some(refusal) => refused(refusal),
             None => failed(FailureKind::Invalid, &error_value.to_string()),
@@ -115,8 +141,11 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
         }
     };
     let _generation = state.copies.generations.read().await;
-    let _release_guard = if restoring_import { None } else { Some(crate::AppLock::Publication.acquire(state, &input.project.id, true).await) };
-    let validated = match super::validation::validate_candidate(state, &input, None, restoring_import).await {
+    let _release_guard = match validation {
+        ReleaseValidation::Publish => Some(crate::AppLock::Publication.acquire(state, &input.project.id, true).await),
+        ReleaseValidation::HeldImport => None,
+    };
+    let validated = match validate_candidate(state, &input, None, validation).await {
         Ok(validated) => validated,
         Err(error_value) => return match refusal::of(&error_value) {
             Some(refusal) => refused(refusal),
@@ -210,10 +239,11 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
     }
 
 
-    // Static pages read under `serve:{id}` shared. Take it alone before the
-    // database lock, because a page holds it while it waits for that lock.
-    let serve_guard = crate::AppLock::Serving.acquire(state, &id, true).await;
-    let database_guard = database_lock(&state, &id).await;
+    let release_switch = if import.is_none() {
+        Some(crate::app_data::lock_release_switch(state, &id).await)
+    } else {
+        None
+    };
     let protected = state.app_recovery.protects(&id);
     if let Err(failure) = state.app_recovery.ensure_available(&id) {
         remove_staged_dist(state, &id, &artifact_version).await;
@@ -303,22 +333,28 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
     }
 
 
-    let swapped_sources = match staged_sources.swap().await {
-        Err(error_value) => Err((error_value, false)),
-        Ok(()) => release_step(&id, "swap_sources").map_err(|error_value| (error_value, true)),
+    let swapped_sources = async {
+        let installed = staged_sources.swap().await?;
+        if let Err(failure) = release_step(&id, "swap_sources") {
+            installed.put_back().await;
+            return Err(failure);
+        }
+        Ok(installed)
+    }.await;
+    let installed_sources = match swapped_sources {
+        Ok(installed) => installed,
+        Err(error_value) => {
+            recorded.put_back().await;
+            undo_database();
+            remove_database_files(&staged_database);
+            remove_staged_dist(&state, &id, &artifact_version).await;
+            return failed(FailureKind::Internal, &format!("The new sources could not take the place of app/: {error_value:#}"));
+        }
     };
-    if let Err((error_value, swapped_app)) = swapped_sources {
-        if swapped_app { staged_sources.put_back().await; } else { staged_sources.discard().await; }
-        recorded.put_back().await;
-        undo_database();
-        remove_database_files(&staged_database);
-        remove_staged_dist(&state, &id, &artifact_version).await;
-        return failed(FailureKind::Internal, &format!("The new sources could not take the place of app/: {error_value:#}"));
-    }
-    let artifacts = match switch_artifacts(&state, &id, &artifact_version).await {
+    let artifacts = match switch_release_artifacts(state, &id, artifact_version).await {
         Ok(artifacts) => artifacts,
         Err(error_value) => {
-            staged_sources.put_back().await;
+            installed_sources.put_back().await;
             recorded.put_back().await;
             undo_database();
             remove_database_files(&staged_database);
@@ -332,7 +368,9 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
             receipt["notices"] = json!(notices);
         }
         let pending = if storage || project.is_some() {
-            let reference = crate::installation::source_objects::capture(&state.data_root, &id).await?;
+            let reference = crate::installation::source_objects::capture(&state.data_root, &id)
+                .await?
+                .map(crate::installation::source_objects::CapturedSource::into_reference);
             Some(Publication::prepare(&state.data_root, &id, reference.clone(), reference, project, receipt.clone())?)
         } else {
             None
@@ -342,11 +380,14 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
     let (receipt, publication) = match publication {
         Ok(value) => value,
         Err(failure) => {
-            let _ = artifacts.rollback().await;
-            staged_sources.put_back().await;
+            let rollback = artifacts.rollback().await;
+            installed_sources.put_back().await;
             recorded.put_back().await;
             undo_database();
             remove_database_files(&staged_database);
+            if let Err(rollback) = rollback {
+                return failed(FailureKind::Unavailable, &format!("The release sources could not be confirmed: {failure:#}. The previous artifacts could not be restored: {rollback}"));
+            }
             let _ = pending.finish();
             return failed(FailureKind::Unavailable, &format!("The release sources could not be confirmed: {failure:#}"));
         }
@@ -366,15 +407,28 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
             release_step(&id, "confirm_publication_catalogue")?;
             publication.confirm(state)?;
         }
+        if let Some((_, journal, owner, revision, metadata)) = import {
+            release_step(&id, "confirm_import_catalogue")?;
+            journal.sync_installed(&state.data_root)?;
+            let mut db = crate::installation::database::open(&state.data_root)?;
+            db.pragma_update(None, "synchronous", "FULL")?;
+            let tx = db.transaction()?;
+            (state.installation.confirm_import)(&tx, &id, &owner, revision, &metadata)?;
+            journal.confirm(&tx)?;
+            tx.commit()?;
+        }
         Ok::<(), anyhow::Error>(())
     }.await;
     if let Err(failure) = confirmed {
         if protected || storage { state.app_recovery.mark_unavailable(&id); }
-        let _ = artifacts.rollback().await;
-        staged_sources.put_back().await;
+        let rollback = artifacts.rollback().await;
+        installed_sources.put_back().await;
         recorded.put_back().await;
         if !state.app_recovery.protects(&id) { undo_database(); }
         remove_database_files(&staged_database);
+        if let Err(rollback) = rollback {
+            return failed(FailureKind::Unavailable, &format!("The release could not confirm its app state. Recover the app before serving it: {failure:#}. The previous artifacts could not be restored: {rollback}"));
+        }
         let _ = pending.finish();
         return failed(FailureKind::Unavailable, &format!("The release could not confirm its app state. Recover the app before serving it: {failure:#}"));
     }
@@ -385,17 +439,19 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, restoring_import:
         .await
         .insert(deployment.hostname.clone(), deployment.clone());
     state.functions.retain_prepared(&id, prepared);
-    drop(database_guard);
+    let serve_guard = release_switch.map(crate::app_data::ReleaseSwitch::release_database);
     if swapped {
         remove_database_files(&replaced);
     }
-    staged_sources.finish().await;
-    if let Err(e) = pending.finish() { return failed(FailureKind::Internal, &e.to_string()); }
+    installed_sources.finish().await;
+    if let Err(error) = pending.finish() {
+        eprintln!("Could not retire publication record for {id}. {error:#}");
+    }
     http::routes_published(deployment);
     drop(serve_guard);
     state.functions.release_changed(&id, &deployment.artifact_version).await;
     if input.initial_package.is_some() {
-        modules::wake_durable_work(state, &id).await;
+        modules::wake_durable_work(state, &id);
     }
     remove_stale_dist(&state, &id).await;
     Ok(receipt)
@@ -410,54 +466,92 @@ pub async fn stage_local_artifact(
     write_artifact(&staged_dist(state, id, version), files).await
 }
 
-/// Where a release's files wait until they become `dist/`.
 pub fn staged_dist(state: &AppState, id: &str, version: &str) -> PathBuf {
     layout::private(&state.data_root, id).join(format!("dist-{version}"))
 }
 
-/// Moves the staged files into `dist/` and the previous ones aside, for
-/// `remove_stale_dist` to delete. When the second move fails, the
-/// previous files go back to `dist/`.
 pub fn staged_server(state: &AppState, id: &str, version: &str) -> PathBuf {
     layout::private(&state.data_root, id).join(format!("server-{version}"))
 }
 
 pub async fn switch_dist(state: &AppState, id: &str, version: &str) -> std::io::Result<()> {
-    switch_artifacts(state, id, version).await.map(|_| ())
+    let server = staged_server(state, id, version);
+    switch_artifacts(state, id, version, server.exists().then_some(server)).await.map(|_| ())
 }
 
-struct ArtifactSwap {
-    changed: Vec<(PathBuf, PathBuf, bool)>,
+pub(super) async fn switch_release_artifacts(state: &AppState, id: &str, version: &str) -> std::io::Result<ArtifactSwap> {
+    switch_artifacts(state, id, version, Some(staged_server(state, id, version))).await
 }
 
-impl ArtifactSwap {
-    async fn rollback(self) -> std::io::Result<()> {
-        for (live, retired, existed) in self.changed.into_iter().rev() {
-            let _ = tokio::fs::remove_dir_all(&live).await;
-            if existed { tokio::fs::rename(retired, live).await?; }
+struct TreeSwap {
+    live: PathBuf,
+    retired: Option<PathBuf>,
+}
+
+impl TreeSwap {
+    async fn restore(&self) -> std::io::Result<()> {
+        match tokio::fs::remove_dir_all(&self.live).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        if let Some(retired) = &self.retired {
+            tokio::fs::rename(retired, &self.live).await?;
         }
         Ok(())
     }
 }
 
-async fn switch_artifacts(state: &AppState, id: &str, version: &str) -> std::io::Result<ArtifactSwap> {
-    let mut changed: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
-    for (live, staged, label, step) in [
-        (layout::dist(&state.data_root, id), staged_dist(state, id, version), "dist", "switch_dist"),
-        (layout::server(&state.data_root, id), staged_server(state, id, version), "server", "switch_server"),
-    ] {
-        // Local static-only callers do not stage a server directory.
-        if label == "server" && !staged.exists() { continue; }
-        let retired = layout::private(&state.data_root, id).join(format!("{label}-retired-{}", Uuid::new_v4().simple()));
+pub(super) struct ArtifactSwap {
+    changed: Vec<TreeSwap>,
+}
+
+impl ArtifactSwap {
+    async fn rollback(self) -> std::io::Result<()> {
+        let mut failures = Vec::new();
+        for tree in self.changed.into_iter().rev() {
+            if let Err(error) = tree.restore().await {
+                failures.push(format!("{}: {error}", tree.live.display()));
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(failures.join("; ")))
+        }
+    }
+}
+
+async fn switch_artifacts(
+    state: &AppState,
+    id: &str,
+    version: &str,
+    server: Option<PathBuf>,
+) -> std::io::Result<ArtifactSwap> {
+    let root = &state.data_root;
+    let dist = (layout::dist(root, id), staged_dist(state, id, version), "dist", "switch_dist");
+    let server = server.map(|staged| (layout::server(root, id), staged, "server", "switch_server"));
+    let mut changed = Vec::new();
+    for (live, staged, label, step) in std::iter::once(dist).chain(server) {
         let moved = async {
-            let had_live = tokio::fs::try_exists(&live).await?;
-            if had_live { tokio::fs::rename(&live, &retired).await?; }
-            changed.push((live.clone(), retired.clone(), had_live));
+            let retired = if tokio::fs::try_exists(&live).await? {
+                let retired = layout::private(root, id).join(format!("{label}-retired-{}", Uuid::new_v4().simple()));
+                tokio::fs::rename(&live, &retired).await?;
+                Some(retired)
+            } else {
+                None
+            };
+            changed.push(TreeSwap { live: live.clone(), retired });
             release_step(id, step).map_err(|e| std::io::Error::other(e.to_string()))?;
             tokio::fs::rename(&staged, &live).await
         }.await;
         if let Err(error) = moved {
-            ArtifactSwap { changed }.rollback().await?;
+            if let Err(rollback) = (ArtifactSwap { changed }).rollback().await {
+                return Err(std::io::Error::new(
+                    error.kind(),
+                    format!("{error}. The previous artifacts could not be restored: {rollback}"),
+                ));
+            }
             return Err(error);
         }
     }
@@ -469,7 +563,6 @@ async fn switch_artifacts(state: &AppState, id: &str, version: &str) -> std::io:
 #[cfg(test)]
 pub(crate) static FAILING_RELEASE_STEPS: std::sync::Mutex<Vec<(String, &'static str)>> = std::sync::Mutex::new(Vec::new());
 
-/// Fails a release at `step` when a test asked for it.
 #[cfg(test)]
 fn release_step(id: &str, step: &'static str) -> Result<()> {
     if FAILING_RELEASE_STEPS.lock().unwrap().iter().any(|(app, failing)| app == id && *failing == step) {
@@ -483,14 +576,11 @@ fn release_step(_id: &str, _step: &'static str) -> Result<()> {
     Ok(())
 }
 
-/// Best-effort removal of a release that never went live.
 pub async fn remove_staged_dist(state: &AppState, id: &str, version: &str) {
     let _ = tokio::fs::remove_dir_all(staged_dist(state, id, version)).await;
     let _ = tokio::fs::remove_dir_all(staged_server(state, id, version)).await;
 }
 
-/// Deletes the retired or staged release folders beside `dist/`. Failures
-/// are logged because the new release is already live.
 pub async fn remove_stale_dist(state: &AppState, id: &str) {
     if let Ok(mut entries) = tokio::fs::read_dir(layout::private(&state.data_root, id)).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
@@ -513,6 +603,67 @@ mod persistence_tests {
     use super::*;
     use crate::sources;
     use rusqlite::Connection;
+
+    #[tokio::test]
+    async fn rollback_restores_dist_when_server_cannot_be_restored() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-rollback-artifacts-{}", Uuid::new_v4()));
+        let state = AppState::for_test(&root);
+        let id = "app_rollback_build";
+        let dist = layout::dist(&root, id);
+        let server = layout::server(&root, id);
+        tokio::fs::create_dir_all(&dist).await?;
+        tokio::fs::create_dir_all(&server).await?;
+        tokio::fs::write(dist.join("index.html"), b"previous").await?;
+        tokio::fs::write(server.join("previous.mjs"), b"previous").await?;
+
+        let files = HashMap::from([("index.html".into(), b"candidate".to_vec())]);
+        stage_local_artifact(&state, id, "next", &files).await?;
+        functions::stage(&staged_server(&state, id, "next"), None).await?;
+        let artifacts = switch_release_artifacts(&state, id, "next").await?;
+        let retired_server = artifacts.changed.iter().find(|tree| tree.live == server)
+            .and_then(|tree| tree.retired.as_ref()).unwrap();
+        tokio::fs::rename(retired_server, root.join("displaced-server")).await?;
+
+        let failure = artifacts.rollback().await.unwrap_err();
+        assert!(failure.to_string().contains(&server.display().to_string()));
+        assert_eq!(tokio::fs::read(dist.join("index.html")).await?, b"previous");
+        assert_eq!(tokio::fs::read(root.join("displaced-server/previous.mjs")).await?, b"previous");
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn switching_dist_alone_keeps_server_and_a_full_switch_requires_it() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-switch-artifacts-{}", Uuid::new_v4()));
+        let state = AppState::for_test(&root);
+        let id = "app_switch_build";
+        let server = layout::server(&root, id);
+        let shell = layout::dist(&root, id).join("index.html");
+        tokio::fs::create_dir_all(&server).await?;
+        tokio::fs::write(server.join("previous.mjs"), b"previous").await?;
+        let files = |body: &str| HashMap::from([("index.html".into(), body.as_bytes().to_vec())]);
+
+        stage_local_artifact(&state, id, "static", &files("static")).await?;
+        switch_dist(&state, id, "static").await?;
+        assert_eq!(tokio::fs::read_to_string(&shell).await?, "static");
+        assert_eq!(tokio::fs::read_to_string(server.join("previous.mjs")).await?, "previous");
+
+        stage_local_artifact(&state, id, "next", &files("next")).await?;
+        assert_eq!(
+            switch_release_artifacts(&state, id, "next").await.err().unwrap().kind(),
+            std::io::ErrorKind::NotFound,
+        );
+        assert_eq!(tokio::fs::read_to_string(&shell).await?, "static");
+        assert_eq!(tokio::fs::read_to_string(server.join("previous.mjs")).await?, "previous");
+
+        stage_local_artifact(&state, id, "next", &files("next")).await?;
+        functions::stage(&staged_server(&state, id, "next"), None).await?;
+        switch_release_artifacts(&state, id, "next").await?;
+        assert_eq!(tokio::fs::read_to_string(&shell).await?, "next");
+        assert!(tokio::fs::read_dir(&server).await?.next_entry().await?.is_none());
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn failed_app_confirmation_restores_sources_build_rules_and_local_rows() -> Result<()> {

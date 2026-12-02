@@ -46,7 +46,6 @@ fn page_size_valid(size: u32) -> bool {
     (512..=65536).contains(&size) && size.is_power_of_two()
 }
 
-/// The writer keeps this cursor for one SQLite WAL generation.
 #[derive(Clone)]
 pub struct WalCursor {
     header: [u8; WAL_HEADER],
@@ -131,8 +130,6 @@ impl WalCursor {
             .context("SQLite WAL segment has no new frames.")
     }
 
-    /// Captures up to a commit boundary observed by SQLite's WAL hook.
-    /// A refusal leaves the previous cursor available for recovery.
     pub fn capture(
         &mut self,
         input: &mut (impl Read + Seek),
@@ -175,7 +172,7 @@ impl WalCursor {
         let mut checksum = self.checksum;
         let mut commits = Vec::new();
         let mut pages: Vec<Page> = Vec::new();
-        let mut padding_marker = None;
+        let mut sector_padding_marker = None;
         for index in self.frames + 1..=committed_frames {
             let mut frame = [0; FRAME_HEADER];
             input.read_exact(&mut frame)?;
@@ -196,8 +193,7 @@ impl WalCursor {
             let database_pages = be(&frame[4..8]);
             let ends_commit = if let Some(boundaries) = boundaries {
                 let reported = boundaries.get(commits.len()) == Some(&index);
-                // SQLite can repeat the last frame to pad a commit to a sector boundary.
-                if let Some(marker) = padding_marker {
+                if let Some(marker) = sector_padding_marker {
                     let previous = pages.last().expect("commit frame");
                     ensure!(
                         database_pages == marker
@@ -210,7 +206,7 @@ impl WalCursor {
                     !reported || database_pages != 0,
                     "SQLite WAL commit marker differs from the reported boundaries."
                 );
-                padding_marker = (database_pages != 0 && !reported).then_some(database_pages);
+                sector_padding_marker = (database_pages != 0 && !reported).then_some(database_pages);
                 reported
             } else {
                 database_pages != 0
@@ -328,7 +324,6 @@ impl Segment {
         Ok(Self { page_size, commits })
     }
 
-    /// Applies full commits to a private, unopened image.
     pub fn apply(&self, image: &mut File) -> Result<()> {
         image.seek(SeekFrom::Start(0))?;
         let mut header = [0; 18];

@@ -65,7 +65,7 @@ Start with a Server Action whenever the work is one SQL statement per call. Writ
 ## Check it worked
 
 - Call the action through the door the page uses. On the runtime endpoint that is `actions_invoke`, which is its own read-back, so call the query after the mutation and look for the row.
-- After a save over MCP, read the sources back with `project_sources_read`. After `release_apply`, read the Deployment back with `project_inspect`.
+- After a save over MCP, read the sources back with `project_sources_read`. After `release_apply`, read its receipt with `release_read` using the same `planId` and the `projectId`.
 - Write the Action Contract to see the inputs and returned columns of every action.
 
     ```sh

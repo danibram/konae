@@ -18,14 +18,21 @@ function operatorEnv() {
   return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))), KONAE_DATA_DIR: root, KONAE_ACCOUNT_VERIFICATION: "required" };
 }
 
-function cli(...args: string[]) {
+function runOperator(...args: string[]) {
   const run = Bun.spawnSync([binary, ...args], { env: operatorEnv() });
   return { ok: run.exitCode === 0, out: run.stdout.toString(), err: run.stderr.toString() };
 }
 
-function issueCode(note = "integration") {
-  const created = cli("owner-code-create", "--note", note);
-  expect(created.ok).toBe(true);
+async function cli(...args: string[]) {
+  kernel.kill();
+  await kernel.exited;
+  try { return runOperator(...args); }
+  finally { await startKernel(); }
+}
+
+async function issueCode(note = "integration") {
+  const created = await cli("owner-code-create", "--note", note);
+  expect(created.ok, created.err).toBe(true);
   const code = created.out.match(/shown once: (\S+)/)![1];
   const id = created.out.match(/ID: (\S+)/)![1];
   return { code, id };
@@ -78,8 +85,12 @@ beforeAll(async () => {
   root = await mkdtemp(path.join(tmpdir(), "konae-admission-"));
   const port = Number(process.env.KONAE_ADMISSION_TEST_PORT) || 19400 + Math.floor(Math.random() * 90);
   url = `http://127.0.0.1:${port}`;
+  await startKernel();
+}, 120_000);
+
+async function startKernel() {
   kernel = Bun.spawn([binary], {
-    env: { ...operatorEnv(), KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development", KONAE_MAIL_LIMIT_RECIPIENT_PER_MINUTE: "100", KONAE_MAIL_LIMIT_CLIENT_PER_HOUR: "1000" },
+    env: { ...operatorEnv(), KONAE_KERNEL_PORT: new URL(url).port, KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development", KONAE_MAIL_LIMIT_RECIPIENT_PER_MINUTE: "100", KONAE_MAIL_LIMIT_CLIENT_PER_HOUR: "1000" },
     stdout: "ignore", stderr: "inherit",
   });
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -88,17 +99,17 @@ beforeAll(async () => {
     await Bun.sleep(100);
   }
   throw Error("Admission test Kernel did not start.");
-}, 120_000);
+}
 
 afterAll(async () => { kernel?.kill(); if (kernel) await kernel.exited; if (root) await rm(root, { recursive: true, force: true }); });
 
 describe("renamed names", () => {
-  test("a creator-* command answers with its new name and fails", () => {
-    const run = cli("creator-code-create", "--note", "old name");
+  test("a creator-* command answers with its new name and fails", async () => {
+    const run = runOperator("creator-code-create", "--note", "old name");
     expect(run.ok).toBe(false);
     expect(run.err.trim()).toBe("creator-code-create is now owner-code-create.");
     expect(run.out).toBe("");
-    expect(cli("owner-code-list").out).not.toContain("old name");
+    expect((await cli("owner-code-list")).out).not.toContain("old name");
   });
 
   test("konae refuses to start with KONAE_ADMIN_KEY set and KONAE_SETUP_KEY unset", () => {
@@ -129,9 +140,9 @@ describe("owner admission", () => {
   const oauth = { args: {} as Record<string, string>, verifier: "v".repeat(64) };
 
   test("a creator admitted with a code verifies and lands back on the MCP client's consent", async () => {
-    const issued = issueCode("For Ada");
+    const issued = await issueCode("For Ada");
     codeId = issued.id;
-    expect(cli("owner-code-list").out).toContain(`${codeId}\topen\t`);
+    expect((await cli("owner-code-list")).out).toContain(`${codeId}\topen\t`);
 
     const registration = await (await fetch(`${url}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ client_name: "Admission agent", redirect_uris: ["http://127.0.0.1:9996/callback"] }) })).json();
     const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(oauth.verifier))).toString("base64url");
@@ -149,7 +160,7 @@ describe("owner admission", () => {
     const link = await lastLinkFor("ada@admission.test");
     expect(link.pathname).toBe("/_konae/owner/login");
     expect(link.searchParams.get("returnTo")).toBe(returnTo);
-    expect(cli("owner-code-list").out).toContain("ada@admission.test (pending)");
+    expect((await cli("owner-code-list")).out).toContain("ada@admission.test (pending)");
 
     creatorCookie = await verify("ada@admission.test");
     const consent = await fetch(url + returnTo, { headers: { cookie: creatorCookie } });
@@ -164,20 +175,20 @@ describe("owner admission", () => {
     expect(exchanged.status).toBe(200);
     creatorToken = (await exchanged.json()).access_token;
     expect(await new McpClient(`${url}/mcp`, { token: creatorToken }).call("projects_list")).toMatchObject({ projects: [] });
-    expect(cli("owner-code-list").out).toMatch(new RegExp(`${codeId}\\tused\\t.*ada@admission\\.test \\(active\\)`));
+    expect((await cli("owner-code-list")).out).toMatch(new RegExp(`${codeId}\\tused\\t.*ada@admission\\.test \\(active\\)`));
   });
 
   test("a used, revoked or unknown code and the key once codes exist are refused", async () => {
-    const revoked = issueCode("Revoked before use");
-    expect(cli("owner-code-revoke", revoked.id).out).toContain("Revoked code");
+    const revoked = await issueCode("Revoked before use");
+    expect((await cli("owner-code-revoke", revoked.id)).out).toContain("Revoked code");
     expect((await post("/_konae/owner/signup", { email: "eve@admission.test", code: "0000000000000000000000000" })).status).toBe(403);
     expect((await post("/_konae/owner/signup", { email: "eve@admission.test", code: revoked.code })).status).toBe(403);
     expect((await post("/_konae/owner/signup", { email: "eve@admission.test", setupKey })).status).toBe(403);
-    const spent = issueCode("Spent twice");
+    const spent = await issueCode("Spent twice");
     expect((await post("/_konae/owner/signup", { email: "bob@admission.test", code: spent.code })).status).toBe(202);
     expect((await post("/_konae/owner/signup", { email: "eve@admission.test", code: spent.code })).status).toBe(403);
     expect((await mailbox()).some((item) => item.to === "eve@admission.test")).toBe(false);
-    expect(cli("owner-code-revoke", spent.id).ok).toBe(false);
+    expect((await cli("owner-code-revoke", spent.id)).ok).toBe(false);
   });
 
   test("suspending a creator ends their sessions, links, OAuth codes and MCP credentials", async () => {
@@ -190,7 +201,7 @@ describe("owner admission", () => {
     expect((await post("/_konae/owner/recover", { email: "ada@admission.test" })).status).toBe(202);
     const recovery = tokenOf(await lastLinkFor("ada@admission.test"));
 
-    const suspended = cli("owner-account-suspend", "ada@admission.test");
+    const suspended = await cli("owner-account-suspend", "ada@admission.test");
     expect(suspended.ok).toBe(true);
 
     await expect(owner.call("projects_list")).rejects.toThrow();
@@ -200,9 +211,9 @@ describe("owner admission", () => {
     expect(exchange.status).toBe(400);
     expect((await post("/_konae/owner/reset", { token: recovery, password: "another password 2026" })).status).toBe(410);
     expect((await post("/_konae/owner/login", { email: "ada@admission.test", password })).status).toBe(403);
-    expect(cli("owner-code-list").out).toContain("ada@admission.test (suspended)");
+    expect((await cli("owner-code-list")).out).toContain("ada@admission.test (suspended)");
 
-    expect(cli("owner-account-suspend", "bob@admission.test").ok).toBe(true);
+    expect((await cli("owner-account-suspend", "bob@admission.test")).ok).toBe(true);
     expect((await post("/_konae/owner/verify", { token: tokenOf(await lastLinkFor("bob@admission.test")), password })).status).toBe(410);
   }, 30_000);
 });
@@ -217,20 +228,20 @@ describe("konae login --verify-from", () => {
 
   test("creates an admitted creator, answers the emailed link and saves a credential in one step", async () => {
     const folder = await mkdtemp(path.join(tmpdir(), "konae-verify-from-"));
-    const env = { KONAE_EMAIL: "cli@admission.test", KONAE_PASSWORD: "cli-password-2026", KONAE_INVITATION_CODE: issueCode("For the CLI").code };
+    const env = { KONAE_EMAIL: "cli@admission.test", KONAE_PASSWORD: "cli-password-2026", KONAE_INVITATION_CODE: (await issueCode("For the CLI")).code };
     const done = await runLogin(folder, env, "--verify-from", path.join(root, "mailbox.jsonl"));
     expect(done.err).toBe("");
     expect(done.code).toBe(0);
     const saved = JSON.parse(await readFile(path.join(folder, ".konae/credentials.json"), "utf8")) as { token: string };
     expect(await new McpClient(`${url}/mcp`, { token: saved.token }).call("projects_list")).toMatchObject({ projects: [] });
-    expect(cli("owner-code-list").out).toContain("cli@admission.test (active)");
+    expect((await cli("owner-code-list")).out).toContain("cli@admission.test (active)");
     expect((await runLogin(folder, { KONAE_EMAIL: env.KONAE_EMAIL, KONAE_PASSWORD: env.KONAE_PASSWORD })).code).toBe(0);
     await rm(folder, { recursive: true, force: true });
   }, 60_000);
 
   test("without the flag the CLI explains the two steps", async () => {
     const folder = await mkdtemp(path.join(tmpdir(), "konae-verify-from-"));
-    const done = await runLogin(folder, { KONAE_EMAIL: "twostep@admission.test", KONAE_PASSWORD: "cli-password-2026", KONAE_INVITATION_CODE: issueCode("Two steps").code });
+    const done = await runLogin(folder, { KONAE_EMAIL: "twostep@admission.test", KONAE_PASSWORD: "cli-password-2026", KONAE_INVITATION_CODE: (await issueCode("Two steps")).code });
     expect(done.code).toBe(1);
     expect(done.err).toContain("Open it, choose KONAE_PASSWORD as the password, then run login again");
     expect(done.err).toContain("--verify-from <its data folder>/mailbox.jsonl");

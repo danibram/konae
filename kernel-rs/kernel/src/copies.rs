@@ -56,7 +56,6 @@ impl PathScope for Installation {
 }
 
 pub(crate) const DEPLOYMENT_DATABASES: [&str; 4] = ["database.sqlite", "identity.sqlite", "usage.sqlite", crate::layout::SECRETS_DATABASE];
-/// The prefix of legacy copies in the configured copy bucket.
 pub const S3_PREFIX: &str = "copies/";
 const DEFAULT_INTERVAL_SECONDS: u64 = 3600;
 
@@ -87,9 +86,7 @@ pub struct CopyConfig {
 }
 
 impl CopyConfig {
-    /// `s3_configured` says whether a copy destination has S3 settings.
     pub fn from_env(data_root: &Path, s3_configured: bool) -> Result<Option<Self>> {
-        // Refuses a short secret at startup rather than at the first copy.
         let key = CopyKey::from_env()?;
         let get = crate::file_store::env_var;
         let blocks = blocks::targets(data_root, s3_configured, key.is_some())?;
@@ -121,7 +118,7 @@ impl CopyConfig {
             );
             for target in &targets {
                 if let Target::BlocksDirectory(v3) = target {
-                    let legacy = blocks::effective(&directory)?;
+                    let legacy = blocks::resolve_existing_ancestors(&directory)?;
                     ensure!(!legacy.starts_with(v3) && !v3.starts_with(&legacy),
                         "Choose separate directory trees for legacy and v3 copies.");
                 }
@@ -159,8 +156,6 @@ mod health;
 pub use health::CopyStatus;
 pub(crate) use health::status_directory;
 
-// ---------------------------------------------------------------------------
-// Scheduled copy
 
 pub fn spawn_schedule(state: AppState, config: CopyConfig) {
     tokio::spawn(async move {
@@ -173,7 +168,6 @@ pub fn spawn_schedule(state: AppState, config: CopyConfig) {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            // run_copy logs and reports failures in health; the next tick tries again.
             let _ = run_copy(&state, &config.targets).await;
         }
     });
@@ -192,8 +186,6 @@ struct StagedCopy {
     checked_files: Vec<cut::CheckedFile>,
 }
 
-/// Takes one copy and sends it to every target, then prunes old copies.
-/// Returns the copy ID when every target succeeded.
 pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
     let mut source_cache = state.copies.worker.lock().await;
     let started = now_ms();
@@ -384,7 +376,6 @@ fn restore_usage() -> String {
     format!("Usage: {} restore --from <copy directory | s3://bucket/prefix> [--copy <copy ID>] [--require-revocation <entry SHA-256>]", crate::program())
 }
 
-/// Handles the `restore` command. Returns false for any other command.
 pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) != Some("restore") {
@@ -421,7 +412,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             installation, witness.as_deref(),
         ).await?;
         ensure!(summary.reconciled.is_ok(), "Historical restore requires a reconciled revocation record: {:?}", summary.reconciled);
-        crate::installation::historical_restore::publish(&state, &staging).await?;
+        crate::installation::historical_restore::publish(state, &staging).await?;
         health::record_restore(&source, &status_directory(&destination), &summary.copy_id).await?;
         std::fs::remove_dir_all(&staging)?;
         println!("Restored copy {} as new S3 versions. Start the installation to load the restored state.", summary.copy_id);
@@ -457,8 +448,6 @@ async fn restore_with_receipt(source: &Source, copy: Option<&str>, destination: 
     Ok(summary)
 }
 
-/// Reads the revocation record next to the copies at `from`, for
-/// The `reconcile` command. `None` when the source keeps no record.
 pub async fn read_record(from: &str, key: Option<&CopyKey>) -> Result<Option<Vec<Vec<u8>>>> {
     let source = record_source(from).await?;
     read_source_record(&source, key).await
@@ -578,7 +567,7 @@ async fn restore_with_witness(
     installation: &Installation,
     witness: Option<&str>,
 ) -> Result<RestoreSummary> {
-    let _volume = crate::file_store::hold_while_stopped(destination, "restore")?;
+    let volume = crate::file_store::hold_while_stopped(destination, "restore")?;
     ensure_empty(destination)?;
     let staging = destination.join(format!(".restore-{}", uuid::Uuid::new_v4()));
     let direct;
@@ -646,8 +635,7 @@ async fn restore_with_witness(
             return Err(error_value);
         }
     };
-    let root = destination.to_owned();
-    tokio::task::spawn_blocking(move || activate(&staging, &root, sync_path)).await??;
+    let _volume = activate_stopped(staging, destination.to_owned(), volume, sync_path).await?;
     crate::files::invalidate_file_indexes(destination);
     let deployments = manifest
         .files
@@ -670,7 +658,19 @@ fn sync_tree(path: &Path) -> Result<()> {
     sync_path(path)
 }
 
-fn activate(staging: &Path, destination: &Path, sync_dir: impl Fn(&Path) -> Result<()>) -> Result<()> {
+async fn activate_stopped(
+    staging: PathBuf,
+    destination: PathBuf,
+    volume: crate::file_store::StoppedVolume,
+    sync_dir: impl FnMut(&Path) -> Result<()> + Send + 'static,
+) -> Result<crate::file_store::StoppedVolume> {
+    tokio::task::spawn_blocking(move || {
+        activate(&staging, &destination, sync_dir)?;
+        Ok(volume)
+    }).await?
+}
+
+fn activate(staging: &Path, destination: &Path, mut sync_dir: impl FnMut(&Path) -> Result<()>) -> Result<()> {
     sync_dir(destination)?;
     for entry in std::fs::read_dir(staging)? {
         let entry = entry?;
@@ -683,7 +683,6 @@ fn activate(staging: &Path, destination: &Path, sync_dir: impl Fn(&Path) -> Resu
     sync_dir(staging)?;
     std::fs::remove_dir(staging)?;
     if let Err(error) = sync_dir(destination) {
-        // The tree is durable. Restore the startup guard while the volume lock is still held.
         std::fs::create_dir(staging).context("Could not restore the activation marker after a failed sync")?;
         sync_dir(destination).context("Could not sync the restored activation marker")?;
         return Err(error);
@@ -779,7 +778,6 @@ fn retire_restored_work(root: &Path) -> Result<()> {
                               WHERE then_state IN ('pending','processing');")?;
         }
     }
-    // The first timer tick takes a new baseline. The run history stays available.
     let apps = crate::layout::apps(root);
     if apps.try_exists()? {
         for entry in std::fs::read_dir(apps)? {
@@ -796,13 +794,7 @@ fn retire_restored_work(root: &Path) -> Result<()> {
                 drop(db);
                 crate::notify::pause_exported_intents(&database)?;
             }
-            let path = folder.join("data/usage.sqlite");
-            if path.try_exists()? {
-                let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-                if crate::table_exists(&db, "schedule_state")? {
-                    db.execute("DELETE FROM schedule_state", [])?;
-                }
-            }
+            crate::usage::reset_restored_schedule_baseline(&folder.join("data").join(crate::usage::USAGE_DATABASE))?;
         }
     }
     Ok(())
@@ -828,6 +820,10 @@ mod tests {
                 CREATE TABLE __konae_notify_intents(id TEXT PRIMARY KEY,payload_json TEXT,state TEXT,created_at INTEGER);
                 INSERT INTO __konae_notify_intents VALUES('notice','{}','pending',1);").unwrap();
         }
+        crate::usage::schedule_baseline(&data, "every-minute", "60s", 12).unwrap();
+        let usage = Connection::open(data.join(crate::usage::USAGE_DATABASE)).unwrap();
+        usage.execute("INSERT INTO scheduled_runs(action,at,outcome,changes) VALUES('every-minute',1,'ok',2)", []).unwrap();
+        drop(usage);
         retire_restored_work(&root).unwrap();
         retire_restored_work(&root).unwrap();
         let db = Connection::open(&database).unwrap();
@@ -836,6 +832,8 @@ mod tests {
         assert_eq!(db.query_row("SELECT then_state FROM __konae_calls WHERE id='processing'", [], |r| r.get::<_,String>(0)).unwrap(), "interrupted");
         assert_eq!(db.query_row("SELECT transfer_state FROM __konae_notify_intents WHERE id='notice'", [], |r| r.get::<_,String>(0)).unwrap(), "paused");
         drop(db);
+        assert!(crate::usage::schedule_slots(&data).unwrap().is_empty());
+        assert_eq!(count(&data.join(crate::usage::USAGE_DATABASE), "SELECT count(*) FROM scheduled_runs"), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -8,10 +8,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use crate::functions::cron;
+use crate::actions::SqlExecution;
 
-/// The shortest period a declaration may name, in minutes.
 pub const MIN_MINUTES: u64 = 5;
-/// The longest period, one day.
 pub const MAX_MINUTES: u64 = 24 * 60;
 const DAY_MS: u64 = 86_400_000;
 const TICK: Duration = Duration::from_secs(60);
@@ -25,7 +24,6 @@ pub enum Schedule {
 }
 
 impl Schedule {
-    /// The declaration as the store keeps it, such as `every 15m` or `daily 02:00`.
     pub fn key(&self) -> String {
         match self {
             Schedule::Every { minutes } => format!("every {minutes}m"),
@@ -48,9 +46,6 @@ pub struct Clock {
 }
 
 impl Clock {
-    /// Reads `KONAE_SCHEDULE_MIN_SECONDS`. It shortens every schedule to
-    /// that many seconds so a test can watch a run happen, and the Kernel
-    /// refuses to start with it unless it listens only on a loopback address.
     pub fn from_env(bind: &str) -> anyhow::Result<Self> {
         Self::parse(bind, std::env::var(TEST_CLOCK).ok().as_deref())
     }
@@ -82,7 +77,6 @@ impl Clock {
     }
 }
 
-/// Parses and checks one action's `schedule` key. `Ok(None)` when it has none.
 pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Schedule>, Refusal> {
     let Some(value) = action.schedule.as_ref() else { return Ok(None) };
     if action.kind == "query" {
@@ -104,15 +98,20 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Sched
     let text = text.ok_or_else(invalid)?;
     match key {
         "every" => {
-            let (digits, unit) = text.split_at(text.len().saturating_sub(1));
+            let (digits, multiplier) = if let Some(digits) = text.strip_suffix('m') {
+                (digits, 1)
+            } else if let Some(digits) = text.strip_suffix('h') {
+                (digits, 60)
+            } else {
+                return Err(invalid());
+            };
             let well_formed = (1..=5).contains(&digits.len())
                 && !digits.starts_with('0')
-                && digits.bytes().all(|byte| byte.is_ascii_digit())
-                && (unit == "m" || unit == "h");
+                && digits.bytes().all(|byte| byte.is_ascii_digit());
             if !well_formed {
                 return Err(invalid());
             }
-            let minutes = digits.parse::<u64>().map_err(|_| invalid())? * if unit == "h" { 60 } else { 1 };
+            let minutes = digits.parse::<u64>().map_err(|_| invalid())? * multiplier;
             if minutes < MIN_MINUTES {
                 return Err(refuse("schedule.too-often", format!(r#"Action {name} runs every {text}, more often than every 5 minutes. Use "5m" or longer."#)));
             }
@@ -137,17 +136,6 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Sched
     }
 }
 
-/// Refuses `subscribe` on any action: the Kernel pushes nothing to a page.
-pub fn check_subscribe(name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
-    if action.subscribe.is_some() {
-        return Err(refuse("action.subscribe-unsupported", format!(
-            "Action {name} declares subscribe, but the Kernel pushes no updates to a page. Poll a query that reads rows after a cursor instead."
-        )));
-    }
-    Ok(())
-}
-
-/// Starts the timer. It runs for as long as the Kernel does.
 pub fn spawn(state: AppState, clock: Clock) {
     if state.execution_mode.is_test() { return; }
     if let Some(seconds) = clock.test_seconds {
@@ -177,11 +165,10 @@ pub fn spawn(state: AppState, clock: Clock) {
     });
 }
 
-/// The schedule declarations held by a Deployment, with their test-mode state.
 pub fn paused_schedules(deployment: &super::Deployment) -> Vec<Value> {
-    let Ok(program) = serde_json::from_str::<ActionProgram>(&deployment.actions) else { return Vec::new() };
-    let mut schedules = program.actions.into_iter().filter_map(|(name, action)| {
-        declaration(&name, &action).ok().flatten().map(|schedule| json!({"action": name, "schedule": schedule.key(), "paused": true}))
+    let Some(work) = declared_schedules(&deployment.actions) else { return Vec::new() };
+    let mut schedules = work.into_iter().map(|(name, _, schedule)| {
+        json!({"action": name, "schedule": schedule.key(), "paused": true})
     }).collect::<Vec<_>>();
     if let Some(crons) = cron::declarations(deployment) {
         schedules.extend(crons.iter().map(|(id, cron)| {
@@ -192,13 +179,16 @@ pub fn paused_schedules(deployment: &super::Deployment) -> Vec<Value> {
     schedules
 }
 
-/// Runs one declared schedule on demand from an operator command.
 pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name: &str) -> anyhow::Result<Value> {
     state.app_recovery.allow_store_change(&deployment.id, "run scheduled work")?;
     anyhow::ensure!(state.execution_mode.is_test(), "Manual schedule runs are available only in local test mode.");
     if let Some(id) = name.strip_prefix("cron:") {
         return cron::run(state, deployment, id, super::now_ms(), true).await;
     }
+    let _operation = state.copies.operations.read().await;
+    let _publication = crate::AppLock::Publication.acquire(state, &deployment.id, false).await;
+    let deployment = crate::deployment_by_id(state, &deployment.id).await
+        .ok_or_else(|| anyhow::anyhow!("Deployment not found."))?;
     let program: ActionProgram = serde_json::from_str(&deployment.actions)?;
     let action = program.actions.get(name).ok_or_else(|| anyhow::anyhow!("Action {name} does not exist."))?;
     let schedule = declaration(name, action)?.ok_or_else(|| anyhow::anyhow!("Action {name} does not declare a schedule."))?;
@@ -209,40 +199,31 @@ pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name
     execution.authorize_action(name, &action.access).map_err(|code| anyhow::anyhow!("Scheduled action {name} is not authorized: {code}."))?;
     let folder = crate::layout::data(&state.data_root, &deployment.id);
     anyhow::ensure!(folder.is_dir(), "App data for {} does not exist.", deployment.id);
-    let _lock = super::action_lock(state, &deployment.id, &action.kind).await;
+    let lock = super::action_lock(state, &deployment.id, &action.kind).await;
     anyhow::ensure!(super::maintenance::pause(&state.data_root, &deployment.id).is_none(), "App {} is in maintenance.", deployment.id);
+    state.app_recovery.allow_store_change(&deployment.id, "run scheduled work")?;
     let at = super::now_ms();
     let permit = state.guards.statement_permit(&deployment.id).await.map_err(|_| anyhow::anyhow!("Scheduled operation could not acquire an app and installation SQL slot."))?;
-    let outcome = if action.notify.is_some() {
-        super::run_action_in_slot_with_notify(folder.join("database.sqlite"), action, parameters(action, at), permit,
-            super::notify::MutationContext { app: deployment.id.clone(), release: deployment.artifact_version.clone(), action: name.to_owned(), input: json!({}), account: None, actor_id: None, at, documents_rule: None }).await
-    } else { super::run_action_in_slot(folder.join("database.sqlite"), action, parameters(action, at), permit).await };
-    let key_value = format!("{} (manual test)", schedule.key());
-    let slot = at as i64;
+    let outcome = lock.run_sql(
+        action, parameters(action, at), permit,
+        scheduled_execution(&deployment, name, action, at),
+    ).await;
+    wake_committed_notice(state, &deployment.id, &outcome);
+    let changes = outcome.as_ref().ok().map(|ran| ran.answer["changes"].as_u64().unwrap_or(0));
+    let error = outcome.as_ref().err().map(ToString::to_string);
+    let action_name = name.to_owned();
+    blocking(&folder, move |folder| usage::record_manual_schedule_run(folder, &usage::Run {
+        action: &action_name, at, changes, error,
+    })).await?;
     match outcome {
-        Ok(ran) => {
-            let changes = ran.answer["changes"].as_u64().unwrap_or(0);
-            let action_name = name.to_owned();
-            let key = key_value.clone();
-            blocking(&folder, move |folder| usage::record_run(folder, &usage::Run {
-                action: &action_name, schedule: &key, slot, at, changes: Some(changes), error: None,
-            })).await?;
+        Ok(_) => {
+            let changes = changes.unwrap_or(0);
             if changes > 0 {
                 usage::signal(&state.data_root, &deployment.id, name, action, &json!({}), None);
-                if let Some(id) = ran.notify_intent.as_deref() { super::notify::record_intent(state, deployment, id).await; }
             }
             Ok(json!({"ran": true, "action": name, "schedule": schedule.key(), "changes": changes, "at": at}))
         }
-        Err(error) => {
-            let action_name = name.to_owned();
-            let error_text = error.to_string();
-            let stored_error = error_text.clone();
-            let key = key_value;
-            blocking(&folder, move |folder| usage::record_run(folder, &usage::Run {
-                action: &action_name, schedule: &key, slot, at, changes: None, error: Some(stored_error),
-            })).await?;
-            anyhow::bail!("Scheduled action {name} failed: {error_text}")
-        }
+        Err(error) => anyhow::bail!("Scheduled action {name} failed: {error}"),
     }
 }
 
@@ -262,26 +243,17 @@ async fn tick(
         if let Some((at, time)) = cron_time {
             cron::tick(state, &deployment, running_crons, at, time);
         }
-        let Ok(program) = serde_json::from_str::<ActionProgram>(&deployment.actions) else { continue };
-        let mut work = program
-            .actions
-            .into_iter()
-            .filter_map(|(name, action)| match declaration(&name, &action) {
-                Ok(Some(schedule)) => Some((name, action, schedule)),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        if work.is_empty() || super::maintenance::pause(&state.data_root, &deployment.id).is_some() {
+        let batch = ScheduleBatch::of(deployment);
+        let id = batch.deployment.id.clone();
+        if batch.work.is_empty() || super::maintenance::pause(&state.data_root, &id).is_some() {
             continue;
         }
-        if !running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(deployment.id.clone()) {
+        if !running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.clone()) {
             continue;
         }
-        work.sort_by(|a, b| a.0.cmp(&b.0));
-        let (state, running, id) = (state.clone(), running.clone(), deployment.id.clone());
+        let (state, running) = (state.clone(), running.clone());
         tokio::spawn(async move {
-            let _operation = state.copies.operations.read().await;
-            if let Err(error) = run_due(&state, clock, &deployment, &work, &super::now_ms).await {
+            if let Err(error) = run_due(&state, clock, &batch, &super::now_ms).await {
                 eprintln!("Scheduled work for deployment {id} could not be read or recorded: {error:#}");
             }
             running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
@@ -289,21 +261,46 @@ async fn tick(
     }
 }
 
+struct ScheduleBatch {
+    deployment: super::Deployment,
+    work: Vec<(String, ActionDefinition, Schedule)>,
+}
+
+impl ScheduleBatch {
+    fn of(deployment: super::Deployment) -> Self {
+        let mut work = declared_schedules(&deployment.actions).unwrap_or_default();
+        work.sort_by(|a, b| a.0.cmp(&b.0));
+        Self { deployment, work }
+    }
+}
+
+fn declared_schedules(actions: &str) -> Option<Vec<(String, ActionDefinition, Schedule)>> {
+    let program: ActionProgram = serde_json::from_str(actions).ok()?;
+    Some(program.actions.into_iter().filter_map(|(name, action)| {
+        declaration(&name, &action).ok().flatten().map(|schedule| (name, action, schedule))
+    }).collect())
+}
+
 async fn run_due(
     state: &AppState,
     clock: Clock,
-    deployment: &super::Deployment,
-    work: &[(String, ActionDefinition, Schedule)],
+    batch: &ScheduleBatch,
     now: &(dyn Fn() -> u64 + Sync),
 ) -> anyhow::Result<()> {
-    let id = &deployment.id;
+    let observed = &batch.deployment;
+    let id = &observed.id;
+    let _operation = state.copies.operations.read().await;
+    let _publication = crate::AppLock::Publication.acquire(state, id, false).await;
+    let Some(deployment) = crate::deployment_by_id(state, id).await else { return Ok(()) };
+    if deployment.artifact_version != observed.artifact_version || deployment.actions != observed.actions {
+        return Ok(());
+    }
     state.app_recovery.allow_store_change(id, "run scheduled work")?;
     let folder = crate::layout::data(&state.data_root, id);
     if !folder.is_dir() {
         return Ok(());
     }
-    let done = blocking(&folder, usage::schedule_slots).await?;
-    for (name, action, schedule) in work {
+    for (name, action, schedule) in &batch.work {
         let execution = crate::execution::Context::new(id.clone(), deployment.artifact_version.clone(), crate::execution::Actor::Job {
             id: format!("schedule:{name}"),
             authority: crate::execution::JobAuthority::ScheduledAction,
@@ -312,52 +309,72 @@ async fn run_due(
             eprintln!("Scheduled action {name} on deployment {id} failed its execution authorization.");
             continue;
         }
-        let (slot, key) = clock.place(schedule, now());
-        match done.get(name) {
-            Some((ran_under, ran_slot)) if *ran_under == key && *ran_slot >= slot => continue,
-            Some((ran_under, _)) if *ran_under == key => {}
-            _ => {
-                let (name, key) = (name.clone(), key.clone());
-                blocking(&folder, move |folder| usage::schedule_baseline(folder, &name, &key, slot)).await?;
-                continue;
-            }
-        }
-        let _lock = super::action_lock(state, id, &action.kind).await;
+        let lock = super::action_lock(state, id, &action.kind).await;
         if super::maintenance::pause(&state.data_root, id).is_some() || !folder.is_dir() {
             return Ok(());
         }
         let at = now();
-        let pending = crate::copies::Pending::begin(&state.data_root, &format!("{id}/{name} slot {slot}"), "committing a scheduled action and its run")?;
+        let (slot, key) = clock.place(schedule, at);
+        let due = blocking(&folder, {
+            let (name, key) = (name.clone(), key.clone());
+            move |folder| usage::prepare_schedule_slot(folder, &name, &key, slot)
+        }).await?;
+        if !due { continue; }
         let permit = match state.guards.statement_permit(id).await {
             Ok(permit) => permit,
-            Err(_) => { eprintln!("Scheduled run of {name} on deployment {id} could not acquire an app and installation SQL slot."); drop(pending); continue; }
+            Err(_) => { eprintln!("Scheduled run of {name} on deployment {id} could not acquire an app and installation SQL slot."); continue; }
         };
-        let outcome = if action.notify.is_some() {
-            super::run_action_in_slot_with_notify(folder.join("database.sqlite"), action, parameters(action, at), permit,
-                super::notify::MutationContext { app: deployment.id.clone(), release: deployment.artifact_version.clone(), action: name.clone(), input: json!({}), account: None, actor_id: None, at, documents_rule: None }).await
-        } else { super::run_action_in_slot(folder.join("database.sqlite"), action, parameters(action, at), permit).await };
-        let (ran, error) = match outcome {
-            Ok(ran) => (Some(ran), None),
-            Err(error) => {
-                eprintln!("Scheduled run of {name} on deployment {id} failed; the next tick tries again: {error}");
-                (None, Some(error.to_string()))
-            }
-        };
-        let changes = ran.as_ref().map(|ran| ran.answer["changes"].as_u64().unwrap_or(0));
-        let (action_name, run_key) = (name.clone(), key.clone());
+        let pending = crate::copies::Pending::begin(&state.data_root, &format!("{id}/{name} slot {slot}"), "committing a scheduled action and its run")?;
+        let outcome = lock.run_sql(
+            action, parameters(action, at), permit,
+            scheduled_execution(&deployment, name, action, at),
+        ).await;
+        wake_committed_notice(state, id, &outcome);
+        let changes = outcome.as_ref().ok().map(|ran| ran.answer["changes"].as_u64().unwrap_or(0));
+        let error = outcome.err().map(|error| {
+            eprintln!("Scheduled run of {name} on deployment {id} failed; the next tick tries again: {error}");
+            error.to_string()
+        });
+        let action_name = name.clone();
         blocking(&folder, move |folder| {
-            usage::record_run(folder, &usage::Run { action: &action_name, schedule: &run_key, slot, at, changes, error })
+            usage::record_run(folder, &usage::Run { action: &action_name, at, changes, error }, &key, slot)
         })
         .await?;
-        if let Some(ran) = ran.filter(|_| changes.is_some_and(|changes| changes > 0)) {
+        if changes.is_some_and(|changes| changes > 0) {
             usage::confirmed_signals(async {
                 usage::signal(&state.data_root, id, name, action, &json!({}), None);
             }).await?;
-            if let Some(id) = ran.notify_intent.as_deref() { super::notify::record_intent(state, deployment, id).await; }
         }
         pending.finish()?;
     }
     Ok(())
+}
+
+fn wake_committed_notice(state: &AppState, id: &str, outcome: &anyhow::Result<crate::Ran>) {
+    if outcome.as_ref().is_ok_and(|ran| ran.notify_intent.is_some()) {
+        super::notify::wake_for_commit(state, id);
+    }
+}
+
+fn scheduled_execution(
+    deployment: &super::Deployment,
+    name: &str,
+    action: &ActionDefinition,
+    at: u64,
+) -> SqlExecution {
+    if action.notify.is_none() {
+        return SqlExecution::Standard;
+    }
+    SqlExecution::MutationWithEffects(super::notify::MutationContext {
+        app: deployment.id.clone(),
+        release: deployment.artifact_version.clone(),
+        action: name.to_owned(),
+        input: json!({}),
+        account: None,
+        actor_id: None,
+        at,
+        documents_rule: None,
+    })
 }
 
 fn parameters(action: &ActionDefinition, now: u64) -> Vec<SqlValue> {
@@ -470,17 +487,17 @@ mod tests {
             self.now.store(utc(text), std::sync::atomic::Ordering::SeqCst);
         }
 
+        async fn publish(&self, actions: &Value) -> ScheduleBatch {
+            let mut deployments = self.state.deployments.write().await;
+            let deployment = deployments.values_mut().find(|deployment| deployment.id == self.id).unwrap();
+            deployment.actions = json!({"version": 1, "actions": actions}).to_string();
+            ScheduleBatch::of(deployment.clone())
+        }
+
         async fn run(&self, actions: &Value, clock: Clock) {
-            let program = program(actions);
-            let mut work = program
-                .actions
-                .into_iter()
-                .filter_map(|(name, action)| declaration(&name, &action).unwrap().map(|schedule| (name, action, schedule)))
-                .collect::<Vec<_>>();
-            work.sort_by(|a, b| a.0.cmp(&b.0));
+            let batch = self.publish(actions).await;
             let now = || self.now.load(std::sync::atomic::Ordering::SeqCst);
-            let deployment = self.state.deployments.read().await.values().find(|deployment| deployment.id == self.id).unwrap().clone();
-            run_due(&self.state, clock, &deployment, &work, &now).await.unwrap();
+            run_due(&self.state, clock, &batch, &now).await.unwrap();
         }
 
         fn sql(&self, statement: &str) {
@@ -588,6 +605,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_timer_uses_the_slot_from_the_replacement_it_waited_for() {
+        let rig = Rig::new("replaced-usage").await;
+        let clock = Clock { test_seconds: None };
+        let actions = release(json!({"every": "15m"}));
+        rig.sql("INSERT INTO holds(until) VALUES (0)");
+        rig.at("2026-11-07T10:00:00");
+        rig.run(&actions, clock).await;
+
+        let lock = crate::database_lock(&rig.state, &rig.id).await;
+        let entry = lock.entry.as_ref().unwrap();
+        let holders = Arc::strong_count(entry);
+        let at = utc("2026-11-07T10:15:00");
+        let batch = rig.publish(&actions).await;
+        let (slot, key) = clock.place(&batch.work[0].2, at);
+        let state = rig.state.clone();
+        let timer = tokio::spawn(async move { run_due(&state, clock, &batch, &|| at).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while Arc::strong_count(entry) == holders {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+
+        let incoming = rig.root.join("incoming");
+        std::fs::create_dir(&incoming).unwrap();
+        usage::schedule_baseline(&incoming, "holds.release", &key, slot).unwrap();
+        let incoming = incoming.join(usage::USAGE_DATABASE);
+        let live = crate::layout::usage(&rig.root, &rig.id);
+        usage::replace(&live, Some(&incoming)).unwrap();
+        drop(lock);
+        timer.await.unwrap().unwrap();
+        assert_eq!(rig.released(), 0);
+        assert!(rig.runs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn work_selected_before_publication_cannot_run_a_removed_schedule() {
+        let rig = Rig::new("retired-schedule").await;
+        let clock = Clock { test_seconds: None };
+        let actions = release(json!({"every": "15m"}));
+        rig.sql("INSERT INTO holds(until) VALUES (0)");
+        rig.at("2026-11-07T10:00:00");
+        rig.run(&actions, clock).await;
+        let previous = rig.publish(&actions).await;
+
+        let publication = crate::AppLock::Publication.acquire(&rig.state, &rig.id, true).await;
+        let state = rig.state.clone();
+        let timer = tokio::spawn(async move {
+            run_due(&state, clock, &previous, &|| utc("2026-11-07T10:15:00")).await
+        });
+        rig.publish(&json!({})).await;
+        drop(publication);
+        timer.await.unwrap().unwrap();
+        assert_eq!(rig.released(), 0);
+        assert!(rig.runs().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_busy_sql_slot_leaves_copy_admission_and_the_schedule_slot_intact() {
+        let mut rig = Rig::new("busy-sql").await;
+        rig.state.guards = Arc::new(crate::limits::Guards::new(Vec::new()).with_statement_wait(Duration::from_millis(10)));
+        let mut permits = Vec::new();
+        while let Ok(permit) = rig.state.guards.statement_permit(&rig.id).await {
+            permits.push(permit);
+        }
+        assert!(!permits.is_empty());
+        let clock = Clock { test_seconds: None };
+        let actions = release(json!({"every": "15m"}));
+        rig.sql("INSERT INTO holds(until) VALUES (0)");
+        rig.at("2026-11-07T10:00:00");
+        rig.run(&actions, clock).await;
+        rig.at("2026-11-07T10:15:00");
+        rig.run(&actions, clock).await;
+        assert_eq!(rig.released(), 0);
+        assert!(rig.runs().is_empty());
+        assert!(!rig.root.join(".copy-operations").exists());
+        drop(permits);
+        rig.run(&actions, clock).await;
+        assert_eq!(rig.released(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_committed_notice_reaches_the_worker_when_usage_cannot_record_the_run() {
+        let rig = Rig::new("notice-without-usage").await;
+        let clock = Clock { test_seconds: None };
+        let actions = release(json!({"every": "15m"}));
+        rig.sql("INSERT INTO holds(until) VALUES (0)");
+        rig.at("2026-11-07T10:00:00");
+        rig.run(&actions, clock).await;
+
+        let usage = rusqlite::Connection::open(crate::layout::usage(&rig.root, &rig.id)).unwrap();
+        usage.execute_batch("CREATE TRIGGER reject_run BEFORE INSERT ON scheduled_runs BEGIN
+            SELECT RAISE(FAIL, 'schedule history unavailable'); END;").unwrap();
+        let batch = rig.publish(&actions).await;
+        let failure = run_due(&rig.state, clock, &batch, &|| utc("2026-11-07T10:15:00")).await.unwrap_err();
+        assert!(failure.to_string().contains("schedule history unavailable"), "{failure:#}");
+        assert_eq!(rig.released(), 1);
+        let db = rusqlite::Connection::open(crate::layout::database(&rig.root, &rig.id)).unwrap();
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM __konae_notify_intents WHERE state='pending'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+        let turn = tokio::time::timeout(Duration::from_secs(2), rig.state.dispatcher.next_turn(crate::execution::WorkResource::Notices)).await.unwrap();
+        assert_eq!(turn.app(), rig.id);
+    }
+
+    #[tokio::test]
     async fn load_deployments_keeps_a_legacy_route_and_schedule_running() {
         use axum::{body::{Body, to_bytes}, extract::{Path as AxumPath, State}, http::{Request, StatusCode, header}};
         let root = std::env::temp_dir().join(format!("konae-schedule-legacy-{}", uuid::Uuid::new_v4()));
@@ -622,14 +742,11 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap()["result"], json!([]));
 
         let clock = Clock { test_seconds: None };
-        let work = {
-            let program = program(&serde_json::from_str::<Value>(&deployment.actions).unwrap()["actions"]);
-            program.actions.into_iter().filter_map(|(name, action)| declaration(&name, &action).unwrap().map(|schedule| (name, action, schedule))).collect::<Vec<_>>()
-        };
+        let batch = ScheduleBatch::of(deployment);
         let before = utc("2026-11-07T10:00:00");
-        run_due(&state, clock, &deployment, &work, &|| before).await.unwrap();
+        run_due(&state, clock, &batch, &|| before).await.unwrap();
         let after = utc("2026-11-08T10:00:01");
-        run_due(&state, clock, &deployment, &work, &|| after).await.unwrap();
+        run_due(&state, clock, &batch, &|| after).await.unwrap();
         let rows: i64 = rusqlite::Connection::open(&database).unwrap().query_row("SELECT COUNT(*) FROM notes WHERE body='scheduled'", [], |row| row.get(0)).unwrap();
         assert_eq!(rows, 1);
         let _ = std::fs::remove_dir_all(root);
@@ -640,10 +757,10 @@ mod tests {
         let mut rig = Rig::new("manual-test").await;
         rig.state.execution_mode = crate::execution::ExecutionMode::Test;
         let actions = release(json!({"every": "15m"}));
-        let mut deployment = rig.state.deployments.read().await.values().next().unwrap().clone();
-        deployment.actions = json!({"version": 1, "actions": actions}).to_string();
-        rig.state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+        let deployment = rig.publish(&actions).await.deployment;
         rig.sql("INSERT INTO holds(until) VALUES (0)");
+        let folder = crate::layout::data(&rig.root, &rig.id);
+        usage::schedule_baseline(&folder, "holds.release", "every 15m", 12).unwrap();
         assert_eq!(paused_schedules(&deployment), vec![json!({"action": "holds.release", "schedule": "every 15m", "paused": true})]);
         let answer = run_manually(&rig.state, &deployment, "holds.release").await.unwrap();
         assert_eq!(answer["changes"], 1);
@@ -655,6 +772,7 @@ mod tests {
         let path = crate::layout::usage(&rig.root, &rig.id);
         let usage = usage::read_usage(&path, &first_day, &last_day).unwrap();
         assert_eq!(usage["scheduled"].as_array().unwrap().len(), 2);
+        assert_eq!(usage::schedule_slots(&folder).unwrap()["holds.release"], ("every 15m".to_owned(), 12));
         let live = AppState { execution_mode: crate::execution::ExecutionMode::Live, ..rig.state.clone() };
         assert_eq!(run_manually(&live, &deployment, "holds.release").await.unwrap_err().to_string(), "Manual schedule runs are available only in local test mode.");
     }

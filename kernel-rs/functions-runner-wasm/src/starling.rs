@@ -1,23 +1,23 @@
 use crate::bridge::Bridge;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use konae_functions_executor::{
-    protocol::{Input, Output, WorkerLimits, BODY_CHUNK_BYTES, MAX_OPERATION_BYTES},
     WorkerError,
+    protocol::{BODY_CHUNK_BYTES, Input, MAX_OPERATION_BYTES, Output, WorkerLimits},
 };
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
     os::{fd::FromRawFd, unix::fs::MetadataExt},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use wasmtime::{
+    Engine, Store, UpdateDeadline,
     component::{
         Component, Instance, InstancePre, Linker, Resource, ResourceAny, ResourceType, TypedFunc,
         Val,
     },
-    Engine, Store, UpdateDeadline,
 };
 
 const MAX_COMPONENT_BYTES: u64 = 512 * 1024 * 1024;
@@ -120,19 +120,14 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     crate::crypto::link(linker)
 }
 
-/// Resident memory a worker keeps for itself besides guest memory and component files.
-const WORKER_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
-/// Each loaded component holds a duplicate descriptor. With 32 inherited ones and stdio this
-/// stays under the worker's limit of 64 descriptors.
-const LOADED_COMPONENTS: usize = 8;
+const WORKER_OVERHEAD_RESERVE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_INHERITED_COMPONENTS: usize = 32;
+const MAX_LOADED_COMPONENTS: usize = 8;
 
 pub struct PreparedComponents {
     descriptors: BTreeMap<String, ComponentDescriptor>,
-    /// Most bytes of component files mapped at once. Every mapped page may become resident and count
-    /// against the RSS limit, so the files fit in the room that guest memory leaves.
-    mapped_budget: u64,
-    /// Least recently used first.
-    loaded: Vec<LoadedComponent>,
+    mapped_component_budget: u64,
+    loaded_lru: VecDeque<LoadedComponent>,
 }
 
 struct LoadedComponent {
@@ -168,9 +163,33 @@ impl ComponentDescriptor {
             size,
         })
     }
+
+    fn map_prepared(&self, engine: &Engine) -> Result<Component> {
+        ensure!(
+            self.file.metadata()?.len() == self.size,
+            "prepared component size changed"
+        );
+        unsafe { Component::deserialize_open_file(engine, self.file.try_clone()?) }
+            .context("Load the prepared StarlingMonkey component")
+    }
 }
 
 impl PreparedComponents {
+    pub fn accepts(components: &BTreeMap<String, u32>) -> bool {
+        let mut descriptors = BTreeSet::new();
+        !components.is_empty()
+            && components.len() <= MAX_INHERITED_COMPONENTS
+            && components.iter().all(|(name, fd)| {
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    && *fd > 2
+                    && descriptors.insert(*fd)
+            })
+    }
+
     pub fn open(components: BTreeMap<String, u32>, limits: &WorkerLimits) -> Result<Self> {
         let descriptors = components
             .into_iter()
@@ -178,10 +197,10 @@ impl PreparedComponents {
             .collect::<Result<_>>()?;
         Ok(Self {
             descriptors,
-            mapped_budget: (limits.rss_bytes as u64)
+            mapped_component_budget: (limits.rss_bytes as u64)
                 .saturating_sub(limits.heap_bytes as u64)
-                .saturating_sub(WORKER_RESERVE_BYTES),
-            loaded: Vec::new(),
+                .saturating_sub(WORKER_OVERHEAD_RESERVE_BYTES),
+            loaded_lru: VecDeque::new(),
         })
     }
 
@@ -202,39 +221,34 @@ impl PreparedComponents {
                 .ok_or_else(|| WorkerError::new("invalid_init"))?,
         };
         if let Some(index) = self
-            .loaded
+            .loaded_lru
             .iter()
             .position(|loaded| loaded.identity == descriptor.identity)
         {
-            let loaded = self.loaded.remove(index);
-            self.loaded.push(loaded);
+            let loaded = self.loaded_lru.remove(index).unwrap();
+            self.loaded_lru.push_back(loaded);
         } else {
-            let mut mapped = self.loaded.iter().map(|loaded| loaded.size).sum::<u64>();
-            while !self.loaded.is_empty()
-                && (mapped + descriptor.size > self.mapped_budget
-                    || self.loaded.len() >= LOADED_COMPONENTS)
+            let budget = self.mapped_component_budget.max(descriptor.size);
+            let mut mapped = self
+                .loaded_lru
+                .iter()
+                .map(|loaded| loaded.size)
+                .sum::<u64>();
+            while mapped + descriptor.size > budget
+                || self.loaded_lru.len() >= MAX_LOADED_COMPONENTS
             {
-                mapped -= self.loaded.remove(0).size;
+                mapped -= self.loaded_lru.pop_front().unwrap().size;
             }
-            ensure!(
-                descriptor.file.metadata()?.len() == descriptor.size,
-                "prepared component size changed"
-            );
-            // The Kernel verified this file in its private cache, which it changes only by renaming
-            // new files into place, so the mapping keeps the verified bytes.
-            let component = unsafe {
-                Component::deserialize_open_file(&compiler.engine, descriptor.file.try_clone()?)
-            }
-            .context("Load the prepared StarlingMonkey component")?;
+            let component = descriptor.map_prepared(&compiler.engine)?;
             let component = Invocation::link(compiler, component)?;
             eprintln!("konae-functions-runner-wasm: loaded {name}");
-            self.loaded.push(LoadedComponent {
+            self.loaded_lru.push_back(LoadedComponent {
                 identity: descriptor.identity,
                 size: descriptor.size,
                 component,
             });
         }
-        Ok(&self.loaded.last().unwrap().component)
+        Ok(&self.loaded_lru.back().unwrap().component)
     }
 }
 

@@ -1,8 +1,7 @@
-//! Encrypted v3 points name immutable objects directly within one repository.
 mod keys;
 mod prune;
 mod reservation;
-use reservation::{Reader, Reservation};
+use reservation::{Access, Reservation};
 mod store;
 
 use crate::{
@@ -79,14 +78,31 @@ fn block_size(page: Option<u32>, pages: u32) -> usize {
 
 pub struct VerifiedPoint<'a> {
     source: &'a Source,
-    reader: Reader,
+    reservation: Reservation,
+    checked: AuthenticatedPoint,
+}
+
+struct AuthenticatedPoint {
     point: Point,
     keys: Keys,
 }
 
 impl VerifiedPoint<'_> {
-    /// The collector must retain each address while this point is reachable.
     pub fn objects(&self) -> impl Iterator<Item = &str> {
+        self.checked.objects()
+    }
+
+    pub async fn close(self) -> Result<()> {
+        self.reservation.release().await
+    }
+
+    pub fn inventory(&self) -> Manifest {
+        self.checked.inventory()
+    }
+}
+
+impl AuthenticatedPoint {
+    fn objects(&self) -> impl Iterator<Item = &str> {
         self.point
             .files
             .iter()
@@ -101,15 +117,7 @@ impl VerifiedPoint<'_> {
         self.objects().zip(sizes)
     }
 
-    /// Wait for the backend to release this reader before closing its runtime.
-    pub async fn close(mut self) -> Result<()> {
-        if let Some(guard) = self.reader.0.take() {
-            guard.release().await?;
-        }
-        Ok(())
-    }
-
-    pub fn inventory(&self) -> Manifest {
+    fn inventory(&self) -> Manifest {
         Manifest {
             version: 3,
             copy_id: self.point.copy_id.clone(),
@@ -254,41 +262,37 @@ impl<'a> Repository<'a> {
         id: Option<&str>,
         scope: &dyn PathScope,
     ) -> Result<VerifiedPoint<'a>> {
-        let guard = Reservation::acquire(self.source, false).await?;
+        let reservation = Reservation::acquire(self.source, Access::Read).await?;
         let read = async {
             match id {
-                Some(id) => self.read_point(id, scope).await,
+                Some(id) => self.read_point(id, scope, &reservation).await,
                 None => {
                     let id = self
                         .points()
                         .await?
                         .pop()
                         .context("No complete v3 point.")?;
-                    self.read_point(&id, scope).await
+                    self.read_point(&id, scope, &reservation).await
                 }
             }
         }
         .await;
         match read {
-            Ok(mut point) => {
-                point.reader = Reader(Some(guard));
-                Ok(point)
-            }
+            Ok(checked) => Ok(VerifiedPoint { source: self.source, reservation, checked }),
             Err(e) => {
-                guard.release().await?;
+                reservation.release().await?;
                 Err(e)
             }
         }
     }
 
-    /// The caller supplies an immutable snapshot or holds a repository reservation.
-    async fn read_point(&self, id: &str, scope: &dyn PathScope) -> Result<VerifiedPoint<'a>> {
+    async fn read_point(&self, id: &str, scope: &dyn PathScope, _reservation: &Reservation) -> Result<AuthenticatedPoint> {
         ensure!(crate::parse_copy_id(id).is_some(), "Invalid point ID.");
         let bytes = store::read(self.source, "points", id, MAX_MANIFEST_BYTES as usize).await?;
         self.decode(id, &bytes, scope)
     }
 
-    fn decode(&self, id: &str, bytes: &[u8], scope: &dyn PathScope) -> Result<VerifiedPoint<'a>> {
+    fn decode(&self, id: &str, bytes: &[u8], scope: &dyn PathScope) -> Result<AuthenticatedPoint> {
         ensure!(
             bytes.len() as u64 <= MAX_MANIFEST_BYTES,
             "Sealed v3 manifest exceeds 4 MiB."
@@ -303,12 +307,7 @@ impl<'a> Repository<'a> {
             .context("No supplied v3 key authenticates this manifest.")?;
         let point: Point = serde_json::from_slice(&plain)?;
         point.validate(self.identity, id, scope)?;
-        Ok(VerifiedPoint {
-            source: self.source,
-            point,
-            keys,
-            reader: Reader(None),
-        })
+        Ok(AuthenticatedPoint { point, keys })
     }
 
     pub async fn publish(
@@ -324,11 +323,10 @@ impl<'a> Repository<'a> {
             #[cfg(feature = "s3")]
             Source::S3 { .. } => {}
         }
-        let guard = Reservation::acquire(self.source, false).await?;
+        let guard = Reservation::acquire(self.source, Access::Publish).await?;
         let result = self
-            .write_point(staging, manifest, scope, pages, legacy_blobs)
+            .write_point(staging, manifest, scope, pages, legacy_blobs, &guard)
             .await;
-        // A timed-out manifest PUT can still commit after the client returns.
         if result
             .as_ref()
             .err()
@@ -347,6 +345,7 @@ impl<'a> Repository<'a> {
         scope: &dyn PathScope,
         pages: u32,
         legacy_blobs: &HashMap<String, String>,
+        reservation: &Reservation,
     ) -> Result<Publication> {
         check_pages(pages)?;
         crate::check_manifest_paths(scope, &manifest.copy_id, manifest)?;
@@ -358,7 +357,7 @@ impl<'a> Repository<'a> {
         if !legacy_blobs.is_empty()
             && let Some(previous) = self.points().await?.last()
         {
-            let point = self.read_point(previous, scope).await?;
+            let point = self.read_point(previous, scope, reservation).await?;
             crate::writer::check_legacy_blobs(&point.inventory(), legacy_blobs)?;
         }
         let mut point = Point {
@@ -460,7 +459,7 @@ impl<'a> Repository<'a> {
             }
         } else {
             ensure!(
-                self.read_point(id, scope).await?.point == point,
+                self.read_point(id, scope, reservation).await?.point == point,
                 "A different complete point already owns {id}."
             );
             if directory {
@@ -470,17 +469,15 @@ impl<'a> Repository<'a> {
         Ok(stats)
     }
 
-    /// Creates a private staging tree. The caller controls activation.
     pub async fn restore(&self, point: &VerifiedPoint<'_>, staging: &Path) -> Result<()> {
         ensure!(
-            point.point.repository == self.identity,
+            point.checked.point.repository == self.identity,
             "Point belongs to another repository."
         );
         if std::ptr::eq(point.source, self.source) {
             return self.restore_into(point, staging).await;
         }
-        // A replica with the same identity has its own collector.
-        let guard = Reservation::acquire(self.source, false).await?;
+        let guard = Reservation::acquire(self.source, Access::Read).await?;
         let result = self.restore_into(point, staging).await;
         guard.release().await?;
         result
@@ -493,7 +490,7 @@ impl<'a> Repository<'a> {
         builder.create(staging)?;
         #[cfg(test)]
         tests::checkpoint("restore");
-        let result = self.write_files(&point.point, &point.keys, staging).await;
+        let result = self.write_files(&point.checked.point, &point.checked.keys, staging).await;
         if result.is_err() {
             fs::remove_dir_all(staging)?;
         }
@@ -535,7 +532,6 @@ impl<'a> Repository<'a> {
     }
 }
 
-/// Appends a named record next to the points. A retry must supply the same bytes.
 pub async fn append_record(
     source: &Source,
     collection: &str,

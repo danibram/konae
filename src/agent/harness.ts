@@ -4,6 +4,7 @@ import { clampThinkingLevel, type Models } from "@earendil-works/pi-ai";
 import type { MiniAppProject, ProjectFile } from "../lib/types";
 import { isEncoded, textFiles } from "../lib/source-files";
 import { capsuleFileFor, createCapsuleWorkspace } from "./capsule-env";
+import { AgentSubmissionNotAdmitted } from "./contracts";
 import type {
   AgentKeyStore,
   AgentProposal,
@@ -24,7 +25,7 @@ export type { AgentPlatformBinding, PlatformConfirmation, PublishOutcome } from 
 import { createCapsuleValidator, type ReleaseFacts, type SqlJsLoader } from "./gate";
 import { buildAuth, buildModel, createStreamFn } from "./providers";
 import { buildInitialUserMessage, buildSystemPrompt } from "./system-prompt";
-import { createCapsuleTools, readLiveDatabase, readValidationFacts, type PreviewFailureReport } from "./tools";
+import { createCapsuleTools, readLiveDatabase, readValidationFacts, type CapsuleToolHooks, type PreviewFailureReport } from "./tools";
 
 export type KonaeAgentHandle = KonaeAgent & {
   configure(config: AgentSessionConfig): void;
@@ -38,8 +39,6 @@ export type KonaeAgentHandle = KonaeAgent & {
   recordDisposition?(status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }): Promise<void>;
 };
 
-// Durable 1.5.2 candidate entry points live behind the same lazy editor-agent
-// boundary. Shared writes are intentionally gated until the follow-up protocol work.
 export { createDurableKonaeAgent, openDurableHistory, openLocalDurableEngine, SHARED_DURABLE_ACTIVATION } from "./durable-engine";
 
 export type KonaeAgentOptions = {
@@ -51,10 +50,10 @@ export type KonaeAgentOptions = {
   riskyThinkingLevel?: ThinkingLevel;
   liveDatabase?: LiveDatabaseExport;
   previewErrors?: () => PreviewFailureReport[];
-  previewTest?: import("./tools").CapsuleToolHooks["previewTest"];
+  previewTest?: CapsuleToolHooks["previewTest"];
   releaseFacts?: () => Promise<ReleaseFacts>;
   sourceFiles?: () => MiniAppProject;
-  functionPreparation?: import("./tools").CapsuleToolHooks["functionPreparation"];
+  functionPreparation?: CapsuleToolHooks["functionPreparation"];
 };
 
 export function createKonaeAgent(
@@ -133,19 +132,21 @@ class KonaeAgentSession implements KonaeAgentHandle {
   async send(prompt: string): Promise<void> {
     const text = prompt.trim();
     if (!text) return;
+    const queuedFor = this.runToken;
     await this.pending;
+    if (queuedFor !== this.runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
     this.risky = false;
     this.aborted = false;
     this.reported = "";
     if (!this.applyConfig()) return;
     const token = ++this.runToken;
     const tools = await this.toolsForRun(token);
-    if (token !== this.runToken) return;
+    if (token !== this.runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
     this.agent.state.tools = tools;
     try {
       await this.agent.prompt(this.seeded ? text : this.seedMessage(text));
     } catch (error) {
-      this.report(describe(error));
+      if (token === this.runToken) this.report(describe(error));
       return;
     }
     if (token !== this.runToken) return;
@@ -182,7 +183,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
     try {
       this.agent.state.model = buildModel(config, this.options.models);
     } catch {
-      // A half-typed custom model id is not an error yet; send() reports it.
+      return;
     }
   }
 
@@ -264,18 +265,11 @@ class KonaeAgentSession implements KonaeAgentHandle {
   }
 
   private clearTranscriptWhenIdle() {
-    this.pending = this.agent.waitForIdle().then(
-      () => this.clearTranscript(),
-      () => this.clearTranscript(),
-    );
-  }
-
-  private clearTranscript() {
-    try {
+    const token = this.runToken;
+    this.pending = this.agent.waitForIdle().catch(() => undefined).then(() => {
+      if (token !== this.runToken) return;
       this.agent.reset();
-    } catch {
-      // A new run started in the meantime; its transcript is the one that matters.
-    }
+    });
   }
 
   private replaceWorkspace(files: CapsuleFiles) {
@@ -369,12 +363,11 @@ class KonaeAgentSession implements KonaeAgentHandle {
       this.validated = { signature, result };
       this.emit({ type: "validation", result });
     } catch (error) {
+      if (!this.stillCurrent(token, signature)) return;
       const message = `The Validation Gate could not run: ${describe(error)}`;
-      if (this.stillCurrent(token, signature)) {
-        const result: ValidationResult = { ok: false, errors: [{ stage: "schema", message }], checked: [] };
-        this.validated = { signature, result, retry: true };
-        this.emit({ type: "validation", result });
-      }
+      const result: ValidationResult = { ok: false, errors: [{ stage: "schema", message }], checked: [] };
+      this.validated = { signature, result, retry: true };
+      this.emit({ type: "validation", result });
       this.report(message);
     }
   }

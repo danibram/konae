@@ -33,7 +33,7 @@ pub struct StorageConfig {
 pub fn valid_app_identity(id: &str) -> bool {
     let auxiliary_id = id.strip_prefix("aux-").and_then(|tail| tail.rsplit_once('-'))
         .is_some_and(|(digest, kind)| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && matches!(kind, "identity" | "usage" | "secrets"));
+            && super::auxiliary::KINDS.iter().any(|store| store.name() == kind));
     crate::runtime::valid_app_id(id) && id != INSTALLATION_ID && !auxiliary_id
 }
 
@@ -216,8 +216,6 @@ fn write_marker(root: &Path, name: &str, value: &serde_json::Value) -> Result<()
     Ok(())
 }
 
-/// The caller holds the installation lock and has closed every SQLite connection.
-/// Run local migration before this call only for bootstrap or local mode.
 pub async fn start_installation(root: &Path, stores: &AppRecovery) -> Result<()> {
     let config = StorageConfig::from_env()?;
     validate_admission(root, config.as_ref())?;
@@ -289,7 +287,6 @@ fn quarantine_previous_installation(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Persist the intent before creating an app head so recovery can discover an interrupted enrollment.
 pub fn begin_app_enrollment(root: &Path, app_id: &str) -> Result<()> {
     ensure!(
         valid_app_identity(app_id),
@@ -305,10 +302,12 @@ pub fn begin_app_enrollment(root: &Path, app_id: &str) -> Result<()> {
 }
 
 pub fn pending_app_enrollments(root: &Path) -> Result<Vec<String>> {
-    list_catalog(root, "installation_storage_pending_apps")
+    let connection = super::open_read_only(&crate::installation::database::path(root))?;
+    let apps = list_catalog(&connection, AppCatalog::Pending)?;
+    connection.verify_read()?;
+    Ok(apps)
 }
 
-/// Records only an app whose independent head has already been confirmed.
 pub fn register_app(root: &Path, app_id: &str) -> Result<()> {
     ensure!(
         valid_app_identity(app_id),
@@ -330,15 +329,35 @@ pub fn register_app(root: &Path, app_id: &str) -> Result<()> {
 }
 
 pub fn list_apps(root: &Path) -> Result<Vec<String>> {
-    let mut apps = list_catalog(root, "installation_storage_apps")?;
-    apps.extend(pending_app_enrollments(root)?);
+    let mut connection = super::open_read_only(&crate::installation::database::path(root))?;
+    let snapshot = connection.transaction()?;
+    let mut apps = list_catalog(&snapshot, AppCatalog::Confirmed)?;
+    apps.extend(list_catalog(&snapshot, AppCatalog::Pending)?);
+    snapshot.commit()?;
+    connection.verify_read()?;
     apps.sort();
     apps.dedup();
     Ok(apps)
 }
 
+#[derive(Clone, Copy)]
+enum AppCatalog {
+    Confirmed,
+    Pending,
+}
+
+impl AppCatalog {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Confirmed => "installation_storage_apps",
+            Self::Pending => "installation_storage_pending_apps",
+        }
+    }
+}
+
 pub(crate) fn delete_app(db: &rusqlite::Connection, app: &str) -> Result<()> {
-    for table in ["installation_storage_apps", "installation_storage_pending_apps"] {
+    for catalog in [AppCatalog::Confirmed, AppCatalog::Pending] {
+        let table = catalog.table();
         if crate::table_exists(db, table)? {
             db.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [app])?;
         }
@@ -346,8 +365,8 @@ pub(crate) fn delete_app(db: &rusqlite::Connection, app: &str) -> Result<()> {
     Ok(())
 }
 
-fn list_catalog(root: &Path, table: &str) -> Result<Vec<String>> {
-    let connection = super::open_read_only(&root.join("konae.sqlite"))?;
+fn list_catalog(connection: &rusqlite::Connection, catalog: AppCatalog) -> Result<Vec<String>> {
+    let table = catalog.table();
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1)",
         [table],
@@ -367,7 +386,6 @@ fn list_catalog(root: &Path, table: &str) -> Result<Vec<String>> {
             "Invalid app ID in installation storage catalog."
         );
     }
-    connection.verify_read()?;
     Ok(apps)
 }
 
@@ -442,6 +460,29 @@ mod tests {
         fs::remove_dir_all(root)?;
         Ok(())
     }
+    #[test]
+    fn catalog_snapshot_keeps_an_app_visible_while_its_enrollment_is_confirmed() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-storage-catalog-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root)?;
+        let _cleanup = Staging(root.clone());
+        let database = crate::installation::database::path(&root);
+        rusqlite::Connection::open(&database)?.execute_batch("PRAGMA journal_mode=WAL;")?;
+        let app = "app_pending";
+        begin_app_enrollment(&root, app)?;
+
+        let mut reader = super::super::open_read_only(&database)?;
+        let snapshot = reader.transaction()?;
+        assert!(list_catalog(&snapshot, AppCatalog::Confirmed)?.is_empty());
+        register_app(&root, app)?;
+        assert_eq!(list_catalog(&snapshot, AppCatalog::Pending)?, [app]);
+        snapshot.commit()?;
+        reader.verify_read()?;
+
+        assert_eq!(list_apps(&root)?, [app]);
+        assert!(pending_app_enrollments(&root)?.is_empty());
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires isolated loopback S3 from tests/smoke/with-minio.py"]
     async fn installation_recovers_confirmed_rows_and_keeps_stores_independent() -> Result<()> {

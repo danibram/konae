@@ -52,7 +52,6 @@ struct Claims {
 }
 
 impl ClerkConfig {
-    /// Any Clerk setting enables hosted mode. Partial configuration fails closed.
     pub fn from_env() -> Result<Option<Self>> {
         let names = [
             "KONAE_CLERK_ISSUER",
@@ -346,7 +345,6 @@ pub(crate) const REVOCATION_STORE: kernel::installation::RevocationStore = kerne
     },
 };
 
-/// The operator suspends an owner without deleting projects or app users.
 pub fn suspend(db: &mut Connection, owner: &str) -> Result<()> {
     install(db)?;
     let tx = db.transaction()?;
@@ -362,7 +360,6 @@ pub fn suspend(db: &mut Connection, owner: &str) -> Result<()> {
     Ok(())
 }
 
-/// Runs a local maintenance command before the Kernel starts listening.
 pub fn operator_command() -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) != Some("owner-suspend") {

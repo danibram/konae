@@ -99,6 +99,34 @@ Migration writes a temporary database, checks schema objects, row values, integr
 
 If `konae.sqlite` already exists beside legacy databases, startup requires a completed migration record. It does not merge later changes from those legacy files or overwrite an unrelated destination. Preserve both if startup reports a conflict. After migration, sign in, inspect an existing project and conversation, then restart and repeat those reads before retiring the originals. On a standalone Kernel, sign in to an app and read a known row. Later writes go to `konae.sqlite`. Rolling back the binary requires a compatible backup from before the upgrade.
 
+### Migrating the legacy queues
+
+The Kernel does not convert `calls.sqlite` during startup. The operator stops the Kernel first, then runs these commands against a local copy of the installation data.
+
+The first `queues preflight` reads installed records without upgrading app settings. It reports affected app IDs and whether their consumers are paused. Put those apps in maintenance, then run preflight again. Proceed only when `consumersPaused` is true.
+
+Preflight also checks for a declaration for each pending Call in the current release, the supported `mail.sqlite` columns, and the key that opens every encrypted account link. It reports a short key fingerprint, never the key.
+
+Legacy Calls did not retain their accepted declarations. Migration fixes the currently published declaration for each old job, matching the declaration the old worker would use at that moment. If the declaration is missing or the old job requires different behavior, drain it with the previous release before migrating. New jobs retain their declaration when accepted.
+
+```sh
+export KONAE_DATA_DIR=/path/to/local-installation-copy
+export KONAE_QUEUE_CONSUMERS_PAUSED=1
+./konae queues preflight
+./kernel maintenance on --app <affected-id>
+./konae queues preflight
+./konae queues migrate
+./konae queues rollback /path/printed/by/migrate
+```
+
+Stop every process that serves this data directory before the first command. Repeat the maintenance command for every app ID that preflight returns. The exclusive Kernel lock makes migration and rollback refuse while a serving Kernel runs.
+
+`migrate` writes a checksummed backup of the queue and app databases before changing anything. It copies each Calls row transactionally and deletes its source only after the target commit, so interruption can resume without changing IDs or duplicating rows. It leaves `mail.sqlite` and all app files in place.
+
+Rollback checks every backup checksum before it restores databases and sidecars. Use rollback before you resume writes, because it restores the database contents at backup time.
+
+`mail.sqlite` is an ordinary SQLite database, not an encrypted database. Account links in `jobs.link_sealed` use AES-256-GCM with the job ID as associated data. The migration reads `KONAE_MAIL_SECRET`, then `KONAE_SETUP_KEY`, then the private `mail-key` fallback, and checks the ciphertext before proceeding. Keep the same installation key through migration. Never copy it into an app folder or export. If no key opens the old bytes, use the previous release and its original key to drain those messages. A replacement key cannot decrypt them.
+
 ### Installation storage in S3
 
 Set `KONAE_DATA_DIR` and configure one private S3 bucket that supports conditional writes with ETags. The bucket holds confirmed installation and app state, saved drafts, published sources, uploaded files and scheduled copies. SQLite still runs on local disk. Each protected database has its own S3 confirmation record.
@@ -109,7 +137,7 @@ Choose the operation by the state you need. To recover the latest confirmed stat
 
 #### Enable installation storage
 
-1. Stop the server. Preserve the data directory and any existing file or copy destinations. If you already use `KONAE_DURABILITY_*`, follow [Convert legacy app recovery](#convert-legacy-app-recovery). Migrate any legacy Calls rows before enrolling the installation. [Queue migration](./architecture.md#migrating-the-legacy-queues)
+1. Stop the server. Preserve the data directory and any existing file or copy destinations. If you already use `KONAE_DURABILITY_*`, follow [Convert legacy app recovery](#convert-legacy-app-recovery). Migrate any legacy Calls rows before enrolling the installation. [Queue migration](#migrating-the-legacy-queues)
 2. Set `KONAE_STORAGE_SECRET` and the [bucket connection settings](#environment-variables). Set `KONAE_STORAGE_BOOTSTRAP=1` for the first start. Bootstrap creates a new recovery point. If it refuses missing published sources or a different file destination, resolve that refusal before continuing.
 3. Check that the server starts, then remove `KONAE_STORAGE_BOOTSTRAP` from its configuration. If startup reports an ambiguous result, try recovery with bootstrap unset and the same bucket and secret before retrying bootstrap.
 
@@ -214,7 +242,7 @@ To report the drill on the running Kernel, copy the new `*.restore.json` receipt
 
 - A copy moves an installation. To move one app, export it and import it. See [Export and import an app](./reference/export-and-import.md#export-and-import-an-app).
 - Operators can rehearse a retained restore with a post-cut revocation on an isolated host. See [Rehearse loss of the installation volume](./recovery-drill.md).
-- For an upgrade with legacy Calls or pending notices, stop the server and follow the [queue migration procedure](./architecture.md#migrating-the-legacy-queues). Set `KONAE_QUEUE_CONSUMERS_PAUSED` to `1` for the offline queue commands.
+- For an upgrade with legacy Calls or pending notices, stop the server and follow the [queue migration procedure](#migrating-the-legacy-queues). Set `KONAE_QUEUE_CONSUMERS_PAUSED` to `1` for the offline queue commands.
 
 ### Verify internal backups
 
@@ -346,7 +374,9 @@ KONAE_DATA_DIR=/data konae files-migrate --to s3
 KONAE_DATA_DIR=/data konae files-migrate --to local
 ```
 
-`files-migrate` copies every indexed file, reads each back and compares its SHA-256, and records the new store. Only then does it remove the old copies. A missing file or a mismatch stops it before anything switches.
+When moving files between disk and S3, `files-migrate` copies every indexed file and reads it back to compare its SHA-256. It records the new store before removing the old copies. A missing file or a mismatch stops it before the marker changes.
+
+If `files-store.json` still records `files/`, start the Kernel with the same bucket settings. When the indexed files already exist at their root keys, the Kernel verifies them and updates the marker during startup. If startup reports a missing root key, stop the Kernel and run `files-migrate --to s3`. The command copies missing files from `files/`, verifies the indexed files before updating the marker, and keeps the old objects. If interrupted, rerun the command to verify earlier copies and continue.
 
 An upload writes its bytes before its index entry, and a delete removes the entry first. So a crash can leave bytes that no index names. `files-reconcile` removes those once they are an hour old, and `--dry-run` only counts them. It scans app folders on the data volume and apps registered in the installation storage catalog. A root key that only looks like an app ID does not authorize deletion. Each S3 upload carries `konae-owner=files-v1` object metadata. Recovery preserves that metadata when it republishes a file. Reconciliation checks the metadata before counting or deleting an orphan. Older objects without it remain in the bucket.
 
@@ -689,7 +719,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_OTLP_TRACES_SAMPLE_RATE` | `1` | Trace sampling rate from `0` to `1`. Sampling affects export only. Usage and local event capture keep their own records. |
 | `KONAE_FUNCTIONS_IDLE_MS` | `60000` | Idle time before the Kernel retires a worker. |
 | `KONAE_SETUP_KEY` | `local-development-key` | `konae` only. The setup key that creates the first owner. `konae login` reads the same variable on the machine that runs it. Later owners need an invitation code; see [Owner admission](#owner-admission). An empty value counts as unset. |
-| `KONAE_EDITOR_DIR` | unset (`/usr/local/share/konae/editor` in the `konae` image) | `konae` only. Folder that `bun run build` writes. Konae answers every GET and HEAD on the host of `KONAE_PUBLIC_ORIGIN` with it, except `/mcp`, `/_konae`, `/oauth` and `/.well-known`. A folder without `index.html` stops Konae at startup. An empty value serves no editor. |
+| `KONAE_EDITOR_DIR` | unset (`/usr/local/share/konae/editor` in the `konae` image) | `konae` only. Folder that `bun run build` writes. Konae answers every GET and HEAD on the host of `KONAE_PUBLIC_ORIGIN` with it, except `/mcp`, `/_konae`, `/oauth` and `/.well-known`. Use a build directory that only the operator can change. Konae checks for a readable `index.html` inside the build before opening the data volume. Set an empty value to start without the editor. Konae serves links only when they resolve inside the build directory. |
 | `KONAE_ALLOW_DEFAULT_KEY` | unset | `konae` only. Set to `1` to let Konae start on a non-loopback address with the development setup key. Compose sets it for the local stack. |
 | `KONAE_CONFIRM_SCHEMA` | unset | `kernel` only. The confirmation of a schema change that loses data, as the Kernel printed it, for the app folder it opens at startup. It fits only the plan it came from. |
 | `KONAE_ACCOUNT_VERIFICATION` | `local` | `required` makes new owner and app accounts prove their email before they are active, and moves accounts that never verified to pending with their sessions revoked. `local` keeps unverified signup for development. See [Verified accounts](#verified-accounts). |
@@ -717,7 +747,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_CALLS_PER_MINUTE` | `20` | Calls one app's call actions may queue in any 60 seconds, from 1 to 10000. The Kernel sends them from the app database. [Calls between apps](./reference/routes-and-calls.md#calls-between-apps) |
 | `KONAE_FILES_QUOTA_BYTES` | `20971520` (20 MiB) | Bytes the files of one Deployment may hold together. An upload past it is refused with the configured number, and so is an import whose files exceed it. |
 | `KONAE_FILE_MAX_BYTES` | `2097152` (2 MiB) | Bytes one file may hold. It must not exceed `KONAE_FILES_QUOTA_BYTES`, or the Kernel refuses to start. A browser upload sends the file in one request. An owner's transfers over MCP, exports among them, move in 4 MiB blocks, and `files.list` and copies read in 64 KiB blocks, so a larger file takes more calls there. The proxy in front of `/mcp` must accept bodies of about 5.4 MiB. |
-| `KONAE_SQLITE_HEAP_BYTES` | Half of available memory, including Linux cgroup limits; 256 MiB when unknown | Ceiling on the memory SQLite may hold across every app of the process. A statement that passes it fails with SQLite's out-of-memory error, and the process keeps running. The figure is one for the whole process, so while one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The installation's own stores, owner sign-in and the mail queue, share the figure. The Kernel refuses to start on a value that is not a whole number of bytes above 0. |
+| `KONAE_SQLITE_HEAP_BYTES` | Half the lowest value detected at startup among physical RAM and visible Linux cgroup limits. 256 MiB when unknown | Ceiling on the memory SQLite may hold across every app of the process. A statement can fail with SQLite's out-of-memory error and the process can keep serving. See [SQLite memory](./limits.md#sqlite-memory). The figure is one for the whole process, so while one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The installation's own stores, owner sign-in and the mail queue, share the figure. The Kernel refuses to start on a value that is not a whole number of bytes above 0. |
 | `KONAE_S3_BUCKET` | unset | The live file bucket. File bytes go under `<app id>/<file id>` at the bucket root. Unset keeps file bytes in each app folder's `data/files/`. Legacy copy settings also use this bucket when no `KONAE_COPY_S3_*` settings are set. This file-only setting does not protect databases, accounts or sources. Installation recovery uses `KONAE_STORAGE_*`. See [File bytes in a bucket](#file-bytes-in-a-bucket). |
 | `KONAE_S3_ENDPOINT` | unset | S3 endpoint URL of `KONAE_S3_BUCKET`. |
 | `KONAE_S3_REGION` | `us-east-1` | S3 region. |

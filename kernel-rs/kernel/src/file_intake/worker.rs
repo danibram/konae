@@ -30,16 +30,12 @@ pub(crate) fn spawn_worker(state: AppState) {
                 .wake(
                     crate::execution::WorkResource::FileIntake,
                     id,
-                )
-                .await;
+                );
         }
         loop {
             let turn = state
                 .dispatcher
-                .next_turn(
-                    crate::execution::WorkResource::FileIntake,
-                    crate::execution::WorkLimits::SERIAL,
-                )
+                .next_turn(crate::execution::WorkResource::FileIntake)
                 .await;
             let app = turn.app().to_owned();
             let deployment = state
@@ -57,7 +53,6 @@ pub(crate) fn spawn_worker(state: AppState) {
                     state
                         .dispatcher
                         .wake(crate::execution::WorkResource::FileIntake, app)
-                        .await
                 }
                 Ok(false) => {}
                 Err(error) => {
@@ -172,8 +167,7 @@ async fn defer_retry(state: &AppState, app: &str) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         dispatcher
-            .wake(crate::execution::WorkResource::FileIntake, app)
-            .await;
+            .wake(crate::execution::WorkResource::FileIntake, app);
     });
 }
 

@@ -37,6 +37,10 @@ export function hintOf(code: RefusalCode): RefusalHint {
   return table[code];
 }
 
+export function hintForCode(code: string): RefusalHint | undefined {
+  return Object.hasOwn(table, code) ? table[code] : undefined;
+}
+
 export function refusalCodes(): RefusalCode[] {
   return Object.keys(table) as RefusalCode[];
 }

@@ -1,12 +1,27 @@
 import { UPLOAD_BYTES, uploadRefused } from "../lib/size";
+import type { RefusalHint } from "../kernel/refusal";
 
 export type Transfer = { transferId: string; size: number; sha256: string; chunkBytes: number };
 export type AgentExecution = { projectId: string; conversationId: string; executorId: string; generation: number; callId: string; observesCallId?: string };
 
-export type McpRefusal = { code: string; message: string; hint?: { fix: string; remedy: string; tool?: string } };
+export type McpRefusal = { code: string; message: string; hint?: RefusalHint };
+
+export function readMcpRefusal(value: unknown): McpRefusal | undefined {
+  if (!value || typeof value !== "object" || !("code" in value) || !("message" in value)) return undefined;
+  const { code, message } = value;
+  if (typeof code !== "string" || !code.trim() || typeof message !== "string" || !message.trim()) return undefined;
+  const hint = "hint" in value ? value.hint : undefined;
+  if (!hint || typeof hint !== "object" || !("fix" in hint) || !("remedy" in hint)) return { code, message };
+  const { fix, remedy } = hint;
+  if ((fix !== "capsule" && fix !== "owner" && fix !== "operator") || typeof remedy !== "string" || !remedy.trim()) {
+    return { code, message };
+  }
+  const tool = "tool" in hint && typeof hint.tool === "string" ? hint.tool : undefined;
+  return { code, message, hint: { fix, remedy, ...(tool === undefined ? {} : { tool }) } };
+}
 
 export class McpError extends Error {
-  constructor(message: string, readonly status?: number, readonly refusal?: McpRefusal) { super(message); }
+  constructor(message: string, readonly status?: number, readonly refusal?: McpRefusal, readonly toolFailure = false) { super(message); }
 }
 
 export class McpClient {
@@ -33,7 +48,7 @@ export class McpClient {
   async call<T = unknown>(name: string, args: object = {}, signal?: AbortSignal): Promise<T> {
     await this.connect();
     const result = await this.request("tools/call", { name, arguments: args }, false, signal);
-    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, result.structuredContent?.error);
+    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
     if (!result.structuredContent || !("result" in result.structuredContent)) throw new McpError("The MCP tool returned no structured result.");
     return result.structuredContent.result as T;
   }
@@ -48,7 +63,7 @@ export class McpClient {
       "x-konae-execution-call": execution.callId,
       ...(execution.observesCallId ? { "x-konae-execution-observes": execution.observesCallId } : {}),
     });
-    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, result.structuredContent?.error);
+    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
     if (!result.structuredContent || !("result" in result.structuredContent)) throw new McpError("The MCP tool returned no structured result.");
     return result.structuredContent.result as T;
   }
@@ -77,19 +92,37 @@ export class McpClient {
     }
   }
 
-  async download(transfer: Transfer, signal?: AbortSignal): Promise<Uint8Array> {
+  async download(transfer: Transfer, signal?: AbortSignal, { parallel = false } = {}): Promise<Uint8Array> {
     try {
       if (!Number.isSafeInteger(transfer.size) || transfer.size < 0 || transfer.size > 32 * 1024 * 1024) throw new McpError("Invalid MCP download size.");
-      blockLimit(transfer);
+      const blockBytes = blockLimit(transfer);
       const bytes = new Uint8Array(transfer.size);
-      let offset = 0;
-      while (offset < transfer.size) {
-        const block = await this.call<{ data: string; offset: number; nextOffset: number }>("transfer_read", { transferId: transfer.transferId, offset }, signal);
-        const data = decodeBase64(block.data);
-        if (block.offset !== offset || !data.length || data.length > blockLimit(transfer) || block.nextOffset !== offset + data.length || block.nextOffset > bytes.length) throw new McpError("Invalid MCP download block.");
-        bytes.set(data, offset);
-        offset = block.nextOffset;
+      const fill = async (start: number, end: number) => {
+        let offset = start;
+        while (offset < end) {
+          signal?.throwIfAborted();
+          const block = await this.call<{ data: string; offset: number; nextOffset: number }>("transfer_read", { transferId: transfer.transferId, offset }, signal);
+          const data = decodeBase64(block.data);
+          if (block.offset !== offset || !data.length || data.length > blockBytes || block.nextOffset !== offset + data.length || block.nextOffset > bytes.length) throw new McpError("Invalid MCP download block.");
+          bytes.set(data.subarray(0, end - offset), offset);
+          offset = block.nextOffset;
+        }
+      };
+      if (parallel && bytes.length > blockBytes) {
+        const batchBytes = 3 * blockBytes;
+        for (let start = 0; start < bytes.length; start += batchBytes) {
+          const end = Math.min(start + batchBytes, bytes.length);
+          const reads: Promise<void>[] = [];
+          for (let offset = start; offset < end; offset += blockBytes) {
+            reads.push(fill(offset, Math.min(offset + blockBytes, end)));
+          }
+          const failure = (await Promise.allSettled(reads)).find((read) => read.status === "rejected");
+          if (failure) throw failure.reason;
+        }
+      } else {
+        await fill(0, bytes.length);
       }
+      signal?.throwIfAborted();
       if (await checksum(bytes) !== transfer.sha256) throw new McpError("MCP download checksum mismatch.");
       return bytes;
     } finally {

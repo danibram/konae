@@ -109,18 +109,18 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn clear_legacy_details(db: &Connection) -> Result<()> {
+pub(super) fn clear_legacy_details(db: &Connection) -> Result<usize> {
     if !exists(db)? {
-        return Ok(());
+        return Ok(0);
     }
     let has_detail: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('function_latency') WHERE name='error_detail')", [], |row| row.get(0))?;
-    if has_detail {
-        db.execute(
-            "UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL",
-            [],
-        )?;
+    if !has_detail {
+        return Ok(0);
     }
-    Ok(())
+    Ok(db.execute(
+        "UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL",
+        [],
+    )?)
 }
 
 pub(super) fn initialize_actions(db: &Connection) -> Result<()> {
@@ -174,9 +174,9 @@ pub(super) fn prune_actions(db: &Connection, now: u64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn read_actions(path: &std::path::Path, from: i64, to: i64) -> Result<Value> {
+pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<Value> {
     let empty = json!({"series": [], "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES, "seriesTruncated": false, "retainedOnly": true});
-    let Some(db) = super::read_only(path)? else {
+    let Some(db) = snapshot else {
         return Ok(empty);
     };
     let exists: bool = db.query_row(
@@ -320,14 +320,14 @@ fn percentiles(values: &mut [i64]) -> Value {
         "maxMs": values.last().copied().unwrap_or(0) as f64 / 1000.0})
 }
 
-pub(super) fn read(path: &std::path::Path, from: i64, to: i64) -> Result<Value> {
+pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<Value> {
     let empty = json!({"series": [], "maxSamples": MAX_SAMPLES, "seriesLimit": MAX_SERIES,
         "seriesTruncated": false, "retainedOnly": true,
         "prunedThrough": null, "retainedFrom": null});
-    let Some(db) = super::read_only(path)? else {
+    let Some(db) = snapshot else {
         return Ok(empty);
     };
-    if !exists(&db)? {
+    if !exists(db)? {
         return Ok(empty);
     }
     let pruned: Option<i64> = db
@@ -419,6 +419,9 @@ mod tests {
         fn path(&self) -> std::path::PathBuf {
             self.0.join(crate::usage::USAGE_DATABASE)
         }
+        fn database(&self) -> Connection {
+            Connection::open(self.path()).unwrap()
+        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -451,7 +454,7 @@ mod tests {
             ..Batch::default()
         };
         crate::usage::write(&fixture.0, &batch, now + 100).unwrap();
-        let summary = read(&fixture.path(), now as i64, now as i64 + 101).unwrap();
+        let summary = read(Some(&fixture.database()), now as i64, now as i64 + 101).unwrap();
         let group = &summary["series"][0];
         assert_eq!(group["samples"], 100);
         assert_eq!(
@@ -484,7 +487,7 @@ mod tests {
             ..Batch::default()
         };
         crate::usage::write(&fixture.0, &batch, now + 2).unwrap();
-        let summary = read(&fixture.path(), now as i64, now as i64 + 3).unwrap();
+        let summary = read(Some(&fixture.database()), now as i64, now as i64 + 3).unwrap();
         let groups = summary["series"].as_array().unwrap();
         assert_eq!(groups.len(), 3);
         assert_eq!(groups[0]["uncertain"], 1);
@@ -522,7 +525,7 @@ mod tests {
             .unwrap();
         assert_eq!(cleared, None);
         drop(db);
-        let safe = read(&fixture.path(), now as i64, now as i64 + 3)
+        let safe = read(Some(&fixture.database()), now as i64, now as i64 + 3)
             .unwrap()
             .to_string();
         assert!(!safe.contains("private fixture input"));
@@ -551,7 +554,7 @@ mod tests {
         let mut batch = Batch::default();
         batch.function_action_timings = vec![(now, first), (now + 1, second)];
         crate::usage::write(&fixture.0, &batch, now + 1).unwrap();
-        let summary = read_actions(&fixture.path(), now as i64, now as i64 + 2).unwrap();
+        let summary = read_actions(Some(&fixture.database()), now as i64, now as i64 + 2).unwrap();
         assert_eq!(summary["series"][0]["samples"], 2);
         assert_eq!(summary["series"][0]["duration"]["p50Ms"], 0.12);
         assert_eq!(summary["series"][0]["sqlite"]["p95Ms"], 0.06);
@@ -580,7 +583,7 @@ mod tests {
             .collect();
         crate::usage::write(&fixture.0, &batch, now + MAX_SAMPLES as u64 + 5).unwrap();
         let summary =
-            read_actions(&fixture.path(), now as i64, now as i64 + MAX_SAMPLES + 6).unwrap();
+            read_actions(Some(&fixture.database()), now as i64, now as i64 + MAX_SAMPLES + 6).unwrap();
         assert_eq!(summary["series"][0]["samples"], MAX_SAMPLES);
         assert_eq!(summary["samples"], MAX_SAMPLES);
         assert_eq!(summary["retainedFrom"], now as i64 + 5);
@@ -603,7 +606,7 @@ mod tests {
         }
         drop(send);
         writer(receive);
-        let summary = read(&fixture.path(), now as i64, now as i64 + 20_000).unwrap();
+        let summary = read(Some(&fixture.database()), now as i64, now as i64 + 20_000).unwrap();
         assert_eq!(summary["series"][0]["samples"], MAX_SAMPLES);
         assert_eq!(summary["prunedThrough"], now + 4);
         assert_eq!(summary["retainedFrom"], now + 5);
@@ -637,7 +640,7 @@ mod tests {
     fn ordinary_usage_does_not_create_function_history() {
         let fixture = Fixture::new();
         crate::usage::write(&fixture.0, &Batch::default(), 1_800_000_000_000).unwrap();
-        let summary = read(&fixture.path(), 0, i64::MAX).unwrap();
+        let summary = read(Some(&fixture.database()), 0, i64::MAX).unwrap();
         assert_eq!(summary["series"], json!([]));
         assert!(!exists(&Connection::open(fixture.path()).unwrap()).unwrap());
     }

@@ -6,29 +6,16 @@ const DEFAULT_HOST_SUFFIX: &str = "localhost";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hosts {
-    /// `KONAE_PUBLIC_ORIGIN`, or its derived value.
     pub public_origin: String,
-    /// `KONAE_HOST_SUFFIX`, or its derived value.
     pub host_suffix: String,
-    /// `<scheme>://<domain>` with the port, where a path address answers.
-    /// `None` without `KONAE_DOMAIN`.
     pub path_origin: Option<String>,
-    /// `KONAE_DOMAIN`, lowercase and without a trailing dot.
     pub domain: Option<String>,
 }
 
-/// The hosts from the process environment.
 pub fn from_env() -> Result<Hosts> {
     resolve(|name| std::env::var(name).ok())
 }
 
-/// The hosts from any variable lookup. Tests pass a map.
-///
-/// Derivation with `KONAE_DOMAIN=<domain>`:
-/// - scheme: `KONAE_SCHEME` when set, else `http` for `localhost`, else `https`
-/// - derived origin: `<scheme>://app.<domain>`, with `:<KONAE_PUBLIC_PORT>` when set
-/// - public origin: `KONAE_PUBLIC_ORIGIN` when set, else the derived origin
-/// - host suffix: `KONAE_HOST_SUFFIX` when set, else `<domain>`
 pub fn resolve(get: impl Fn(&str) -> Option<String>) -> Result<Hosts> {
     let Some(raw_domain) = non_empty(&get, "KONAE_DOMAIN") else {
         return Ok(Hosts {
@@ -61,8 +48,6 @@ pub fn resolve(get: impl Fn(&str) -> Option<String>) -> Result<Hosts> {
     })
 }
 
-/// Refuses an origin of the installation's own on `<domain>`, where the home
-/// and the path addresses answer.
 pub fn refuse_on_domain(name: &str, origin: &str, domain: &str) -> Result<()> {
     let host = url::Url::parse(origin).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
     if host.as_deref() == Some(domain) {
@@ -84,8 +69,6 @@ pub fn non_empty(get: &impl Fn(&str) -> Option<String>, name: &str) -> Option<St
     get(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
 }
 
-/// A lowercase DNS name of letters, digits, hyphens and dots, without a
-/// trailing dot. It has no scheme, port or path.
 fn domain_name(raw: &str) -> Result<String> {
     let domain = raw.trim_end_matches('.').to_ascii_lowercase();
     let labels_ok = !domain.is_empty()

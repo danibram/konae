@@ -13,32 +13,25 @@ use uuid::Uuid;
 use crate::layout;
 use crate::refusal::{refuse, Refusal};
 
-/// The bytes of each file, by its path inside `app/`.
 pub type Files = BTreeMap<String, Vec<u8>>;
 
-/// The most files the sources of a project hold.
 pub const MAX_FILES: usize = 1_000;
-/// The most bytes every file of `app/` holds together, decoded. As base64 in
-/// the JSON of a save or a release, they fit one 32 MiB upload.
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
-/// The longest path inside `app/`, in UTF-8 bytes.
 pub const MAX_PATH_BYTES: usize = 240;
 
-/// Whether `path` names a file the sources may hold. The folder readers skip
-/// a part that starts with a dot or is `node_modules`, so the rule refuses it.
 pub fn holds(path: &str) -> bool {
     path.len() <= MAX_PATH_BYTES
         && !path.starts_with(char::is_whitespace)
         && !path.ends_with(char::is_whitespace)
         && !path.chars().any(char::is_control)
         && !path.contains('\\')
-        && path.split('/').all(|part| !part.is_empty() && !part.starts_with('.') && part != "node_modules")
+        && path.split('/').all(source_entry)
 }
 
-/// The rules the sources of a project meet, from each file's path and decoded
-/// size: the file count, then each path in byte order, then the total. The
-/// CLI, the editor's save and its import run src/lib/source-rules.ts before
-/// they upload, and the `cases` of sources-cases.json hold what both answer.
+fn source_entry(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && name != "node_modules"
+}
+
 pub fn check<'a>(files: impl IntoIterator<Item = (&'a str, usize)>) -> Result<(), Refusal> {
     let mut files: Vec<(&str, usize)> = files.into_iter().collect();
     files.sort_by(|a, b| a.0.cmp(b.0));
@@ -53,18 +46,15 @@ pub fn check<'a>(files: impl IntoIterator<Item = (&'a str, usize)>) -> Result<()
     }
     let total: usize = files.iter().map(|(_, bytes)| bytes).sum();
     if total > MAX_BYTES {
-        return Err(refuse("sources.size", format!("app/ holds {}. A project's sources hold at most 20 MiB. {}", crate::size::text(total), crate::size::largest(files))));
+        return Err(refuse("sources.size", format!("app/ holds {}. A project's sources hold at most 20 MiB. {}", crate::size::bytes_rounded_up(total as u64), crate::size::describe_three_largest_files(files))));
     }
     Ok(())
 }
 
-/// [`check`] on the bytes of each file.
 pub fn check_files(files: &Files) -> Result<(), Refusal> {
     check(files.iter().map(|(path, bytes)| (path.as_str(), bytes.len())))
 }
 
-/// The bytes of `files`. A path `encodings` names is base64; every other file
-/// is UTF-8 text. Each refusal names the file as `app/<path>`.
 pub fn decode(files: &HashMap<String, String>, encodings: &HashMap<String, String>) -> Result<Files, String> {
     for (path, encoding) in encodings {
         if !files.contains_key(path) {
@@ -89,7 +79,6 @@ pub fn decode(files: &HashMap<String, String>, encodings: &HashMap<String, Strin
         .collect()
 }
 
-/// The bytes of a saved document's `files` and `encodings`.
 pub fn decode_document(source: &Value) -> Result<Files> {
     let files = HashMap::<String, String>::deserialize(&source["files"]).context("The sources' files must map each path to a string.")?;
     let encodings = match &source["encodings"] {
@@ -99,7 +88,6 @@ pub fn decode_document(source: &Value) -> Result<Files> {
     decode(&files, &encodings).map_err(anyhow::Error::msg)
 }
 
-/// Canonicalizes legacy source documents without changing their file bytes.
 pub fn normalize_document(source: &Value) -> Result<Value> {
     let mut normalized = source.clone();
     let manifest = normalized["manifest"].as_object_mut().context("The sources' manifest must be an object.")?;
@@ -118,10 +106,9 @@ pub fn manifest_without_runtime(manifest: &Value) -> Value {
     normalized
 }
 
-/// Holds a source write open until the owner store has advanced its revision.
-pub struct PendingWrite {
+struct PendingWrite {
     operation: crate::copies::Pending,
-    staged: StagedRelease,
+    installed: InstalledSources,
     settings_path: PathBuf,
     settings_before: Vec<u8>,
     record_path: PathBuf,
@@ -129,21 +116,31 @@ pub struct PendingWrite {
 }
 
 impl PendingWrite {
-    /// Keeps the new app and settings and removes migration input.
-    pub async fn commit(self) -> Result<()> {
-        let legacy = self.staged.legacy_metadata.clone();
-        self.staged.finish().await;
-        let _ = tokio::fs::remove_file(legacy).await;
+    async fn commit(self) -> Result<()> {
+        self.installed.finish().await;
         self.operation.finish()
     }
 
-    /// Restores the source files, settings, Installed record and migration input.
-    pub async fn rollback(self) -> Result<()> {
+    async fn rollback(self) -> Result<()> {
         let mut failures = Vec::new();
         if let Err(error) = restore(&self.settings_path, Some(&self.settings_before)).await { failures.push(format!("konae.json: {error:#}")); }
         if let Err(error) = restore(&self.record_path, self.record_before.as_deref()).await { failures.push(format!(".konae/deployment.json: {error:#}")); }
-        if let Err(error) = self.staged.restore_previous().await { failures.push(format!("app/: {error:#}")); }
+        if let Err(error) = self.installed.restore_previous().await { failures.push(format!("app/: {error:#}")); }
         if failures.is_empty() { self.operation.finish() } else { anyhow::bail!("{}", failures.join("; ")) }
+    }
+
+    async fn confirm(self, result: Result<()>) -> Result<()> {
+        match result {
+            Ok(()) => self.commit().await,
+            Err(error) => {
+                if let Err(restore) = self.rollback().await {
+                    anyhow::bail!(
+                        "Saving sources failed: {error}. Restoring the saved sources failed: {restore:#}"
+                    );
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -159,8 +156,12 @@ async fn restore(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
     Ok(())
 }
 
-/// Stages source files and editable settings so the caller can commit them with its source revision.
-pub async fn stage_write(root: &Path, id: &str, source: &Value) -> Result<PendingWrite> {
+pub async fn write_with_confirmation(
+    root: &Path,
+    id: &str,
+    source: &Value,
+    confirm: impl Future<Output = Result<()>>,
+) -> Result<()> {
     let source = normalize_document(source)?;
     let files = decode_document(&source)?;
     let name = source["name"].as_str().context("Source name is missing.")?.to_owned();
@@ -174,19 +175,19 @@ pub async fn stage_write(root: &Path, id: &str, source: &Value) -> Result<Pendin
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    let mut installed = match record_before.as_deref() {
+    let mut record = match record_before.as_deref() {
         Some(bytes) => Some(crate::Installed::deserialize(&mut serde_json::Deserializer::from_slice(bytes))
             .context("The installed Deployment record is malformed.")?),
         None => None,
     };
-    if let Some(record) = installed.as_mut() {
+    if let Some(record) = record.as_mut() {
         let snapshot = capture_released_state(root, id, &settings, record)?;
         record.released = Some(snapshot.clone());
         settings.released = Some(snapshot);
     }
-    let directories = source["directories"].as_array().unwrap().iter().map(|value| value.as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    let metadata = json!({"name":name,"slug":slug,"manifest":source["manifest"],"directories":directories,"updatedAt":source["updatedAt"]});
-    let staged = stage_release(root, id, &files, &metadata).await?;
+    let record = record.as_ref().map(serde_json::to_vec_pretty).transpose()?;
+    let directories: Vec<String> = serde_json::from_value(source["directories"].clone())?;
+    let staged = stage_release(root, id, &files, directories.iter().map(String::as_str)).await?;
     let operation = match crate::copies::Pending::begin(root, id, "saving app sources, settings and their revision") {
         Ok(operation) => operation,
         Err(error) => {
@@ -194,21 +195,8 @@ pub async fn stage_write(root: &Path, id: &str, source: &Value) -> Result<Pendin
             return Err(error);
         }
     };
-    if let Err(error_value) = staged.swap().await {
-        staged.discard().await;
-        return Err(error_value);
-    }
-    if let Some(record) = installed {
-        let bytes = match serde_json::to_vec_pretty(&record) {
-            Ok(bytes) => bytes,
-            Err(error) => { staged.restore_previous().await?; operation.finish()?; return Err(error.into()); }
-        };
-        if let Err(error) = crate::write_atomic(&record_path, &bytes).await {
-            staged.restore_previous().await?;
-            operation.finish()?;
-            return Err(error.into());
-        }
-    }
+    let installed = staged.swap().await?;
+    let pending = PendingWrite { operation, installed, settings_path, settings_before, record_path, record_before };
     settings.name = name;
     settings.slug = slug;
     settings.updated_at = source["updatedAt"].as_u64().unwrap_or(settings.updated_at);
@@ -217,25 +205,20 @@ pub async fn stage_write(root: &Path, id: &str, source: &Value) -> Result<Pendin
     settings.visibility = manifest["visibility"].as_str().unwrap_or(&settings.visibility).to_owned();
     if let Some(object) = manifest.as_object_mut() { object.remove("visibility"); object.remove("runtime"); }
     settings.manifest = manifest;
-    if let Err(error_value) = settings.write(root).await {
-        let settings_restore = restore(&settings_path, Some(&settings_before)).await;
-        let record_restore = restore(&record_path, record_before.as_deref()).await;
-        staged.restore_previous().await?;
-        settings_restore?;
-        record_restore?;
-        operation.finish()?;
-        return Err(error_value);
-    }
-    Ok(PendingWrite { operation, staged, settings_path, settings_before, record_path, record_before })
+    let result = async {
+        if let Some(record) = record {
+            crate::write_atomic(&pending.record_path, &record).await?;
+        }
+        settings.write(root).await?;
+        confirm.await
+    }.await;
+    pending.confirm(result).await
 }
 
-/// Writes source files into `app/` and their editable settings into `konae.json`.
 pub async fn write(root: &Path, id: &str, source: &Value) -> Result<()> {
-    stage_write(root, id, source).await?.commit().await
+    write_with_confirmation(root, id, source, std::future::ready(Ok(()))).await
 }
 
-/// Restores a saved version without running schema changes or building artifacts.
-/// A failed materialization can be repeated from the same immutable object.
 pub async fn materialize_version(
     root: &Path,
     id: &str,
@@ -249,18 +232,15 @@ pub async fn materialize_version(
         let source = normalize_document(source)?;
         let files = decode_document(&source)?;
         check_files(&files)?;
-        for directory in source["directories"].as_array().context("Invalid source directories.")? {
-            anyhow::ensure!(directory.as_str().is_some_and(holds), "Invalid source directory.");
+        let directories: Vec<String> = serde_json::from_value(source["directories"].clone())?;
+        for directory in &directories {
+            anyhow::ensure!(holds(directory), "Invalid source directory.");
         }
-        Some(stage_release(root, id, &files, &source).await?)
+        Some(stage_release(root, id, &files, directories.iter().map(String::as_str)).await?)
     } else { None };
     tokio::fs::create_dir_all(layout::private(root, id)).await?;
     if let Some(staged) = staged {
-        if let Err(error) = staged.swap().await {
-            staged.discard().await;
-            return Err(error);
-        }
-        staged.finish().await;
+        staged.swap().await?.finish().await;
     } else if tokio::fs::try_exists(layout::sources(root, id)).await? {
         tokio::fs::remove_dir_all(layout::sources(root, id)).await?;
     }
@@ -343,21 +323,28 @@ pub(crate) fn capture_released_state(root: &Path, id: &str, settings: &crate::Se
     Ok(snapshot)
 }
 
-/// A release's files written beside `app/`, which the release puts in its
-/// place together with `dist/`.
-pub struct StagedRelease {
+pub(crate) struct StagedRelease {
     app: PathBuf,
     staged: PathBuf,
     retired: PathBuf,
     legacy_metadata: PathBuf,
 }
 
-/// Stages every release's sources so app/ and dist/ describe the same build.
-pub async fn stage_release(root: &Path, id: &str, files: &Files, source_metadata: &Value) -> Result<StagedRelease> {
+pub(crate) struct InstalledSources {
+    paths: StagedRelease,
+    had_sources: bool,
+    legacy_backup: Option<PathBuf>,
+}
+
+pub(crate) async fn stage_release<'a>(
+    root: &Path,
+    id: &str,
+    files: &Files,
+    directories: impl IntoIterator<Item = &'a str>,
+) -> Result<StagedRelease> {
     let private = layout::private(root, id);
     let staged = private.join(format!("app-{}", Uuid::new_v4().simple()));
-    let directories: Vec<&str> = source_metadata["directories"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    if let Err(error_value) = stage(&staged, files, &directories).await {
+    if let Err(error_value) = stage(&staged, files, directories).await {
         let _ = tokio::fs::remove_dir_all(&staged).await;
         return Err(error_value.into());
     }
@@ -367,53 +354,80 @@ pub async fn stage_release(root: &Path, id: &str, files: &Files, source_metadata
 }
 
 impl StagedRelease {
-    /// Puts the staged files in the place of `app/`. The old `app/` stays
-    /// aside until [`Self::finish`] removes it or [`Self::put_back`] restores it.
-    pub async fn swap(&self) -> Result<()> {
-        let had = tokio::fs::try_exists(&self.app).await?;
-        if had {
-            tokio::fs::rename(&self.app, &self.retired).await?;
-        }
-        if let Err(error_value) = tokio::fs::rename(&self.staged, &self.app).await {
-            if had {
-                let _ = tokio::fs::rename(&self.retired, &self.app).await;
+    pub(crate) async fn swap(self) -> Result<InstalledSources> {
+        let retire = async {
+            let had_sources = tokio::fs::try_exists(&self.app).await?;
+            if had_sources {
+                tokio::fs::rename(&self.app, &self.retired).await?;
             }
-            return Err(error_value.into());
+            Ok::<_, std::io::Error>(had_sources)
+        }.await;
+        let had_sources = match retire {
+            Ok(had_sources) => had_sources,
+            Err(error) => {
+                self.discard().await;
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = tokio::fs::rename(&self.staged, &self.app).await {
+            if had_sources {
+                tokio::fs::rename(&self.retired, &self.app).await
+                    .with_context(|| format!("Installing sources failed: {error}. Could not put back {}", self.app.display()))?;
+            }
+            self.discard().await;
+            return Err(error.into());
         }
-        Ok(())
+        let mut installed = InstalledSources { paths: self, had_sources, legacy_backup: None };
+        let backup = installed.paths.retired.with_extension("sources.json");
+        match tokio::fs::rename(&installed.paths.legacy_metadata, &backup).await {
+            Ok(()) => installed.legacy_backup = Some(backup),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                installed.restore_previous().await
+                    .with_context(|| format!("Retiring legacy source metadata failed: {error}"))?;
+                return Err(error.into());
+            }
+        }
+        Ok(installed)
     }
 
-    /// Puts the old `app/` back after a later step of the release failed.
-    pub async fn put_back(self) {
+    pub(crate) async fn discard(self) {
+        let _ = tokio::fs::remove_dir_all(&self.staged).await;
+    }
+}
+
+impl InstalledSources {
+    pub(crate) async fn put_back(self) {
         if let Err(error) = self.restore_previous().await {
             eprintln!("Could not restore the sources after a failed release: {error:#}");
         }
     }
 
     async fn restore_previous(self) -> Result<()> {
-        tokio::fs::rename(&self.app, &self.staged).await
-            .with_context(|| format!("Could not move the failed sources out of {}", self.app.display()))?;
-        if tokio::fs::try_exists(&self.retired).await? {
-            tokio::fs::rename(&self.retired, &self.app).await
-                .with_context(|| format!("Could not put back {}", self.app.display()))?;
+        let paths = self.paths;
+        tokio::fs::rename(&paths.app, &paths.staged).await
+            .with_context(|| format!("Could not move the failed sources out of {}", paths.app.display()))?;
+        if self.had_sources {
+            tokio::fs::rename(&paths.retired, &paths.app).await
+                .with_context(|| format!("Could not put back {}", paths.app.display()))?;
         }
-        let _ = tokio::fs::remove_dir_all(&self.staged).await;
+        if let Some(backup) = self.legacy_backup {
+            tokio::fs::rename(backup, &paths.legacy_metadata).await
+                .context("Could not put back legacy source metadata.")?;
+        }
+        paths.discard().await;
         Ok(())
     }
 
-    /// Removes the old `app/` once the release serves.
-    pub async fn finish(self) {
-        let _ = tokio::fs::remove_dir_all(&self.retired).await;
-        let _ = tokio::fs::remove_file(&self.legacy_metadata).await;
-    }
-
-    /// Removes the staged files of a release that never swapped.
-    pub async fn discard(self) {
-        let _ = tokio::fs::remove_dir_all(&self.staged).await;
+    pub(crate) async fn finish(self) {
+        let _ = tokio::fs::remove_dir_all(&self.paths.retired).await;
+        if let Some(backup) = self.legacy_backup {
+            let _ = tokio::fs::remove_file(backup).await;
+        }
     }
 }
 
-async fn stage(staged: &Path, files: &Files, directories: &[&str]) -> Result<()> {
+async fn stage<'a>(staged: &Path, files: &Files, directories: impl IntoIterator<Item = &'a str>) -> Result<()> {
     tokio::fs::create_dir_all(staged).await?;
     for directory in directories {
         tokio::fs::create_dir_all(staged.join(directory)).await?;
@@ -429,12 +443,6 @@ async fn stage(staged: &Path, files: &Files, directories: &[&str]) -> Result<()>
     Ok(())
 }
 
-/// The digest of a release's sources, which the Deployment returns as
-/// `sourceDigest` so the editor can tell whether its files are the ones the
-/// app runs. SHA-256 in lowercase hex over the files sorted by the bytes of
-/// their path. Each file adds its path, a NUL, its length in bytes as decimal
-/// digits, a NUL and its bytes. src/deployments/source-digest.ts computes the
-/// same, and source-digest-cases.json holds the cases both run.
 pub fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
     use sha2::Digest;
     let sorted: std::collections::BTreeMap<&str, &[u8]> = files.into_iter().collect();
@@ -449,8 +457,6 @@ pub fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Strin
     hex::encode(hasher.finalize())
 }
 
-/// Every file of `app/`, by its path inside it. Like `konae publish` and the
-/// editor's import, it skips dot entries and `node_modules` at any depth.
 async fn walk(app: &Path) -> Result<Vec<(String, PathBuf)>> {
     let mut files = Vec::new();
     let mut pending: Vec<PathBuf> = vec![app.to_path_buf()];
@@ -459,7 +465,7 @@ async fn walk(app: &Path) -> Result<Vec<(String, PathBuf)>> {
         while let Some(entry) = entries.next_entry().await? {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with('.') || name == "node_modules" {
+            if !source_entry(&name) {
                 continue;
             }
             let kind = entry.file_type().await?;
@@ -474,7 +480,6 @@ async fn walk(app: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(files)
 }
 
-/// The digest of the files in `app/`.
 pub async fn digest_folder(app: &Path) -> Result<String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for (relative, path) in walk(app).await? {
@@ -483,19 +488,11 @@ pub async fn digest_folder(app: &Path) -> Result<String> {
     Ok(digest(files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice()))))
 }
 
-/// The saved sources as the editor sent them, or `None` when the app has none.
-/// The document has `encodings` only when a file is not UTF-8, so sources
-/// that are all text read back as they were saved.
 pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
     let app = layout::sources(root, id);
     if !tokio::fs::try_exists(&app).await? { return Ok(None); }
     let settings = crate::Settings::read(root, id)?;
-    let legacy_path = layout::private(root, id).join("sources.json");
-    let metadata = match tokio::fs::read(legacy_path).await {
-        Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes).context("Saved source metadata is malformed.")?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let legacy = read_legacy_metadata(root, id).await?;
     let mut files = Map::new();
     let mut encodings = Map::new();
     for (relative, path) in walk(&app).await? {
@@ -509,32 +506,21 @@ pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
         };
         files.insert(relative, Value::String(contents));
     }
-    let mut manifest = settings.manifest.clone();
-    if let Some(object) = manifest.as_object_mut() { object.insert("visibility".into(), Value::String(settings.visibility.clone())); }
-    let mut directory_names = settings.directories.iter().map(String::as_str).collect::<Vec<_>>();
-    directory_names.extend(metadata.as_ref().and_then(|value| value["directories"].as_array()).into_iter().flatten().filter_map(Value::as_str));
-    let mut directories = canonical_directories(directory_names)?.into_iter().map(Value::String).collect::<Vec<_>>();
-    collect_empty_directories(&app, &app, &mut directories).await?;
-    directories.sort_by_key(|value| value.as_str().unwrap_or_default().to_owned());
-    directories.dedup();
-    let mut source = json!({
-        "id": id, "name": metadata.as_ref().and_then(|m| m["name"].as_str()).unwrap_or(&settings.name),
-        "slug": metadata.as_ref().and_then(|m| m["slug"].as_str()).unwrap_or(&settings.slug), "files": files,
-        "directories": directories, "manifest": metadata.as_ref().and_then(|m| m.get("manifest")).unwrap_or(&manifest),
-        "updatedAt": metadata.as_ref().and_then(|m| m["updatedAt"].as_u64()).unwrap_or(settings.updated_at),
-    });
+    let mut metadata = source_metadata(id, &settings, legacy.as_ref())?;
+    collect_empty_directories(&app, &app, &mut metadata.directories).await?;
+    metadata.directories.sort();
+    metadata.directories.dedup();
+    let mut source = serde_json::to_value(metadata)?;
+    source["files"] = Value::Object(files);
     if !encodings.is_empty() {
         source["encodings"] = Value::Object(encodings);
     }
-    source["manifest"] = manifest_without_runtime(&source["manifest"]);
     Ok(Some(normalize_document(&source)?))
 }
 
 const PURPOSE_READ_BYTES: u64 = 64 * 1024;
 
-/// The raw `data-purpose` attribute of `app/index.html`, still HTML-encoded so the
-/// editor decodes it once. Reads only the first 64 KiB of that one file.
-async fn read_purpose(root: &Path, id: &str) -> String {
+async fn read_encoded_purpose(root: &Path, id: &str) -> String {
     use tokio::io::AsyncReadExt;
     let Ok(file) = tokio::fs::File::open(layout::sources(root, id).join("index.html")).await else { return String::new() };
     let mut head = Vec::new();
@@ -544,21 +530,55 @@ async fn read_purpose(root: &Path, id: &str) -> String {
     text.find(MARK).map(|at| &text[at + MARK.len()..]).and_then(|rest| rest.split('"').next()).unwrap_or_default().to_owned()
 }
 
-/// Reads the saved source metadata and the page's purpose without walking `app/` or opening other files.
 pub async fn read_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
     if !tokio::fs::try_exists(layout::sources(root, id)).await? { return Ok(None); }
     let settings = crate::Settings::read(root, id)?;
+    let legacy = read_legacy_metadata(root, id).await?;
+    let mut metadata = serde_json::to_value(source_metadata(id, &settings, legacy.as_ref())?)?;
+    metadata["purpose"] = Value::String(read_encoded_purpose(root, id).await);
+    Ok(Some(metadata))
+}
+
+async fn read_legacy_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
     let path = layout::private(root, id).join("sources.json");
-    let legacy = match tokio::fs::read(path).await { Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes).context("Saved source metadata is malformed.")?), Err(error) if error.kind() == std::io::ErrorKind::NotFound => None, Err(error) => return Err(error.into()) };
+    match tokio::fs::read(path).await {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).context("Saved source metadata is malformed.")?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceMetadata<'a> {
+    id: &'a str,
+    name: &'a str,
+    slug: &'a str,
+    manifest: Value,
+    directories: Vec<String>,
+    updated_at: u64,
+}
+
+fn source_metadata<'a>(
+    id: &'a str,
+    settings: &'a crate::Settings,
+    legacy: Option<&'a Value>,
+) -> Result<SourceMetadata<'a>> {
     let mut manifest = settings.manifest.clone();
     if let Some(object) = manifest.as_object_mut() { object.insert("visibility".into(), Value::String(settings.visibility.clone())); }
     let mut directory_names = settings.directories.iter().map(String::as_str).collect::<Vec<_>>();
-    directory_names.extend(legacy.as_ref().and_then(|m| m["directories"].as_array()).into_iter().flatten().filter_map(Value::as_str));
+    directory_names.extend(legacy.and_then(|m| m["directories"].as_array()).into_iter().flatten().filter_map(Value::as_str));
     let directories = canonical_directories(directory_names)?;
-    Ok(Some(json!({ "id": id, "name": legacy.as_ref().and_then(|m| m["name"].as_str()).unwrap_or(&settings.name), "slug": legacy.as_ref().and_then(|m| m["slug"].as_str()).unwrap_or(&settings.slug), "manifest": legacy.as_ref().and_then(|m| m.get("manifest")).unwrap_or(&manifest), "directories": directories, "updatedAt": legacy.as_ref().and_then(|m| m["updatedAt"].as_u64()).unwrap_or(settings.updated_at), "purpose": read_purpose(root, id).await })))
+    Ok(SourceMetadata {
+        id,
+        name: legacy.and_then(|m| m["name"].as_str()).unwrap_or(&settings.name),
+        slug: legacy.and_then(|m| m["slug"].as_str()).unwrap_or(&settings.slug),
+        manifest: legacy.and_then(|m| m.get("manifest")).cloned().unwrap_or(manifest),
+        directories,
+        updated_at: legacy.and_then(|m| m["updatedAt"].as_u64()).unwrap_or(settings.updated_at),
+    })
 }
 
-/// Returns settings with any legacy saved-source metadata folded in for export.
 pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Settings> {
     let mut settings = crate::Settings::read(root, id)?;
     let record_path = layout::record(root, id);
@@ -570,13 +590,7 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let path = layout::private(root, id).join("sources.json");
-    let legacy = match tokio::fs::read(path).await {
-        Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes).context("Saved source metadata is malformed.")?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    if let Some(legacy) = legacy {
+    if let Some(legacy) = read_legacy_metadata(root, id).await? {
         if let Some(name) = legacy["name"].as_str() { settings.name = name.to_owned(); }
         if let Some(slug) = legacy["slug"].as_str() { settings.slug = slug.to_owned(); }
         if let Some(updated_at) = legacy["updatedAt"].as_u64() { settings.updated_at = updated_at; }
@@ -592,18 +606,18 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
     Ok(settings)
 }
 
-fn collect_empty_directories<'a>(root: &'a Path, at: &'a Path, out: &'a mut Vec<Value>) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
+fn collect_empty_directories<'a>(root: &'a Path, at: &'a Path, out: &'a mut Vec<String>) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
   Box::pin(async move {
     let mut entries = tokio::fs::read_dir(at).await?;
     let mut occupied = false;
     while let Some(entry) = entries.next_entry().await? {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with('.') || name == "node_modules" { occupied = true; continue; }
+        if !source_entry(&name) { occupied = true; continue; }
         if entry.file_type().await?.is_dir() {
             occupied = true;
             if !collect_empty_directories(root, &entry.path(), out).await? {
-                out.push(Value::String(entry.path().strip_prefix(root)?.to_string_lossy().into_owned()));
+                out.push(entry.path().strip_prefix(root)?.to_string_lossy().into_owned());
             }
         } else { occupied = true; }
     }
@@ -903,18 +917,16 @@ mod tests {
     async fn a_release_writes_every_file_into_app_as_its_bytes_and_a_failed_one_puts_app_back() {
         let root = std::env::temp_dir().join(format!("konae-sources-{}", Uuid::new_v4()));
         let files: Files = [("index.html".to_owned(), b"<main></main>".to_vec()), ("public/logo.png".to_owned(), vec![0x89, 0, 0xff])].into();
-        let metadata = json!({"name":"A","slug":"a","manifest":{"version":1},"directories":[],"updatedAt":1});
-        let staged = stage_release(&root, "app_a", &files, &metadata).await.unwrap();
+        let staged = stage_release(&root, "app_a", &files, []).await.unwrap();
         assert!(!layout::sources(&root, "app_a").exists(), "staging leaves app/ alone");
-        staged.swap().await.unwrap();
-        staged.finish().await;
+        staged.swap().await.unwrap().finish().await;
         assert_eq!(std::fs::read(layout::sources(&root, "app_a").join("public/logo.png")).unwrap(), vec![0x89, 0, 0xff]);
 
         let next: Files = [("index.html".to_owned(), b"<main>2</main>".to_vec())].into();
-        let staged = stage_release(&root, "app_a", &next, &metadata).await.unwrap();
-        staged.swap().await.unwrap();
+        let staged = stage_release(&root, "app_a", &next, []).await.unwrap();
+        let installed = staged.swap().await.unwrap();
         assert_eq!(std::fs::read(layout::sources(&root, "app_a").join("index.html")).unwrap(), b"<main>2</main>");
-        staged.put_back().await;
+        installed.put_back().await;
         assert_eq!(std::fs::read(layout::sources(&root, "app_a").join("index.html")).unwrap(), b"<main></main>", "a failed release puts the old app/ back");
         assert!(layout::sources(&root, "app_a").join("public/logo.png").exists());
         let leftovers = std::fs::read_dir(layout::private(&root, "app_a")).unwrap()

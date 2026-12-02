@@ -4,7 +4,6 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import type { Storage, StorageWrite } from "@earendil-works/pi-durable";
 
-/** Browser transport for Konae's authenticated native Pi batch API. */
 export type DurableConversationInfo = {
   id: string;
   formatVersion: number;
@@ -72,7 +71,7 @@ export async function downloadDurableConversation(projectId: string, conversatio
   return await response.blob();
 }
 export type DurableExecutionLease = { generation: number; conversationId?: string | null; executorId: string | null; expiresAt: number | null; live: boolean; unresolvedEffects: boolean; stopRequested?: boolean; serverNow: number };
-export type DurableEffectReceipt = { callId: string; executorId: string; generation: number; tool: string; effectClass: string; state: string; observationCallId: string | null; createdAt: number; updatedAt: number; intent?: { origin?: string; sourceEntryId?: string; text?: string; declaredAt?: number } | null; refusal?: string | null };
+export type DurableEffectReceipt = { callId: string; executorId: string; generation: number; tool: string; effectClass: string; state: string; observationCallId: string | null; createdAt: number; updatedAt: number; intent?: { planId?: string; origin?: string; sourceEntryId?: string; text?: string; declaredAt?: number } | null; refusal?: string | null };
 
 export async function readDurableLease(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch): Promise<DurableExecutionLease> {
   const headers: Record<string,string> = {};
@@ -82,7 +81,6 @@ export async function readDurableLease(projectId: string, conversationId: string
   return await response.json() as DurableExecutionLease;
 }
 
-/** Ask the currently live browser for a cooperative stop, drain and release. */
 export async function requestDurableStop(projectId: string, conversationId: string, generation: number, requestId = crypto.randomUUID(), ownerId?: string, fetcher: typeof fetch = fetch): Promise<{ requested: boolean; requestId: string; executorId: string; generation: number }> {
   const headers: Record<string,string> = { "content-type": "application/json" };
   if (ownerId) headers["x-konae-owner-id"] = ownerId;
@@ -99,18 +97,22 @@ export async function readDurableEffects(projectId: string, conversationId: stri
   return (await response.json() as { items: DurableEffectReceipt[] }).items;
 }
 
+export async function readDurableEffect(projectId: string, conversationId: string, callId: string, ownerId?: string, fetcher: typeof fetch = fetch): Promise<Pick<DurableEffectReceipt, "callId" | "tool" | "state"> | null> {
+  const response = await fetcher(`/_konae/projects/${encodeURIComponent(projectId)}/conversations/${encodeURIComponent(conversationId)}/effects/${encodeURIComponent(callId)}`, { credentials: "same-origin", cache: "no-store", headers: ownerHeaders(ownerId) });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Could not inspect the project effect receipt (${response.status}).`);
+  return await response.json();
+}
+
 export type DurableStorageOptions = {
   projectId: string;
   conversationId: string;
   ownerId?: string;
   executorId?: string;
   fetch?: typeof fetch;
-  /** Previously inspected immutable prefix. Writer claim still rechecks the live high-water mark. */
   nativeSnapshot?: readonly { sequence: number; writes: StorageWrite[] }[];
   localOnly?: boolean;
-  /** Adds a checkpoint atomically with each batch. Build it from captured state; never await this Harness's context here. */
   checkpoint?: (writes: readonly StorageWrite[], sequence: number) => Promise<DurableCheckpointDraft | null>;
-  /** Advances the caller's inspected boundary only after the native receipt and local apply are complete. */
   onAcknowledged?: (sequence: number) => void;
   onLeaseLost?: (error: unknown) => void;
 };
@@ -125,11 +127,8 @@ export type DurableCheckpoint = { checkpointId: string; sequence: number; payloa
 type NativeReceipt = { requestId: string; stored: number; sequences: number[]; lastSeq: number; refused: string | null; checkpointStored?: boolean };
 type NativeBatch = { sequence: number; writes: StorageWrite[] };
 export type NativeBatchSnapshot = readonly NativeBatch[];
+type WriterLease = { generation: number; executorId: string };
 
-/**
- * The local MemoryStorage is only Pi's public materialized view. The authenticated
- * native API remains authoritative for shared records. Local-only runs use memory.
- */
 export async function openDurableStorage(options: DurableStorageOptions): Promise<Storage> {
   const memory = new MemoryStorage();
   if (options.localOnly) return memory;
@@ -137,7 +136,7 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
   const base = `/_konae/projects/${encodeURIComponent(options.projectId)}/conversations/${encodeURIComponent(options.conversationId)}`;
   let closed = false;
   let stopRequested = false;
-  let generation: number | null = null;
+  let writer: WriterLease | null = null;
   let leaseTimer: ReturnType<typeof setInterval> | null = null;
   let hydratedSeq = 0;
   const nativeSnapshot: NativeBatch[] = [];
@@ -157,23 +156,13 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
     return response;
   };
 
-  // Read pages in sequence order and feed them through the public MemoryStorage
-  // checker. Never decode, redact, or rewrite native records in this transport.
   if (options.nativeSnapshot) {
-    for (const batch of options.nativeSnapshot) {
-      memory.prepareCommit(batch.writes, batch.sequence as never).apply();
-      nativeSnapshot.push(batch);
-      hydratedSeq = batch.sequence;
-    }
+    hydrate(options.nativeSnapshot);
   } else {
     let after = 0;
     for (;;) {
       const page = await (await request(`${base}/batches?after=${after}&limit=250&maxBytes=786432`, { method: "GET" })).json() as { batches: NativeBatch[]; nextCursor: number | null };
-      for (const batch of page.batches) {
-        memory.prepareCommit(batch.writes, batch.sequence as never).apply();
-        nativeSnapshot.push(batch);
-        hydratedSeq = batch.sequence;
-      }
+      hydrate(page.batches);
       if (!page.batches.length || page.nextCursor === null || page.nextCursor === after) break;
       after = page.nextCursor;
     }
@@ -181,38 +170,39 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
 
   return new Proxy(memory, {
     get(target, property) {
-      if (property === "claimWriter") return async (expectedGeneration: number, executorId = options.executorId, continueExplicitly = false) => {
+      if (property === "claimWriter") return (expectedGeneration: number, executorId = options.executorId, continueExplicitly = false) => ordered(async () => {
+        if (closed) throw new Error("Conversation storage is closed.");
+        if (writer) throw new Error("Conversation writer has already been claimed.");
         if (!executorId || !continueExplicitly) throw new Error("Explicit Continue and a stable executor ID are required to start shared work.");
         const response = await request(`${base}/claim`, { method: "POST", body: JSON.stringify({ expectedGeneration, executorId, continueExplicitly }) });
-        const value = await response.json() as { generation: number };
-        const boundary = await readLastSeq();
-        if (boundary !== hydratedSeq) {
-          closed = true;
-          await target.close(BACKGROUND_CONTEXT);
-          throw new Error("Conversation history changed while claiming. Reload the conversation before continuing.");
+        const { generation } = await response.json() as { generation: number };
+        const claimed = { generation, executorId };
+        try {
+          if (await readLastSeq() !== hydratedSeq) {
+            throw new Error("Conversation history changed while claiming. Reload the conversation before continuing.");
+          }
+          if (closed) throw new Error("Conversation storage is closed.");
+        } catch (error) {
+          try { await closeView(); }
+          finally { await releaseWriter(claimed); }
+          throw error;
         }
-        generation = value.generation;
+        writer = claimed;
         leaseTimer = setInterval(() => {
-          if (closed || generation === null) return;
-          void request(`${base}/renew`, { method: "POST", body: JSON.stringify({ generation, executorId }) }).then(async (renewal) => {
-            const state = await renewal.json() as { stopRequested?: boolean };
-            if (state.stopRequested) await loseLease(new Error("Another device requested a cooperative stop. The current turn is draining before release."), true);
-          }).catch((error) => loseLease(error));
+          if (closed || stopRequested) return;
+          void renewWriter(claimed).catch((error) => loseLease(error));
         }, 15_000);
-        return value.generation;
-      };
+        return generation;
+      });
       if (property === "assertLease") return async () => {
-        if (closed || stopRequested || generation === null || !options.executorId) throw new Error("Shared project execution is no longer active.");
-        const renewal = await request(`${base}/renew`, { method: "POST", body: JSON.stringify({ generation, executorId: options.executorId }) });
-        const state = await renewal.json() as { stopRequested?: boolean };
-        if (state.stopRequested) {
-          await loseLease(new Error("Another device requested a cooperative stop. The current turn is draining before release."), true);
-          throw new Error("A cooperative stop was requested for this project.");
-        }
+        if (closed || stopRequested || !writer) throw new Error("Shared project execution is no longer active.");
+        if (await renewWriter(writer)) throw new Error("A cooperative stop was requested for this project.");
+        if (closed || stopRequested) throw new Error("Shared project execution is no longer active.");
       };
       if (property === "commit") return (batches: readonly (readonly StorageWrite[])[], receive: (index: number, seq: never) => void, _context: Context) => ordered(async () => {
         if (closed) throw new Error("Conversation storage is closed.");
-        if (generation === null) throw new Error("Conversation writer has not been claimed.");
+        if (!writer) throw new Error("Conversation writer has not been claimed.");
+        const { generation } = writer;
         let stored = 0;
         const acknowledgements: number[] = [];
         const acknowledge = () => acknowledgements.forEach((seq, index) => receive(index, seq as never));
@@ -228,20 +218,17 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
           try { receipt = await sendCommit(exactBody, requestId); }
           catch (failure) {
             if (failure instanceof HttpFailure && failure.status === 422) {
-              // Keep the backend's validation/refusal wording intact.
               acknowledge();
               return { stored, refused: new Error(refusalMessage(failure)) };
             }
             if (failure instanceof HttpFailure && failure.status < 500) {
-              closed = true;
-              await target.close(BACKGROUND_CONTEXT);
+              await closeView();
               throw failure;
             }
             try { receipt = await readReceipt(requestId); }
             catch (missing) {
               if (!(missing instanceof MissingReceipt)) {
-                closed = true;
-                await target.close(BACKGROUND_CONTEXT);
+                await closeView();
                 throw missing;
               }
               try { receipt = await sendCommit(exactBody, requestId); }
@@ -251,18 +238,16 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
                   return { stored, refused: new Error(refusalMessage(retryFailure)) };
                 }
                 if (retryFailure instanceof HttpFailure && retryFailure.status < 500) {
-                  closed = true;
-                  await target.close(BACKGROUND_CONTEXT);
+                  await closeView();
                   throw retryFailure;
                 }
                 try { receipt = await readReceipt(requestId); }
-                catch { closed = true; await target.close(BACKGROUND_CONTEXT); throw retryFailure; }
+                catch { await closeView(); throw retryFailure; }
               }
             }
           }
           if (receipt.requestId !== requestId || receipt.stored !== 1 || receipt.sequences.length !== 1 || receipt.sequences[0] !== prepared.seq || receipt.lastSeq !== prepared.seq || (checkpoint !== undefined && receipt.checkpointStored !== true)) {
-            closed = true;
-            await target.close(BACKGROUND_CONTEXT);
+            await closeView();
             throw new Error("Native conversation receipt does not match the committed Pi batch.");
           }
           prepared.apply();
@@ -277,7 +262,8 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
       });
       if (property === "mintId") return () => ordered(async () => {
         if (closed) throw new Error("Conversation storage is closed.");
-        if (generation === null) throw new Error("Conversation writer has not been claimed.");
+        if (!writer) throw new Error("Conversation writer has not been claimed.");
+        const { generation } = writer;
         const candidate = await target.mintId();
         const response = await request(`${base}/ids`, { method: "POST", body: JSON.stringify({ generation, candidate }) });
         return (await response.json() as { id: number }).id as never;
@@ -287,28 +273,53 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
       if (property === "nativeSnapshot") return nativeSnapshot;
       if (property === "lastSequence") return async () => readLastSeq();
       if (property === "close") return async (context: Context = BACKGROUND_CONTEXT) => {
-        if (closed) return;
-        closed = true;
-        if (leaseTimer) clearInterval(leaseTimer);
-        leaseTimer = null;
-        const value = Reflect.get(target, property, target);
-        if (typeof value === "function") await value.call(target, context);
-        if (generation !== null && options.executorId) {
-          await request(`${base}/release`, { method: "POST", body: JSON.stringify({ generation, executorId: options.executorId }) }).catch(() => undefined);
-        }
+        const claimed = writer;
+        writer = null;
+        try { await closeView(context); }
+        finally { if (claimed) await releaseWriter(claimed); }
       };
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? (...args: unknown[]) => ordered(() => Promise.resolve(Reflect.apply(value, target, args))) : value;
     },
   }) as Storage;
 
-  async function loseLease(error: unknown, cooperative = false) {
-    if (closed || stopRequested) return;
-    if (cooperative) stopRequested = true;
-    else closed = true;
+  function hydrate(batches: readonly NativeBatch[]) {
+    for (const batch of batches) {
+      memory.prepareCommit(batch.writes, batch.sequence as never).apply();
+      nativeSnapshot.push(batch);
+      hydratedSeq = batch.sequence;
+    }
+  }
+
+  function stopRenewal() {
     if (leaseTimer) clearInterval(leaseTimer);
     leaseTimer = null;
-    if (!cooperative) await memory.close(BACKGROUND_CONTEXT).catch(() => undefined);
+  }
+
+  async function closeView(context: Context = BACKGROUND_CONTEXT) {
+    if (closed) return;
+    closed = true;
+    stopRenewal();
+    await memory.close(context);
+  }
+
+  async function releaseWriter(lease: WriterLease) {
+    await request(`${base}/release`, { method: "POST", body: JSON.stringify(lease) }).catch(() => undefined);
+  }
+
+  async function renewWriter(lease: WriterLease) {
+    const renewal = await request(`${base}/renew`, { method: "POST", body: JSON.stringify(lease) });
+    const { stopRequested: shouldDrain } = await renewal.json() as { stopRequested?: boolean };
+    if (shouldDrain) await loseLease(new Error("Another device requested a cooperative stop. The current turn is draining before release."), true);
+    return shouldDrain;
+  }
+
+  async function loseLease(error: unknown, cooperative = false) {
+    if (closed || stopRequested) return;
+    if (cooperative) {
+      stopRequested = true;
+      stopRenewal();
+    } else await closeView().catch(() => undefined);
     options.onLeaseLost?.(error);
   }
 
@@ -328,16 +339,6 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
     if (!response.ok) throw new HttpFailure(response.status, "", `Could not read conversation receipt (${response.status}).`);
     return await response.json() as NativeReceipt;
   }
-  async function fetchAllBatches() {
-    const all: NativeBatch[] = [];
-    let cursor = 0;
-    for (;;) {
-      const page = await (await request(`${base}/batches?after=${cursor}&limit=250&maxBytes=786432`, { method: "GET" })).json() as { batches: NativeBatch[]; nextCursor: number | null };
-      all.push(...page.batches);
-      if (!page.batches.length || page.nextCursor === null || page.nextCursor === cursor) return all;
-      cursor = page.nextCursor;
-    }
-  }
   async function readLastSeq() {
     const info = await (await request(base, { method: "GET" })).json() as DurableConversationInfo;
     return info.lastSeq;
@@ -349,7 +350,13 @@ async function prepareAtomicCheckpoint(options: DurableStorageOptions, draft: Du
   for (const blob of draft.blobs ?? []) {
     const digest = await sha256(blob.bytes);
     let uploaded = cache.get(digest);
-    if (!uploaded) { uploaded = uploadDurableBlob(options, blob.bytes, options.fetch ?? fetch, digest); cache.set(digest, uploaded); }
+    if (!uploaded) {
+      uploaded = uploadDurableBlob(options, blob.bytes, options.fetch ?? fetch, digest).catch((error) => {
+        cache.delete(digest);
+        throw error;
+      });
+      cache.set(digest, uploaded);
+    }
     blobs[blob.key] = await uploaded;
   }
   return { id: draft.id ?? crypto.randomUUID(), payload: { ...draft.payload, blobFiles: { ...(draft.payload.blobFiles as Record<string, string> | undefined), ...blobs }, blobs: [...new Set([...(Array.isArray(draft.payload.blobs) ? draft.payload.blobs as string[] : []), ...Object.values(blobs)])] } };
@@ -389,12 +396,10 @@ async function readCheckpointSelection(options: Pick<DurableStorageOptions, "pro
   return (await response.json() as { items: DurableCheckpoint[] }).items[0] ?? null;
 }
 
-/** Reads only the latest checkpoint metadata and files; preserves the owner route and sequence fence. */
 export function readLatestDurableCheckpoint(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, fetcher: typeof fetch = fetch) {
   return readCheckpointSelection(options, new URLSearchParams({ latest: "true" }), fetcher);
 }
 
-/** Reads one immutable checkpoint by owner-scoped ID. */
 export function readDurableCheckpoint(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, checkpointId: string, fetcher: typeof fetch = fetch) {
   return readCheckpointSelection(options, new URLSearchParams({ checkpoint_id: checkpointId }), fetcher);
 }
@@ -410,11 +415,13 @@ class HttpFailure extends Error {
 }
 
 function refusalMessage(failure: HttpFailure) {
+  const fallback = failure.body || failure.message;
   try {
     const parsed = JSON.parse(failure.body) as { error?: unknown };
-    if (typeof parsed.error === "string") return parsed.error;
-  } catch { /* the native refusal body may already be a plain sentence */ }
-  return failure.body || failure.message;
+    return typeof parsed?.error === "string" ? parsed.error : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 export async function createDurableConversation(projectId: string, ownerId?: string, fetcher: typeof fetch = fetch, title = "New conversation", id: string = crypto.randomUUID()): Promise<DurableConversationInfo> {
@@ -439,7 +446,6 @@ export type LocalHistoryAttachment = {
   continuation: { eligible: boolean; reasons: string[] };
 };
 
-/** Explicitly copy a local transcript and its proposal checkpoint into an owned Project. Never saves Project sources. */
 export async function attachLocalHistory(options: {
   project: { id: string; revision: number; files: Record<string, string>; encodings?: Record<string, "base64">; modules?: Record<string, unknown> };
   ownerId: string;
@@ -554,7 +560,6 @@ export async function readDurableConversation(projectId: string, conversationId:
 }
 
 
-/** Store private result detail out of first-page native records; callers keep the exact model text separately. */
 export async function uploadDurableDetail(options: DurableStorageOptions, value: unknown, fetcher: typeof fetch = fetch) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   if (bytes.byteLength > 1024 * 1024) throw new Error("Structured tool detail exceeds the 1 MiB conversation detail limit.");

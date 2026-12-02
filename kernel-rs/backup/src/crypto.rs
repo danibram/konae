@@ -6,7 +6,6 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 
-/// Seals files and signs manifests with separate keys derived from the same secret.
 pub struct CopyKey {
     pub(crate) blocks_root: hkdf::Prk,
     key: LessSafeKey,
@@ -15,8 +14,6 @@ pub struct CopyKey {
 }
 
 impl CopyKey {
-    /// The `keyCheck` a sealed manifest carries. It tells two secrets apart
-    /// without revealing either.
     pub fn fingerprint(&self) -> &str {
         &self.check
     }
@@ -40,9 +37,6 @@ impl CopyKey {
         hex::decode(mac).is_ok_and(|mac| hmac::verify(&self.manifest_mac, &manifest_message(copy, manifest), &mac).is_ok())
     }
 
-    /// Seals one file. The copy ID and the file's path are the associated
-    /// data, so a sealed file moved to another copy or path does not open.
-    /// The output is the nonce followed by the ciphertext and its tag.
     pub fn seal(&self, copy: &str, path: &str, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
         let mut nonce = [0u8; NONCE_LEN];
         SystemRandom::new().fill(&mut nonce).map_err(|_| anyhow::anyhow!("Could not generate a nonce."))?;
