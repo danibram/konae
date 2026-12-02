@@ -6,6 +6,12 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### Removed
+
+- S3 File Store now uses bucket-root keys only. If `files-store.json` still records `files/`, migrate with v0.14.4 before upgrading. [Upgrade file keys](./docs/operate.md#file-bytes-in-a-bucket)
+
 ## [0.14.4] - 2026-12-02
 
 ### Changed

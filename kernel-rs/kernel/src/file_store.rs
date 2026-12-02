@@ -409,6 +409,10 @@ pub(crate) async fn read_marker(data_root: &Path) -> Result<Option<serde_json::V
         Ok(bytes) => {
             let marker: serde_json::Value = serde_json::from_slice(&bytes)
                 .with_context(|| format!("{MARKER_FILE} is not valid JSON."))?;
+            ensure!(
+                marker.get("prefix").is_none_or(|prefix| prefix == ""),
+                "{MARKER_FILE} records an unsupported S3 key layout. Upgrade the file store with version 0.14.4 before starting this version."
+            );
             Ok(Some(marker))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -456,31 +460,22 @@ impl Files {
         Self::open(data_root, FileLimits::from_env()?, configured_s3()?).await
     }
 
-    pub async fn open(data_root: &Path, limits: FileLimits, settings: Option<S3Settings>) -> Result<Self> {
-        Self::open_with_namespace(data_root, limits, settings, String::new()).await
-    }
-
     pub(crate) async fn conversion_source(data_root: &Path, target: &S3Settings) -> Result<Self> {
         let limits = FileLimits::from_env()?;
         let recorded = read_marker(data_root).await?.unwrap_or_else(|| describe(None));
         let wanted = describe(Some(target));
-        let settings = if root_marker_matches(&recorded, &wanted) || legacy_marker_matches(&recorded, &wanted) {
+        let settings = if root_marker_matches(&recorded, &wanted) {
             Some(target.clone())
         } else {
             S3Settings::from_env()?
         };
-        if let Some(source) = settings.as_ref().filter(|source| legacy_marker_matches(&recorded, &describe(Some(source)))) {
-            let store = S3Store::with_prefix(source.clone(), "files/".into());
-            return Ok(Self::new(Arc::new(store), limits));
-        }
         Self::open(data_root, limits, settings).await
     }
 
-    async fn open_with_namespace(
+    pub async fn open(
         data_root: &Path,
         limits: FileLimits,
         settings: Option<S3Settings>,
-        namespace: String,
     ) -> Result<Self> {
         let wanted = describe(settings.as_ref());
         match read_marker(data_root).await? {
@@ -488,26 +483,6 @@ impl Files {
                 if recorded != wanted {
                     write_marker(data_root, &wanted).await?;
                 }
-            }
-            Some(recorded) if legacy_marker_matches(&recorded, &wanted) => {
-                let store = S3Store::with_prefix(settings.clone().context("Legacy S3 marker has no configured bucket.")?, namespace.clone());
-                let legacy = S3Store::with_prefix(store.settings.clone(), format!("{namespace}files/"));
-                for deployment in LocalFolder::new(data_root).deployments().await? {
-                    let Some(files) = indexed_files(data_root, &deployment).await? else { continue };
-                    for (id, size) in files {
-                        let blob = store.get(&deployment, &id, None).await?
-                            .with_context(|| format!("Indexed file {id} of Deployment {deployment} is not verified at the new S3 key. Run files-migrate --to s3 while the old bucket is configured."))?;
-                        ensure!(blob.length == size, "Indexed file {id} of Deployment {deployment} has {} bytes at the new S3 key, expected {size}. Run files-migrate --to s3 while the old bucket is configured.", blob.length);
-                        if let Some(old) = legacy.get(&deployment, &id, None).await? {
-                            let (_, new_digest) = blob_digest(blob).await?;
-                            let (_, old_digest) = blob_digest(old).await?;
-                            ensure!(new_digest == old_digest, "Indexed file {id} of Deployment {deployment} differs between the old and new S3 keys. Run files-migrate --to s3 while the old bucket is configured.");
-                        } else {
-                            ensure!(store.owns_object(&deployment, &id).await?, "Indexed file {id} of Deployment {deployment} has no ownership metadata at the new S3 key. Run files-migrate --to s3 while the old bucket is configured.");
-                        }
-                    }
-                }
-                write_marker(data_root, &wanted).await?;
             }
             Some(recorded) if recorded["store"] == "local" && settings.is_some() && local_files_empty(data_root).await? => {
                 write_marker(data_root, &wanted).await?;
@@ -531,7 +506,7 @@ impl Files {
             }
         }
         let store: Arc<dyn FileStore> = match settings {
-            Some(settings) => Arc::new(S3Store::with_prefix(settings, namespace)),
+            Some(settings) => Arc::new(S3Store::new(settings)),
             None => Arc::new(LocalFolder::new(data_root)),
         };
         Ok(Self::new(store, limits))
@@ -546,10 +521,6 @@ fn same_s3_bucket(recorded: &serde_json::Value, wanted: &serde_json::Value) -> b
 
 fn root_marker_matches(recorded: &serde_json::Value, wanted: &serde_json::Value) -> bool {
     recorded == wanted || (recorded["prefix"] == "" && same_s3_bucket(recorded, wanted))
-}
-
-fn legacy_marker_matches(recorded: &serde_json::Value, wanted: &serde_json::Value) -> bool {
-    recorded["prefix"] == "files/" && same_s3_bucket(recorded, wanted)
 }
 
 /// The IDs and sizes a Deployment's index names, or none without an index.
@@ -805,17 +776,11 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             let settings = configured_s3()?.context("files-migrate needs the S3 settings of the bucket, in both directions.")?;
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
-            let legacy_transition = to == "s3" && legacy_marker_matches(&recorded, &bucket);
-            let recovery = if storage.as_ref().is_some_and(|config| !config.bootstrap) && !legacy_transition {
+            let recovery = if storage.as_ref().is_some_and(|config| !config.bootstrap) {
                 Some(recover_files_command(&data_root, installation).await?)
             } else { None };
             let local = LocalFolder::new(&data_root);
-            let s3 = S3Store::new(settings.clone());
-            if legacy_transition {
-                convert_files(&data_root, &s3, &settings).await?;
-                println!("Verified indexed files in {}.", spoken(&bucket));
-                return Ok(true);
-            }
+            let s3 = S3Store::new(settings);
             let recorded = if recovery.is_some() {
                 read_marker(&data_root).await?.unwrap_or(recorded)
             } else {
