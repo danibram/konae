@@ -161,7 +161,7 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
     let Some(observed) = deployment_for(state, headers).await else {
         return Err(error(StatusCode::NOT_FOUND, "Deployment not found."));
     };
-    let release_guard = crate::named_lock(state, &format!("publish:{}", observed.id), false).await;
+    let release_guard = crate::AppLock::Publication.acquire(state, &observed.id, false).await;
     let Some(deployment) = crate::deployment_by_id(state, &observed.id).await else {
         return Err(error(StatusCode::NOT_FOUND, "Deployment not found."));
     };
@@ -428,12 +428,20 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
                     Err(e) => Err(e),
                 }
             } else if name == "actions_invoke" {
-                let (result, read) = runtime_action(&state, &headers, &arguments, deferred_app).await;
+                let response = crate::actions::invoke_action_pinned(
+                    state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::Sdk(actor.clone()),
+                    arguments["name"].as_str().unwrap().to_owned(), headers.clone(),
+                    arguments.get("input").cloned().unwrap_or(json!({})), deferred_app,
+                ).await;
+                let (result, read) = runtime_action_result(response);
                 read_response = read;
                 result
             } else if published_action_tool {
                 match actor.clone() {
-                    Some(actor) => response_value(crate::actions::invoke_action_pinned(state.clone(), deployment.clone(), actor, name.to_owned(), headers.clone(), arguments.clone()).await).await,
+                    Some(actor) => runtime_action_result(crate::actions::invoke_action_pinned(
+                        state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::AppMcp(actor),
+                        name.to_owned(), headers.clone(), arguments.clone(), None,
+                    ).await).0,
                     None => Err(anyhow::anyhow!("authentication-required")),
                 }
             } else {
@@ -825,12 +833,12 @@ async fn runtime_action(
         deferred_app,
     )
     .await;
-    if response.status() == StatusCode::TOO_MANY_REQUESTS {
-        let wait = response.headers().get(header::RETRY_AFTER).and_then(|value| value.to_str().ok()).and_then(|value| value.parse().ok()).unwrap_or(1);
-        return (Err(limits::Busy(std::time::Duration::from_secs(wait)).into()), false);
-    }
-    let read = response.extensions().get::<super::http::DatabaseReadResponse>().is_some();
-    (response_value(response).await, read)
+    runtime_action_result(response)
+}
+
+fn runtime_action_result(reply: crate::actions::ActionReply) -> (Result<Value>, bool) {
+    let read = reply.database_read && !reply.result.as_ref().is_err_and(|failure| failure.is_busy());
+    (reply.result.map_err(crate::actions::ActionFailure::into_tool_error), read)
 }
 
 

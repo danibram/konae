@@ -12,21 +12,29 @@ use super::settings::released_settings;
 /// Persists the applied Deployment while keeping editable settings.
 pub async fn persist_deployment(state: &AppState, deployment: &Deployment) -> Result<()> {
     let id = &deployment.id;
-    let _serve = crate::named_lock(state, &format!("serve:{id}"), true).await;
+    let _serve = crate::AppLock::Serving.acquire(state, id, true).await;
     let _database = crate::database_lock(state, id).await;
     state.app_recovery.ensure_available(id)?;
     let previous = Recorded::read(&state.data_root, id).await;
     let result = async {
         persist_applied(state, deployment, None, None).await?;
         let references = crate::installation::source_objects::capture_configuration(&state.data_root, id).await?;
-        if state.app_recovery.protects(id) {
+        let protected = state.app_recovery.protects(id);
+        anyhow::ensure!(protected || references.is_none(),
+            "Recover this app's storage before changing its published configuration.");
+        let publication = references.map(|references| {
+            super::publication::Publication::prepare(
+                &state.data_root, id, Some(references.draft), references.released, None, Value::Null,
+            )
+        }).transpose()?;
+        if protected {
             state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
-        } else if references.is_some() {
-            anyhow::bail!("Recover this app's storage before changing its published configuration.");
         }
-        if let Err(failure) = crate::installation::source_objects::confirm_configuration(&state.data_root, id, references.as_ref()) {
-            state.app_recovery.mark_unavailable(id);
-            return Err(failure);
+        if let Some(publication) = publication {
+            if let Err(failure) = publication.confirm(state) {
+                state.app_recovery.mark_unavailable(id);
+                return Err(failure);
+            }
         }
         Ok(())
     }.await;
@@ -76,25 +84,32 @@ async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_dig
     if released.source_digest.is_none() { released.source_digest = recovered.source_digest; }
     released.artifact_digest = artifact_digest.map(str::to_owned).or(recovered.artifact_digest);
     settings.released = Some(released.clone());
-    persist_settings_and_record(state, deployment, settings, released).await
+    persist_settings_and_record(&state.data_root, deployment, settings, released).await
 }
 
 /// Persists the new source and artifact state after a successful release.
 pub async fn persist_release(state: &AppState, deployment: &Deployment, artifact_digest: &str, directories: &[String], schema_transforms: Option<&str>, initial_modules: Option<&std::collections::BTreeMap<String, Value>>) -> Result<()> {
+    persist_release_at(&state.data_root, deployment, artifact_digest, directories, schema_transforms, initial_modules).await
+}
+
+pub(super) async fn persist_release_at(root: &Path, deployment: &Deployment, artifact_digest: &str, directories: &[String], schema_transforms: Option<&str>, initial_modules: Option<&std::collections::BTreeMap<String, Value>>) -> Result<()> {
     let mut settings = Settings::of(deployment);
-    modules::preserve_release_state(&mut settings, Settings::read(&state.data_root, &deployment.id).ok(), initial_modules);
+    modules::preserve_release_state(&mut settings, Settings::read(root, &deployment.id).ok(), initial_modules);
+    if let Some(validated) = initial_modules {
+        settings.modules.clone_from(validated);
+    }
     crate::functions::enable_cron_modules(&mut settings.modules, deployment.server.as_ref().map(|server| &server.manifest));
     settings.directories = directories.to_vec();
     let mut released = settings.released.clone().expect("Settings::of records released settings");
     released.artifact_digest = Some(artifact_digest.to_owned());
     released.schema_transforms = schema_transforms.map(str::to_owned);
     settings.released = Some(released.clone());
-    persist_settings_and_record(state, deployment, settings, released).await
+    persist_settings_and_record(root, deployment, settings, released).await
 }
 
-pub(crate) async fn persist_settings_and_record(state: &AppState, deployment: &Deployment, settings: Settings, released: ReleasedSettings) -> Result<()> {
-    let settings_path = layout::settings(&state.data_root, &deployment.id);
-    let record_path = layout::record(&state.data_root, &deployment.id);
+pub(crate) async fn persist_settings_and_record(root: &Path, deployment: &Deployment, settings: Settings, released: ReleasedSettings) -> Result<()> {
+    let settings_path = layout::settings(root, &deployment.id);
+    let record_path = layout::record(root, &deployment.id);
     let settings_before = match tokio::fs::read(&settings_path).await {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -112,7 +127,7 @@ pub(crate) async fn persist_settings_and_record(state: &AppState, deployment: &D
         actions: deployment.actions.clone(), artifact_version: deployment.artifact_version.clone(), released: Some(released),
     };
     let record_bytes = serde_json::to_vec_pretty(&installed)?;
-    tokio::fs::create_dir_all(layout::private(&state.data_root, &deployment.id)).await?;
+    tokio::fs::create_dir_all(layout::private(root, &deployment.id)).await?;
     write_atomic(&settings_path, &settings_bytes).await?;
     if let Err(error) = write_atomic(&record_path, &record_bytes).await {
         let settings_restore = restore_optional(&settings_path, settings_before.as_deref()).await;

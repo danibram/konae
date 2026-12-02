@@ -16,6 +16,28 @@ pub async fn authenticate_deployment(
     deployment: &Deployment,
     headers: &HeaderMap,
 ) -> std::result::Result<Option<AuthUser>, Response> {
+    authenticate_session(state, deployment, headers).await.map_err(IdentityFailure::response)
+}
+
+pub(crate) enum IdentityFailure {
+    Busy(std::time::Duration),
+    Storage(String),
+}
+
+impl IdentityFailure {
+    fn response(self) -> Response {
+        match self {
+            Self::Busy(wait) => http::rate_limited(wait),
+            Self::Storage(message) => error(StatusCode::INTERNAL_SERVER_ERROR, &message),
+        }
+    }
+}
+
+pub(crate) async fn authenticate_session(
+    state: &AppState,
+    deployment: &Deployment,
+    headers: &HeaderMap,
+) -> Result<Option<AuthUser>, IdentityFailure> {
     let token = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer ")).map(str::to_owned)
         .or_else(|| cookie_value(headers, &app_cookie_name(state, &deployment.id, headers)));
     let Some(token) = token.filter(|token| !token.is_empty() && token.len() <= 128) else {
@@ -24,9 +46,9 @@ pub async fn authenticate_deployment(
     let path = layout::identity(&state.data_root, &deployment.id);
     let scope = auth::deployment_scope(&deployment.id);
     let verification = state.accounts.verification;
-    runtime_identity(state, &deployment.id, move || auth::runtime_session(&path, &scope, verification, &token))
+    read_identity(state, &deployment.id, move || auth::runtime_session(&path, &scope, verification, &token))
         .await?
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
+        .map_err(|e| IdentityFailure::Storage(e.to_string()))
 }
 
 /// The blocking task owns the lock until SQLite closes or returns its connection.
@@ -35,15 +57,23 @@ pub(crate) async fn runtime_identity<T: Send + 'static>(
     deployment: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> std::result::Result<T, Response> {
+    read_identity(state, deployment, work).await.map_err(IdentityFailure::response)
+}
+
+async fn read_identity<T: Send + 'static>(
+    state: &AppState,
+    deployment: &str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, IdentityFailure> {
     let guard = named_lock(state, &format!("identity:{deployment}"), false).await;
-    let permit = state.guards.statement_permit(deployment).await.map_err(http::rate_limited)?;
+    let permit = state.guards.statement_permit(deployment).await.map_err(IdentityFailure::Busy)?;
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
         let _permit = permit;
         work()
     })
     .await
-    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
+    .map_err(|e| IdentityFailure::Storage(e.to_string()))
 }
 
 /// The app session cookie's name for a request to a Deployment.

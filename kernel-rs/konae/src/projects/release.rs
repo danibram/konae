@@ -287,7 +287,7 @@ pub(crate) async fn plan(
     let artifact_sha256 =
         transfers::transfer(state, principal, &json!({"transferId": transfer_id}))?["sha256"]
             .clone();
-    let _guard = database_lock(state, &format!("project:{}", input.project.id)).await;
+    let _guard = kernel::AppLock::Project.acquire(state, &input.project.id, true).await;
     let (_, revision) = mcp::owned_project(state, owner, &input.project.id, "publish")?;
     let source_revision: u64 = mcp::store(state)?.query_row(
         "SELECT sources FROM projects WHERE id=?1",
@@ -344,68 +344,66 @@ pub(crate) async fn apply(
     principal: &str,
     a: &Value,
 ) -> Result<Value> {
-    crate::copies::Pending::through_catalogue(async {
-            let id = a["planId"].as_str().unwrap();
-            let row: (String,u64,String,u64,Option<String>,Option<String>,u64)=mcp::store(state)?.query_row("SELECT project,revision,transfer,expires,receipt,sources,source_revision FROM plans WHERE id=?1 AND owner=?2",params![id,owner.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
-            let (_, _) = mcp::owned_project(state, owner, &row.0, "publish")?;
-            if let Some(deployment) = find_project_deployment(&*state.deployments.read().await, &row.0) {
-                state.kernel.app_recovery.ensure_available(&deployment.id)?;
-            }
-            let _guard = database_lock(state, &format!("project:{}", row.0)).await;
-            let (mut metadata, revision) = mcp::owned_project(state, owner, &row.0, "publish")?;
-            let receipt: Option<String> =
-                mcp::store(state)?
-                    .query_row("SELECT receipt FROM plans WHERE id=?1", [id], |r| r.get(0))?;
-            if let Some(receipt) = receipt {
-                return Ok(serde_json::from_str(&receipt)?);
-            }
-            anyhow::ensure!(row.3 > now_ms(), "Release plan expired.");
-            anyhow::ensure!(
-                revision == row.1,
-                "Project revision changed. Create a new release plan."
-            );
-            let source_revision: u64 = mcp::store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [&row.0], |r| r.get(0))?;
-            if source_revision != row.6 {
-                return Err(source_revision_refusal(row.6));
-            }
-            let mut input = release_input(state, principal, &row.2, row.5.as_deref(), None).await?;
-            anyhow::ensure!(input.project.id == row.0, "Artifact belongs to another project.");
+    let id = a["planId"].as_str().unwrap();
+    let plan = mcp::store(state)?.query_row(
+        "SELECT project, revision, transfer, expires, sources, source_revision
+         FROM plans WHERE id=?1 AND owner=?2",
+        params![id, owner.id],
+        |r| Ok(ReleasePlan {
+            project: r.get(0)?,
+            revision: r.get(1)?,
+            transfer: r.get(2)?,
+            expires: r.get(3)?,
+            sources: r.get(4)?,
+            source_revision: r.get(5)?,
+        }),
+    )?;
+    mcp::owned_project(state, owner, &plan.project, "publish")?;
+    if let Some(deployment) = find_project_deployment(&*state.deployments.read().await, &plan.project) {
+        state.kernel.app_recovery.ensure_available(&deployment.id)?;
+    }
+    let _guard = kernel::AppLock::Project.acquire(state, &plan.project, true).await;
+    let (mut metadata, revision) = mcp::owned_project(state, owner, &plan.project, "publish")?;
+    let receipt: Option<String> =
+        mcp::store(state)?
+            .query_row("SELECT receipt FROM plans WHERE id=?1", [id], |r| r.get(0))?;
+    if let Some(receipt) = receipt {
+        return Ok(serde_json::from_str(&receipt)?);
+    }
+    anyhow::ensure!(plan.expires > now_ms(), "Release plan expired.");
+    anyhow::ensure!(
+        revision == plan.revision,
+        "Project revision changed. Create a new release plan."
+    );
+    let source_revision: u64 = mcp::store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [&plan.project], |r| r.get(0))?;
+    if source_revision != plan.source_revision {
+        return Err(source_revision_refusal(plan.source_revision));
+    }
+    let mut input = release_input(state, principal, &plan.transfer, plan.sources.as_deref(), None).await?;
+    anyhow::ensure!(input.project.id == plan.project, "Artifact belongs to another project.");
 
-            input.contact_email = contact_email(state, owner, &row.0, input.contact_email.as_deref()).await?;
+    input.contact_email = contact_email(state, owner, &plan.project, input.contact_email.as_deref()).await?;
+    input.schema_confirmation = a["confirmSchema"].as_str().map(str::to_owned);
+    metadata["name"] = json!(input.project.name);
+    metadata["slug"] = json!(input.project.slug);
+    metadata["manifest"] = input.project.manifest.clone();
+    let release = kernel::deployments::ProjectRelease {
+        plan: id.to_owned(),
+        owner: owner.id.clone(),
+        revision,
+        sources_revision: source_revision,
+        metadata,
+    };
+    kernel::deployments::deploy_project(state, input, release).await
+}
 
-
-            input.schema_confirmation = a["confirmSchema"].as_str().map(str::to_owned);
-            metadata["name"] = json!(input.project.name);
-            metadata["slug"] = json!(input.project.slug);
-            metadata["manifest"] = input.project.manifest.clone();
-            let receipt = response_value(deploy_input(state, input).await).await?;
-            let reference = match kernel::installation::source_objects::capture(&state.data_root, &row.0).await {
-                Ok(reference) => reference,
-                Err(failure) => {
-                    if state.kernel.app_recovery.protects(&row.0) { state.kernel.app_recovery.mark_unavailable(&row.0); }
-                    return Err(failure);
-                }
-            };
-            kernel::enroll_storage_app(&state.kernel, &row.0).await?;
-            let confirm = (|| -> Result<()> {
-                let mut db = mcp::store(state)?;
-                let tx = db.transaction()?;
-                anyhow::ensure!(tx.execute("UPDATE projects SET revision=revision+1,sources=sources+1,body=?4 WHERE id=?1 AND owner=?2 AND revision=?3 AND sources=?5",params![row.0,owner.id,revision,metadata.to_string(),source_revision])? == 1, "The project changed before the release receipt could be recorded.");
-                tx.execute(
-                    "UPDATE plans SET receipt=?1 WHERE id=?2",
-                    params![receipt.to_string(), id],
-                )?;
-                kernel::installation::source_objects::set_reference(&tx, &row.0, "draft", reference.as_deref())?;
-                kernel::installation::source_objects::set_reference(&tx, &row.0, "released", reference.as_deref())?;
-                tx.commit()?;
-                Ok(())
-            })();
-            if let Err(failure) = confirm {
-                if state.kernel.app_recovery.protects(&row.0) { state.kernel.app_recovery.mark_unavailable(&row.0); }
-                return Err(failure);
-            }
-            Ok(receipt)
-        }).await
+struct ReleasePlan {
+    project: String,
+    revision: u64,
+    transfer: String,
+    expires: u64,
+    sources: Option<String>,
+    source_revision: u64,
 }
 
 const IMPORT_REPLACE: &str = "replace must be sources, data or both.";
@@ -455,9 +453,9 @@ pub(crate) async fn import(
         .transpose()?;
     let confirmation = a["confirmSchema"].as_str();
     let project = deployment.project_id.clone();
-    let _guard = database_lock(state, &format!("project:{project}")).await;
+    let _guard = kernel::AppLock::Project.acquire(state, &project, true).await;
     let _release_guard =
-        kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
+        kernel::AppLock::Publication.acquire(state, &deployment.id, true).await;
     let (mut metadata, revision) = mcp::owned_project(state, owner, &project, "publish")?;
     if let Some(package) = &package {
         crate::package::verify(state, principal, &project, package).await?;
@@ -635,7 +633,7 @@ pub(crate) async fn restore_import_after_release_failure(
         .ok_or_else(|| anyhow::anyhow!("The import backup has no id."))?;
     let path = crate::layout::backups(&state.data_root, &deployment.id).join(format!("{id}.json"));
     let record: crate::DatabaseBackup = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-    let _serve = kernel::named_lock(state, &format!("serve:{}", deployment.id), true).await;
+    let _serve = kernel::AppLock::Serving.acquire(state, &deployment.id, true).await;
     let _data = database_lock(state, &deployment.id).await;
     crate::import::restore_held(&state.kernel, deployment, &record)
         .await

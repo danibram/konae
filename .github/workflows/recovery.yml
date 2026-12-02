@@ -50,10 +50,29 @@ jobs:
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Build both installation profiles
         run: cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bins
+      - name: Copy a fresh S3 installation before publication and after recovery
+        run: >-
+          python3 tests/smoke/with-minio.py python3 scripts/s3-installation.integration.py
+          --konae "$CARGO_TARGET_DIR/release/konae"
+          --kernel "$CARGO_TARGET_DIR/release/kernel"
+          --report reports/s3-publication-import.json
+          --s3-publication-import
+      - name: Recover a publication interrupted after its app cut
+        run: >-
+          python3 tests/smoke/with-minio.py python3 scripts/s3-installation.integration.py
+          --konae "$CARGO_TARGET_DIR/release/konae"
+          --kernel "$CARGO_TARGET_DIR/release/kernel"
+          --report reports/s3-publication-recovery.json
+          --s3-publication-recovery
       - name: Authorize an owner and publish with installation storage in S3
         run: >-
           python3 tests/smoke/with-minio.py node tests/smoke/owner-oauth-s3.mjs
           "$CARGO_TARGET_DIR/release/konae"
+      - name: Route installation database operations in both S3 modes
+        run: >-
+          python3 tests/smoke/with-minio.py cargo test --release --locked
+          --manifest-path kernel-rs/Cargo.toml -p kernel --lib
+          installation_database_routes_by_path_and_waits_for_the_writer -- --ignored
       - name: Exercise writes, timeouts and interrupted activation
         working-directory: kernel-rs
         run: |

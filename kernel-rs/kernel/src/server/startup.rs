@@ -201,7 +201,6 @@ async fn state_from_configuration(
         installation::configuration::restore(&data_root, config).await?;
     }
     if storage.as_ref().is_some_and(|config| !config.bootstrap) {
-        installation::database::retire_recovered_work(&data_root)?;
         crate::copies::operation::retire_recovered_mail(&data_root)?;
     }
     let recovered_mail_key = if storage.is_some() && crate::program() == "kernel" {
@@ -223,16 +222,9 @@ async fn state_from_configuration(
     } else {
         match storage.as_ref() {
             Some(config) => file_store::Files::open(&data_root, file_store::FileLimits::from_env()?, Some(config.s3.clone())).await?,
-            None => {
-                let converted_store = match conversion {
-                    Some(target) => file_store::read_marker(&data_root).await?.as_ref() == Some(&file_store::describe(Some(&target.s3))),
-                    None => false,
-                };
-                if converted_store {
-                    file_store::Files::open(&data_root, file_store::FileLimits::from_env()?, conversion.map(|target| target.s3.clone())).await?
-                } else {
-                    file_store::Files::from_env(&data_root).await?
-                }
+            None => match conversion {
+                Some(target) => file_store::Files::conversion_source(&data_root, &target.s3).await?,
+                None => file_store::Files::from_env(&data_root).await?,
             },
         }
     };
@@ -277,6 +269,7 @@ async fn state_from_configuration(
             }
         } else {
             let pending = crate::app_recovery::storage::pending_app_enrollments(&data_root)?;
+            let mut recovered_cuts = std::collections::BTreeSet::new();
             for id in crate::app_recovery::storage::list_apps(&data_root)? {
                 let app = config.app_config(id.clone())?;
                 let repository = durability_repository(&app)?;
@@ -290,6 +283,7 @@ async fn state_from_configuration(
                     continue;
                 }
                 recover_app(&state, &app, repository).await?;
+                recovered_cuts.insert(id.clone());
                 if pending.contains(&id) {
                     crate::app_recovery::auxiliary::enroll_app(&data_root, &state.app_recovery, config, &id).await?;
                 } else {
@@ -297,6 +291,8 @@ async fn state_from_configuration(
                 }
                 crate::app_recovery::storage::register_app(&data_root, &id)?;
             }
+            crate::deployments::publication::retire_without_cut(&data_root, &recovered_cuts)?;
+            installation::database::retire_recovered_work(&data_root, &state.installation)?;
             crate::import::resume_pending(&state).await?;
             for id in crate::app_recovery::storage::list_apps(&data_root)? {
                 if state.app_recovery.ensure_available(&id).is_ok() { crate::calls::retire_recovered_outcomes(&data_root, &id)?; }
@@ -304,6 +300,7 @@ async fn state_from_configuration(
             installation::source_objects::restore_all(&data_root).await?;
             let catalog = crate::app_recovery::storage::list_apps(&data_root)?;
             quarantine_unlisted_publications(&data_root, &catalog)?;
+            crate::copies::operation::retire_recovered_publications(&data_root)?;
             let mut deployments = load_deployments(&data_root, &public_origin).await?;
             deployments.retain(|_, app| catalog.contains(&app.id) && state.app_recovery.ensure_available(&app.id).is_ok());
             *state.deployments.write().await = deployments;
@@ -479,7 +476,7 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
     if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
         crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
     }
-    finish_recovery(state, config, repository, recovery, &staging, &replayed_database).await
+    finish_recovery(state, config, repository, recovery, &staging, &replayed_database, false).await
 }
 
 async fn recover_app(
@@ -502,7 +499,7 @@ async fn recover_app(
     if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
         crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
     }
-    finish_recovery(state, config, repository, recovery, &staging, &replayed_database).await
+    finish_recovery(state, config, repository, recovery, &staging, &replayed_database, true).await
 }
 
 async fn finish_recovery(
@@ -512,6 +509,7 @@ async fn finish_recovery(
     mut recovery: konae_backup::database_log::Recovery,
     staging: &Path,
     replayed_database: &Path,
+    recovering: bool,
 ) -> Result<()> {
     let materialized = staging.join("materialized");
     let package = recovery.materialize_app_cut(&materialized).await?;
@@ -521,6 +519,11 @@ async fn finish_recovery(
         &package,
         replayed_database,
     )?;
+    let publication = if recovering && crate::app_recovery::StorageConfig::from_env()?.is_some() {
+        crate::deployments::publication::RecoveredPublication::read(&state.data_root, &materialized, &config.app_id)?
+    } else {
+        None
+    };
     crate::app_recovery::repository::invalidate_ftps_tickets(
         &crate::layout::secrets(&materialized, &config.app_id),
     )?;
@@ -573,6 +576,9 @@ async fn finish_recovery(
             }
         }
         return Err(failure);
+    }
+    if let Some(publication) = publication {
+        publication.complete(state)?;
     }
     Ok(())
 }

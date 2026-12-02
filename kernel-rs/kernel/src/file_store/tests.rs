@@ -1,0 +1,568 @@
+use super::migration::convert_files_with_namespace;
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FakeS3Request {
+    pub method: &'static str,
+    pub key: String,
+    pub request_bytes: u64,
+    pub response_bytes: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct FakeS3Metrics(Arc<std::sync::Mutex<Vec<FakeS3Request>>>);
+
+impl FakeS3Metrics {
+    pub fn snapshot(&self) -> Vec<FakeS3Request> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+fn table<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+    move |name| pairs.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string())
+}
+
+/// Legacy settings share one bucket, while dedicated copy settings remain separate.
+#[test]
+fn the_s3_settings_name_one_bucket() {
+    let full = [
+        ("KONAE_S3_BUCKET", "konae"), ("KONAE_S3_ENDPOINT", "https://s3.example"),
+        ("KONAE_S3_ACCESS_KEY", "a"), ("KONAE_S3_SECRET_KEY", "s"),
+    ];
+    let files = S3Settings::files(&table(&full)).unwrap().unwrap();
+    assert_eq!((files.bucket.as_str(), files.region.as_str(), files.path_style), ("konae", "us-east-1", true));
+    let copies = S3Settings::copies(&table(&full)).unwrap().unwrap();
+    assert_eq!(copies, files);
+    // An endpoint and keys without a bucket keep files in the data directory and copies off S3.
+    let no_bucket = &full[1..];
+    assert!(S3Settings::files(&table(no_bucket)).unwrap().is_none());
+    assert!(S3Settings::copies(&table(no_bucket)).unwrap().is_none());
+    let missing = S3Settings::files(&table(&[("KONAE_S3_BUCKET", "konae")])).unwrap_err().to_string();
+    assert_eq!(missing, "KONAE_S3_BUCKET is set, so KONAE_S3_ENDPOINT is required.");
+    let keyless = S3Settings::files(&table(&full[..2])).unwrap_err().to_string();
+    assert_eq!(keyless, "KONAE_S3_BUCKET is set, so KONAE_S3_ACCESS_KEY is required.");
+
+    let separate = [
+        ("KONAE_COPY_S3_BUCKET", "copies"), ("KONAE_COPY_S3_ENDPOINT", "https://copy.example"),
+        ("KONAE_COPY_S3_ACCESS_KEY", "copy-a"), ("KONAE_COPY_S3_SECRET_KEY", "copy-s"),
+        ("KONAE_S3_BUCKET", "files"), ("KONAE_S3_ENDPOINT", "https://files.example"),
+        ("KONAE_S3_ACCESS_KEY", "files-a"), ("KONAE_S3_SECRET_KEY", "files-s"),
+    ];
+    let files = S3Settings::files(&table(&separate)).unwrap().unwrap();
+    let copies = S3Settings::copies(&table(&separate)).unwrap().unwrap();
+    assert_eq!((files.bucket.as_str(), files.endpoint.as_str(), files.access_key.as_str()), ("files", "https://files.example", "files-a"));
+    assert_eq!((copies.bucket.as_str(), copies.endpoint.as_str(), copies.access_key.as_str()), ("copies", "https://copy.example", "copy-a"));
+    let partial = [("KONAE_COPY_S3_ENDPOINT", "https://copy.example")];
+    assert_eq!(S3Settings::copies(&table(&partial)).unwrap_err().to_string(), "KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.");
+    let missing_credentials = [
+        ("KONAE_COPY_S3_BUCKET", "copies"), ("KONAE_COPY_S3_ENDPOINT", "https://copy.example"),
+    ];
+    assert_eq!(S3Settings::copies(&table(&missing_credentials)).unwrap_err().to_string(), "KONAE_COPY_S3_BUCKET is set, so KONAE_COPY_S3_ACCESS_KEY is required.");
+}
+
+#[test]
+fn limits_default_to_todays_numbers_and_refuse_nonsense() {
+    assert_eq!(FileLimits::parse(None, None).unwrap(), FileLimits { quota_bytes: 20 * MIB, max_file_bytes: 2 * MIB });
+    assert_eq!(FileLimits::parse(Some(""), Some(" ")).unwrap(), FileLimits::default());
+    let raised = FileLimits::parse(Some("1073741824"), Some("26214400")).unwrap();
+    assert_eq!((raised.quota(), raised.max_file()), ("1 GiB".into(), "25 MiB".into()));
+    assert_eq!(raised.quota_reached(), "This deployment has reached its 1 GiB file quota.");
+    assert_eq!(raised.file_size_refused(), "Files must be between 1 byte and 25 MiB.");
+    for bad in ["0", "-1", "20MiB", "1.5"] {
+        let refused = FileLimits::parse(Some(bad), None).unwrap_err().to_string();
+        assert!(refused.contains("KONAE_FILES_QUOTA_BYTES must be a whole number"), "{refused}");
+    }
+    let inverted = FileLimits::parse(Some("1048576"), Some("2097152")).unwrap_err().to_string();
+    assert!(inverted.contains("(2 MiB) is larger than KONAE_FILES_QUOTA_BYTES (1 MiB)"), "{inverted}");
+    assert_eq!(human_bytes(1500), "1500 bytes");
+    assert_eq!(human_bytes(65536), "64 KiB");
+}
+
+/// The contract every store keeps. `files.rs` runs the upload, read and
+/// delete handlers over each store as well.
+pub async fn store_contract(store: &dyn FileStore, scratch: &Path) {
+    let deployment = uuid::Uuid::new_v4().to_string();
+    let (a, b) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir_all(scratch).unwrap();
+    let source = scratch.join("source");
+    std::fs::write(&source, b"0123456789").unwrap();
+    assert!(store.get(&deployment, &a, None).await.unwrap().is_none());
+    assert!(store.list(&deployment).await.unwrap().is_empty());
+    store.put(&deployment, &a, &source).await.unwrap();
+    std::fs::write(&source, vec![9u8; 200_000]).unwrap();
+    store.put(&deployment, &b, &source).await.unwrap();
+    assert_eq!(read_all(store, &deployment, &a).await.unwrap().unwrap(), b"0123456789");
+    assert_eq!(read_all(store, &deployment, &b).await.unwrap().unwrap(), vec![9u8; 200_000]);
+    let mut part = store.get(&deployment, &a, Some(2..5)).await.unwrap().unwrap();
+    assert_eq!(part.length, 3);
+    let mut bytes = Vec::new();
+    part.reader.read_to_end(&mut bytes).await.unwrap();
+    assert_eq!(bytes, b"234");
+    let mut listed = vec![a.clone(), b.clone()];
+    listed.sort();
+    assert_eq!(store.list(&deployment).await.unwrap(), listed);
+    // Another Deployment sees none of them.
+    assert!(store.list(&uuid::Uuid::new_v4().to_string()).await.unwrap().is_empty());
+    store.delete(&deployment, &a).await.unwrap();
+    store.delete(&deployment, &a).await.unwrap();
+    assert!(store.get(&deployment, &a, None).await.unwrap().is_none());
+    assert_eq!(store.list(&deployment).await.unwrap(), vec![b.clone()]);
+    store.delete(&deployment, &b).await.unwrap();
+}
+
+/// An in-process S3 server for tests: path-style PutObject, GetObject with
+/// one range, DeleteObject and ListObjectsV2 with prefix, delimiter and
+/// two keys per page, so paging runs. It checks no signature. Set
+/// `KONAE_TEST_S3_ENDPOINT` and the pre-provisioned
+/// `KONAE_TEST_S3_BUCKET` to run the tests against a real S3-compatible
+/// server. The helper uses a unique object prefix for each test run.
+pub async fn fake_s3() -> String {
+    fake_s3_server(2).await.0
+}
+
+pub async fn fake_s3_with_metrics() -> (String, FakeS3Metrics) {
+    fake_s3_server(1000).await
+}
+
+async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
+    use axum::{
+        Router,
+        body::{Body, Bytes},
+        extract::{Path as UrlPath, Query, State},
+        http::{HeaderMap, StatusCode, header},
+        response::{IntoResponse, Response},
+        routing::get,
+    };
+    use std::collections::{BTreeMap, HashMap};
+    type Objects = Arc<std::sync::Mutex<BTreeMap<String, (Vec<u8>, u64, bool)>>>;
+    type StateData = (Objects, FakeS3Metrics, usize);
+    fn xml(text: &str) -> String {
+        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    }
+    fn missing() -> Response {
+        (StatusCode::NOT_FOUND, "<Error><Code>NoSuchKey</Code><Message>missing</Message></Error>").into_response()
+    }
+    async fn put(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>, headers: HeaderMap, body: Bytes) -> Response {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let full_key = format!("{bucket}/{key}");
+        metrics.0.lock().unwrap().push(FakeS3Request { method: "PUT", key: full_key.clone(), request_bytes: body.len() as u64, response_bytes: 0 });
+        let owned = headers.get("x-amz-meta-konae-owner").is_some_and(|value| value == "files-v1");
+        objects.lock().unwrap().insert(full_key, (body.to_vec(), now, owned));
+        (StatusCode::OK, [(header::ETAG, "\"fake\"")]).into_response()
+    }
+    async fn read(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>, headers: HeaderMap) -> Response {
+        let full_key = format!("{bucket}/{key}");
+        let Some((bytes, _, _)) = objects.lock().unwrap().get(&full_key).cloned() else {
+            metrics.0.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: 0 });
+            return missing();
+        };
+        let range = headers.get(header::RANGE).and_then(|value| value.to_str().ok()).and_then(|value| {
+            let (start, end) = value.strip_prefix("bytes=")?.split_once('-')?;
+            Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?))
+        });
+        match range {
+            Some((start, end)) => {
+                let end = end.min(bytes.len() - 1);
+                let part = bytes[start..=end].to_vec();
+                let content_range = format!("bytes {start}-{end}/{}", bytes.len());
+                metrics.0.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: part.len() as u64 });
+                (StatusCode::PARTIAL_CONTENT, [(header::CONTENT_RANGE, content_range)], part).into_response()
+            }
+            None => {
+                metrics.0.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: bytes.len() as u64 });
+                (StatusCode::OK, bytes).into_response()
+            }
+        }
+    }
+    async fn head(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>) -> Response {
+        let full_key = format!("{bucket}/{key}");
+        let Some((bytes, _, owned)) = objects.lock().unwrap().get(&full_key).cloned() else {
+            metrics.0.lock().unwrap().push(FakeS3Request { method: "HEAD", key: full_key, request_bytes: 0, response_bytes: 0 });
+            return missing();
+        };
+        metrics.0.lock().unwrap().push(FakeS3Request { method: "HEAD", key: full_key, request_bytes: 0, response_bytes: 0 });
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_LENGTH, bytes.len().to_string().parse().unwrap());
+        if owned { headers.insert("x-amz-meta-konae-owner", "files-v1".parse().unwrap()); }
+        (StatusCode::OK, headers).into_response()
+    }
+    async fn remove(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>) -> Response {
+        let full_key = format!("{bucket}/{key}");
+        metrics.0.lock().unwrap().push(FakeS3Request { method: "DELETE", key: full_key.clone(), request_bytes: 0, response_bytes: 0 });
+        objects.lock().unwrap().remove(&full_key);
+        StatusCode::NO_CONTENT.into_response()
+    }
+    async fn list(State((objects, metrics, page_size)): State<StateData>, UrlPath(bucket): UrlPath<String>, Query(query): Query<HashMap<String, String>>) -> Response {
+        let prefix = query.get("prefix").cloned().unwrap_or_default();
+        let delimiter = query.get("delimiter").cloned();
+        let after = query.get("continuation-token").cloned().unwrap_or_default();
+        let mut entries: Vec<(String, Option<u64>, u64)> = Vec::new();
+        for (stored, (bytes, modified, _)) in objects.lock().unwrap().iter() {
+            let Some(key) = stored.strip_prefix(&format!("{bucket}/")) else { continue };
+            let Some(rest) = key.strip_prefix(&prefix) else { continue };
+            match delimiter.as_deref().and_then(|delimiter| rest.find(delimiter)) {
+                Some(end) => {
+                    let folder = format!("{prefix}{}/", &rest[..end]);
+                    if !entries.iter().any(|(name, kind, _)| name == &folder && kind.is_none()) {
+                        entries.push((folder, None, 0));
+                    }
+                }
+                None => entries.push((key.to_owned(), Some(*modified), bytes.len() as u64)),
+            }
+        }
+        let page: Vec<_> = entries.into_iter().filter(|(name, _, _)| name.as_str() > after.as_str()).collect();
+        let truncated = page.len() > page_size;
+        let page = &page[..page.len().min(page_size)];
+        let mut body = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><Name>{bucket}</Name><Prefix>{}</Prefix><KeyCount>{}</KeyCount><IsTruncated>{truncated}</IsTruncated>", xml(&prefix), page.len());
+        if truncated {
+            body.push_str(&format!("<NextContinuationToken>{}</NextContinuationToken>", xml(&page[page.len() - 1].0)));
+        }
+        for (name, modified, size) in page {
+            match modified {
+                Some(modified) => {
+                    let seconds = modified / 1000;
+                    let millis = modified % 1000;
+                    let (year, month, day) = crate::copies::civil_from_days((seconds / 86_400) as i64);
+                    let time = seconds % 86_400;
+                    body.push_str(&format!(
+                        "<Contents><Key>{}</Key><LastModified>{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z</LastModified><Size>{size}</Size></Contents>",
+                        xml(name), time / 3600, time / 60 % 60, time % 60, size = size
+                    ));
+                }
+                None => body.push_str(&format!("<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>", xml(name))),
+            }
+        }
+        body.push_str("</ListBucketResult>");
+        metrics.0.lock().unwrap().push(FakeS3Request { method: "LIST", key: format!("{bucket}/{prefix}"), request_bytes: 0, response_bytes: body.len() as u64 });
+        ([(header::CONTENT_TYPE, "application/xml")], Body::from(body)).into_response()
+    }
+    let objects: Objects = Arc::default();
+    let metrics = FakeS3Metrics::default();
+    let app = Router::new()
+        .route("/{bucket}", get(list))
+        .route("/{bucket}/", get(list))
+        .route("/{bucket}/{*key}", get(read).put(put).delete(remove).head(head))
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .with_state((objects, metrics.clone(), page_size));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{address}"), metrics)
+}
+
+pub async fn test_s3_store() -> S3Store {
+    let external = std::env::var("KONAE_TEST_S3_ENDPOINT").ok().filter(|value| !value.is_empty());
+    let endpoint = match &external {
+        Some(endpoint) => endpoint.clone(),
+        None => fake_s3().await,
+    };
+    let bucket = if external.is_some() {
+        std::env::var("KONAE_TEST_S3_BUCKET").expect("KONAE_TEST_S3_BUCKET is required with KONAE_TEST_S3_ENDPOINT")
+    } else {
+        "konae-test".into()
+    };
+    S3Store::with_prefix(S3Settings {
+        endpoint,
+        region: "us-east-1".into(),
+        bucket,
+        access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY").unwrap_or_else(|_| "konae".into()),
+        secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY").unwrap_or_else(|_| "konae-secret".into()),
+        path_style: true,
+    }, format!("test-runs/{}/", uuid::Uuid::new_v4().simple()))
+}
+
+async fn clean_test_s3(store: &S3Store) {
+    for deployment in store.deployments().await.unwrap() {
+        for object in store.objects(&deployment).await.unwrap() {
+            store.delete(&deployment, &object.id).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_s3_store_keeps_the_store_contract() {
+    let root = std::env::temp_dir().join(format!("konae-s3-store-{}", uuid::Uuid::new_v4()));
+    let store = test_s3_store().await;
+    store_contract(&store, &root).await;
+    // Five Deployments list across pages of two.
+    let source = root.join("one");
+    std::fs::write(&source, b"x").unwrap();
+    let mut expected = Vec::new();
+    for _ in 0..5 {
+        let deployment = uuid::Uuid::new_v4().to_string();
+        store.put(&deployment, &uuid::Uuid::new_v4().to_string(), &source).await.unwrap();
+        expected.push(deployment);
+    }
+    let listed = store.deployments().await.unwrap();
+    assert!(expected.iter().all(|deployment| listed.contains(deployment)), "{listed:?}");
+    expected.sort();
+    let objects = store.objects(&expected[0]).await.unwrap();
+    assert_eq!(objects.len(), 1);
+    assert_eq!(objects[0].size, 1);
+    assert!(objects[0].modified_ms.is_some_and(|at| at > 1_700_000_000_000));
+    let _ = std::fs::remove_dir_all(root);
+    clean_test_s3(&store).await;
+}
+
+fn index(root: &Path, deployment: &str, files: &[(&str, u64)]) {
+    let directory = crate::layout::files(&root, &deployment);
+    std::fs::create_dir_all(&directory).unwrap();
+    let entries: Vec<_> = files.iter().map(|(id, size)| serde_json::json!({"id": id, "size": size, "visibility": "private"})).collect();
+    std::fs::write(directory.join("index.json"), serde_json::to_vec(&entries).unwrap()).unwrap();
+}
+
+async fn put_bytes(store: &dyn FileStore, root: &Path, deployment: &str, id: &str, bytes: &[u8]) {
+    std::fs::create_dir_all(root).unwrap();
+    let temp = root.join(format!("put-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&temp, bytes).unwrap();
+    store.put(deployment, id, &temp).await.unwrap();
+    std::fs::remove_file(temp).unwrap();
+}
+
+/// `files-migrate` moves every indexed file to the bucket and back with the
+/// same bytes, records the store, and leaves no copy in the old one.
+#[test]
+fn files_commands_refuse_while_a_kernel_holds_the_data_directory() {
+    let root = std::env::temp_dir().join(format!("konae-kernel-lock-{}", uuid::Uuid::new_v4()));
+    let kernel = hold_kernel_lock(&root).unwrap();
+    for command in ["files-migrate", "files-reconcile"] {
+        let refused = hold_while_stopped(&root, command).unwrap_err().to_string();
+        assert!(refused.starts_with("A Kernel is running on ") && refused.contains(&format!("Stop it before {command}")), "{refused}");
+    }
+    assert!(hold_kernel_lock(&root).unwrap_err().to_string().contains("Another Kernel or a files command"));
+    drop(kernel);
+    // Once the Kernel stops, the command runs, and a Kernel waits for it.
+    let migrating = hold_while_stopped(&root, "files-migrate").unwrap();
+    assert!(hold_kernel_lock(&root).is_err());
+    drop(migrating);
+    assert!(hold_kernel_lock(&root).is_ok());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn an_empty_local_store_can_adopt_s3_but_missing_indexed_bytes_cannot() {
+    let root = std::env::temp_dir().join(format!("konae-empty-files-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let settings = S3Settings { endpoint: "http://127.0.0.1:1".into(), region: "us-east-1".into(), bucket: "fixture".into(),
+        access_key: "fixture".into(), secret_key: "fixture-secret".into(), path_style: true };
+    write_marker(&root, &describe(None)).await.unwrap();
+    Files::open(&root, FileLimits::default(), Some(settings.clone())).await.unwrap();
+    assert_eq!(read_marker(&root).await.unwrap(), Some(describe(Some(&settings))));
+    write_marker(&root, &describe(None)).await.unwrap();
+    index(&root, "app", &[("a19dbf22-1024-4010-8111-123456789012", 10)]);
+    assert!(Files::open(&root, FileLimits::default(), Some(settings)).await.is_err());
+    assert_eq!(read_marker(&root).await.unwrap(), Some(describe(None)));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_legacy_marker_cannot_change_s3_object_keys() {
+    let root = std::env::temp_dir().join(format!("konae-files-prefix-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let s3 = test_s3_store().await;
+    let mut marker = describe(Some(&s3.settings));
+    marker["prefix"] = "files/".into();
+    write_marker(&root, &marker).await.unwrap();
+    let files = Files::open_with_namespace(&root, FileLimits::default(), Some(s3.settings.clone()), s3.key_prefix.clone()).await.unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    put_bytes(files.store.as_ref(), &root, "app", &id, b"file bytes").await;
+    let object = s3.client.get_object().bucket(&s3.settings.bucket).key(format!("{}app/{id}", s3.key_prefix)).send().await.unwrap();
+    assert_eq!(object.body.collect().await.unwrap().into_bytes().as_ref(), b"file bytes");
+    for key in [format!("files/legacy/{id}"), "sqlite-wal/v1/installation/head".into(), "copies/example/manifest.json".into()] {
+        s3.client.put_object().bucket(&s3.settings.bucket).key(key).body(vec![1].into()).send().await.unwrap();
+    }
+    assert_eq!(s3.deployments().await.unwrap(), ["app"]);
+    let wrong_bucket = S3Settings { bucket: "another-bucket".into(), ..s3.settings.clone() };
+    assert!(Files::open(&root, FileLimits::default(), Some(wrong_bucket)).await.is_err());
+    std::fs::remove_dir_all(root).unwrap();
+    clean_test_s3(&s3).await;
+}
+
+#[tokio::test]
+async fn legacy_s3_marker_migrates_indexed_blobs_and_resumes_only_after_matching_bytes() {
+    let root = std::env::temp_dir().join(format!("konae-files-legacy-migrate-{}", uuid::Uuid::new_v4()));
+    let s3 = test_s3_store().await;
+    let old = S3Store::with_prefix(s3.settings.clone(), format!("{}files/", s3.key_prefix));
+    let app = uuid::Uuid::new_v4().to_string();
+    let (first, second) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    index(&root, &app, &[(&first, 5), (&second, 6)]);
+    put_bytes(&old, &root, &app, &first, b"first").await;
+    put_bytes(&old, &root, &app, &second, b"second").await;
+    let mut marker = describe(Some(&s3.settings));
+    marker["prefix"] = "files/".into();
+    write_marker(&root, &marker).await.unwrap();
+
+    put_bytes(&s3, &root, &app, &first, b"wrong").await;
+    assert!(convert_files_with_namespace(&root, &s3, &s3.settings, s3.key_prefix.clone()).await.unwrap_err().to_string().contains("differs between the old and new S3 keys"));
+    assert_eq!(read_marker(&root).await.unwrap(), Some(marker));
+    put_bytes(&s3, &root, &app, &first, b"first").await;
+    convert_files_with_namespace(&root, &s3, &s3.settings, s3.key_prefix.clone()).await.unwrap();
+    assert_eq!(read_marker(&root).await.unwrap(), Some(describe(Some(&s3.settings))));
+    assert_eq!(read_all(&s3, &app, &first).await.unwrap().unwrap(), b"first");
+    assert_eq!(read_all(&s3, &app, &second).await.unwrap().unwrap(), b"second");
+    let _ = std::fs::remove_dir_all(root);
+    clean_test_s3(&s3).await;
+}
+
+#[tokio::test]
+async fn legacy_marker_opens_after_confirmed_recovery_puts_indexed_blobs_at_root() {
+    let root = std::env::temp_dir().join(format!("konae-files-recovered-{}", uuid::Uuid::new_v4()));
+    let s3 = test_s3_store().await;
+    let app = uuid::Uuid::new_v4().to_string();
+    let id = uuid::Uuid::new_v4().to_string();
+    index(&root, &app, &[(&id, 8)]);
+    put_bytes(&s3, &root, &app, &id, b"restored").await;
+    let mut marker = describe(Some(&s3.settings));
+    marker["prefix"] = "files/".into();
+    write_marker(&root, &marker).await.unwrap();
+    Files::open_with_namespace(&root, FileLimits::default(), Some(s3.settings.clone()), s3.key_prefix.clone()).await.unwrap();
+    assert_eq!(read_marker(&root).await.unwrap(), Some(describe(Some(&s3.settings))));
+    let _ = std::fs::remove_dir_all(root);
+    clean_test_s3(&s3).await;
+}
+
+#[tokio::test]
+async fn legacy_root_marker_reopens_indexed_files_without_ownership_metadata() {
+    let root = std::env::temp_dir().join(format!("konae-files-legacy-root-{}", uuid::Uuid::new_v4()));
+    let s3 = test_s3_store().await;
+    let app = uuid::Uuid::new_v4().to_string();
+    let id = uuid::Uuid::new_v4().to_string();
+    index(&root, &app, &[(&id, 8)]);
+    s3.client.put_object().bucket(&s3.settings.bucket)
+        .key(format!("{}{app}/{id}", s3.key_prefix)).body(b"original".to_vec().into())
+        .send().await.unwrap();
+    assert!(!s3.owns_object(&app, &id).await.unwrap());
+    let wanted = describe(Some(&s3.settings));
+    let mut legacy = wanted.clone();
+    legacy["prefix"] = "".into();
+    write_marker(&root, &legacy).await.unwrap();
+
+    let files = Files::open_with_namespace(&root, FileLimits::default(), Some(s3.settings.clone()), s3.key_prefix.clone()).await.unwrap();
+    assert_eq!(read_marker(&root).await.unwrap(), Some(wanted));
+    assert_eq!(read_all(files.store.as_ref(), &app, &id).await.unwrap().unwrap(), b"original");
+    std::fs::remove_dir_all(root).unwrap();
+    clean_test_s3(&s3).await;
+}
+
+#[tokio::test]
+async fn files_migrate_moves_every_indexed_file_and_switches_the_record() {
+    let root = std::env::temp_dir().join(format!("konae-files-migrate-{}", uuid::Uuid::new_v4()));
+    let local = LocalFolder::new(&root);
+    let s3 = test_s3_store().await;
+    let bucket = describe(Some(&s3.settings));
+    let (deployment, a, b) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    put_bytes(&local, &root, &deployment, &a, b"alpha").await;
+    put_bytes(&local, &root, &deployment, &b, &vec![3u8; 150_000]).await;
+    index(&root, &deployment, &[(&a, 5), (&b, 150_000)]);
+
+    // A Kernel started with the bucket while the bytes are in the folder refuses.
+    let refused = Files::open(&root, FileLimits::default(), Some(s3.settings.clone())).await.err().unwrap().to_string();
+    assert!(refused.contains(&format!("run {} files-migrate --to s3 first", crate::program())), "{refused}");
+
+    let moved = migrate(&root, &local, &s3, &bucket).await.unwrap();
+    assert_eq!(moved, Migrated { deployments: 1, files: 2, bytes: 150_005 });
+    assert_eq!(read_all(&s3, &deployment, &a).await.unwrap().unwrap(), b"alpha");
+    assert!(local.list(&deployment).await.unwrap().is_empty());
+    assert_eq!(read_marker(&root).await.unwrap().unwrap(), bucket);
+    assert_eq!(Files::open(&root, FileLimits::default(), Some(s3.settings.clone())).await.unwrap().store.kind(), "s3");
+    let local_refused = Files::open(&root, FileLimits::default(), None).await.err().unwrap().to_string();
+    assert!(local_refused.contains("Set the S3 settings it was started with again"), "{local_refused}");
+
+    migrate(&root, &s3, &local, &describe(None)).await.unwrap();
+    assert_eq!(read_all(&local, &deployment, &b).await.unwrap().unwrap(), vec![3u8; 150_000]);
+    assert!(s3.list(&deployment).await.unwrap().is_empty());
+    assert_eq!(Files::open(&root, FileLimits::default(), None).await.unwrap().store.kind(), "local");
+
+    // A file the index names but the source lacks stops the move before the record changes.
+    index(&root, &deployment, &[(&a, 5), (&b, 150_000), (&uuid::Uuid::new_v4().to_string(), 1)]);
+    let missing = migrate(&root, &local, &s3, &bucket).await.unwrap_err().to_string();
+    assert!(missing.contains("is in the index but not in local. Nothing was switched."), "{missing}");
+    assert_eq!(read_marker(&root).await.unwrap().unwrap(), describe(None));
+    assert_eq!(local.list(&deployment).await.unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(root);
+    clean_test_s3(&s3).await;
+}
+
+#[tokio::test]
+async fn files_migrate_and_reconcile_stop_when_a_live_app_has_no_index() {
+    let root = std::env::temp_dir().join(format!("konae-files-index-missing-{}", uuid::Uuid::new_v4()));
+    let local = LocalFolder::new(&root);
+    let s3 = test_s3_store().await;
+    let deployment = uuid::Uuid::new_v4().to_string();
+    let id = uuid::Uuid::new_v4().to_string();
+    put_bytes(&local, &root, &deployment, &id, b"keep").await;
+    let error = migrate(&root, &local, &s3, &describe(Some(&s3.settings))).await.unwrap_err().to_string();
+    assert!(error.contains("has stored files but no readable Files index. Nothing was switched."), "{error}");
+    assert_eq!(local.list(&deployment).await.unwrap(), vec![id.clone()]);
+    assert!(read_marker(&root).await.unwrap().is_none());
+    let error = reconcile(&root, &local, u64::MAX, false).await.unwrap_err().to_string();
+    assert!(error.contains("has no readable Files index. Nothing was deleted."), "{error}");
+    assert_eq!(local.list(&deployment).await.unwrap(), vec![id]);
+    let _ = std::fs::remove_dir_all(root);
+    clean_test_s3(&s3).await;
+}
+
+/// `files-reconcile` removes what no index names once it is an hour old,
+/// and everything of a Deployment whose folder is gone.
+#[tokio::test]
+async fn files_reconcile_removes_old_objects_no_index_names() {
+    let root = std::env::temp_dir().join(format!("konae-files-reconcile-{}", uuid::Uuid::new_v4()));
+    let s3 = test_s3_store().await;
+    let (live, gone) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    let (kept, orphan, stray, foreign_file) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    put_bytes(&s3, &root, &live, &kept, b"kept").await;
+    put_bytes(&s3, &root, &live, &orphan, b"orphan").await;
+    put_bytes(&s3, &root, &gone, &stray, b"stray").await;
+    s3.client.put_object().bucket(&s3.settings.bucket)
+        .key(format!("{}{live}/{foreign_file}", s3.key_prefix))
+        .body(vec![b'f', b'o', b'r', b'e', b'i', b'g', b'n'].into()).send().await.unwrap();
+    index(&root, &live, &[(&kept, 4)]);
+    crate::app_recovery::storage::register_app(&root, &gone).unwrap();
+    let deployments = s3.deployments().await.unwrap();
+    assert!(deployments.contains(&gone) && deployments.contains(&live), "{deployments:?}");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    assert_eq!(reconcile(&root, &s3, now, false).await.unwrap(), Reconciled { removed: 0, kept_recent: 2, kept_unowned: 1 });
+    let later = now + ORPHAN_GRACE_MS + 60_000;
+    assert_eq!(reconcile(&root, &s3, later, true).await.unwrap(), Reconciled { removed: 2, kept_recent: 0, kept_unowned: 1 });
+    assert_eq!(s3.list(&live).await.unwrap().len(), 3, "a dry run removes nothing");
+    assert_eq!(reconcile(&root, &s3, later, false).await.unwrap(), Reconciled { removed: 2, kept_recent: 0, kept_unowned: 1 });
+    let remaining = s3.list(&live).await.unwrap();
+    assert!(remaining.contains(&kept) && remaining.contains(&foreign_file));
+    assert!(s3.list(&gone).await.unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(root);
+    clean_test_s3(&s3).await;
+}
+
+#[tokio::test]
+async fn the_local_folder_keeps_the_store_contract() {
+    let root = std::env::temp_dir().join(format!("konae-local-store-{}", uuid::Uuid::new_v4()));
+    store_contract(&LocalFolder::new(&root), &root.join("scratch")).await;
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn local_upload_stream_checks_bytes_and_leaves_no_partial_file() {
+    use sha2::Digest;
+
+    let root = std::env::temp_dir().join(format!("konae-local-upload-{}", uuid::Uuid::new_v4()));
+    let store = LocalFolder::new(&root);
+    let deployment = "app-test";
+    let id = uuid::Uuid::new_v4().to_string();
+    let bytes = vec![0x5a; 1024 * 1024];
+    let checksum = hex::encode(sha2::Sha256::digest(&bytes));
+    store.receive_upload(deployment, &id, axum::body::Body::from(bytes.clone()), bytes.len() as u64, &checksum).await.unwrap();
+    let path = store.path(deployment, &id);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+
+    let wrong_id = uuid::Uuid::new_v4().to_string();
+    let refused = store.receive_upload(deployment, &wrong_id, axum::body::Body::from("wrong"), bytes.len() as u64, &checksum).await.unwrap_err();
+    assert!(refused.to_string().contains("Upload size or SHA-256 mismatch."));
+    let wrong_hash_id = uuid::Uuid::new_v4().to_string();
+    let wrong_hash = store.receive_upload(deployment, &wrong_hash_id, axum::body::Body::from(vec![0x33; bytes.len()]), bytes.len() as u64, &checksum).await.unwrap_err();
+    assert!(wrong_hash.to_string().contains("Upload size or SHA-256 mismatch."));
+    let directory = path.parent().unwrap();
+    assert!(!directory.join(format!("{wrong_id}.blob")).exists());
+    assert!(!directory.join(format!("{wrong_hash_id}.blob")).exists());
+    assert_eq!(std::fs::read_dir(directory).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
