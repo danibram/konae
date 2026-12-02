@@ -367,6 +367,8 @@ If the live store already uses S3, stop the Kernel and run `files-migrate --to l
 
 `files-store.json` in the data directory records the store identity. A Kernel whose settings name another store refuses to start. Every S3 upload uses `<app id>/<file id>` at the bucket root. `files-migrate` moves the bytes between the data directory and the bucket the settings name.
 
+If `files-store.json` still records the `files/` prefix, stop the Kernel and run `files-migrate --to s3` with Konae v0.14.4 and the same bucket settings before upgrading. That version copies indexed files to the bucket root and checks them before it updates the marker. If the migration stops partway through, rerun it with v0.14.4. Keep the old objects until migration and read-back succeed.
+
 ```sh
 KONAE_DATA_DIR=/data konae files-migrate --to s3
 KONAE_DATA_DIR=/data konae files-migrate --to local

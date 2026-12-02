@@ -18,6 +18,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 - Download Project sources in parallel and let owners return to Projects while files load.
 - Keep Preview and Describe usable when a long diagnostic appears. Preview accepts HTML-only apps and clears the previous app when a different Project fails to build.
 
+### Removed
+
+- S3 File Store now uses bucket-root keys only. If `files-store.json` still records `files/`, migrate with v0.14.4 before upgrading. [Upgrade file keys](./docs/operate.md#file-bytes-in-a-bucket)
+
 ## [0.14.4] - 2026-12-02
 
 ### Changed
