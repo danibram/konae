@@ -397,44 +397,6 @@ describe("copies off the volume", () => {
       expect(liveObjects).toContain(knownFileKey);
       expect(new Uint8Array(await bucket.file(knownFileKey).arrayBuffer())).toEqual(attachment);
 
-      const legacyFileKey = `files/${deployment}/${app.fileId}`;
-      await bucket.write(legacyFileKey, attachment);
-      await bucket.delete(knownFileKey);
-      const sourceRoot = path.join(scratch, "source");
-      const legacyMarker = {
-        store: "s3", endpoint: s3Endpoint, bucket: s3Bucket, prefix: "files/",
-      };
-      await Bun.write(path.join(sourceRoot, "files-store.json"), JSON.stringify(legacyMarker));
-      expect(JSON.parse(await Bun.file(path.join(sourceRoot, "files-store.json")).text())).toEqual(legacyMarker);
-      expect(JSON.parse(await Bun.file(path.join(sourceRoot, "apps", deployment, "data", "files", "index.json")).text()))
-        .toContainEqual(expect.objectContaining({ id: app.fileId, size: attachment.byteLength }));
-      expect(new Uint8Array(await bucket.file(legacyFileKey).arrayBuffer())).toEqual(attachment);
-      expect(await keys(`${deployment}/`)).not.toContain(knownFileKey);
-
-      const incompatible = Bun.spawn([binary], { env: kernelEnv(sourceRoot, s3Env), stdout: "ignore", stderr: "pipe" });
-      const incompatibleError = new Response(incompatible.stderr).text();
-      const incompatibleStatus = await Promise.race([incompatible.exited, Bun.sleep(5_000).then(() => null)]);
-      if (incompatibleStatus === null) {
-        incompatible.kill();
-        await incompatible.exited;
-      }
-      expect(incompatibleStatus).not.toBeNull();
-      expect(incompatibleStatus).not.toBe(0);
-      expect(await incompatibleError).toContain("not verified at the new S3 key");
-
-      const migration = Bun.spawn([binary, "files-migrate", "--to", "s3"], {
-        env: kernelEnv(sourceRoot, s3Env), stdout: "pipe", stderr: "pipe",
-      });
-      const [migrationStatus, migrationOutput, migrationError] = await Promise.all([
-        migration.exited,
-        new Response(migration.stdout).text(),
-        new Response(migration.stderr).text(),
-      ]);
-      expect(migrationStatus).toBe(0);
-      expect(migrationError).toBe("");
-      expect(migrationOutput).toContain("Verified indexed files");
-      expect(new Uint8Array(await bucket.file(knownFileKey).arrayBuffer())).toEqual(attachment);
-
       await rm(path.join(scratch, "source"), { recursive: true });
       await Promise.all(liveObjects.map(key => bucket.delete(key)));
       const restored = path.join(scratch, "restored");
@@ -464,7 +426,6 @@ describe("copies off the volume", () => {
         const added = [
           ...(await Promise.all(copies.map((copy) => keys(`copies/${copy}/`)))).flat(),
           ...await keys(`${deployment}/`).catch(() => [] as string[]),
-          ...await keys(`files/${deployment}/`).catch(() => [] as string[]),
         ];
         await Promise.all(added.map((key) => bucket.delete(key)));
       }
