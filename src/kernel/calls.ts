@@ -2,9 +2,8 @@
 import { refusal } from "./refusal";
 
 export type CallAuth =
-  | { secret: string; header: string }
-  /** Sends the secret's value, an API key, as `Authorization: Bearer`. */
-  | { key: string };
+  | { kind: "signature"; secretName: string; header: string }
+  | { kind: "bearer"; secretName: string };
 
 export type CallThen = { action: string; inputs: Record<string, string> };
 
@@ -178,17 +177,16 @@ function parseAuth(name: string, value: unknown): CallAuth | undefined {
   const keyed = "key" in record;
   const allowed = signs ? ["secret", "header"] : ["key"];
   if (signs === keyed || Object.keys(record).some((key) => !allowed.includes(key))) throw invalid();
-  const secret = signs ? record.secret : record.key;
-  if (typeof secret !== "string" || !SECRET_NAME.test(secret)) {
+  const secretName = signs ? record.secret : record.key;
+  if (typeof secretName !== "string" || !SECRET_NAME.test(secretName)) {
     throw refusal("call.secret-invalid", `Action ${name} names an invalid auth secret. Use lowercase letters, digits and "_", starting with a letter.`);
   }
-  if (!signs) return { key: secret };
-  if (record.header === undefined) return { secret, header: DEFAULT_SIGNATURE_HEADER };
-  const header = record.header;
+  if (!signs) return { kind: "bearer", secretName };
+  const header = record.header === undefined ? DEFAULT_SIGNATURE_HEADER : record.header;
   if (typeof header !== "string" || !SIGNATURE_HEADER.test(header) || UNSIGNABLE_HEADERS.has(header.toLowerCase())) {
     throw refusal("call.signature-header-invalid", `Action ${name} has an invalid signature header.`);
   }
-  return { secret, header };
+  return { kind: "signature", secretName, header };
 }
 
 function parseThen(name: string, value: unknown, inputs: string[]): CallThen | undefined {

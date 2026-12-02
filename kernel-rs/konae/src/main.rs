@@ -25,6 +25,7 @@ use kernel::auth::{AuthError, AuthService};
 use kernel::limits::Guards;
 
 mod conversations;
+mod database;
 mod editor;
 mod guide;
 mod mcp;
@@ -64,22 +65,24 @@ async fn main() -> Result<()> {
         std::env::var("KONAE_SETUP_KEY").ok().as_deref(),
         std::env::var("KONAE_ALLOW_DEFAULT_KEY").as_deref() == Ok("1"),
     )?;
+    let editor = editor::Editor::from_env(
+        &startup.hosts.public_origin,
+        security::uses_https(&startup.hosts.public_origin, mcp_origin.as_deref()),
+    )?.map(Arc::new);
     let lock = kernel::file_store::hold_kernel_lock(&startup.data_root)?;
 
     let audit = mcp::runtime_audit(startup.data_root.clone());
-    let mut running = kernel::start_locked(&startup, lock, installation, &setup_key, mcp_origin.iter().cloned().collect(), Some(audit)).await?;
+    let mut running = kernel::start_locked(&startup, lock, installation, &setup_key, mcp_origin.into_iter().collect(), Some(audit)).await?;
     let konae = Konae {
         kernel: running.state.clone(),
         setup_key,
-        mcp_origin,
-        owner_verification: auth::Verification::from_env().map_err(anyhow::Error::msg)?,
+        editor: editor.clone(),
     };
     owners::recover_suspensions(&startup.data_root)?;
     owners::creator_store(&konae)?;
     mcp::initialize_store(&startup.data_root)?;
     mcp::check_storage_catalog(&konae)?;
     running.start_copies();
-    let editor = editor::Editor::from_env(&running.state.public_origin, security::https(&running.state))?;
     let listener = kernel::bind(&startup).await?;
     println!("Konae listening on {}", startup.port);
     if editor.is_some() {
@@ -105,11 +108,11 @@ fn owner_routes(konae: Konae) -> Router<AppState> {
 
 type Stack = tower::util::BoxCloneSyncService<Request, Response, std::convert::Infallible>;
 
-fn with_editor(stack: Stack, editor: Option<editor::Editor>) -> Stack {
+fn with_editor(stack: Stack, editor: Option<Arc<editor::Editor>>) -> Stack {
     match editor {
         Some(editor) => Stack::new(
             tower::ServiceBuilder::new()
-                .layer(axum::middleware::from_fn_with_state(Arc::new(editor), editor::serve))
+                .layer(axum::middleware::from_fn_with_state(editor, editor::serve))
                 .service(stack),
         ),
         None => stack,

@@ -4,17 +4,12 @@ use std::path::Path;
 #[derive(Clone, Debug)]
 pub struct RootDatabase {
     pub file: &'static str,
-    /// The tables a restore empties, so no session, credential or open link
-    /// revoked after the copy comes back.
     pub sign_out: &'static [&'static str],
 }
 
-/// An account database at the data root, outside every app folder.
 #[derive(Clone, Debug)]
 pub struct AccountDatabase {
-    /// The scope its challenges carry in the email queue.
     pub scope: &'static str,
-    /// The kind its suspensions take in the revocation record.
     pub kind: &'static str,
     pub file: &'static str,
     pub revocation: RevocationStore,
@@ -47,14 +42,10 @@ pub struct Installation {
     pub confirm_release: fn(&rusqlite::Transaction<'_>, &str, &crate::deployments::ProjectRelease, &serde_json::Value) -> anyhow::Result<()>,
     pub confirm_import: fn(&rusqlite::Transaction<'_>, &str, &str, u64, &serde_json::Value) -> anyhow::Result<()>,
     pub retire_work: fn(&rusqlite::Transaction<'_>) -> anyhow::Result<()>,
-    /// Who answers for an app's daily email allowance, by project ID. `None`
-    /// counts the app under the installation.
     pub mail_group: fn(&Path, &str) -> Option<String>,
 }
 
 impl Installation {
-    /// The Kernel's own stores: the email queue, the call outbox and the
-    /// unfinished transfers.
     pub fn kernel() -> Self {
         Self {
             databases: vec![
@@ -87,7 +78,6 @@ impl Installation {
         self.databases.iter().any(|database| database.file == file)
     }
 
-    /// The account database whose record entries name `kind`.
     pub fn account_for_kind(&self, kind: &str) -> Option<&AccountDatabase> {
         self.accounts.iter().find(|account| account.kind == kind)
     }

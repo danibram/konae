@@ -1,5 +1,8 @@
 #[path = "import_durable.rs"]
 mod durable;
+#[path = "import_local.rs"]
+mod local;
+pub(crate) use local::{LocalImport, in_progress as local_import_in_progress, recover_local_imports, require_local_imports_resolved};
 pub use durable::{has_pending, materialize_backup, resume_pending};
 pub(crate) use durable::{
     DurableBackup, backup_reference, backup_references_match, delete_app,
@@ -12,11 +15,10 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::deployments::{Recorded, persist_settings_and_record};
-use crate::package::InitialPackage;
+use crate::package::VerifiedPackage;
 use crate::schema_change::{self, Change, Mode};
 use crate::*;
 
-/// What a backup holds besides the database file of a Data panel backup.
 pub const HOLDS_DATA: &str = "data";
 pub const HOLDS_SOURCES: &str = "sources";
 
@@ -24,8 +26,6 @@ const SPACE_MARGIN: u64 = 64 * 1024 * 1024;
 const SOURCES_FILE: &str = "sources.json";
 const RELEASE_FILE: &str = "release.json";
 
-/// The schema the incoming database takes before it serves: `schema.sql`
-/// and the actions that must prepare against it.
 pub struct Target {
     pub sql: String,
     pub program: ActionProgram,
@@ -33,8 +33,7 @@ pub struct Target {
 }
 
 impl Target {
-    /// The release that comes with the data.
-    pub fn release(input: &DeployInput) -> Result<Self> {
+    fn release(input: &DeployInput) -> Result<Self> {
         let input = input.restored()?;
         Ok(Self {
             sql: input
@@ -55,8 +54,6 @@ impl Target {
         })
     }
 
-    /// The `schema.sql` and `actions.json` in the app's `app/`, which the
-    /// Kernel opens at its next start.
     pub fn sources(state: &AppState, id: &str) -> Result<Self> {
         let sources = layout::sources(&state.data_root, id);
         Ok(Self {
@@ -71,7 +68,6 @@ impl Target {
         })
     }
 
-    /// The tables and indexes the live database has now, and the actions the app runs.
     pub fn live(state: &AppState, deployment: &Deployment) -> Result<Self> {
         let settings = Settings::read(&state.data_root, &deployment.id)?;
         Ok(Self {
@@ -93,12 +89,12 @@ fn read_optional_transform_document(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// What an import did, or the plan it needs confirmed before it does anything.
 pub enum Outcome {
     NeedsConfirmation(Change),
     Imported { backup: Value, change: Change },
 }
 
+#[derive(Default)]
 struct Incoming {
     database: Option<PathBuf>,
     identity: Option<PathBuf>,
@@ -107,6 +103,25 @@ struct Incoming {
 }
 
 impl Incoming {
+    fn from_package(
+        state: &AppState,
+        package: &VerifiedPackage<'_>,
+        deployment: &Deployment,
+    ) -> Result<Self> {
+        let uploads = package.uploads(state, &deployment.project_id)?;
+        let find = |name| {
+            uploads.iter()
+                .find(|(content, _)| content.name == name)
+                .map(|(_, path)| path.clone())
+        };
+        Ok(Self {
+            database: find("database"),
+            identity: find("identity"),
+            files: find("files"),
+            usage: find("usage"),
+        })
+    }
+
     fn size(&self) -> u64 {
         [
             self.database.as_ref(),
@@ -122,8 +137,6 @@ impl Incoming {
     }
 }
 
-/// The tables and indexes of the database at `path`, as SQL that creates
-/// them, so the Kernel's schema change can bring another database to it.
 pub fn live_schema(path: &Path) -> Result<String> {
     let connection = crate::app_recovery::open_read_only(path)?;
     let mut statement = connection.prepare(
@@ -191,33 +204,27 @@ fn plan(state: &AppState, database: Option<&Path>, target: &Target) -> Result<Ch
     result
 }
 
-/// Plans the import of a package into an existing app and, when its schema
-/// change loses nothing or `confirmation` matches the plan, backs up what it
-/// replaces and puts the package's data in place. `sources` says the caller
-/// replaces the sources next, so the backup keeps them too. The caller has
-/// checked the package (`package::verify`) and holds the project lock.
 pub async fn import_data(
-    state: &AppState,
-    deployment: &Deployment,
-    package: &InitialPackage,
-    target: &Target,
+    locks: &ProjectImport<'_>,
+    package: &VerifiedPackage<'_>,
+    release: Option<&DeployInput>,
     confirmation: Option<&str>,
-    sources: bool,
 ) -> Result<Outcome> {
-    let uploads = package::component_paths(state, &deployment.project_id, package)?;
-    let find = |name: &str| {
-        uploads
-            .iter()
-            .find(|(component, _)| component == name)
-            .map(|(_, path)| path.clone())
+    let (state, deployment) = (locks.state, &locks.deployment);
+    let target = match release {
+        Some(input) => {
+            locks.check_release(input)?;
+            Target::release(input)?
+        }
+        None => Target::live(state, deployment)?,
     };
-    let incoming = Incoming {
-        database: find("database"),
-        identity: find("identity"),
-        files: find("files"),
-        usage: find("usage"),
+    let incoming = Incoming::from_package(state, package, deployment)?;
+    let holds: &[&str] = if release.is_some() {
+        &[HOLDS_DATA, HOLDS_SOURCES]
+    } else {
+        &[HOLDS_DATA]
     };
-    import_incoming(state, deployment, incoming, target, confirmation, sources).await
+    import_incoming(state, deployment, incoming, &target, confirmation, holds).await
 }
 
 pub struct ImportRelease {
@@ -227,37 +234,131 @@ pub struct ImportRelease {
     pub metadata: Value,
 }
 
-/// The caller holds the project and publish locks, and has checked the uploaded package.
-pub async fn import_publication(
-    state: &AppState,
-    deployment: &Deployment,
-    package: Option<&InitialPackage>,
-    release: ImportRelease,
-) -> Result<(Value, Deployment)> {
-    state.app_recovery.allow_store_change(&deployment.id, "import app sources and data")?;
-    let uploads = match package {
-        Some(package) => crate::package::component_paths(state, &deployment.project_id, package)?,
-        None => Vec::new(),
-    };
-    let get = |name| uploads.iter().find(|(component, _)| component == name).map(|(_, path)| path.clone());
-    let incoming = Incoming { database: get("database"), identity: get("identity"), files: get("files"), usage: get("usage") };
-    let _hold = crate::notify::TransferHold::begin(&state.data_root, &deployment.id)?;
-    let _serve = crate::AppLock::Serving.acquire(state, &deployment.id, true).await;
-    let _data = database_lock(state, &deployment.id).await;
-    crate::files::reconcile_ftps_uploads(state, deployment).await?;
-    crate::modules::prepare_transfer(state, &deployment.id)?;
-    let holds = if package.is_some() { vec![HOLDS_DATA, HOLDS_SOURCES] } else { vec![HOLDS_SOURCES] };
-    let backup = backup_held(state, deployment, "Before import", &holds).await?;
-    durable::replace_with_release(state, deployment, incoming, release).await?;
-    let published = state.deployments.read().await.values().find(|app| app.id == deployment.id).cloned().context("Imported deployment is missing.")?;
-    crate::modules::wake_durable_work(state, &deployment.id).await;
-    Ok((backup, published))
+pub struct ProjectImport<'a> {
+    state: &'a AppState,
+    deployment: Deployment,
+    _publication: crate::NamedLockGuard,
+    _project: crate::NamedLockGuard,
 }
 
-/// Imports the `data/` of the app folder `folder`, an export, into an
-/// existing app, as `import_data` imports a package. The sources stay; the
-/// database takes the schema of `target`. It checks each file as
-/// `package::verify` checks an upload, and the caller holds the project lock.
+impl<'a> ProjectImport<'a> {
+    pub async fn lock(state: &'a AppState, observed: &Deployment) -> Result<Self> {
+        let project = crate::AppLock::Project
+            .acquire(state, &observed.project_id, true)
+            .await;
+        let publication = crate::AppLock::Publication
+            .acquire(state, &observed.id, true)
+            .await;
+        let deployment = state.deployments.read().await
+            .values()
+            .find(|app| app.id == observed.id && app.project_id == observed.project_id)
+            .cloned()
+            .context("Deployment not found.")?;
+        Ok(Self {
+            state,
+            deployment,
+            _publication: publication,
+            _project: project,
+        })
+    }
+
+    fn check_release(&self, input: &DeployInput) -> Result<()> {
+        ensure!(
+            input.project.id == self.deployment.project_id,
+            "The release belongs to another project."
+        );
+        Ok(())
+    }
+
+    pub async fn restore_before_import(&self, backup_id: &str) -> Result<Value> {
+        let _switch = crate::app_data::lock_release_switch(self.state, &self.deployment.id).await;
+        self.restore_before_import_held(backup_id).await
+    }
+
+    async fn restore_before_import_held(&self, backup_id: &str) -> Result<Value> {
+        let path = layout::backups(&self.state.data_root, &self.deployment.id)
+            .join(format!("{backup_id}.json"));
+        let record = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+        let publication = prepare_source_restore(self.state, &self.deployment.id, &record).await?;
+        restore_backup_held(self.state, &self.deployment, &record, publication, RestorePurpose::Rollback, None).await
+    }
+}
+
+pub enum ImportPublication {
+    Imported { backup: Value, deployment: Deployment },
+    RestoredAfterRefusal(anyhow::Error),
+}
+
+pub async fn import_publication(
+    locks: &ProjectImport<'_>,
+    package: Option<&VerifiedPackage<'_>>,
+    release: ImportRelease,
+) -> Result<ImportPublication> {
+    let (state, deployment) = (locks.state, &locks.deployment);
+    locks.check_release(&release.input)?;
+    state.app_recovery.allow_store_change(&deployment.id, "import app sources and data")?;
+    let incoming = match package {
+        Some(package) => Incoming::from_package(state, package, deployment)?,
+        None => Incoming::default(),
+    };
+    let switch = crate::app_data::lock_release_switch(state, &deployment.id).await;
+    let protected = state.app_recovery.protects(&deployment.id);
+    let _hold = protected
+        .then(|| crate::notify::TransferHold::begin(&state.data_root, &deployment.id))
+        .transpose()?;
+    let preparation = (!protected)
+        .then(|| local::Preparation::begin(&state.data_root, &deployment.id))
+        .transpose()?;
+    if protected || package.is_some() {
+        crate::files::reconcile_ftps_uploads(state, deployment).await?;
+        crate::modules::prepare_transfer(state, &deployment.id)?;
+    }
+    let holds: &[&str] = if package.is_some() {
+        &[HOLDS_DATA, HOLDS_SOURCES]
+    } else {
+        &[HOLDS_SOURCES]
+    };
+    let identity = if protected { None } else {
+        Some(local::Identity::acquire(state, &deployment.id).await)
+    };
+    let backup = capture_backup(state, deployment, "Before import", holds, identity.as_ref()).await?;
+    if let Some(preparation) = preparation {
+        let identity = identity.as_ref().expect("local import holds the identity lock");
+        let target = package.map(|_| Target::release(&release.input)).transpose()?;
+        let journal = preparation.record(state, deployment, &backup)?;
+        let result = crate::copies::Pending::during_local_import(journal.id(), async {
+            let activation = async {
+                if let Some(target) = &target {
+                    let confirmation = release.input.schema_confirmation.as_deref();
+                    replace_held_with_access(state, deployment, incoming, Some((target, confirmation)), RestorePurpose::Requested, Some(identity)).await?;
+                }
+                crate::deployments::deploy_import_in_switch(state, release, &switch, &journal).await
+            }.await;
+            if let Err(failure) = activation {
+                if let Err(restore) = journal.rollback(state, &backup, identity).await {
+                    state.app_recovery.mark_unavailable(&deployment.id);
+                    state.deployments.write().await.retain(|_, live| live.id != deployment.id);
+                    anyhow::bail!("Import failed: {failure:#}. Restoring its backup failed: {restore:#}");
+                }
+                return Ok(Some(failure));
+            }
+            Ok(None)
+        }).await?;
+        if let Err(error) = journal.retire(&state.data_root) {
+            eprintln!("Could not retire the local import for {}. {error:#}", deployment.id);
+        }
+        if let Some(failure) = result {
+            return Ok(ImportPublication::RestoredAfterRefusal(failure));
+        }
+    } else {
+        durable::replace_with_release(state, deployment, incoming, release).await?;
+    }
+    let published = state.deployments.read().await.values()
+        .find(|app| app.id == deployment.id).cloned().context("Imported deployment is missing.")?;
+    crate::modules::wake_durable_work(state, &deployment.id);
+    Ok(ImportPublication::Imported { backup: backup.view(), deployment: published })
+}
+
 pub async fn import_folder(
     state: &AppState,
     deployment: &Deployment,
@@ -316,12 +417,12 @@ pub async fn import_folder(
             package::check_components_for_modules(&components, &limits, actions_on)
         })
         .await??;
-        import_incoming(state, deployment, incoming, target, confirmation, false).await
+        import_incoming(state, deployment, incoming, target, confirmation, &[HOLDS_DATA]).await
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&stage).await;
-    let change = result?;
-    if !state.app_recovery.protects(&deployment.id) {
+    let outcome = result?;
+    if matches!(outcome, Outcome::Imported { .. }) && !state.app_recovery.protects(&deployment.id) {
         if let Some(modules) = crate::folder::decide_app_modules(
             &state.data_root,
             &deployment.id,
@@ -338,7 +439,7 @@ pub async fn import_folder(
             }
         }
     }
-    Ok(change)
+    Ok(outcome)
 }
 
 async fn import_incoming(
@@ -347,13 +448,13 @@ async fn import_incoming(
     incoming: Incoming,
     target: &Target,
     confirmation: Option<&str>,
-    sources: bool,
+    holds: &[&str],
 ) -> Result<Outcome> {
     state
         .app_recovery
         .allow_store_change(&deployment.id, "import app data")?;
     ensure!(
-        !sources || !state.app_recovery.protects(&deployment.id),
+        !holds.contains(&HOLDS_SOURCES) || !state.app_recovery.protects(&deployment.id),
         "Durable import of sources and data requires a single published schema and rules operation. Import data against the current publication first."
     );
     let transfer_hold = crate::notify::TransferHold::begin(&state.data_root, &deployment.id)?;
@@ -372,16 +473,12 @@ async fn import_incoming(
     let _data = database_lock(state, &deployment.id).await;
     crate::files::reconcile_ftps_uploads(state, deployment).await?;
     crate::modules::prepare_transfer(state, &deployment.id)?;
-    let mut holds = vec![HOLDS_DATA];
-    if sources {
-        holds.push(HOLDS_SOURCES);
-    }
-    let backup = backup_held(state, deployment, "Before import", &holds).await?;
+    let backup = backup_held(state, deployment, "Before import", holds).await?;
     let applied = replace_held(state, deployment, incoming, Some((target, confirmation))).await;
     drop(transfer_hold);
     match applied {
         Ok(change) => {
-            crate::modules::wake_durable_work(state, &deployment.id).await;
+            crate::modules::wake_durable_work(state, &deployment.id);
             Ok(Outcome::Imported { backup, change })
         }
         Err(error_value) => Err(error_value.context(format!(
@@ -391,14 +488,12 @@ async fn import_incoming(
     }
 }
 
-/// Backs up the app's saved sources alone, before a release from an import
-/// replaces them. The caller holds the project lock.
-pub async fn backup_sources(state: &AppState, deployment: &Deployment) -> Result<Value> {
+pub async fn backup_sources(locks: &ProjectImport<'_>) -> Result<Value> {
+    let (state, deployment) = (locks.state, &locks.deployment);
     let _data = database_lock(state, &deployment.id).await;
     backup_held(state, deployment, "Before import", &[HOLDS_SOURCES]).await
 }
 
-/// The caller holds the project's data lock through this snapshot.
 pub async fn backup_data_held(
     state: &AppState,
     deployment: &Deployment,
@@ -413,6 +508,16 @@ async fn backup_held(
     label: &str,
     holds: &[&str],
 ) -> Result<Value> {
+    Ok(capture_backup(state, deployment, label, holds, None).await?.view())
+}
+
+async fn capture_backup(
+    state: &AppState,
+    deployment: &Deployment,
+    label: &str,
+    holds: &[&str],
+    local_identity: Option<&local::Identity>,
+) -> Result<DatabaseBackup> {
     let id = Uuid::new_v4().to_string();
     let backups = layout::backups(&state.data_root, &deployment.id);
     let folder = backups.join(&id);
@@ -422,11 +527,22 @@ async fn backup_held(
             let data = layout::data(&state.data_root, &deployment.id);
             let needed = package::folder_size(&data)? + SPACE_MARGIN;
             package::ensure_space(package::free_bytes(&state.data_root)?, needed, "back up this app")?;
-            let _identity = crate::AppLock::Identity.acquire(state, &deployment.id, true).await;
-            let blobs = file_store::BlockingFiles::new(state.files.store.clone(), &deployment.id);
+            let _identity = local::identity_if_needed(state, &deployment.id, local_identity).await;
             let target = folder.clone();
             let modules = deployment.modules.clone();
-            tokio::task::spawn_blocking(move || package::snapshot(&data, &target, &blobs, &modules)).await??;
+            let local = local_identity.is_some();
+            file_store::BlockingFiles::run(state.files.store.clone(), &deployment.id, move |blobs| {
+                if local {
+                    package::snapshot_local_import(&data, &target, &blobs)
+                } else {
+                    package::snapshot(&data, &target, &blobs, &modules)
+                }
+            }).await??;
+        } else if local_identity.is_some() {
+            let database = layout::database(&state.data_root, &deployment.id);
+            if database.try_exists()? {
+                copies::vacuum_into(&database, &folder.join("database.sqlite"))?;
+            }
         }
         if holds.contains(&HOLDS_SOURCES) {
             let saved = sources::read(&state.data_root, &deployment.id).await?;
@@ -461,7 +577,7 @@ async fn backup_held(
         &serde_json::to_vec(&record)?,
     )
     .await?;
-    Ok(record.view())
+    Ok(record)
 }
 
 fn folder_bytes(folder: &Path) -> Result<u64> {
@@ -472,15 +588,53 @@ fn folder_bytes(folder: &Path) -> Result<u64> {
     Ok(total)
 }
 
-/// Brings back a backup this module wrote: its data and, when it holds
-/// them, the saved sources. It first backs up the same parts, so a restore
-/// can be undone too. Sessions and API keys stay as they are now. The
-/// database keeps the schema it had; the next release brings it to the
-/// sources. The caller holds the project and data locks.
-pub async fn restore_held(
+pub(crate) struct PreparedSourceRestore {
+    release: Value,
+    server: Option<crate::functions::ServerArtifact>,
+    functions: crate::functions::PreparedPin,
+}
+
+pub(crate) async fn prepare_source_restore(
+    state: &AppState,
+    id: &str,
+    record: &DatabaseBackup,
+) -> Result<Option<PreparedSourceRestore>> {
+    if !record.holds.iter().any(|part| part == HOLDS_SOURCES) {
+        return Ok(None);
+    }
+    let path = layout::backups(&state.data_root, id).join(&record.key).join(RELEASE_FILE);
+    if !tokio::fs::try_exists(&path).await? {
+        return Ok(None);
+    }
+    let release: Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+    let server: Option<crate::functions::ServerArtifact> =
+        serde_json::from_value(release["serverArtifact"].clone())?;
+    let functions = crate::functions::prepare_artifact(state, server.as_ref()).await?;
+    Ok(Some(PreparedSourceRestore { release, server, functions }))
+}
+
+pub(crate) async fn restore_held(
     state: &AppState,
     deployment: &Deployment,
     record: &DatabaseBackup,
+    publication: Option<PreparedSourceRestore>,
+) -> Result<Value> {
+    restore_backup_held(state, deployment, record, publication, RestorePurpose::Requested, None).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestorePurpose {
+    Requested,
+    Rollback,
+}
+
+async fn restore_backup_held(
+    state: &AppState,
+    deployment: &Deployment,
+    record: &DatabaseBackup,
+    publication: Option<PreparedSourceRestore>,
+    purpose: RestorePurpose,
+    local_identity: Option<&local::Identity>,
 ) -> Result<Value> {
     if state.app_recovery.protects(&deployment.id) {
         state
@@ -524,14 +678,18 @@ pub async fn restore_held(
             "restore this backup",
         )?;
     }
-    let before = backup_held(state, deployment, "Before restore", &holds).await?;
+    let before = if purpose == RestorePurpose::Requested {
+        backup_held(state, deployment, "Before restore", &holds).await?
+    } else {
+        Value::Null
+    };
     if let Some(incoming) = incoming {
-        replace_held(state, deployment, incoming, None).await?;
+        replace_held_with_access(state, deployment, incoming, None, purpose, local_identity).await?;
     }
-    if let Some(saved) = saved.filter(|saved| !saved.is_null()) {
-        if folder.join(RELEASE_FILE).exists() {
-            restore_source_release(state, deployment, &folder, &saved).await?;
-        } else {
+    if let Some(saved) = saved.filter(|value| !value.is_null() || purpose == RestorePurpose::Rollback) {
+        if let Some(publication) = publication {
+            restore_source_release(state, deployment, publication, &saved, purpose).await?;
+        } else if !saved.is_null() {
             sources::write(&state.data_root, &deployment.id, &saved).await?;
         }
     }
@@ -541,35 +699,44 @@ pub async fn restore_held(
 async fn restore_source_release(
     state: &AppState,
     current: &Deployment,
-    backup: &Path,
+    publication: PreparedSourceRestore,
     saved: &Value,
+    purpose: RestorePurpose,
 ) -> Result<()> {
-    let release: Value =
-        serde_json::from_slice(&tokio::fs::read(backup.join(RELEASE_FILE)).await?)?;
+    let PreparedSourceRestore { release, server, functions } = publication;
     let artifact: BuildArtifact = serde_json::from_value(release["artifact"].clone())?;
     let files = artifact::decode(&artifact).map_err(anyhow::Error::msg)?;
-    let server: Option<crate::functions::ServerArtifact> =
-        serde_json::from_value(release["serverArtifact"].clone())?;
-    let prepared_functions = crate::functions::prepare_artifact(state, server.as_ref()).await?;
     let mut settings: Settings = serde_json::from_value(release["settings"].clone())?;
     let installed: Installed = serde_json::from_value(release["installed"].clone())?;
     ensure!(
         settings.id == current.id,
         "The backup belongs to another app."
     );
-    let mut restored = settings.clone().deployment(installed, &state.public_origin);
-    restored.signup_policy = current.signup_policy.clone();
-    restored.sign_in_methods = current.sign_in_methods.clone();
-    restored.contact_email = current.contact_email.clone();
-    settings.signup_policy = current.signup_policy.clone();
-    settings.sign_in_methods = current.sign_in_methods.clone();
-    settings.contact_email = current.contact_email.clone();
-    if let Some(snapshot) = settings.released.as_mut() {
-        snapshot.signup_policy = current.signup_policy.clone();
-        snapshot.sign_in_methods = current.sign_in_methods.clone();
-        snapshot.contact_email = current.contact_email.clone();
+    let restored = if purpose == RestorePurpose::Rollback {
+        current.clone()
+    } else {
+        let mut restored = settings.clone().deployment(installed.clone(), &state.public_origin);
+        restored.signup_policy = current.signup_policy.clone();
+        restored.sign_in_methods = current.sign_in_methods.clone();
+        restored.contact_email = current.contact_email.clone();
+        settings.signup_policy = current.signup_policy.clone();
+        settings.sign_in_methods = current.sign_in_methods.clone();
+        settings.contact_email = current.contact_email.clone();
+        if let Some(snapshot) = settings.released.as_mut() {
+            snapshot.signup_policy = current.signup_policy.clone();
+            snapshot.sign_in_methods = current.sign_in_methods.clone();
+            snapshot.contact_email = current.contact_email.clone();
+        }
+        restored
+    };
+    let snapshot = match purpose {
+        RestorePurpose::Rollback => installed.released.as_ref().or(settings.released.as_ref()),
+        RestorePurpose::Requested => settings.released.as_ref(),
+    };
+    if let Some(snapshot) = snapshot {
         ensure!(
-            snapshot.artifact_digest.as_deref() == Some(crate::folder::version_of(&files).as_str()),
+            (snapshot.artifact_digest.is_none() && purpose == RestorePurpose::Rollback)
+                || snapshot.artifact_digest.as_deref() == Some(crate::folder::version_of(&files).as_str()),
             "The backup static artifact does not match its snapshot."
         );
         ensure!(
@@ -583,11 +750,16 @@ async fn restore_source_release(
     }
     let version = format!("restore-{}", Uuid::new_v4().simple());
     let sources = sources::decode(
-        &serde_json::from_value(saved["files"].clone())?,
+        &serde_json::from_value(saved.get("files").cloned().unwrap_or(json!({})))?,
         &serde_json::from_value(saved.get("encodings").cloned().unwrap_or(json!({})))?,
     )
     .map_err(anyhow::Error::msg)?;
-    let staged = sources::stage_release(&state.data_root, &current.id, &sources, saved).await?;
+    let directories = saved["directories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let staged = sources::stage_release(&state.data_root, &current.id, &sources, directories).await?;
     let recorded = Recorded::read(&state.data_root, &current.id).await;
     let result = async {
         stage_local_artifact(state, &current.id, &version, &files).await?;
@@ -596,11 +768,13 @@ async fn restore_source_release(
             server.as_ref(),
         )
         .await?;
-        let snapshot = settings
-            .released
-            .clone()
-            .context("The backup has no published snapshot.")?;
-        persist_settings_and_record(&state.data_root, &restored, settings, snapshot).await?;
+        if purpose == RestorePurpose::Rollback {
+            settings.write(&state.data_root).await?;
+            write_atomic(&layout::record(&state.data_root, &current.id), &serde_json::to_vec_pretty(&installed)?).await?;
+        } else {
+            let snapshot = settings.released.clone().context("The backup has no published snapshot.")?;
+            persist_settings_and_record(&state.data_root, &restored, settings, snapshot).await?;
+        }
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -610,15 +784,17 @@ async fn restore_source_release(
         remove_staged_dist(state, &current.id, &version).await;
         return Err(error);
     }
-    if let Err(error) = staged.swap().await {
-        recorded.put_back().await;
-        staged.discard().await;
-        remove_staged_dist(state, &current.id, &version).await;
-        return Err(error);
-    }
+    let installed = match staged.swap().await {
+        Ok(installed) => installed,
+        Err(error) => {
+            recorded.put_back().await;
+            remove_staged_dist(state, &current.id, &version).await;
+            return Err(error);
+        }
+    };
     if let Err(error) = switch_dist(state, &current.id, &version).await {
         recorded.put_back().await;
-        staged.put_back().await;
+        installed.put_back().await;
         remove_staged_dist(state, &current.id, &version).await;
         return Err(error.into());
     }
@@ -629,9 +805,9 @@ async fn restore_source_release(
         .insert(restored.hostname.clone(), restored.clone());
     state
         .functions
-        .retain_prepared(&restored.id, prepared_functions);
+        .retain_prepared(&restored.id, functions);
     http::routes_published(&restored);
-    staged.finish().await;
+    installed.finish().await;
     remove_stale_dist(state, &current.id).await;
     Ok(())
 }
@@ -641,6 +817,17 @@ async fn replace_held(
     deployment: &Deployment,
     incoming: Incoming,
     schema: Option<(&Target, Option<&str>)>,
+) -> Result<Change> {
+    replace_held_with_access(state, deployment, incoming, schema, RestorePurpose::Requested, None).await
+}
+
+async fn replace_held_with_access(
+    state: &AppState,
+    deployment: &Deployment,
+    incoming: Incoming,
+    schema: Option<(&Target, Option<&str>)>,
+    purpose: RestorePurpose,
+    local_identity: Option<&local::Identity>,
 ) -> Result<Change> {
     if state.app_recovery.protects(&deployment.id) {
         return durable::replace(state, deployment, incoming, schema).await;
@@ -670,8 +857,8 @@ async fn replace_held(
             )?,
             _ => Change::default(),
         };
-        if let Some(database) = &database {
-            crate::notify::validate_imported_intents(database)?;
+        if purpose == RestorePurpose::Requested && let Some(database) = &database {
+            crate::notify::validate_imported_intents(database, &deployment.id)?;
         }
         let identity = match &incoming.identity {
             Some(source) => {
@@ -695,11 +882,13 @@ async fn replace_held(
             tokio::task::spawn_blocking(usage::flush_status).await?,
             "Could not drain Usage before replacing it."
         );
-        let _identity = crate::AppLock::Identity.acquire(state, &deployment.id, true).await;
+        let _identity = local::identity_if_needed(state, &deployment.id, local_identity).await;
         if let Some(staged) = &identity {
             let path = live.join("identity.sqlite");
             crate::app_db::forget(&path);
-            carry_access(staged, &path)?;
+            if purpose == RestorePurpose::Requested {
+                carry_access(staged, &path)?;
+            }
         }
         let pending = crate::copies::Pending::begin(
             &state.data_root,
@@ -708,14 +897,14 @@ async fn replace_held(
         )?;
         let index = match &incoming.files {
             Some(archive) => {
-                let accounts = crate::app_db::read_optional(
-                    &identity
-                        .clone()
-                        .unwrap_or_else(|| live.join("identity.sqlite")),
-                )?;
+                let accounts = if purpose == RestorePurpose::Requested {
+                    crate::app_db::read_optional(
+                        identity.as_deref().unwrap_or(&live.join("identity.sqlite")),
+                    )?
+                } else {
+                    None
+                };
                 let staged = stage.join("files");
-                let blobs =
-                    file_store::BlockingFiles::new(state.files.store.clone(), &deployment.id);
                 let live_database = live.join("database.sqlite");
                 let source_database = database.as_ref().unwrap_or(&live_database);
                 let references =
@@ -726,14 +915,13 @@ async fn replace_held(
                     staged.clone(),
                     references,
                 );
-                tokio::task::spawn_blocking(move || {
-                    package::unpack_files_with_references(
-                        &archive,
-                        accounts.as_deref(),
-                        Some((&staged_files, &blobs)),
-                        &limits,
-                        &references,
-                    )
+                file_store::BlockingFiles::run(state.files.store.clone(), &deployment.id, move |blobs| {
+                    match purpose {
+                        RestorePurpose::Rollback => package::restore_files(&archive, (&staged_files, &blobs), &references),
+                        RestorePurpose::Requested => package::unpack_files_with_references(
+                            &archive, accounts.as_deref(), Some((&staged_files, &blobs)), &limits, &references,
+                        ),
+                    }
                 })
                 .await??;
                 Some(staged.join("index.json"))
@@ -741,7 +929,9 @@ async fn replace_held(
             None => None,
         };
         if let Some(database) = database {
-            crate::modules::resume_imported_work(&database)?;
+            if purpose == RestorePurpose::Requested {
+                crate::modules::resume_imported_work(&database, &deployment.id)?;
+            }
             replace_database_file(&database, &live.join("database.sqlite"))?;
         }
         if let Some(staged) = identity {
@@ -833,6 +1023,25 @@ async fn forget_unlisted(state: &AppState, deployment: &Deployment) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn project_import_uses_the_deployment_under_the_publication_lock() {
+        let root = std::env::temp_dir().join(format!("konae-project-import-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let state = AppState::for_test(&root);
+        let observed: Deployment = serde_json::from_value(json!({
+            "id": "notes", "projectId": "notes", "projectName": "Notes", "slug": "notes",
+            "url": "http://notes.localhost", "createdAt": 1, "releasedAt": 1, "manifest": {},
+            "hostname": "notes.localhost", "actions": "{}", "artifactVersion": "v1",
+            "signupPolicy": {"mode": "open", "allowlist": []}, "signInMethods": ["password"]
+        }))
+        .unwrap();
+        let current = Deployment { artifact_version: "v2".into(), ..observed.clone() };
+        state.deployments.write().await.insert(current.hostname.clone(), current);
+        let locked = ProjectImport::lock(&state, &observed).await.unwrap();
+        assert_eq!(locked.deployment.artifact_version, "v2");
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[tokio::test]
     async fn importing_a_database_keeps_its_transformation_journal_and_rows() {
@@ -936,12 +1145,29 @@ mod tests {
         let incoming_db = data.join("database.sqlite");
         std::fs::create_dir_all(&data).unwrap();
         initialize_database(&incoming_db).unwrap();
+        Connection::open(&incoming_db).unwrap().execute_batch(
+            "CREATE TABLE obsolete(text TEXT); INSERT INTO obsolete VALUES('before confirmation');",
+        ).unwrap();
         let target = Target {
             sql: String::new(),
             program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(),
             schema_transforms: None,
         };
-        import_folder(&state, &deployment, &folder, &target, None)
+        let settings_path = layout::settings(&root, id);
+        let mut settings: Value =
+            serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+        settings["modules"].as_object_mut().unwrap().remove("auth");
+        let before = serde_json::to_vec(&settings).unwrap();
+        std::fs::write(&settings_path, &before).unwrap();
+        let Outcome::NeedsConfirmation(change) =
+            import_folder(&state, &deployment, &folder, &target, None).await.unwrap()
+        else {
+            panic!("expected confirmation before dropping the incoming table");
+        };
+        assert_eq!(std::fs::read(settings_path).unwrap(), before);
+        assert!(!layout::backups(&root, id).exists());
+        let confirmation = change.confirmation().unwrap();
+        import_folder(&state, &deployment, &folder, &target, Some(&confirmation))
             .await
             .unwrap();
         let current = state
@@ -1022,7 +1248,7 @@ mod tests {
             key: id,
             holds: vec![HOLDS_DATA.into()],
         };
-        restore_held(&state, &deployment, &record).await.unwrap();
+        restore_held(&state, &deployment, &record, None).await.unwrap();
         let db = Connection::open(&live).unwrap();
         let body: String = db
             .query_row("SELECT body FROM notes", [], |row| row.get(0))

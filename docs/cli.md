@@ -35,7 +35,7 @@ The examples use `bun run konae --` from a repository checkout. With the compile
 | [`conform`](#conform) | Checks a Deployment against the contract | None. It takes the app's own credentials as flags |
 | [`login`](#login) | Saves an owner credential in the folder | It creates one |
 | [`publish`](#publish) | Builds and publishes the folder | Yes |
-| [`pull`](#pull) | Downloads the published sources and data | Yes, with `export_data` |
+| [`pull`](#pull) | Downloads saved sources and published data | Yes, with `export_data` |
 | [`rehearse`](#rehearse) | Checks the current sources against pulled data | None |
 | [`schema fingerprint`](#schema-fingerprint) | Prints a fingerprint of the schema or the database | None |
 | [`push`](#push) | Replaces the published data with the folder's `data/` | Yes, with `publish` |
@@ -52,6 +52,8 @@ The examples use `bun run konae --` from a repository checkout. With the compile
 `publish`, `pull`, `push`, `domain`, `hostname`, `secret`, `tool`, `export --with-data`, and `sql` and `events` with `--prod` read a credential from `<folder>/.konae/credentials.json` or `KONAE_MCP_TOKEN`. Check its actual permissions with `tool session_inspect`. `push`, `secret` and `hostname` also need an installation credential. Never put a token in app source.
 
 `--url` names the installation URL, which is the editor origin. `KONAE_URL` sets the default for `login`. Without it, `login` uses `http://localhost:4173`. Other remote commands use their `--url` or the installation saved by `login`.
+
+A saved credential is valid only for the installation it was issued for. To use `--url` with another installation, log in to that installation first or set `KONAE_MCP_TOKEN` to a credential issued there.
 
 ## Three things named konae
 
@@ -294,7 +296,7 @@ On a Kernel that verifies email, creating the account sends a link. `--verify-fr
 bun run konae -- publish --dir ./my-app [--url <installation URL>] [--confirm-schema <confirmation>]
 ```
 
-Builds and publishes to `--url` or the installation `login` saved. It sends the current `app/` sources and built `dist/`.
+Publishes to `--url` or the installation `login` saved. If the app folder has a build script and its dependencies are installed, publish uses the `dist/` produced by `konae build`. Otherwise the CLI builds the pages as part of publish. The CLI sends the current `app/` sources, the static artifact, and any declared Function bundles.
 
 Set each signing secret with [`secret set`](#secret) first, because a release that signs with an unset secret is refused.
 
@@ -302,7 +304,7 @@ On a first release it installs `signupPolicy`. It prints the generated address t
 
 **Schema changes.** The Kernel changes the published database to what `schema.sql` states. A new table, column or index applies. When the change drops a table or a column, or changes a column's type, `publish` prints what it loses, the statements and the plan's confirmation, then asks.
 
-Without a terminal it publishes nothing. Run it again with `--confirm-schema` and that confirmation. A confirmation fits only the plan it was printed for. `.konae/release-plan.json` keeps the last plan.
+When a change needs confirmation and there is no terminal, run again with the printed `--confirm-schema` value. The next run asks for a new plan. The printed value works if the schema change still has the same confirmation. The CLI saves the plan in `.konae/release-plan.json` before applying it. If the reply is lost, it reads the receipt by plan ID. If the read is also unavailable, use `konae tool release_read '{"projectId":"<project>","planId":"<plan>"}'` with this folder's credential before publishing again.
 
 **Data.** `publish` applies the schema change to the rows currently on the Deployment. It never uploads local `data/`. Use `konae push --yes` only when the owner explicitly wants to replace published data with the folder's data after a backup.
 
@@ -312,7 +314,7 @@ Without a terminal it publishes nothing. Run it again with `--confirm-schema` an
 konae pull --dir ./my-app [--data-only] [--url <installation URL>]
 ```
 
-Exports the sources, `dist/`, `konae.json` settings and published data into `.konae/pull/`. It needs `export_data`. Pull does not change the published app.
+Downloads the saved `app/` sources, the published `dist/` and any `server/` bundles, settings, and app data into `.konae/pull/`. The saved sources can be ahead of the publication. Pull needs `export_data` and leaves the publication in place.
 
 A clean pull installs `app/` and `konae.json`, and keeps `dist/` staged. The revision it records is scoped to this installation and project.
 

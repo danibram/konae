@@ -3150,7 +3150,14 @@ async fn a_failed_record_write_removes_the_new_artifact_version() {
         .unwrap()
         .execute("INSERT INTO notes VALUES ('newer')", [])
         .unwrap();
-    restore_backup(&state, id, backup["id"].as_str().unwrap()).await.unwrap();
+    {
+        let held = database_lock(&state, id).await;
+        let restore = restore_backup(&state, id, backup["id"].as_str().unwrap());
+        tokio::pin!(restore);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(20), &mut restore).await.is_err());
+        drop(held);
+        restore.await.unwrap();
+    }
 
     let backups = list_backups(&state, id).await.unwrap();
     let before = backups

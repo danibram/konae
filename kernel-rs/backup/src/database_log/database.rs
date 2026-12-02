@@ -33,23 +33,27 @@ enum Startup {
     Recovered(Recovery),
 }
 
-/// The local process exposes a database after it has claimed and recovered it.
-/// A dedicated thread owns SQLite and keeps the lease live between requests.
 #[derive(Clone)]
 pub struct Database {
     requests: mpsc::Sender<Job>,
     external: Arc<ExternalState>,
 }
 
-/// Prevents an automatic WAL snapshot while an external SQLite connection is open.
 pub struct ExternalCommitGuard {
+    requests: mpsc::WeakSender<Job>,
     external: Arc<ExternalState>,
     _gate: OwnedRwLockWriteGuard<()>,
     resolved: bool,
 }
 
 impl ExternalCommitGuard {
-    /// Releases the snapshot barrier after the external connection closes and its outcome is known.
+    pub async fn confirm_commits(&self, cumulative_wal_frames: Vec<u32>) -> Result<u64> {
+        let requests = self.requests.upgrade().context("Durable database is unavailable.")?;
+        Database { requests, external: self.external.clone() }
+            .confirm_external_commits(cumulative_wal_frames)
+            .await
+    }
+
     pub fn finish(mut self) {
         self.external
             .active
@@ -60,18 +64,12 @@ impl ExternalCommitGuard {
 
 impl Drop for ExternalCommitGuard {
     fn drop(&mut self) {
+        let external = &self.external;
         if !self.resolved
-            && self
-                .external
-                .active
-                .load(std::sync::atomic::Ordering::SeqCst)
+            && external.active.load(std::sync::atomic::Ordering::SeqCst)
         {
-            self.external
-                .uncertain
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            self.external
-                .active
-                .store(false, std::sync::atomic::Ordering::SeqCst);
+            external.uncertain.store(true, std::sync::atomic::Ordering::SeqCst);
+            external.active.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -114,7 +112,6 @@ impl Database {
         .await
     }
 
-    /// Opens an already recovered lease without making another claim.
     pub async fn open_recovered(recovery: Recovery) -> Result<Self> {
         Self::start(Startup::Recovered(recovery)).await
     }
@@ -200,7 +197,6 @@ impl Database {
         Ok(Self { requests, external })
     }
 
-    /// Checks the local lease deadline and actor state without blocking.
     pub fn is_ready_for_read(&self) -> bool {
         !self.requests.is_closed() && self.external.ready()
     }
@@ -214,7 +210,6 @@ impl Database {
         .await
     }
 
-    /// Proves the current epoch before bytes from the local app leave the Kernel.
     pub async fn verify_reader(&self) -> Result<()> {
         self.run(|writer, reply| {
             Box::pin(async move {
@@ -224,7 +219,6 @@ impl Database {
         .await
     }
 
-    /// Checks a completed SQLite response against a fresh authenticated head.
     pub async fn verify_read_response(&self) -> Result<()> {
         let (reply, waiting) = oneshot::channel();
         self.send(Job::VerifyResponse(reply)).await?;
@@ -282,7 +276,6 @@ impl Database {
         app_cut: Option<PreparedAppCut>,
         work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        // A reader may still need the writer loop to verify its response.
         let access = self.external.access.clone().write_owned().await;
         self.run(move |writer, reply| {
             Box::pin(async move {
@@ -348,7 +341,6 @@ impl Database {
         .await
     }
 
-    /// Replaces a standalone store without introducing an app-cut contract.
     pub async fn replace_image(&self, image: PathBuf) -> Result<()> {
         self.run(move |writer, reply| {
             Box::pin(async move {
@@ -358,17 +350,18 @@ impl Database {
         .await
     }
 
-    /// Installs an actor guard before the Kernel opens an external SQLite connection.
     pub async fn begin_external_commit(&self) -> Result<ExternalCommitGuard> {
         if !self.is_ready_for_read() {
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
         let gate = self.external.access.clone().write_owned().await;
+        let requests = self.requests.downgrade();
         let external = self.external.clone();
         let guard = self
             .run(move |writer, reply| {
                 Box::pin(async move {
                     let guard = ExternalCommitGuard {
+                        requests,
                         external,
                         _gate: gate,
                         resolved: false,
@@ -387,7 +380,6 @@ impl Database {
         Ok(guard)
     }
 
-    /// Confirms an external connection's committed WAL frames under one head CAS.
     pub async fn confirm_external_commit(
         &self,
         frames: u32,
@@ -401,21 +393,6 @@ impl Database {
         .await
     }
 
-    /// Publishes consecutive commits and returns the last confirmed commit sequence.
-    ///
-    /// Hold the external commit guard and pass the cumulative WAL frame count from
-    /// SQLite's WAL hook for each commit that changed the database, in commit order.
-    /// Keep the WAL generation intact until this call returns. An empty list returns
-    /// the current sequence without publishing a segment.
-    ///
-    /// The writer packs complete commits into segments of up to 64 MiB of encoded
-    /// WAL. If any single commit exceeds that limit, the writer rejects the batch
-    /// before publishing a segment.
-    ///
-    /// Each segment advances the head separately. On error, any segments already
-    /// installed in the head remain durable. A failed reply can also leave the
-    /// last attempted segment published. Close the external connection, drop the
-    /// guard and recover from the authoritative head before resuming writes.
     pub async fn confirm_external_commits(&self, frames: Vec<u32>) -> Result<u64> {
         self.run(move |writer, reply| {
             Box::pin(async move {
@@ -425,8 +402,6 @@ impl Database {
         .await
     }
 
-    /// Forces the normal idle maintenance path. The durable integration test uses this to
-    /// cross the automatic snapshot threshold while an external transaction is guarded.
     pub async fn maintain(&self) -> Result<()> {
         self.run(|writer, reply| {
             Box::pin(async move {
@@ -508,18 +483,7 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
             } => match job {
                 Some(Job::Run(work)) => work(&mut writer).await,
                 Some(Job::VerifyResponse(first)) => {
-                    let mut batch = vec![first];
-                    // Every response in the batch was built before this GET starts.
-                    for _ in 0..WAITING_OPERATIONS {
-                        match requests.try_recv() {
-                            Ok(Job::VerifyResponse(reply)) => batch.push(reply),
-                            Ok(job) => {
-                                next_job = Some(job);
-                                break;
-                            }
-                            Err(_) => break,
-                        }
-                    }
+                    let batch = completed_responses(first, &mut requests, &mut next_job);
                     let result = writer.verify_reader().await.map_err(|failure| Arc::from(format!("{failure:#}")));
                     for reply in batch {
                         let _ = reply.send(result.clone());
@@ -529,4 +493,23 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
             }
         }
     }
+}
+
+fn completed_responses(
+    first: ReadCheck,
+    requests: &mut mpsc::Receiver<Job>,
+    next_job: &mut Option<Job>,
+) -> Vec<ReadCheck> {
+    let mut batch = vec![first];
+    for _ in 0..WAITING_OPERATIONS {
+        match requests.try_recv() {
+            Ok(Job::VerifyResponse(reply)) => batch.push(reply),
+            Ok(job) => {
+                *next_job = Some(job);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    batch
 }

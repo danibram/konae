@@ -11,14 +11,17 @@ import { deploymentRecord, formatEvent, kernelEvents, mailEvents, serveEvents, t
 import { localResetSummary, readReplyFile, readReplyInput, resolveScenarioPath, runScenario, ScenarioRefusal, testControls, testReply } from "./local-test";
 import { usageRange } from "../src/lib/usage";
 import { defaultModuleStates } from "../src/lib/app-folder";
+import { settingsDigest } from "./settings-digest";
+import { sourceRevisionScope } from "./source-revision";
 import { rehearsePulledSnapshot } from "./rehearse";
 import type { Sources } from "../src/lib/what-happened";
-import { DOMAIN_NEEDS_DEPLOYMENT, HELP, INIT_TEMPLATES, NO_INSTALLATION, SERVER_COMMANDS, TEST_ACCOUNT_EMAIL, VERIFY_BY_LINK, acquireLocalLifecycleLock, browserLogin, creatorVerificationToken, domainLocal, downloadKernel, hostnameLocal, ignoreInGit, initLocal, inviteTestAccount, invitationLink, isLoopbackUrl, kernelRecord, localKernel, loginCredentials, loginScopes, manifestSignupPolicy, pendingPull, pipedSecret, publishLocal, readSecret, resetData, serverCommandMessage, setSecret, signupPolicyWarning, toolArguments, buildLocal, type PromptInput } from "./konae";
+import { DOMAIN_NEEDS_DEPLOYMENT, HELP, INIT_TEMPLATES, NO_INSTALLATION, SERVER_COMMANDS, TEST_ACCOUNT_EMAIL, VERIFY_BY_LINK, acquireLocalLifecycleLock, browserLogin, configOf, creatorVerificationToken, domainLocal, downloadKernel, hostnameLocal, ignoreInGit, initLocal, inviteTestAccount, invitationLink, isLoopbackUrl, kernelRecord, localKernel, loginCredentials, loginScopes, manifestSignupPolicy, pendingPull, pipedSecret, publishLocal, readSecret, resetData, serverCommandMessage, setSecret, signupPolicyWarning, toolArguments, buildLocal, type PromptInput } from "./konae";
 
 const calls: Array<{ name: string; arguments: Record<string, unknown> }> = [];
 const failing = new Set<string>();
 const answers: Record<string, unknown> = {};
 const uploads: string[] = [];
+let beforeTool: ((name: string) => Promise<void>) | undefined;
 const releaseUpload = () => JSON.parse(uploads.at(-1)!);
 let server: ReturnType<typeof Bun.serve>;
 
@@ -48,6 +51,11 @@ beforeAll(() => {
       if (message.method === "initialize") return reply({ protocolVersion: "2025-11-25" });
       const { name, arguments: args } = message.params!;
       calls.push({ name, arguments: args });
+      await beforeTool?.(name);
+      if (name === "release_apply" && lostReleaseResponse) {
+        lostReleaseResponse = false;
+        return new Response(null, { status: 503 });
+      }
       if (failing.has(name)) return reply({ isError: true, content: [{ type: "text", text: `${name} failed` }] });
       if (name === "transfer_begin") uploads.push("");
       if (name === "transfer_write") uploads[uploads.length - 1] += atob(String(args.data));
@@ -55,10 +63,18 @@ beforeAll(() => {
         project_create: { id: "app_test", name: "Test", slug: "test", manifest: {}, files: { "app.js": "" } },
         project_inspect: { deployment: null, sourcesRevision: 0 },
         transfer_begin: { transferId: `transfer_${uploads.length}`, size: 0, sha256: "", chunkBytes: 65_536 },
-        release_plan: { planId: "plan_1", expiresAt: Date.now() + 900_000, schema: { statements: [], losses: [], confirmation: null } },
+        release_plan: { planId: "plan_1", projectId: "app_test", expectedSourcesRevision: 0, expiresAt: Date.now() + 900_000, schema: { statements: [], losses: [], confirmation: null } },
         release_apply: { id: "dep_1", url: "http://test.localhost/" },
         projects_list: { projects: [{ project: { id: "app_test" } }] },
       };
+      if (name === "release_read") {
+        results.release_read = {
+          planId: args.planId,
+          projectId: args.projectId,
+          receipt: failing.has("release_apply") ? null : answers.release_apply ?? results.release_apply,
+          sourcesRevision: 1,
+        };
+      }
       return reply({ isError: false, structuredContent: { result: answers[name] ?? results[name] ?? {} } });
     },
   });
@@ -67,9 +83,12 @@ beforeAll(() => {
 afterAll(() => server.stop(true));
 
 let directory: string;
+let lostReleaseResponse = false;
 beforeEach(async () => {
   calls.length = 0;
+  beforeTool = undefined;
   failing.clear();
+  lostReleaseResponse = false;
   for (const name of Object.keys(answers)) delete answers[name];
   uploads.length = 0;
   directory = await mkdtemp(path.join(tmpdir(), "konae-cli-"));
@@ -372,6 +391,20 @@ describe("konae CLI", () => {
     expect((await publishLocal(directory, config, "token")).url).toBe("http://test.localhost/");
   });
 
+  test("a lost publish response is recovered by plan ID without replaying apply", async () => {
+    await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
+    lostReleaseResponse = true;
+    const config = { url: origin(), project: { id: "app_test", name: "Test", slug: "test", manifest: {} } };
+
+    const result = await publishLocal(directory, config, "token");
+
+    expect(result.url).toBe("http://test.localhost/");
+    expect(calls.filter(({ name }) => name === "release_apply")).toHaveLength(1);
+    expect(calls.filter(({ name }) => name === "release_read").map((call) => call.arguments))
+      .toEqual([{ projectId: "app_test", planId: "plan_1" }]);
+    expect(JSON.parse(await readFile(path.join(directory, ".konae", "release-plan.json"), "utf8")).planId).toBe("plan_1");
+  });
+
   test("cleanup failure preserves the publishing error", async () => {
     await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
     failing.add("release_plan");
@@ -396,10 +429,67 @@ describe("konae CLI", () => {
     expect(html).not.toContain("data-konae-runtime");
   });
 
+  test("publish records the settings it used when the folder changes while confirming schema", async () => {
+    await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
+    const settings = { id: "app_test", name: "Original", slug: "test", visibility: "private", kernel: "0.14.4", manifest: {} } as const;
+    const edited = { ...settings, name: "Edited during confirmation" };
+    const settingsFile = path.join(directory, "konae.json");
+    await writeFile(settingsFile, JSON.stringify(settings));
+    answers.release_plan = {
+      planId: "plan_1", expectedSourcesRevision: 0, expiresAt: Date.now() + 900_000,
+      schema: { statements: [], losses: [], confirmation: "confirm-fixture" },
+    };
+    const receipt = await publishLocal(directory, configOf(settings, origin()), "token", undefined, async () => {
+      await writeFile(settingsFile, JSON.stringify(edited));
+      return true;
+    });
+    expect(receipt.url).toBe("http://test.localhost/");
+    expect(releaseUpload().project.name).toBe(settings.name);
+    expect(JSON.parse(await readFile(settingsFile, "utf8"))).toEqual(edited);
+    const marker = JSON.parse(await readFile(path.join(directory, ".konae/source-revision.json"), "utf8"));
+    expect(marker).toMatchObject({ sourcesRevision: 1, settingsDigest: settingsDigest(settings), treeDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  });
+
+  test("publish keeps the base revision captured before the source tree when pull advances the marker", async () => {
+    await writeFile(path.join(directory, "app", "app.js"), "console.log('old tree');");
+    const config = { url: origin(), project: { id: "app_test", name: "Test", slug: "test", manifest: {} } };
+    const markerFile = path.join(directory, ".konae/source-revision.json");
+    const mark = (sourcesRevision: number) => writeFile(markerFile, JSON.stringify({
+      ...sourceRevisionScope(config.url, config.project.id), sourcesRevision,
+    }));
+    await mkdir(path.dirname(markerFile));
+    await mark(3);
+    answers.project_inspect = { deployment: { id: "app_test" }, sourcesRevision: 4 };
+    failing.add("release_plan");
+    beforeTool = async (name) => {
+      if (name === "project_inspect") {
+        await writeFile(path.join(directory, "app", "app.js"), "console.log('new tree');");
+        await mark(4);
+      }
+    };
+
+    await expect(publishLocal(directory, config, "token")).rejects.toThrow("release_plan failed");
+    expect(JSON.parse(uploads[0]).files["app.js"]).toBe("console.log('old tree');");
+    expect(calls.find(({ name }) => name === "release_plan")?.arguments.observedSourcesRevision).toBe(3);
+    expect(calls.some(({ name }) => name === "release_apply")).toBe(false);
+  });
+
+  test("local record failure preserves the confirmed publish receipt", async () => {
+    await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
+    await mkdir(path.join(directory, ".konae/source-revision.json"), { recursive: true });
+    const config = { url: origin(), project: { id: "app_test", name: "Test", slug: "test", manifest: {} } };
+    const warnings: string[] = [];
+
+    await expect(publishLocal(directory, config, "token", (message) => warnings.push(message))).resolves.toMatchObject({ url: "http://test.localhost/" });
+    expect(calls.filter(({ name }) => name === "release_apply")).toHaveLength(1);
+    expect(warnings).toEqual([expect.stringContaining("Konae returned a release receipt for http://test.localhost/")]);
+  });
+
   test("a publish sends the files of app/ in an upload of their own and names both uploads to release_plan", async () => {
     await writeFile(path.join(directory, "app", "app.js"), "console.log('hi');");
     await writeFile(path.join(directory, "app", "index.html"), "<main id=app></main>");
     await mkdir(path.join(directory, "app", "public"));
+    await mkdir(path.join(directory, "app", "notes", "empty"), { recursive: true });
     await writeFile(path.join(directory, "app", "public", "logo.png"), new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0xff]));
     await writeFile(path.join(directory, "app", "public", ".DS_Store"), new Uint8Array([0, 0, 0, 1, 0xff]));
     const config = { url: origin(), project: { id: "app_test", name: "Test", slug: "test", manifest: {} } };
@@ -410,6 +500,7 @@ describe("konae CLI", () => {
     const sources = JSON.parse(uploads[0]);
     expect(Object.keys(sources.files).sort()).toEqual(["app.js", "index.html", "public/logo.png"]);
     expect(sources.encodings).toEqual({ "public/logo.png": "base64" });
+    expect(sources.directories.sort()).toEqual(["notes", "notes/empty", "public"]);
     expect(releaseUpload().project).toEqual({ id: "app_test", name: "Test", slug: "test", manifest: {} });
     expect(calls.find((call) => call.name === "release_plan")!.arguments).toEqual({ transferId: "transfer_2", sourcesTransferId: "transfer_1", observedSourcesRevision: 0 });
     expect(calls.filter((call) => call.name === "transfer_cancel").map((call) => call.arguments.transferId)).toEqual(["transfer_1", "transfer_2"]);
@@ -424,6 +515,7 @@ describe("konae CLI", () => {
 
     await expect(publishLocal(directory, config, "token")).rejects.toThrow("app/ holds 20.1 MiB. A project's sources hold at most 20 MiB. The largest files are raw/big.bin (20.0 MiB), index.html (20 bytes) and app.js (18 bytes).");
     expect(calls.map((call) => call.name)).not.toContain("transfer_begin");
+    expect(calls.map((call) => call.name)).not.toContain("project_create");
   });
 
   test("login adds manage_users and export_data only when a flag asks", () => {
@@ -1549,6 +1641,34 @@ setInterval(() => {}, 1000);
     await writeFile(path.join(directory, ".konae/credentials.json"), JSON.stringify({ url: origin(), token: "saved" }));
     expect(await cli("tool", "session_inspect", "--dir", directory).exited).toBe(0);
     expect(calls).toEqual([{ name: "session_inspect", arguments: {} }]);
+  });
+
+  test("remote commands bind the saved credential to its installation", async () => {
+    let received = 0;
+    const separate = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch() {
+      received++;
+      return new Response(null, { status: 500 });
+    } });
+    try {
+      const { KONAE_MCP_TOKEN: _discard, ...withoutExplicitToken } = process.env;
+      const runAt = (url: string, env: typeof process.env) => Bun.spawn([
+        process.execPath, "run", path.join(import.meta.dir, "konae.ts"), "tool", "session_inspect", "--dir", directory, "--url", url,
+      ], { env, stdout: "pipe", stderr: "pipe" });
+      await mkdir(path.join(directory, ".konae"));
+      const file = path.join(directory, ".konae/credentials.json");
+      await writeFile(file, JSON.stringify({ url: origin(), token: "saved-fixture" }));
+
+      const refused = runAt(`http://127.0.0.1:${separate.port}`, withoutExplicitToken);
+      expect(await refused.exited).toBe(1);
+      expect(await new Response(refused.stderr).text()).toContain("No saved credential for this installation.");
+      expect(received).toBe(0);
+
+      expect(await runAt(origin() + "/editor", withoutExplicitToken).exited).toBe(0);
+      await writeFile(file, JSON.stringify({ url: `http://127.0.0.1:${separate.port}`, token: "saved-fixture" }));
+      expect(await runAt(origin(), { ...withoutExplicitToken, KONAE_MCP_TOKEN: "explicit-fixture" }).exited).toBe(0);
+      expect(calls.map(({ name }) => name)).toEqual(["session_inspect", "session_inspect"]);
+      expect(received).toBe(0);
+    } finally { separate.stop(true); }
   });
 
   test("tool takes one JSON object as its arguments", () => {

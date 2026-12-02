@@ -62,8 +62,10 @@
 .usage-link:hover { color: var(--ds-text); background: var(--ds-subtle); }
 .section-bar .tools-button { min-height: 34px; gap: 6px; padding: 0 10px; box-shadow: none; font-size: 13px; }
 
-.stage-notices { display: grid; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--ds-border); background: var(--ds-surface); }
+.stage-notices { display: grid; gap: 8px; max-height: min(36dvh, 12rem); overflow: auto; overscroll-behavior: contain; padding: 8px 12px; border-bottom: 1px solid var(--ds-border); background: var(--ds-surface); overflow-wrap: anywhere; }
 .stage-notices:empty { display: none; }
+.stage-notices .ui-alert p { white-space: pre-wrap; }
+.stage-notices .ui-alert-actions { position: sticky; top: 0; }
 .stage-notices .gate-refusal-detail, .code-refusal .gate-refusal-detail { display: block; margin-top: 4px; overflow-wrap: anywhere; font: 12px/1.45 var(--ds-mono); }
 
 .workshop:not(.stage-code):not(.is-compact) .workbench > .split > .split-slot:first-child { display: none; }

@@ -41,20 +41,35 @@ export function AppContactEmail({ deploymentId, onSignedOut }: { deploymentId: s
     setBusy(true);
     setError("");
     setNotice("");
+    let awaitingObservation = false;
     try {
-      await setContactEmail(deploymentId, next, state?.contactEmail ?? null);
+      const written = await setContactEmail(deploymentId, next, state?.contactEmail ?? null);
+      awaitingObservation = true;
       const readBack = await readContactEmail(deploymentId);
       if (!alive.current) return;
+      if (readBack.deploymentId !== written.deploymentId || readBack.deploymentId !== deploymentId) {
+        throw new Error("The contact email does not show the change yet. Reload the app settings and check it again.");
+      }
+      awaitingObservation = false;
       setState(readBack);
       setEmail(readBack.contactEmail ?? "");
+      if (readBack.contactEmail !== written.contactEmail) {
+        throw new Error("The contact email does not show the change yet. Reload the app settings and check it again.");
+      }
       setNotice(readBack.contactEmail ? "Saved." : "Contact email removed.");
     } catch (cause) {
       if (!alive.current) return;
+      if (awaitingObservation) setState(null);
       if (isSettingChanged(cause)) {
         try {
           const readBack = await readContactEmail(deploymentId);
           if (alive.current) { setState(readBack); setEmail(readBack.contactEmail ?? ""); }
-        } catch { /* Keep the refusal visible if the read-back fails. */ }
+        } catch (readError) {
+          if (alive.current) {
+            setState(null);
+            if (isSignedOutError(readError)) onSignedOut();
+          }
+        }
       }
       setError(cause instanceof Error ? cause.message : String(cause));
       if (isSignedOutError(cause)) onSignedOut();

@@ -25,16 +25,9 @@ pub fn validate_declarations(name: &str, action: &ActionDefinition) -> std::resu
         return Ok(());
     }
     usage::check_signal_action(name, action)?;
-    if action.kind == "signal" {
-        usage::declaration(name, action)?;
-        http::binding(name, action)?;
-        guard::declaration(name, action)?;
-        notify::declaration(name, action)?;
-        schedule::check_subscribe(name, action)?;
-        schedule::declaration(name, action)?;
-        return Ok(());
+    if action.kind != "signal" {
+        sql_rules::check_statement(name, action)?;
     }
-    sql_rules::check_statement(name, action)?;
     if action.kind == "query" {
         if let Some(reason) = unbounded_query_reason(&action.statement) {
             return Err(refusal::refuse(
@@ -47,7 +40,11 @@ pub fn validate_declarations(name: &str, action: &ActionDefinition) -> std::resu
     http::binding(name, action)?;
     guard::declaration(name, action)?;
     notify::declaration(name, action)?;
-    schedule::check_subscribe(name, action)?;
+    if action.subscribe.is_some() {
+        return Err(refusal::refuse("action.subscribe-unsupported", format!(
+            "Action {name} declares subscribe, but the Kernel pushes no updates to a page. Poll a query that reads rows after a cursor instead."
+        )));
+    }
     schedule::declaration(name, action)?;
     Ok(())
 }

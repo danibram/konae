@@ -115,6 +115,17 @@ describe("preview document", () => {
     expect(document).not.toContain('href="/theme.css"');
   });
 
+  test("keeps a stylesheet link when the file contains invalid UTF-8", () => {
+    const source = {
+      ...project,
+      files: { ...project.files, "index.html": '<link rel="stylesheet" href="/binary.css"><img src="/binary.css">', "public/binary.css": "/w==" },
+      encodings: { "public/binary.css": "base64" },
+    };
+    const document = createPreviewDocument(source);
+    expect(document).toContain('<link rel="stylesheet" href="/binary.css">');
+    expect(document).toContain('<img src="data:application/octet-stream;base64,/w==">');
+  });
+
   test("preserves linked stylesheet media and disables a stylesheet that started disabled", () => {
     const source = {
       ...project,

@@ -97,6 +97,8 @@ async fn a_device_destination_accepts_distinct_deliveries_without_actions_or_int
     );
 
     let first = accept("first", true).await.unwrap();
+    let revoked_replay = accept("first", false).await.unwrap_err();
+    assert_eq!(revoked_replay.to_string(), "The credential was revoked.");
     let replay = accept("first", true).await.unwrap();
     let second = accept("second", true).await.unwrap();
     assert!(first.created && second.created);
@@ -126,7 +128,7 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     use std::io::Write;
 
     let root = std::env::temp_dir().join(format!("konae-intake-{}", uuid::Uuid::new_v4()));
-    let (state, _) = crate::tests::login_test_state(&root, "public").await;
+    let (mut state, _) = crate::tests::login_test_state(&root, "public").await;
     let mut deployment = state
         .deployments
         .read()
@@ -167,6 +169,27 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     let mut staged = std::fs::File::create(&scratch).unwrap();
     staged.write_all(b"first bytes").unwrap();
     drop(staged);
+
+    let live_refusal = super::accept_staged(
+        &state,
+        &deployment,
+        "camera",
+        &scratch,
+        "incoming/photo.jpg",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        live_refusal.to_string(),
+        "Kernel test controls require KONAE_EXECUTION_MODE=test."
+    );
+    assert!(
+        crate::modules::blob_references(&root, &deployment.id)
+            .unwrap()
+            .is_empty()
+    );
+    state.execution_mode = crate::execution::ExecutionMode::Test;
 
     let mut foreign = deployment.clone();
     foreign.id = "another-app".into();

@@ -56,7 +56,6 @@ pub struct AcceptOutcome {
     pub created: bool,
 }
 
-/// Validates the app-owned source and consumer declarations.
 pub fn validate_declaration(raw: &str) -> Result<Declaration> {
     ensure!(
         raw.len() <= MAX_DECLARATION_BYTES,
@@ -217,8 +216,6 @@ fn valid_id(value: &str, kind: &str) -> Result<()> {
     Ok(())
 }
 
-/// Accepts a completed staged file for a trusted caller that already bound its
-/// authenticated credential to this Deployment and source ID.
 pub async fn accept_staged(
     state: &AppState,
     deployment: &Deployment,
@@ -227,6 +224,14 @@ pub async fn accept_staged(
     relative_path: &str,
     delivery_key: Option<&str>,
 ) -> Result<AcceptOutcome> {
+    ensure!(
+        state.execution_mode.is_test(),
+        "Kernel test controls require KONAE_EXECUTION_MODE=test."
+    );
+    ensure!(
+        crate::modules::is_on(&deployment.modules, "file-intake"),
+        "Turn on the file-intake module before accepting files."
+    );
     accept(
         state,
         deployment,
@@ -234,6 +239,25 @@ pub async fn accept_staged(
         staged_bytes,
         relative_path,
         delivery_key,
+        || Ok(()),
+    )
+    .await
+}
+
+pub(crate) async fn accept_legacy_ftps_staged(
+    state: &AppState,
+    binding: crate::ftps::LegacyIntakeBinding<'_>,
+    staged_bytes: &Path,
+    relative_path: &str,
+) -> Result<AcceptOutcome> {
+    let (deployment, source_id) = binding.target();
+    accept(
+        state,
+        deployment,
+        IntakeSource::Declared(source_id),
+        staged_bytes,
+        relative_path,
+        None,
         || Ok(()),
     )
     .await
@@ -406,40 +430,35 @@ async fn accept(
         }
     };
 
-    if let Some(key) = delivery_key {
+    let replay = if let Some(key) = delivery_key {
         let previous: Option<(String, String, String)> = connection.query_row(
             "SELECT version_id, sha256, path FROM __konae_intake_deliveries WHERE source_id=?1 AND delivery_key=?2",
             params![source_id, key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).optional()?;
-        if let Some((version_id, old_digest, old_path)) = previous {
-            authorize()?;
-            ensure!(
-                old_digest == digest && old_path == path,
-                "File intake delivery key was reused for different bytes or a different path."
-            );
-            drop(connection);
-            state.app_recovery.verify_available(&deployment.id).await?;
-            return Ok(AcceptOutcome {
-                version_id,
-                created: false,
-            });
-        }
+        previous.map(|(version_id, old_digest, old_path)| {
+            (version_id, old_digest == digest && old_path == path)
+        })
     } else {
         let previous: Option<(String, String)> = connection.query_row(
             "SELECT version_id, sha256 FROM __konae_intake_current WHERE source_id=?1 AND path=?2",
             params![source_id, path], |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        if let Some((version_id, old_digest)) = previous {
-            if old_digest == digest {
-                authorize()?;
-                drop(connection);
-                state.app_recovery.verify_available(&deployment.id).await?;
-                return Ok(AcceptOutcome {
-                    version_id,
-                    created: false,
-                });
-            }
-        }
+        previous
+            .filter(|(_, old_digest)| *old_digest == digest)
+            .map(|(version_id, _)| (version_id, true))
+    };
+    if let Some((version_id, matches)) = replay {
+        authorize()?;
+        ensure!(
+            matches,
+            "File intake delivery key was reused for different bytes or a different path."
+        );
+        drop(connection);
+        state.app_recovery.verify_available(&deployment.id).await?;
+        return Ok(AcceptOutcome {
+            version_id,
+            created: false,
+        });
     }
 
     let refs = crate::modules::blob_references(&state.data_root, &deployment.id)?;
@@ -540,7 +559,7 @@ async fn accept(
                     commit,
                 ).await?;
                 if has_jobs {
-                    state.dispatcher.wake(crate::execution::WorkResource::FileIntake, app).await;
+                    state.dispatcher.wake(crate::execution::WorkResource::FileIntake, app);
                 }
                 Ok(())
             }).await?
@@ -568,8 +587,7 @@ async fn accept(
             .wake(
                 crate::execution::WorkResource::FileIntake,
                 deployment.id.clone(),
-            )
-            .await;
+            );
     }
     Ok(AcceptOutcome {
         version_id,

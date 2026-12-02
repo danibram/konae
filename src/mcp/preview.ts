@@ -16,6 +16,8 @@ const methods: Record<string, string> = {
   preview_error: "preview.error",
 };
 
+export const previewToolNames = Object.fromEntries(Object.entries(methods).map(([tool, method]) => [method, tool]));
+
 const fileTools = new Set(["files.upload", "files.update", "files.delete"]);
 
 export type PreviewMcpRequest = {

@@ -15,6 +15,7 @@ import {
   panelsIn,
   resetLayout,
   resizeSplit,
+  saveLayout,
   setSizes,
   split,
   stack,
@@ -232,8 +233,34 @@ describe("stored layouts", () => {
 
   test("a full round trip through storage keeps the arrangement", () => {
     const state = togglePanel(movePanel(defaultLayout(), "agent", { target: "preview", zone: "center" }), "explorer");
-    const restored = normalizeLayout(JSON.parse(JSON.stringify(state)));
+    const storage = new Map<string, string>();
+    saveLayout(state, { setItem: (key, value) => { storage.set(key, value); } });
+    expect(storage.has("konae:layout-v2")).toBe(true);
+    const restored = loadLayout({ getItem: (key) => storage.get(key) ?? null });
     expect(restored).toEqual(state);
+  });
+
+  test("an unavailable store leaves the layout usable", () => {
+    const unavailable = () => { throw new Error("Storage unavailable"); };
+    const layout = loadLayout({ getItem: unavailable });
+    expect(layout).toEqual(defaultLayout());
+    expect(() => saveLayout(layout, { setItem: unavailable })).not.toThrow();
+  });
+
+  test("layout still works when the browser denies access to localStorage", () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get() { throw new DOMException("Storage denied", "SecurityError"); },
+    });
+    try {
+      const layout = loadLayout();
+      expect(layout).toEqual(defaultLayout());
+      expect(() => saveLayout(layout)).not.toThrow();
+    } finally {
+      if (original) Object.defineProperty(globalThis, "localStorage", original);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
   });
 });
 

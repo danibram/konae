@@ -128,7 +128,11 @@ test("CLI and folder builds check imports of a declared Function without relying
 });
 
 test("browser entries cannot import server sources", async () => {
-  const frontend = { ...project, files: { ...files, "app.js": 'import { handle } from "./functions/orders.ts"; console.log(handle);' } };
+  const frontend = { ...project, files: {
+    ...files,
+    "index.html": '<!doctype html><script type="module" src="./app.js"></script>',
+    "app.js": 'import { handle } from "./functions/orders.ts"; console.log(handle);',
+  } };
   await expect(compileProjectInBrowser(frontend)).rejects.toThrow("Server function sources cannot be imported by a browser entry.");
   const root = await folder();
   await writeFile(path.join(root, "app/app.js"), frontend.files["app.js"]);
@@ -228,5 +232,11 @@ test("CLI export keeps a published server bundle when the editable entry was rem
 });
 
 test("a browser stylesheet cannot embed server source as a data URL", async () => {
-  await expect(compileProjectInBrowser({ ...project, files: { ...files, "app.js": 'import "./client.css";', "client.css": 'body { background: url("./functions/orders.ts"); }' } })).rejects.toThrow("Server function sources cannot be imported by a browser entry.");
+  const frontend = { ...project, files: {
+    ...files,
+    "index.html": "<main>Public</main>",
+    "app.js": 'import "./client.css";',
+    "client.css": 'body { background: url("./functions/orders.ts"); }',
+  } };
+  await expect(compileProjectInBrowser(frontend)).rejects.toThrow("Server function sources cannot be imported by a browser entry.");
 });

@@ -15,22 +15,30 @@ struct Record {
     phase: String,
 }
 
-/// Install the record before the first live write. A crash before the rename
-/// leaves only a temporary file and the operation has yet to start.
-pub struct Pending(PathBuf);
+pub struct Pending {
+    path: PathBuf,
+    local_import: bool,
+}
 
 tokio::task_local! {
     static CATALOGUE_WRITES: std::cell::RefCell<Vec<Pending>>;
+    static LOCAL_IMPORT: String;
 }
 
 impl Pending {
-    /// Keep the app's commit record until the owner catalogue has its receipt.
+    pub(crate) async fn during_local_import<T>(id: &str, work: impl Future<Output = T>) -> T {
+        LOCAL_IMPORT.scope(id.to_owned(), work).await
+    }
+
     pub async fn through_catalogue<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
         CATALOGUE_WRITES
             .scope(Default::default(), async {
                 let result = work.await?;
                 for record in CATALOGUE_WRITES.with(|records| records.take()) {
-                    record.remove()?;
+                    let path = record.path.clone();
+                    if let Err(error) = record.remove() {
+                        eprintln!("Could not retire copy operation {}. {error:#}", path.display());
+                    }
                 }
                 Ok(result)
             })
@@ -45,7 +53,11 @@ impl Pending {
             Err(e) => return Err(e.into()),
         }
         let id = uuid::Uuid::new_v4();
-        let path = directory.join(format!("{id}.json"));
+        let local_import = LOCAL_IMPORT.try_with(Clone::clone).ok();
+        let path = match &local_import {
+            Some(import) => directory.join(format!("import-{import}-{id}.json")),
+            None => directory.join(format!("{id}.json")),
+        };
         let temp = path.with_extension("tmp");
         let record = Record {
             subject: subject.into(),
@@ -56,12 +68,18 @@ impl Pending {
         file.sync_all()?;
         fs::rename(temp, &path)?;
         fs::File::open(directory)?.sync_all()?;
-        Ok(Self(path))
+        Ok(Self { path, local_import: local_import.is_some() })
     }
 
     pub fn finish(self) -> Result<()> {
+        if self.local_import {
+            return Ok(());
+        }
         if CATALOGUE_WRITES
-            .try_with(|records| records.borrow_mut().push(Pending(self.0.clone())))
+            .try_with(|records| records.borrow_mut().push(Pending {
+                path: self.path.clone(),
+                local_import: false,
+            }))
             .is_ok()
         {
             return Ok(());
@@ -70,8 +88,8 @@ impl Pending {
     }
 
     fn remove(self) -> Result<()> {
-        fs::remove_file(&self.0)?;
-        fs::File::open(self.0.parent().unwrap())?.sync_all()?;
+        fs::remove_file(&self.path)?;
+        fs::File::open(self.path.parent().unwrap())?.sync_all()?;
         Ok(())
     }
 }
@@ -84,7 +102,23 @@ pub(crate) fn retire_recovered_publications(root: &Path) -> Result<()> {
     retire_phase(root, PUBLISHING_APP)
 }
 
+pub(crate) fn retire_local_import(root: &Path, id: &str) -> Result<()> {
+    let prefix = format!("import-{id}-");
+    retire_matching(root, |path| {
+        Ok(path.file_stem().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&prefix))
+            && matches!(path.extension().and_then(|ext| ext.to_str()), Some("json" | "tmp")))
+    })
+}
+
 fn retire_phase(root: &Path, phase: &str) -> Result<()> {
+    retire_matching(root, |path| {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") { return Ok(false); }
+        let record: Record = serde_json::from_slice(&fs::read(path)?)?;
+        Ok(record.phase == phase)
+    })
+}
+
+fn retire_matching(root: &Path, matches: impl Fn(&Path) -> Result<bool>) -> Result<()> {
     let directory = root.join(DIRECTORY);
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
@@ -93,9 +127,7 @@ fn retire_phase(root: &Path, phase: &str) -> Result<()> {
     };
     for entry in entries {
         let path = entry?.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("json") { continue; }
-        let record: Record = serde_json::from_slice(&fs::read(&path)?)?;
-        if record.phase == phase {
+        if matches(&path)? {
             fs::remove_file(path)?;
         }
     }
@@ -151,4 +183,35 @@ pub(crate) async fn confirm_action<T>(
     let outcome = crate::usage::confirmed_signals(work).await?;
     pending.finish()?;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn catalogue_receipt_clears_the_app_record_only_on_success() {
+        let root = std::env::temp_dir().join(format!("konae-copy-operation-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(DIRECTORY)).unwrap();
+        fs::write(root.join(DIRECTORY).join("uncommitted.tmp"), b"incomplete").unwrap();
+        check(&root).unwrap();
+
+        Pending::through_catalogue(async {
+            let pending = Pending::begin(&root, "app", PUBLISHING_APP)?;
+            pending.finish()?;
+            assert!(check(&root).is_err());
+            Ok(())
+        }).await.unwrap();
+        check(&root).unwrap();
+
+        let failed = Pending::through_catalogue::<()>(async {
+            Pending::begin(&root, "app", PUBLISHING_APP)?.finish()?;
+            anyhow::bail!("Catalogue write failed.")
+        }).await.unwrap_err();
+        assert_eq!(failed.to_string(), "Catalogue write failed.");
+        assert!(check(&root).unwrap_err().to_string().contains("Unfinished operation for app"));
+        retire_recovered_publications(&root).unwrap();
+        check(&root).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
 }

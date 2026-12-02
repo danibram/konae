@@ -29,16 +29,25 @@ export function AppMaintenance({ deploymentId, onSignedOut }: { deploymentId: st
     if (busy) return;
     setBusy(true);
     setError("");
+    let awaitingObservation = false;
     try {
-      const next = await setMaintenance(deploymentId, on, state?.maintenance ?? false);
-      if (alive.current) setState(next);
+      await setMaintenance(deploymentId, on, state?.maintenance ?? false);
+      awaitingObservation = true;
+      const readBack = await readMaintenance(deploymentId);
+      if (alive.current) setState(readBack);
     } catch (cause) {
       if (!alive.current) return;
+      if (awaitingObservation) setState(null);
       if (isSettingChanged(cause)) {
         try {
           const readBack = await readMaintenance(deploymentId);
           if (alive.current) setState(readBack);
-        } catch { /* Keep the refusal visible if the read-back fails. */ }
+        } catch (readError) {
+          if (alive.current) {
+            setState(null);
+            if (isSignedOutError(readError)) onSignedOut();
+          }
+        }
       }
       setError(cause instanceof Error ? cause.message : String(cause));
       if (isSignedOutError(cause)) onSignedOut();

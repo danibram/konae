@@ -1,6 +1,3 @@
-/// Same rule as `src/lib/query-bound.ts`. A LIMIT counts only outside
-/// parentheses, strings and comments. The editor and an exported Kernel refuse
-/// the same query.
 pub fn unbounded_query_reason(sql: &str) -> Option<&'static str> {
     let tokens = sql_tokens(sql);
     let top: Vec<&SqlTok> = tokens.iter().filter(|token| token.depth == 0).collect();
@@ -30,9 +27,6 @@ pub fn unbounded_query_reason(sql: &str) -> Option<&'static str> {
     None
 }
 
-/// Where the LIMIT clause starts among the top-level tokens. `:limit`,
-/// `@limit` and `$limit` are named parameters, not the clause, as
-/// `limitIndex` in src/lib/query-bound.ts reads them.
 pub fn limit_index(top: &[&SqlTok]) -> Option<usize> {
     top.iter().enumerate().position(|(index, token)| {
         let parameter = index > 0 && [":", "@", "$"].iter().any(|symbol| top[index - 1].is_symbol(symbol));
@@ -94,7 +88,6 @@ pub struct SqlTok {
     pub kind: SqlTokKind,
     pub text: String,
     pub depth: i32,
-    /// Offset in chars into the statement, so a reader can quote the token as written.
     pub start: usize,
 }
 

@@ -125,7 +125,6 @@ signInButton.addEventListener('click', async () => {
     await showCurrentSession();
   } catch (error) { showError(error); }
 });
-// The button renders before this module runs; it stays disabled until a click can do something.
 signInButton.disabled = false;
 
 document.querySelector('#sign-out').addEventListener('click', async () => {

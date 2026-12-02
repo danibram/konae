@@ -75,10 +75,14 @@ export function DesignSystem({ ownerSession }: { ownerSession: OwnerSession }) {
   const nameRef = useRef<HTMLInputElement>(null);
   const [projectCount, setProjectCount] = useState<number | undefined>();
   const [variant, setVariant] = useState<"brutal" | "clean">(() => {
-    const asked = new URLSearchParams(window.location.search).get("variant") ?? localStorage.getItem("konae:ds-variant");
-    return asked === "clean" ? "clean" : "brutal";
+    const requested = new URLSearchParams(window.location.search).get("variant");
+    try { return (requested ?? localStorage.getItem("konae:ds-variant")) === "clean" ? "clean" : "brutal"; }
+    catch { return "brutal"; }
   });
-  const chooseVariant = (next: "brutal" | "clean") => { setVariant(next); try { localStorage.setItem("konae:ds-variant", next); } catch { /* the choice lasts until reload */ } };
+  const chooseVariant = (next: "brutal" | "clean") => {
+    setVariant(next);
+    try { localStorage.setItem("konae:ds-variant", next); } catch { return; }
+  };
 
   useEffect(() => {
     if (ownerSession.state !== "signed-in") {

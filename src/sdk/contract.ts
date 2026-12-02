@@ -11,9 +11,7 @@ export type SdkError = {
   message: string;
   when: string;
   source: "kernel" | "sdk";
-  /** The HTTP status a route answers with, for refusals seen on an HTTP route. */
   status?: number;
-  /** Exact messages; placeholders are written <key> and <name>. */
   preview?: readonly string[] | null;
 };
 
@@ -23,27 +21,19 @@ export type SdkExample = {
 };
 
 export type SdkCall = {
-  /** The property on the module, e.g. "call" for miniapp.actions.call. */
   name: string;
   signature: string;
   summary: string;
-  /** Whether a visitor without a session may use it on a public Deployment. */
   signedOut: boolean;
-  /** The runtime MCP tools the published SDK calls, in kernel-rs/kernel/src/server/runtime.rs runtime_tools(). */
   tools: string[];
   args: SdkArgument[];
   returns: string;
   errors: SdkError[];
   limits: string[];
   examples: SdkExample[];
-  /** How the editor preview behaves differently, when it does. */
   preview?: string;
 };
 
-/**
- * A key a module adds to a Capsule file, for modules that are declared rather
- * than called. `errors` lists what publishing or the declared route refuses.
- */
 export type SdkDeclaration = {
   file: string;
   key: string;
@@ -93,9 +83,7 @@ export type SdkContract = {
   global: "miniapp";
   endpoint: string;
   summary: string;
-  /** Things an app may not rely on, stated so neither agent invents them. */
   absent: string[];
-  /** Refusals any call that reaches the Kernel can return. */
   errors: SdkError[];
   modules: SdkModule[];
 };
@@ -797,8 +785,3 @@ export const sdkContract = {
     },
   ],
 } as const satisfies SdkContract;
-
-/** Every call as "module.call", in contract order. */
-export function contractCalls(contract: SdkContract = sdkContract): string[] {
-  return contract.modules.flatMap((module) => module.calls.map((call) => `${module.name}.${call.name}`));
-}

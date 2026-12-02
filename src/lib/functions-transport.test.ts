@@ -66,9 +66,15 @@ test("release upload checks cron declarations and preserves them beside the port
   if (!cronManifest) throw new Error("Missing cron manifest");
   const built = { ...serverArtifact, manifest: cronManifest };
   const files = { ...project.files, "functions.json": functions, "crons.json": crons };
-  await publishProject(new ReleaseClient("http://unused.invalid"), project, () => ({
-    project: { ...project, files }, visibility: "public", artifact: { files: { "index.html": "<html>Public</html>" }, serverArtifact: built },
-  }), async () => true);
+  await publishProject(new ReleaseClient("http://unused.invalid"), {
+    project,
+    prepare: () => ({
+      sources: { ...project, files },
+      visibility: "public",
+      artifact: { files: { "index.html": "<html>Public</html>" }, serverArtifact: built },
+    }),
+    confirm: async () => true,
+  });
   expect(uploaded[0]).toMatchObject({ files });
   expect(uploaded[1]).toMatchObject({ serverArtifact: built, artifact: { files: { "index.html": "<html>Public</html>" } } });
   expect(JSON.stringify(uploaded[1]).match(/"serverArtifact"/g)?.length).toBe(1);

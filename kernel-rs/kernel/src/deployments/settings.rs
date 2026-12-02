@@ -12,7 +12,6 @@ use crate::{
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deployment {
-    /// The app's ID. It names the app's folder, and the project in Konae.
     pub id: String,
     pub project_id: String,
     pub project_name: String,
@@ -31,11 +30,8 @@ pub struct Deployment {
     pub manifest: Value,
     pub hostname: String,
     pub actions: String,
-    /// The release whose files `dist/` holds. It tags them for browser caches.
     pub artifact_version: String,
-    /// Who may create an account.
     pub signup_policy: SignupPolicy,
-    /// How people sign in. Password always; Google when the owner turned it on.
     pub sign_in_methods: Vec<SignInMethod>,
     #[serde(default = "modules::defaults")]
     pub modules: std::collections::BTreeMap<String, Value>,
@@ -62,9 +58,7 @@ pub struct Settings {
     pub sign_in_methods: Vec<SignInMethod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_email: Option<String>,
-    /// The version of the Kernel that wrote the file.
     pub kernel: String,
-    /// The Capsule manifest without its visibility: routing, connects and the declared actions.
     pub manifest: Value,
     #[serde(default = "modules::defaults")]
     pub modules: std::collections::BTreeMap<String, Value>,
@@ -78,7 +72,7 @@ pub struct Settings {
 
 
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Installed {
     pub hostname: String,
@@ -90,7 +84,6 @@ pub struct Installed {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_digest: Option<String>,
-    /// The `actions.json` of the release `dist/` holds.
     pub actions: String,
     pub artifact_version: String,
 
@@ -190,7 +183,7 @@ impl Settings {
         settings
     }
 
-    fn sync_auth_options(&mut self) {
+    pub(crate) fn sync_auth_options(&mut self) {
         let auth = self.modules.get_mut("auth").expect("auth is switchable");
         auth["signupPolicy"] = serde_json::to_value(&self.signup_policy).expect("Signup Policy serializes");
         auth["signInMethods"] = serde_json::to_value(&self.sign_in_methods).expect("sign-in methods serialize");
@@ -287,7 +280,6 @@ impl Settings {
     }
 }
 
-/// A Deployment is public when its manifest says "public".
 pub fn is_private(deployment: &Deployment) -> bool {
     deployment
         .manifest

@@ -18,11 +18,10 @@ pub fn starling() -> wasmtime::Config {
     let mut config = wasmtime::Config::new();
     config
         .epoch_interruption(true)
+        .memory_init_cow(true)
+        .force_memory_init_memfd(false)
         .allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
-    // libunwind can spend more than a second unregistering a StarlingMonkey image on macOS.
     #[cfg(target_os = "macos")]
     config.native_unwind_info(false);
-    // Components load from their native files, so Wasmtime maps linear memory images from the
-    // same files. It needs no memfd, which the zero file-size limit of a worker would refuse.
     config
 }

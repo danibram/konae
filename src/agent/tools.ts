@@ -24,7 +24,8 @@ import type {
 import type { ReleaseFacts } from "./release-check";
 import type { ValidationFacts } from "./contracts";
 import type { SourceFiles } from "../lib/source-files";
-import { refusalOf, type Refusal } from "../kernel/refusal";
+import { hintForCode, refusalOf } from "../kernel/refusal";
+import { McpError, readMcpRefusal } from "../mcp/client";
 
 const references: Record<string, string> = {
   ...sdkReferences,
@@ -296,11 +297,14 @@ export async function validateCapsuleCandidate(validator: CapsuleValidator, file
     try {
       validation = { ...validation, functionPreparation: await hooks.functionPreparation(files) };
     } catch (error) {
-      const refusal = refusalOf(error) ?? (error && typeof error === "object" && "refusal" in error
-        ? (error as { refusal?: Refusal }).refusal
-        : null);
-      if (refusal?.code && refusal.message && refusal.hint) {
-        validation = { ...validation, ok: false, errors: [...validation.errors, { stage: "actions", code: refusal.code as any, message: refusal.message, hint: refusal.hint }] };
+      const refusal = refusalOf(error) ?? (error instanceof McpError
+        ? error.refusal
+        : error && typeof error === "object" && "refusal" in error
+          ? readMcpRefusal(error.refusal)
+          : undefined);
+      if (refusal) {
+        const hint = refusal.hint ?? hintForCode(refusal.code);
+        validation = { ...validation, ok: false, errors: [...validation.errors, { stage: "actions", code: refusal.code, message: refusal.message, ...(hint ? { hint } : {}) }] };
       } else validation = { ...validation, functionPreparation: { status: "pending" } };
     }
   }

@@ -12,20 +12,17 @@ import { createCapsuleWorkspace } from "./capsule-env";
 import { createCapsuleValidator, type SqlJsLoader } from "./gate";
 import { createCapsuleTools, validateCapsuleCandidate, type CapsuleToolHooks } from "./tools";
 import { createPlatformTools, type AgentPlatformBinding } from "./platform-tools";
-import { AgentSubmissionNotAdmitted, type AgentKeyStore, type AgentSessionConfig, type CapsuleFiles, type AgentUiEvent, type ApplyGateStatus, type KonaeAgent, type AgentProposal, type ValidationResult } from "./contracts";
+import { AgentSubmissionNotAdmitted, isAgentSubmissionNotAdmitted, type AgentKeyStore, type AgentSessionConfig, type CapsuleFiles, type AgentUiEvent, type ApplyGateStatus, type KonaeAgent, type AgentProposal, type ValidationResult } from "./contracts";
 
-/** Shared writable Durable execution stays deliberately inactive through #28. */
 export const SHARED_DURABLE_ACTIVATION = false;
 
 export type DurableEngineOptions = {
   project: MiniAppProject;
   ownerId?: string;
-  /** The Konae conversation UUID; Pi's numeric conversation id is not the owner-route address. */
   conversationId?: string;
   expectedGeneration?: number;
   sourceRevision?: number;
   recoveredFiles?: CapsuleFiles;
-  /** Binary candidate bytes stay out of the text tool workspace. */
   recoveredBinaryFiles?: CapsuleFiles;
   storage?: import("@earendil-works/pi-durable").Storage;
   openStorage?: () => Promise<import("@earendil-works/pi-durable").Storage>;
@@ -53,7 +50,6 @@ export type DurableEngineOptions = {
   restoreProvenance?: { parentConversationId: string; parentCheckpointId: string; parentSequence: number };
 };
 
-/** Opens a reader with scheduler recovery disabled; history inspection never starts provider work. */
 export async function openDurableHistory(projectId: string, conversationId: string, ownerId?: string, throughSequence?: number) {
   const info = await readDurableConversation(projectId, conversationId, ownerId);
   const sourceStorage = await openDurableStorage({ projectId, conversationId, ownerId });
@@ -90,7 +86,6 @@ export function nativePrefixThrough(snapshot: import("./durable-storage").Native
   return prefix;
 }
 
-/** Browser-owned local engine candidate. The editor still selects the legacy adapter until #29/#30 validation. */
 export async function openLocalDurableEngine(options: DurableEngineOptions) {
   if (!options.localOnly && !options.storage && !options.openStorage) throw new Error("Shared Durable activation is held for the checkpoint and coordination follow-ups.");
   let currentProject = options.project;
@@ -160,8 +155,6 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       }),
       hook(GenerationTask, {
         async beforeRequest(request) {
-          // GenerationTask includes resumed work. Check the authoritative lease
-          // immediately before every provider dispatch, not just on Send.
           await options.assertExecution?.();
           const messages = request.messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? message.content.filter((part: any) => part.type !== "thinking" && part.type !== "redacted_thinking") : message.content }));
           return { messages };
@@ -176,35 +169,46 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
   registry.install(extension);
   const storage = options.openStorage ? await options.openStorage() : options.storage ?? await openDurableStorage({ projectId, conversationId: "local-only", localOnly: true });
   const harnessModels = modelsWithConfiguredModel(durableModels, options.sessionConfig, options.keyStore, options.onModelEvent);
-  const harness = await Harness.open(storage, { models: () => harnessModels, registry, settings: { toolExecution: "sequential" } }, BACKGROUND_CONTEXT);
-  const conversation = await harness.root(BACKGROUND_CONTEXT, {
-    agent: {
-      model: { provider: options.sessionConfig.provider, modelId: model.id },
-      thinkingLevel: "off",
-      extensions: [extension],
-      instructions: `${buildSystemPrompt(options.project)}${options.sessionConfig.systemAppend ? `\n\n${options.sessionConfig.systemAppend}` : ""}`,
-    },
+  const harness = await Harness.open(storage, { models: () => harnessModels, registry, settings: { toolExecution: "sequential" } }, BACKGROUND_CONTEXT).catch(async (error) => {
+    await storage.close(BACKGROUND_CONTEXT).catch(() => undefined);
+    throw error;
   });
-  if (options.restoredModelContext) {
-    const messages = options.restoredModelContext.messages;
-    if (!Array.isArray(messages)) throw new Error("The selected checkpoint has no complete model-visible context.");
-    await appendDurableModelEntry(conversation, "konae.restore-context", messages);
-    const provenance = options.restoreProvenance;
-    const notice = `This is a new proposal restored from conversation ${provenance?.parentConversationId ?? "unknown"}, checkpoint ${provenance?.parentCheckpointId ?? "unknown"} (sequence ${provenance?.parentSequence ?? "unknown"}). The restored candidate files are compared with the owner's current saved source base at revision ${options.sourceRevision ?? "unknown"}. Only candidate files are restored. External effects and their records after that point remain real and unchanged; inspect them in the parent history before deciding on any separate authorized action.`;
-    await appendDurableEntry(conversation, { kind: "konae.restore-proposal", content: notice });
+  const conversation = await initializeConversation().catch(async (error) => {
+    await harness.close(BACKGROUND_CONTEXT).catch(() => undefined);
+    throw error;
+  });
+  async function initializeConversation() {
+    const root = await harness.root(BACKGROUND_CONTEXT, {
+      agent: {
+        model: { provider: options.sessionConfig.provider, modelId: model.id },
+        thinkingLevel: "off",
+        extensions: [extension],
+        instructions: `${buildSystemPrompt(options.project)}${options.sessionConfig.systemAppend ? `\n\n${options.sessionConfig.systemAppend}` : ""}`,
+      },
+    });
+    if (options.restoredModelContext) {
+      const messages = options.restoredModelContext.messages;
+      if (!Array.isArray(messages)) throw new Error("The selected checkpoint has no complete model-visible context.");
+      await appendDurableModelEntry(root, "konae.restore-context", messages);
+      const provenance = options.restoreProvenance;
+      const notice = `This is a new proposal restored from conversation ${provenance?.parentConversationId ?? "unknown"}, checkpoint ${provenance?.parentCheckpointId ?? "unknown"} (sequence ${provenance?.parentSequence ?? "unknown"}). The restored candidate files are compared with the owner's current saved source base at revision ${options.sourceRevision ?? "unknown"}. Only candidate files are restored. External effects and their records after that point remain real and unchanged; inspect them in the parent history before deciding on any separate authorized action.`;
+      await appendDurableEntry(root, { kind: "konae.restore-proposal", content: notice });
+    }
+    if (options.recoveredFiles) {
+      const candidate = candidateSnapshot();
+      const result = await validateCandidate(candidate);
+      options.onValidation?.(result, candidate);
+    }
+    return root;
   }
   let pendingConfiguration = Promise.resolve();
-  if (options.recoveredFiles) {
-    const candidate = candidateSnapshot();
-    const result = await validateCandidate(candidate);
-    options.onValidation?.(result, candidate);
-  }
   return {
     conversation,
     harness,
-    async send(text: string, requestId = crypto.randomUUID()) {
+    async send(text: string, requestId = crypto.randomUUID(), assertCurrent?: () => void) {
       await pendingConfiguration;
       const admission = durableOwnerMessage(text, Date.now(), currentCredentials(options));
+      assertCurrent?.();
       const submitted = await conversation.submit({ requestId, type: "input", ...admission }, BACKGROUND_CONTEXT);
       const settled = await submitted.wait(BACKGROUND_CONTEXT);
       const changedFiles = candidateChangedFiles();
@@ -261,7 +265,6 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
   };
 }
 
-/** KonaeAgent adapter used only by the explicit local Durable staging opt-in. */
 export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: AgentSessionConfig, keyStore: AgentKeyStore, options: Omit<DurableEngineOptions, "project" | "sessionConfig" | "keyStore" | "localOnly">): KonaeAgent & { initialize(): Promise<void>; dispose(): void; configure(config: AgentSessionConfig): void; discard(): void; reseed(files: CapsuleFiles, encodings?: MiniAppProject["encodings"]): void; adoptSavedBaseline(project: MiniAppProject, revision: number): void; retarget(next: MiniAppProject): void; assertExecution(): Promise<void>; exportLocalHistory(): Promise<{ version: 1; createdAt: number; title: string; records: any[] }>; execution(callId: string, observesCallId?: string): AgentExecution | null; recordDisposition?(status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }): Promise<void> } {
   let currentProject = project;
   const modelConfig = { ...sessionConfig };
@@ -284,8 +287,6 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
         sessionConfig: modelConfig,
         keyStore,
         localOnly: !(options.storage || options.openStorage),
-        // Stable project/session predicate: tool bindings survive multiple turns;
-        // the per-send token below only suppresses stale UI updates.
         isCurrent: () => options.isCurrent?.() !== false,
         onModelEvent: (event) => {
           if (event.type === "text_delta") emit({ type: "assistant-delta", text: event.delta });
@@ -359,9 +360,6 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
       const candidate = proposal();
       const candidateFiles = candidate ? { ...candidate.files } : undefined;
       const currentFiles = { ...currentProject.files };
-      // A local transcript can contain task IDs or opaque details that this
-      // versioned owner envelope cannot faithfully reattach to native tasks.
-      // Preserve files and messages, but keep such a copy inspection-only.
       const hasTaskRecords = records.some((entry) => entry && (entry.byTaskId !== undefined || entry.kind === "task" || entry.kind === "submission"));
       const hasOpaqueDetails = records.some((entry) => JSON.stringify(entry).includes('"kind":"immutable-detail"'));
       const reasons = [
@@ -383,32 +381,34 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
       return identity ? { ...identity, callId, ...(observesCallId ? { observesCallId } : {}) } : null;
     },
     async send(prompt, requestId = crypto.randomUUID()) {
+      const queuedFor = runToken;
       try { await options.assertExecution?.(); }
       catch (error) { throw new AgentSubmissionNotAdmitted(safeString(error), { cause: error }); }
+      if (queuedFor !== runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
       const token = ++runToken;
+      const assertCurrent = () => {
+        if (token !== runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
+      };
       const run = serial.then(async () => {
+        assertCurrent();
         validation = null;
         validationSignature = "";
         let current: Awaited<ReturnType<typeof openLocalDurableEngine>>;
         try { current = await ensure(); }
         catch (error) {
-          if (token === runToken) {
-            // Storage/lease admission failed before the owner message reached
-            // Pi Durable. Callers may safely return the unsent draft.
-            emit({ type: "error", message: safeString(error), submission: "not-admitted" });
-            emit({ type: "turn-end" });
-          }
+          assertCurrent();
+          emit({ type: "error", message: safeString(error), submission: "not-admitted" });
+          emit({ type: "turn-end" });
           return;
         }
-        if (token !== runToken) return;
-        const before = new Set<string>();
+        assertCurrent();
+        const history = await current.conversation.entries({}, 50, undefined, BACKGROUND_CONTEXT).catch(() => null);
+        const before = new Set(history?.items.map((entry) => String(entry.id)));
         try {
+          const settled = await current.send(prompt, requestId, assertCurrent);
+          if (token !== runToken) return;
           const page = await current.conversation.entries({}, 50, undefined, BACKGROUND_CONTEXT);
-          for (const entry of page.items) before.add(String(entry.id));
-        } catch { /* a new conversation has no entries yet */ }
-        try {
-          const settled = await current.send(prompt, requestId);
-          const page = await current.conversation.entries({}, 50, undefined, BACKGROUND_CONTEXT);
+          if (token !== runToken) return;
           for (const entry of page.items) {
             if (before.has(String(entry.id)) || !ToolResultEntry.is(entry)) continue;
             const message = entry.model?.[0] as any;
@@ -417,7 +417,10 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
             emit({ type: "tool-end", id: message.toolCallId, name: message.toolName, ok: !message.isError, detail });
           }
           if (settled.status === "unanswered") emit({ type: "error", message: safeString(settled.reason) });
-        } catch (error) { emit({ type: "error", message: safeString(error) }); }
+        } catch (error) {
+          if (isAgentSubmissionNotAdmitted(error)) throw error;
+          if (token === runToken) emit({ type: "error", message: safeString(error) });
+        }
         if (token === runToken) emit({ type: "turn-end" });
       });
       serial = run.then(() => undefined, () => undefined);
@@ -449,7 +452,7 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
       if (old) void old.close();
     },
     reseed(files, encodings) {
-      const next = { ...currentProject, files: { ...currentProject.files, ...files }, encodings };
+      const next = { ...currentProject, files, encodings };
       if (JSON.stringify(currentProject.files) === JSON.stringify(next.files) && JSON.stringify(currentProject.encodings ?? {}) === JSON.stringify(next.encodings ?? {})) return;
       currentProject = next;
       validation = null;

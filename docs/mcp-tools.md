@@ -67,12 +67,12 @@ From a folder you logged in to, `bun run konae -- tool session_inspect --dir ./m
 
 The catalog of tools depends on the credential. `session_inspect` returns `can` for the scopes the credential holds. Decide from `can`, not from memory of which flag login took.
 
-A call to a tool the credential does not list answers `Unknown tool or insufficient permission.` and names the permission it needs.
+A call to a tool outside the credential's list answers `Unknown tool or insufficient permission.` and includes a remedy when available.
 
 | Permission | Tools |
 | --- | --- |
 | None | `platform_describe`, `platform_guide`, `session_inspect` and `mail_status` |
-| `read` | `projects_list`, `project_inspect`, `project_sources_read`, `domain_read`, `path_read`, `maintenance_read`, `contact_email_read`, `modules_read`, `secrets_list`, `api_keys_list`, `signals_read`, `usage_summary`, `usage_overview`, `calls_read`, `notices_read`, and `database_execute` reads |
+| `read` | `projects_list`, `project_inspect`, `project_sources_read`, `release_read`, `domain_read`, `path_read`, `maintenance_read`, `contact_email_read`, `modules_read`, `secrets_list`, `api_keys_list`, `signals_read`, `usage_summary`, `usage_overview`, `calls_read`, `notices_read`, and `database_execute` reads |
 | `write` | `project_create`, `project_sources_save`, `project_delete` and `database_execute` writes |
 | `publish` | `release_plan`, `release_apply`, `secret_set`, `secret_delete`, `api_keys_create`, `api_keys_revoke`, `hostname_set`, `domain_set`, `domain_clear`, `path_set`, `path_clear`, `maintenance_set`, `contact_email_set`, `module_set`, `project_import`, and `initialSignupPolicy` on a first release |
 | `manage_users` | `module_set` for `auth`, `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter` from the owner's browser session, the `app_invitations` tools, and `ftps_credentials_list`, `ftps_device_create`, `ftps_device_rotate` and `ftps_credential_revoke` |
@@ -97,7 +97,7 @@ A delegated token cannot create tokens or add permissions to itself. Run `konae 
 | Projects | `project_create`, `project_sources_read`, `project_sources_save`, `project_delete` |
 | Owner data | `database_execute` |
 | App export and import | `project_export`, `project_import` |
-| Publishing | `release_plan`, `release_apply` |
+| Publishing | `release_plan`, `release_apply`, `release_read` |
 | Signup policy and sign-in methods | `modules_read`, `module_set` on `auth` |
 | Signing secrets | `secrets_list`, `secret_set`, `secret_delete` |
 | API keys | `api_keys_list`, `api_keys_create`, `api_keys_revoke` |
@@ -134,12 +134,12 @@ The runtime endpoint is `/_konae/mcp` on the app's host. Its tools are distinct 
 
 ## Read back after every write
 
-Every tool that writes has a way to observe its effect through the same door. After a write, call the read-back before retrying or telling the owner it worked. Verify a `service_timeout` or an interrupted call the same way. Bytes in an open transfer are not a Deployment. `transfer_status` reads staging, and `project_inspect` reads a release that consumed them.
+Every tool that writes has a way to observe its effect through the same door. After a write, call the read-back before retrying or telling the owner it worked. Verify a `service_timeout` or an interrupted call the same way. Bytes in an open transfer are not a Deployment. `transfer_status` reads staging. `project_inspect` reads the current Deployment. If a later publication has replaced it, that read cannot identify the outcome of an earlier plan.
 
 Two writes answer with their own observation, so no second call follows them.
 
 - `transfer_write` answers `nextOffset`, where the next block starts. Call `transfer_status` only to resume after an interrupted call.
-- `release_plan` changes nothing live, and its answer is the plan. Pass its `planId` to `release_apply`, because another `release_plan` makes a new plan with a new `planId`.
+- `release_plan` changes nothing live. Pass its `planId` to `release_apply`. A new plan gets a new ID. Repeating an initial package already applied to the project returns its existing plan ID and receipt. This replay can use the original source revision and skips the component uploads.
 
 After `transfer_cancel`, `transfer_status` answers `Transfer not found or expired.`, and that answer is the cancel confirmed.
 
@@ -157,7 +157,7 @@ After `transfer_cancel`, `transfer_status` answers `Transfer not found or expire
 | `ftps_device_rotate` | `ftps_credentials_list` |
 | `ftps_credential_revoke` | `ftps_credentials_list` |
 | `ftps_upload_create` | `ftps_upload_status` |
-| `release_apply` | `project_inspect` |
+| `release_apply` | `release_read` with the same `planId` and `projectId` |
 | `app_invitations_create` | `app_invitations_list` |
 | `app_invitation_resend` | `app_invitations_list` |
 | `app_invitation_revoke` | `app_invitations_list` |
@@ -213,7 +213,7 @@ A live transfer with a project ID needs that project's grant. A consumed transfe
 
 A scoped credential can act only on the existing project IDs it names and cannot create a project. It cannot cancel an active upload without a project ID, because Konae cannot check its grant. Only an unknown or missing ID with no retained project mapping takes the scope-only no-op path.
 
-After a successful `release_apply`, Konae cancels the release JSON upload, any separate source upload and the package component uploads named by the release. The plan stores those IDs so a retry can finish cleanup after a fault. Replaying `release_apply` returns its saved receipt and runs cleanup again.
+After a successful `release_apply`, Konae cancels the release JSON upload, any separate source upload and the package component uploads named by the release. The plan stores those IDs. If cleanup fails after confirmation, Konae still returns the receipt. Replaying `release_apply` with the same plan ID returns that receipt and retries cleanup.
 
 A failed apply or a plan awaiting schema confirmation leaves its uploads available. `release_plan` alone does not consume them.
 

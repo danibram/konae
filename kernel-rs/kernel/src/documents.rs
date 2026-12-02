@@ -1,5 +1,3 @@
-//! Durable document issues and the local Typst adapter.
-
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Router,
@@ -31,7 +29,6 @@ pub struct RenderInput {
     pub typst_version: String,
 }
 
-/// Inserts one immutable issue. Replaying a key succeeds only when every input matches.
 pub struct IssueEffect {
     pub key: String,
     pub release: String,
@@ -41,31 +38,28 @@ pub struct IssueEffect {
 }
 
 impl crate::execution::TransactionEffect for IssueEffect {
-    fn prepare(&self, db: &Connection) -> rusqlite::Result<()> {
+    fn prepare(&self, db: &crate::execution::EffectTransaction<'_>) -> rusqlite::Result<()> {
         ensure_schema(db)?;
         let encode = |error| rusqlite::Error::ToSqlConversionFailure(Box::new(error));
         let snapshot = serde_json::to_string(&self.input.snapshot).map_err(encode)?;
         let resources = serde_json::to_string(&self.input.resources).map_err(encode)?;
-        let existing: Option<(String,String,String,String,String,String)> = db.query_row(
-            "SELECT release,read_rule_json,snapshot_json,template,resources_json,typst_version FROM __konae_documents WHERE issue_key=?1",
-            [&self.key], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?;
-        if let Some(existing) = existing {
-            let immutable = (
-                self.release.clone(),
-                self.read_rule_json.clone(),
-                snapshot.clone(),
-                self.input.template.clone(),
-                resources.clone(),
-                self.input.typst_version.clone(),
-            );
-            return if existing == immutable {
-                Ok(())
-            } else {
-                Err(rusqlite::Error::SqliteFailure(
+        let replay_matches: Option<bool> = db.query_row(
+            "SELECT release=?2 AND read_rule_json=?3 AND snapshot_json=?4 AND template=?5
+                AND resources_json=?6 AND typst_version=?7
+             FROM __konae_documents WHERE issue_key=?1",
+            params![self.key, self.release, self.read_rule_json, snapshot,
+                self.input.template, resources, self.input.typst_version],
+            |row| row.get(0),
+        ).optional()?;
+        match replay_matches {
+            Some(true) => return Ok(()),
+            Some(false) => {
+                return Err(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
                     Some("Document issue key already has different inputs".into()),
-                ))
-            };
+                ));
+            }
+            None => {}
         }
         let pending: u64 = db.query_row(
             "SELECT count(*) FROM __konae_documents WHERE state IN ('pending','rendering','failed')",
@@ -134,7 +128,7 @@ async fn download(
     let Some(deployment) = crate::deployment_for(&state, &headers).await else {
         return (StatusCode::NOT_FOUND, "Deployment not found.").into_response();
     };
-    let _app_lock = crate::action_lock(&state, &deployment.id, "query").await;
+    let app_lock = crate::action_lock(&state, &deployment.id, "query").await;
     let deployment = match state
         .deployments
         .read()
@@ -157,7 +151,8 @@ async fn download(
         Err(response) => return response,
     };
     let database = crate::layout::database(&state.data_root, &deployment.id);
-    let record = match tokio::task::spawn_blocking({ let database=database.clone(); let key=key.clone(); move || -> Result<Option<(String,String,String,i64)>> {
+    let record = match tokio::task::spawn_blocking({ let database=database.clone(); let key=key.clone(); let lock = app_lock.clone(); move || -> Result<Option<(String,String,String,i64)>> {
+        let _lock = lock;
         let db=Connection::open(database)?;
         if !table_exists(&db)? { return Ok(None); }
         Ok(db.query_row("SELECT release,read_rule_json,pdf_blob,pdf_size FROM __konae_documents WHERE issue_key=?1 AND state='ready'", [key], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?)
@@ -197,7 +192,9 @@ async fn download(
         Ok(permit) => permit,
         Err(wait) => return crate::integrations::http::rate_limited(wait),
     };
-    let allowed = match crate::run_action_in_slot(database, &rule, params, permit).await {
+    let allowed = match app_lock.run_sql(
+        &rule, params, permit, crate::actions::SqlExecution::Standard,
+    ).await {
         Ok(result) => result
             .answer
             .as_array()
@@ -271,10 +268,11 @@ fn table_exists(db: &Connection) -> rusqlite::Result<bool> {
 
 pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
     let database = directory.join("database.sqlite");
-    if !database.is_file() {
+    if !crate::app_db::database_entry_present(&database)? {
         return Ok(Vec::new());
     }
-    let db = crate::app_recovery::open_read_write(&database)?;
+    let db = crate::app_recovery::open_database(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .with_context(|| format!("Could not read document references from {}.", database.display()))?;
     if !table_exists(&db)? {
         return Ok(Vec::new());
     }
@@ -536,31 +534,60 @@ pub async fn require_renderer() -> Result<()> {
     Ok(())
 }
 
-/// Claims one job with a monotonically increasing attempt number.
-pub fn claim(db: &Connection) -> rusqlite::Result<Option<(String, i64, String, RenderInput)>> {
-    ensure_schema(db)?;
-    let tx = db.unchecked_transaction()?;
-    let item: Option<(String, String, String, String, String, i64)> = tx.query_row(
-        "SELECT issue_key,snapshot_json,template,resources_json,typst_version,attempt FROM __konae_documents WHERE state IN ('pending','failed','rendering') ORDER BY CASE state WHEN 'failed' THEN 1 ELSE 0 END,created_at,issue_key LIMIT 1",
-        [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?))).optional()?;
-    let Some((key, snapshot, template, resources, version, attempt)) = item else {
-        tx.commit()?;
-        return Ok(None);
-    };
-    let next = attempt + 1;
-    let token = uuid::Uuid::new_v4().to_string();
-    tx.execute("UPDATE __konae_documents SET state='rendering',attempt=?2,attempt_token=?3,error=NULL WHERE issue_key=?1", params![key,next,token])?;
-    tx.commit()?;
-    let input = RenderInput {
-        snapshot: serde_json::from_str(&snapshot).unwrap_or(Value::Null),
-        template,
-        resources: serde_json::from_str(&resources).unwrap_or_default(),
-        typst_version: version,
-    };
-    Ok(Some((key, next, token, input)))
+#[derive(Clone)]
+struct RenderAttempt {
+    key: String,
+    number: i64,
+    token: String,
 }
 
-/// A renderer may publish only while its attempt still owns the issue.
+struct RenderJob {
+    attempt: RenderAttempt,
+    input: RenderInput,
+}
+
+pub fn claim(db: &Connection) -> rusqlite::Result<Option<(String, i64, String, RenderInput)>> {
+    Ok(claim_render(db)?.map(|job| {
+        let RenderAttempt { key, number, token } = job.attempt;
+        (key, number, token, job.input)
+    }))
+}
+
+fn claim_render(db: &Connection) -> rusqlite::Result<Option<RenderJob>> {
+    ensure_schema(db)?;
+    let tx = db.unchecked_transaction()?;
+    let token = uuid::Uuid::new_v4().to_string();
+    let job = tx.query_row(
+        "UPDATE __konae_documents
+         SET state='rendering',attempt=attempt+1,attempt_token=?1,error=NULL
+         WHERE issue_key=(
+           SELECT issue_key FROM __konae_documents WHERE state IN ('pending','failed','rendering')
+           ORDER BY CASE state WHEN 'failed' THEN 1 ELSE 0 END,created_at,issue_key LIMIT 1
+         )
+         RETURNING issue_key,attempt,attempt_token,snapshot_json,template,resources_json,typst_version",
+        [token],
+        |row| {
+            let snapshot: String = row.get("snapshot_json")?;
+            let resources: String = row.get("resources_json")?;
+            Ok(RenderJob {
+                attempt: RenderAttempt {
+                    key: row.get("issue_key")?,
+                    number: row.get("attempt")?,
+                    token: row.get("attempt_token")?,
+                },
+                input: RenderInput {
+                    snapshot: serde_json::from_str(&snapshot).unwrap_or(Value::Null),
+                    template: row.get("template")?,
+                    resources: serde_json::from_str(&resources).unwrap_or_default(),
+                    typst_version: row.get("typst_version")?,
+                },
+            })
+        },
+    ).optional()?;
+    tx.commit()?;
+    Ok(job)
+}
+
 pub fn complete(
     db: &Connection,
     key: &str,
@@ -572,6 +599,27 @@ pub fn complete(
     let changed = db.execute("UPDATE __konae_documents SET state='ready',pdf_blob=?4,pdf_size=?5,error=NULL WHERE issue_key=?1 AND attempt=?2 AND attempt_token=?3 AND state='rendering'",
         params![key,attempt,token,blob,size as i64])?;
     Ok(changed == 1)
+}
+
+impl RenderAttempt {
+    fn is_current(&self, db: &Connection) -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE issue_key=?1 AND attempt=?2 AND attempt_token=?3 AND state='rendering')",
+            params![self.key, self.number, self.token],
+            |row| row.get(0),
+        )
+    }
+
+    fn complete(&self, db: &Connection, blob: &str, size: u64) -> rusqlite::Result<bool> {
+        complete(db, &self.key, self.number, &self.token, blob, size)
+    }
+
+    fn fail(&self, db: &Connection, error: &anyhow::Error) -> rusqlite::Result<usize> {
+        db.execute(
+            "UPDATE __konae_documents SET state='failed',error=?4 WHERE issue_key=?1 AND attempt=?2 AND attempt_token=?3 AND state='rendering'",
+            params![self.key, self.number, self.token, format!("{error:#}")],
+        )
+    }
 }
 
 pub(crate) fn check_pending_on_connection(db: &Connection) -> Result<()> {
@@ -626,13 +674,11 @@ pub(crate) fn resume_import(database: &Path) -> Result<()> {
 }
 
 pub(crate) fn spawn_worker(state: crate::AppState) {
-    use crate::execution::{AppTimers, WorkLimits, WorkResource};
-    use std::num::NonZeroUsize;
+    use crate::execution::{AppTimers, WorkResource};
     use std::time::Instant;
     use tokio::task::JoinSet;
 
     const RESOURCE: WorkResource = WorkResource::Documents;
-    const LIMITS: WorkLimits = WorkLimits::new(NonZeroUsize::new(2).unwrap(), NonZeroUsize::MIN);
 
     tokio::spawn(async move {
         let mut timers = AppTimers::default();
@@ -649,13 +695,12 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
             if database.is_file()
                 && (pending(&database).unwrap_or(false) || has_failed(&database).unwrap_or(false))
             {
-                state.dispatcher.wake(RESOURCE, app).await;
+                state.dispatcher.wake(RESOURCE, app);
             }
         }
         loop {
-            let deadline = timers.next_deadline();
             tokio::select! {
-                turn = state.dispatcher.next_turn(RESOURCE, LIMITS) => {
+                turn = state.dispatcher.next_due_turn(RESOURCE, &mut timers) => {
                     let state = state.clone();
                     renders.spawn(async move {
                         let result = run_one(&state, turn.app()).await;
@@ -667,7 +712,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
                         Ok((turn, result)) => {
                             let app = turn.app();
                             match result {
-                                Ok(true) => state.dispatcher.wake(RESOURCE, app).await,
+                                Ok(true) => state.dispatcher.wake(RESOURCE, app),
                                 Ok(false) => timers.remove(app),
                                 Err(error) => {
                                     eprintln!("Documents worker failed for {app}: {error:#}");
@@ -676,15 +721,6 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
                             }
                         }
                         Err(error) => eprintln!("Documents worker task failed: {error}"),
-                    }
-                }
-                _ = async {
-                    if let Some(deadline) = deadline {
-                        tokio::time::sleep_until(deadline.into()).await;
-                    }
-                }, if deadline.is_some() => {
-                    for app in timers.take_due(Instant::now()) {
-                        state.dispatcher.wake(RESOURCE, app).await;
                     }
                 }
             }
@@ -713,21 +749,21 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
         tokio::task::spawn_blocking(move || -> Result<_> {
             let db = crate::app_recovery::open_read_write(&database)?;
             if table_exists(&db)? {
-                Ok(claim(&db)?)
+                Ok(claim_render(&db)?)
             } else {
                 Ok(None)
             }
         })
         .await??
     };
-    let Some((key, attempt, token, input)) = job else {
+    let Some(RenderJob { attempt, input }) = job else {
         return Ok(false);
     };
     let directory = state
         .data_root
         .join("transfers")
         .join("documents")
-        .join(&token);
+        .join(&attempt.token);
     let pdf = directory.join("document.pdf");
     let rendered = render(input, &pdf, &directory).await;
     let result = async {
@@ -737,21 +773,19 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
             return Ok(false);
         }
         let db = crate::app_recovery::open_read_write(&database)?;
-        if !table_exists(&db)? || !current_attempt(&db, &key, attempt, &token)? {
+        if !table_exists(&db)? || !attempt.is_current(&db)? {
             return Ok(true);
         }
         drop(db);
 
         let result = match rendered {
-            Ok(()) => store_rendered(state, app, &database, &key, attempt, &token, &pdf).await,
+            Ok(()) => store_rendered(state, app, &database, &attempt, &pdf).await,
             Err(error) => Err(error),
         };
         if let Err(error) = result {
             state.app_recovery.ensure_available(app)?;
-            crate::app_recovery::open_read_write(&database)?.execute(
-                "UPDATE __konae_documents SET state='failed',error=?4 WHERE issue_key=?1 AND attempt=?2 AND attempt_token=?3 AND state='rendering'",
-                params![key, attempt, token, format!("{error:#}")],
-            )?;
+            let db = crate::app_recovery::open_read_write(&database)?;
+            attempt.fail(&db, &error)?;
             return Err(error);
         }
         Ok(true)
@@ -768,26 +802,11 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
     result
 }
 
-fn current_attempt(
-    db: &Connection,
-    key: &str,
-    attempt: i64,
-    token: &str,
-) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE issue_key=?1 AND attempt=?2 AND attempt_token=?3 AND state='rendering')",
-        params![key, attempt, token],
-        |row| row.get(0),
-    )
-}
-
 async fn store_rendered(
     state: &crate::AppState,
     app: &str,
     database: &Path,
-    key: &str,
-    attempt: i64,
-    token: &str,
+    attempt: &RenderAttempt,
     pdf: &Path,
 ) -> Result<()> {
     let size = tokio::fs::metadata(pdf).await?.len();
@@ -817,13 +836,12 @@ async fn store_rendered(
             }),
             files_index: None,
         };
-        let key = key.to_owned();
-        let token = token.to_owned();
+        let attempt = attempt.clone();
         return state.app_recovery.commit_blob_change(
             &state.data_root, app, state.files.store.as_ref(), change,
             move |tx| {
                 ensure!(
-                    complete(tx, &key, attempt, &token, &blob, size)?,
+                    attempt.complete(tx, &blob, size)?,
                     "The document render attempt no longer owns this issue."
                 );
                 Ok(())
@@ -831,7 +849,7 @@ async fn store_rendered(
         ).await;
     }
     let committed = crate::app_recovery::open_read_write(database)
-        .and_then(|db| Ok(complete(&db, key, attempt, token, &blob, size)?));
+        .and_then(|db| Ok(attempt.complete(&db, &blob, size)?));
     if !matches!(committed, Ok(true)) {
         if let Err(error) = state.files.store.delete(app, &blob).await {
             eprintln!("Could not remove uncommitted document blob {blob} for {app}: {error:#}");
@@ -862,8 +880,7 @@ pub(crate) async fn record_issue(state: &crate::AppState, deployment: &crate::De
         .wake(
             crate::execution::WorkResource::Documents,
             deployment.id.clone(),
-        )
-        .await;
+        );
 }
 
 #[cfg(test)]
@@ -888,20 +905,22 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("database.sqlite");
         let db = Connection::open(&path).unwrap();
+        assert!(crate::execution::prepare_effect(&db, &effect(1700, "r1")).is_err());
+        assert!(!table_exists(&db).unwrap());
         {
             let tx = db.unchecked_transaction().unwrap();
-            crate::execution::TransactionEffect::prepare(&effect(1700, "r1"), &tx).unwrap();
+            crate::execution::prepare_effect(&tx, &effect(1700, "r1")).unwrap();
         }
         assert!(!table_exists(&db).unwrap());
         let tx = db.unchecked_transaction().unwrap();
-        crate::execution::TransactionEffect::prepare(&effect(1700, "r1"), &tx).unwrap();
+        crate::execution::prepare_effect(&tx, &effect(1700, "r1")).unwrap();
         tx.commit().unwrap();
         let replay = db.unchecked_transaction().unwrap();
-        crate::execution::TransactionEffect::prepare(&effect(1700, "r1"), &replay).unwrap();
+        crate::execution::prepare_effect(&replay, &effect(1700, "r1")).unwrap();
         replay.commit().unwrap();
         let conflict = db.unchecked_transaction().unwrap();
         assert!(
-            crate::execution::TransactionEffect::prepare(&effect(1800, "r2"), &conflict).is_err()
+            crate::execution::prepare_effect(&conflict, &effect(1800, "r2")).is_err()
         );
         drop(conflict);
         let (count, snapshot): (i64, String) = db.query_row("SELECT COUNT(*),MAX(snapshot_json) FROM __konae_documents WHERE issue_key='invoice-17'", [], |row| Ok((row.get(0)?,row.get(1)?))).unwrap();
@@ -916,22 +935,23 @@ mod tests {
 
     #[test]
     fn an_app_at_capacity_can_replay_existing_issues() {
-        use crate::execution::TransactionEffect;
+        use crate::execution::prepare_effect;
         let db = Connection::open_in_memory().unwrap();
+        let tx = db.unchecked_transaction().unwrap();
         let first = effect(1700, "r1");
-        first.prepare(&db).unwrap();
-        db.execute(
+        prepare_effect(&tx, &first).unwrap();
+        tx.execute(
             "WITH RECURSIVE queue(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM queue WHERE n+1 < ?1)
              INSERT INTO __konae_documents(issue_key,release,read_rule_json,snapshot_json,template,resources_json,typst_version,state,created_at)
              SELECT 'queued-' || n, release,read_rule_json,snapshot_json,template,resources_json,typst_version,'pending',created_at
              FROM queue, __konae_documents WHERE issue_key = ?2",
             params![MAX_PENDING_PER_APP, first.key],
         ).unwrap();
-        first.prepare(&db).unwrap();
+        prepare_effect(&tx, &first).unwrap();
         let mut next = effect(1700, "r1");
         next.key = "new-issue".into();
         assert!(
-            next.prepare(&db)
+            prepare_effect(&tx, &next)
                 .unwrap_err()
                 .to_string()
                 .contains("1000 pending issues")
@@ -1014,21 +1034,35 @@ mod tests {
         let backup = root.join("backup.sqlite");
         let db = Connection::open(&live).unwrap();
         ensure_schema(&db).unwrap();
-        crate::execution::TransactionEffect::prepare(&effect(1700, "r1"), &db).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        crate::execution::prepare_effect(&tx, &effect(1700, "r1")).unwrap();
+        tx.commit().unwrap();
         drop(db);
         std::fs::copy(&live, &backup).unwrap();
-        let old = claim(&Connection::open(&live).unwrap()).unwrap().unwrap();
+        let old = claim_render(&Connection::open(&live).unwrap())
+            .unwrap()
+            .unwrap()
+            .attempt;
         std::fs::copy(&backup, &live).unwrap();
         let imported = Connection::open(&live).unwrap();
         resume_import(&live).unwrap();
-        let current = claim(&imported).unwrap().unwrap();
+        let current = claim_render(&imported).unwrap().unwrap().attempt;
         assert_eq!(
-            old.1, current.1,
+            old.number, current.number,
             "the restored counter repeats the same number"
         );
-        assert_ne!(old.2, current.2, "each claim receives a random token");
-        assert!(!complete(&imported, &old.0, old.1, &old.2, "old-pdf", 10).unwrap());
-        assert!(complete(&imported, &current.0, current.1, &current.2, "new-pdf", 10).unwrap());
+        assert_ne!(old.token, current.token, "each claim receives a random token");
+        assert!(!old.is_current(&imported).unwrap());
+        assert!(!old.complete(&imported, "old-pdf", 10).unwrap());
+        assert_eq!(
+            old.fail(&imported, &anyhow::anyhow!("old render failed")).unwrap(),
+            0
+        );
+        assert!(current.is_current(&imported).unwrap());
+        let next = claim_render(&imported).unwrap().unwrap().attempt;
+        assert_eq!(next.number, current.number + 1);
+        assert!(!current.complete(&imported, "previous-pdf", 10).unwrap());
+        assert!(next.complete(&imported, "new-pdf", 10).unwrap());
         drop(imported);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1094,7 +1128,9 @@ mod tests {
             std::sync::Arc::new(crate::file_store::LocalFolder::new(&root));
         store.put("app", &blob, &source).await.unwrap();
         let db = Connection::open(data.join("database.sqlite")).unwrap();
-        crate::execution::TransactionEffect::prepare(&effect(1700, "r1"), &db).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        crate::execution::prepare_effect(&tx, &effect(1700, "r1")).unwrap();
+        tx.commit().unwrap();
         db.execute("UPDATE __konae_documents SET state='ready',pdf_blob=?1,pdf_size=?2 WHERE issue_key='invoice-17'", params![blob,pdf.len() as i64]).unwrap();
         db.execute("INSERT INTO __konae_documents(issue_key,release,read_rule_json,snapshot_json,template,resources_json,typst_version,state,created_at) VALUES('pending-issue','r1',?1,'{\"id\":\"pending-issue\"}','#text(issue.id)','{\"fonts/note.txt\":\"portable\"}','0.14.2','pending',2)", [effect(0,"r1").read_rule_json]).unwrap();
         drop(db);
@@ -1128,7 +1164,7 @@ mod tests {
             imported.join("database.sqlite"),
         )
         .unwrap();
-        crate::modules::resume_imported_work(&imported.join("database.sqlite")).unwrap();
+        crate::modules::resume_imported_work(&imported.join("database.sqlite"), "app").unwrap();
         let imported_store: std::sync::Arc<dyn crate::file_store::FileStore> =
             std::sync::Arc::new(crate::file_store::LocalFolder::new(&root.join("imported")));
         let import_store = imported_store.clone();

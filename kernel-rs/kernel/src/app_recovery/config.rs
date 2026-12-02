@@ -85,7 +85,6 @@ pub(crate) fn enrolled_app(data_root: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Records the enrollment while the caller holds the installation volume lock.
 pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
     ensure!(
         crate::runtime::valid_app_id(app_id),

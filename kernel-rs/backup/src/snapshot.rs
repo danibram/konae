@@ -1,11 +1,10 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use rusqlite::{
     backup::{Backup, StepResult},
     Connection, OpenFlags,
 };
 use std::{path::Path, time::Duration};
 
-/// Holds the read transaction that selected the image's first page.
 pub struct SqliteSnapshot {
     source: Connection,
     pub wal: bool,
@@ -28,7 +27,6 @@ impl SqliteSnapshot {
         })
     }
 
-    /// The caller compacts the private image before including it in a repository.
     pub fn materialize(self, path: &Path, mut check: impl FnMut() -> Result<()>) -> Result<()> {
         let mut target = Connection::open(path)?;
         let backup = Backup::new(&self.source, &mut target)?;
@@ -41,8 +39,38 @@ impl SqliteSnapshot {
             }
         }
         drop(backup);
-        // A WAL source can give the image a WAL header. Seal it as a single file.
-        target.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
+        let mode: String = target.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
+        ensure!(mode == "delete", "SQLite could not seal the pinned image as a single file.");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pinned_wal_is_materialized_as_one_delete_mode_image() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-pinned-wal-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let source = root.join("source.sqlite");
+        let image = root.join("image.sqlite");
+        let writer = Connection::open(&source)?;
+        writer.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE fixture(id); INSERT INTO fixture VALUES (1);")?;
+        let pinned = SqliteSnapshot::pin(&source)?;
+        assert!(pinned.wal);
+        writer.execute("INSERT INTO fixture VALUES (2)", [])?;
+        pinned.materialize(&image, || Ok(()))?;
+        assert!(!root.join("image.sqlite-wal").exists());
+        let copy = Connection::open_with_flags(image, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let (mode, count): (String, u64) = copy.query_row(
+            "SELECT journal_mode, (SELECT count(*) FROM fixture) FROM pragma_journal_mode",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!((mode.as_str(), count), ("delete", 1));
+        drop((writer, copy));
+        std::fs::remove_dir_all(root)?;
         Ok(())
     }
 }

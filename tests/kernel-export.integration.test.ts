@@ -50,6 +50,7 @@ async function exportFolder(kernel: Kernel, deploymentId: string): Promise<Folde
       runtime: await readFile(path.join(repo, "src/mcp/runtime.js"), "utf8"),
       staticArtifact: await readFile(path.join(repo, "src/lib/static-artifact.js"), "utf8"),
       localBuilder: await readFile(path.join(repo, "src/lib/local-builder.js"), "utf8"),
+      typecheckApp: await readFile(path.join(repo, "src/lib/typecheck-app.mjs"), "utf8"),
       nodeCompat: await readFile(path.join(repo, "src/lib/node-compat.js"), "utf8"),
       nodeCompatProviders: await readFile(path.join(repo, "src/lib/node-compat-providers.js"), "utf8"),
       parserSource: await readFile(path.join(repo, "node_modules/@babel/parser/lib/index.js"), "utf8"),
@@ -61,7 +62,7 @@ async function exportFolder(kernel: Kernel, deploymentId: string): Promise<Folde
   }
 }
 
-test("an app exported with its data runs on the kernel binary, and an operator command reaches the running app", async () => {
+test("an exported app runs on the Kernel and keeps offline operator changes after restart", async () => {
   const port = Number(process.env.KONAE_KERNEL_EXPORT_TEST_PORT) || 19700 + Math.floor(Math.random() * 90);
   konae = await startKernel({ port, data: path.join(root, "konae"), setupKey: "kernel-export-setup-secret", ownerEmail: "owner@carried.test" });
   const id = "carried_app";
@@ -90,18 +91,32 @@ test("an app exported with its data runs on the kernel binary, and an operator c
     KONAE_DATA_DIR: data, KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_PUBLIC_ORIGIN: url,
     KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
   };
-  alone = Bun.spawn([kernelBinary], { env, stdout: "pipe", stderr: "inherit" });
   let log = "";
-  const served = (async () => {
-    let listening: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => { listening = resolve; });
+  const start = async () => {
+    const child = Bun.spawn([kernelBinary], { env, stdout: "pipe", stderr: "inherit" });
+    alone = child;
+    const reader = child.stdout.getReader();
+    const decoder = new TextDecoder();
+    const ready = Promise.withResolvers<string>();
     void (async () => {
-      for await (const block of alone!.stdout as ReadableStream<Uint8Array>) { log += new TextDecoder().decode(block); if (log.includes("listening")) listening!(); }
+      let output = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        const part = decoder.decode(value, { stream: true });
+        output += part;
+        log += part;
+        if (output.includes("listening")) ready.resolve(output);
+      }
     })();
-    await Promise.race([started, alone!.exited.then(() => { throw Error(`The kernel binary stopped during startup:\n${log}`); })]);
-    return log;
-  })();
-  const startup = await Promise.race([served, Bun.sleep(30_000).then(() => { throw Error("The kernel binary did not start."); })]);
+    return Promise.race([ready.promise, child.exited.then(() => { throw Error(`The kernel binary stopped during startup:\n${log}`); })]);
+  };
+  const stop = async () => {
+    const child = alone;
+    alone = undefined;
+    if (child) { child.kill(); await child.exited; }
+  };
+  const startup = await start();
   expect(startup).toContain(`Serving Carried at http://carried.localhost:${port}`);
   expect((await stat(path.join(data, "mail-key"))).mode & 0o777).toBe(0o600);
   const hostname = "carried.localhost";
@@ -112,10 +127,19 @@ test("an app exported with its data runs on the kernel binary, and an operator c
   expect(await ana2.call("actions_invoke", { name: "notes.mine", input: {} })).toEqual([{ body: "written on Konae" }]);
   expect(await ana2.call("actions_invoke", { name: "notes.add", input: { body: "written alone" } })).toMatchObject({ changes: 1 });
 
-  const command = async (...args: string[]) => {
+  const runOperator = async (...args: string[]) => {
     const process = Bun.spawn([kernelBinary, ...args], { env, stdout: "pipe", stderr: "pipe" });
     const [code, output, error] = await Promise.all([process.exited, new Response(process.stdout).text(), new Response(process.stderr).text()]);
     return { code, output, error };
+  };
+  const online = await runOperator("users");
+  expect(online.code).not.toBe(0);
+  expect(online.error).toContain("Stop it before starting this Kernel.");
+  const command = async (...args: string[]) => {
+    const running = Boolean(alone);
+    if (running) await stop();
+    try { return await runOperator(...args); }
+    finally { if (running) await start(); }
   };
   const listed = await command("users");
   expect(listed.code).toBe(0);
@@ -185,7 +209,7 @@ test("an app exported with its data runs on the kernel binary, and an operator c
   expect(JSON.parse((await command("maintenance", "off")).output)).toMatchObject({ maintenance: false });
   expect((await appFetch(app, hostname, "/")).status).toBe(200);
 
-  alone.kill(); await alone.exited;
+  await stop();
   const incoming = path.join(root, "incoming");
   for (const entry of entries.filter((entry) => entry.path.startsWith("data/"))) {
     await mkdir(path.dirname(path.join(incoming, entry.path)), { recursive: true });

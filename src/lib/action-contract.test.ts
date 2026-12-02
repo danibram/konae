@@ -28,6 +28,21 @@ function withoutFalseNullable(program: ReturnType<typeof parseServerActionSource
   return JSON.parse(JSON.stringify(program, (key, value) => key === "nullable" && value === false ? undefined : value));
 }
 
+test("the exported call contract keeps the bearer secret under auth.key", () => {
+  const { contract } = generateActionContract({
+    actionsSource: JSON.stringify({ version: 1, actions: {
+      "inbox.tell": {
+        kind: "call", access: "authenticated", method: "POST", url: "https://inbox.example.org/hooks/events",
+        bindings: [], auth: { key: "inbox_key" },
+      },
+    } }),
+    schemaSource: "",
+  });
+  const exported = JSON.parse(serializeActionContract(contract));
+  expect(exported.actions[0].call.auth).toEqual({ key: "inbox_key" });
+  expect(renderActionContractMarkdown(contract)).toContain("Sends the API key the secret `inbox_key` holds as Authorization: Bearer.");
+});
+
 describe("action contract for the product-fit examples", () => {
   test("covers all nine examples", () => {
     expect(examples.map((example) => example.name).sort()).toEqual(["blog", "board", "docs", "feed", "journal", "launch", "poll", "portfolio", "probe"]);

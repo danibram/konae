@@ -14,6 +14,7 @@ Konae admits owners it did not invite, and apps admit strangers, so an address s
 - An account holds at most 20 open sessions. A sign-in past that ends the oldest, so one account cannot fill its app's identity file.
 - A challenge has a purpose (verification, invitation or recovery) and a scope. The Kernel keeps its SHA-256 hash, an expiry and a consumed time. One transaction consumes the challenge, sets the password, activates the account and issues the session, so two answers to one link activate it once. Opening a link with GET changes nothing.
 - The person chooses the password on the page the verification link opens. Signup in required mode takes only an email and stores no password, so a password a third party typed for someone else's address cannot survive verification.
+- Password sign-in checks the hash outside the identity write lock. When issuing the session, the identity transaction requires the same credential and an active account.
 - `KONAE_ACCOUNT_VERIFICATION` chooses the mode. `local`, the default, keeps unverified signup so development without email works. `required` moves every account that never verified to pending and revokes its sessions, and records the mode so the move happens once per switch.
 - A failed sign-in in the browser that started a signup for that email adds a hint to open the emailed link first. The hint depends only on a cookie that every signup request sets, whatever the address's state, so it tells nobody whether an address has an account.
 
@@ -35,7 +36,7 @@ Konae admits owners with invitation codes that the operator issues, lists and re
 - The whole flow stays on the app's host. The owner registers `/_konae/auth/google/callback` on the generated hostname, on a verified custom domain and, while the path is on, on `<domain>/p/<id>`. `modules_read` returns these as `auth.current.redirectUris`, and `start` refuses a host that is not among them. The home address offers no Google sign-in.
 - The Kernel fetches Google's keys only from `https://www.googleapis.com/oauth2/v3/certs`, never from a URL a token names. The token must name Google as issuer, the app's client as audience, an unexpired time, the flow's nonce and a verified email.
 - A Google sign-in reaches the app account that holds the same email, compared without case. Google proves an address only where it is the authority, which is an `@gmail.com` address or one whose domain the token's `hd` claim names. Any other address signs in with email and password.
-- Under local verification anyone can create an active account for an address they do not hold. A Google sign-in for that address replaces its password with an unusable one, ends its sessions and marks the email proven.
+- A Google sign-in or invitation acceptance that first proves an account's address replaces any unverified password with an unusable one, ends its sessions and marks the email proven. The person can choose a password through recovery.
 - The Signup Policy still decides whether an email without an account gets one. Password sign-in stays on beside Google, so every account keeps a way back in.
 - `signInMethods` travels in the `auth` module state in `konae.json`. The client's secrets do not, so on another installation the app offers email and password until the owner sets the client there and registers that host.
 

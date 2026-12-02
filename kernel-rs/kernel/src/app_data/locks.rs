@@ -11,11 +11,6 @@ pub fn database_path(state: &AppState, id: &str) -> PathBuf {
         .data_root, &id)
 }
 
-/// Named locks on one database or transfer. Each is a read-write lock: a
-/// Server Action shares its Database's lock, and work that reads or replaces
-/// the whole file (a copy, a restore, an import, the owner's console) holds
-/// it alone. An entry lives only while someone holds or waits for it, so
-/// callers that pass many distinct names cannot grow the map.
 pub type LockMap = Arc<std::sync::Mutex<HashMap<String, Arc<RwLock<()>>>>>;
 
 
@@ -25,8 +20,6 @@ pub enum Held {
     Alone(OwnedRwLockWriteGuard<()>),
 }
 
-/// Holds one named lock. Dropping it releases the lock and removes the map
-/// entry when no other task holds or waits for the same name.
 pub struct NamedLockGuard {
     pub guard: Option<Held>,
     pub entry: Option<Arc<RwLock<()>>>,
@@ -37,12 +30,8 @@ pub struct NamedLockGuard {
 impl Drop for NamedLockGuard {
     fn drop(&mut self) {
         let mut locks = self.locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-
-
-        self.guard.take();
+        drop(self.guard.take());
         let entry = self.entry.take();
-
-
         if entry.is_some_and(|entry| Arc::strong_count(&entry) == 2) {
             locks.remove(&self.name);
         }
@@ -57,8 +46,6 @@ pub async fn named_lock(state: &AppState, name: &str, alone: bool) -> NamedLockG
             .or_insert_with(|| Arc::new(RwLock::new(())))
             .clone()
     };
-
-
     let mut held = NamedLockGuard {
         guard: None,
         entry: Some(entry.clone()),
@@ -73,8 +60,6 @@ pub async fn named_lock(state: &AppState, name: &str, alone: bool) -> NamedLockG
     held
 }
 
-/// Holds the named lock alone: no Server Action runs on that Database, and
-/// no one else holds the name, until the guard drops.
 pub async fn database_lock(state: &AppState, id: &str) -> NamedLockGuard {
     let held = named_lock(state, id, true).await;
     if crate::runtime::valid_app_id(id) {
@@ -103,4 +88,33 @@ impl AppLock {
         };
         named_lock(state, &format!("{scope}:{app}"), alone).await
     }
+}
+
+pub(crate) struct ReleaseSwitch {
+    database: NamedLockGuard,
+    serving: NamedLockGuard,
+}
+
+impl ReleaseSwitch {
+    pub(crate) fn release_database(self) -> NamedLockGuard {
+        drop(self.database);
+        self.serving
+    }
+}
+
+pub(crate) async fn lock_release_switch(state: &AppState, id: &str) -> ReleaseSwitch {
+    let serving = AppLock::Serving.acquire(state, id, true).await;
+    let database = database_lock(state, id).await;
+    ReleaseSwitch { database, serving }
+}
+
+pub(super) async fn lock_admin_database(
+    state: &AppState,
+    id: &str,
+    project_id: &str,
+) -> (NamedLockGuard, NamedLockGuard, NamedLockGuard) {
+    let project = AppLock::Project.acquire(state, project_id, true).await;
+    let publication = AppLock::Publication.acquire(state, id, false).await;
+    let database = database_lock(state, id).await;
+    (database, publication, project)
 }

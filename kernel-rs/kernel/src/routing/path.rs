@@ -7,16 +7,13 @@ use axum::http::Uri;
 use axum::middleware::Next;
 use std::sync::{Mutex, OnceLock};
 
-/// Set on a request that answers a path address or the home, to the id of the
-/// Deployment it answers. `route` removes any copy a client sent before it
-/// resolves, so only this layer can set it, and `deployment_for` reads it.
 pub const RESOLVED_HEADER: &str = "x-konae-path-deployment";
-/// Set beside `RESOLVED_HEADER` on a request that came in under `/p/<segment>`,
-/// to that prefix, so a handler can tell a path address from the home after
-/// the router stripped it. `route` removes any copy a client sent.
 pub const PREFIX_HEADER: &str = "x-konae-path-prefix";
 
-/// The `/p/<segment>` prefix the router stripped from this request, if any.
+pub(super) fn resolved_deployment_id(headers: &HeaderMap) -> Option<&str> {
+    headers.get(RESOLVED_HEADER)?.to_str().ok()
+}
+
 pub fn prefix(headers: &HeaderMap) -> Option<&str> {
     headers.get(PREFIX_HEADER)?.to_str().ok()
 }
@@ -32,6 +29,12 @@ pub struct Record {
     pub name: Option<String>,
     #[serde(default)]
     pub accept_shared_origin: bool,
+}
+
+impl Record {
+    fn needs_shared_origin_acceptance(&self, deployment: &Deployment) -> bool {
+        self.enabled && !self.accept_shared_origin && has_accounts(deployment)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +57,6 @@ fn with_index<T>(state: &AppState, f: impl FnOnce(&mut Index) -> T) -> T {
     f(index)
 }
 
-/// Reads every `path.json` on the volume, as the Kernel reads the records at
-/// startup. The Kernel calls `load` once so the index is ready before a request.
 pub fn load(state: &AppState) {
     with_index(state, |_| ());
 }
@@ -78,18 +79,13 @@ fn load_index(root: &Path) -> Index {
     index
 }
 
-/// The Deployment a path segment names: an enabled id or an enabled name.
-/// The router passes the text after `/p/`, lowercased.
 pub fn deployment_for_segment(state: &AppState, segment: &str) -> Option<String> {
     with_index(state, |index| index.get(segment).cloned())
 }
 
-/// The path name whose Deployment answers `<domain>/`. The operator claims it
-/// with `path_set` like any other name, before anyone else does.
 pub const HOME_NAME: &str = "konae-home";
 
 
-/// The host name of `<domain>`, lowercased, or `None` without `KONAE_DOMAIN`.
 pub fn path_host(state: &AppState) -> Option<String> {
     url::Url::parse(state.path_origin.as_deref()?).ok()?.host_str().map(str::to_ascii_lowercase)
 }
@@ -99,8 +95,6 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
     url::Url::parse(&format!("http://{host}")).ok()?.host_str().map(str::to_ascii_lowercase)
 }
 
-/// Whether a request names the path host. Its port is not compared, so
-/// `localhost:8080` in a Host header matches a path origin on `localhost`.
 pub fn on_path_host(state: &AppState, headers: &HeaderMap) -> bool {
     match (request_host(headers), path_host(state)) {
         (Some(requested), Some(path)) => requested == path,
@@ -108,73 +102,64 @@ pub fn on_path_host(state: &AppState, headers: &HeaderMap) -> bool {
     }
 }
 
-/// What the path host answers for one request.
 pub struct Resolution {
-    /// The Deployment that answers, or `None` when no Deployment does.
     pub deployment_id: Option<String>,
-    /// `/p/<segment>` when the path names an address, as the client sent it.
     pub prefix: Option<String>,
 }
 
-/// Where a request on the path host goes. `None` when the request names
-/// another host. A path under `/p/` names an address; any other path belongs
-/// to the home. The segment is lowercased here, and the home is the
-/// Deployment whose enabled path holds the name `konae-home`.
 pub async fn resolve(state: &AppState, headers: &HeaderMap, path: &str) -> Option<Resolution> {
     if !on_path_host(state, headers) {
         return None;
     }
-    if let Some(rest) = path.strip_prefix("/p/") {
-        let segment = rest.split('/').next().unwrap_or_default();
+    if let Some(segment) = path_segment(path) {
         return Some(Resolution {
-            deployment_id: deployment_for_segment(state, &segment.to_ascii_lowercase()),
+            deployment_id: deployment_for_path_segment(state, segment),
             prefix: Some(format!("/p/{segment}")),
         });
     }
     Some(Resolution { deployment_id: deployment_for_segment(state, HOME_NAME), prefix: None })
 }
 
-/// Runs before routing, on every request, and answers a path address as the
-/// same routes under its prefix. `/p/<segment>/rest?query` routes as `/rest?query`,
-/// so `/_konae/mcp`, the files, the runtime and the HTTP routes answer
-/// unchanged. `/p/<segment>` with no slash redirects to `/p/<segment>/`, so the
-/// relative URLs of the page resolve under the prefix. A `Location` the app
-/// sends from the root is prefixed too. Other paths on the path host belong to
-/// the home, and with no home they answer the normal not-found.
+fn path_segment(path: &str) -> Option<&str> {
+    path.strip_prefix("/p/")?.split('/').next()
+}
+
+fn deployment_for_path_segment(state: &AppState, segment: &str) -> Option<String> {
+    deployment_for_segment(state, &segment.to_ascii_lowercase())
+}
+
 pub async fn route(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    request.headers_mut().remove(RESOLVED_HEADER);
-    request.headers_mut().remove(PREFIX_HEADER);
-    let Some(resolution) = resolve(&state, request.headers(), request.uri().path()).await else {
+    let headers = request.headers_mut();
+    headers.remove(RESOLVED_HEADER);
+    headers.remove(PREFIX_HEADER);
+
+    let Some(Resolution { deployment_id: Some(id), prefix }) =
+        resolve(&state, request.headers(), request.uri().path()).await
+    else {
         return next.run(request).await;
     };
-    let Some(prefix) = resolution.prefix else {
-        if let Some(id) = resolution.deployment_id {
-            request.headers_mut().insert(RESOLVED_HEADER, HeaderValue::from_str(&id).unwrap());
-        }
-        return next.run(request).await;
-    };
-    let Some(id) = resolution.deployment_id else {
-        return next.run(request).await;
-    };
-    if request.uri().path() == prefix {
+    if let Some(prefix) = prefix.as_deref() {
+        let rest = &request.uri().path()[prefix.len()..];
         let query = request.uri().query().map(|query| format!("?{query}")).unwrap_or_default();
-        return (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, format!("{prefix}/{query}"))]).into_response();
+        if rest.is_empty() {
+            return (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, format!("{prefix}/{query}"))]).into_response();
+        }
+        let uri = match format!("{rest}{query}").parse::<Uri>() {
+            Ok(uri) => uri,
+            Err(_) => return error(StatusCode::BAD_REQUEST, "The request path is not valid."),
+        };
+        *request.uri_mut() = uri;
+        if let Ok(value) = HeaderValue::from_str(prefix) {
+            request.headers_mut().insert(PREFIX_HEADER, value);
+        }
     }
-    let rest = request.uri().path()[prefix.len()..].to_owned();
-    let path_and_query = match request.uri().query() {
-        Some(query) => format!("{rest}?{query}"),
-        None => rest,
-    };
-    match path_and_query.parse::<Uri>() {
-        Ok(uri) => *request.uri_mut() = uri,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "The request path is not valid."),
-    }
+
     request.headers_mut().insert(RESOLVED_HEADER, HeaderValue::from_str(&id).unwrap());
-    if let Ok(value) = HeaderValue::from_str(&prefix) {
-        request.headers_mut().insert(PREFIX_HEADER, value);
-    }
     let mut response = next.run(request).await;
-    if let Some(location) = response.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()) {
+    if let (Some(prefix), Some(location)) = (
+        prefix,
+        response.headers().get(header::LOCATION).and_then(|value| value.to_str().ok()),
+    ) {
         if location.starts_with('/') && !location.starts_with("//") {
             let located = format!("{prefix}{location}");
             response.headers_mut().insert(header::LOCATION, HeaderValue::from_str(&located).unwrap());
@@ -183,10 +168,6 @@ pub async fn route(State(state): State<AppState>, mut request: Request, next: Ne
     response
 }
 
-/// Refuses a request on the path host whose Referer is a path address of
-/// another Deployment, since that page belongs to another app asking this
-/// one. Every path shares one origin, so this is defense in depth and not
-/// isolation. A Referer that is absent, unparseable or on another host does not count.
 pub fn foreign_referer(state: &AppState, headers: &HeaderMap, deployment_id: &str) -> bool {
     if !on_path_host(state, headers) {
         return false;
@@ -197,11 +178,9 @@ pub fn foreign_referer(state: &AppState, headers: &HeaderMap, deployment_id: &st
     if referer.host_str().map(str::to_ascii_lowercase) != path_host(state) {
         return false;
     }
-    let Some(rest) = referer.path().strip_prefix("/p/") else {
-        return false;
-    };
-    let segment = rest.split('/').next().unwrap_or_default().to_ascii_lowercase();
-    deployment_for_segment(state, &segment).is_some_and(|holder| holder != deployment_id)
+    path_segment(referer.path())
+        .and_then(|segment| deployment_for_path_segment(state, segment))
+        .is_some_and(|holder| holder != deployment_id)
 }
 
 
@@ -243,15 +222,11 @@ pub async fn turn_on_for_test(state: &AppState, id: &str, name: Option<&str>) {
     write_record(state, id, Some(&record)).await.unwrap();
 }
 
-/// Drops a deleted Deployment's path, so its id and name answer nothing.
 pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     let _paths = database_lock(state, "paths").await;
     write_record(state, id, None).await
 }
 
-/// Whether the app has accounts: it is private, its signup is not Closed, or
-/// one of its actions is not anonymous. An actions file the Kernel cannot read
-/// counts as having accounts.
 pub fn has_accounts(deployment: &Deployment) -> bool {
     is_private(deployment) || crate::files::app_user_files(deployment)
         || deployment.signup_policy.mode != SignupMode::Closed || actions_need_accounts(&deployment.actions)
@@ -318,16 +293,13 @@ fn view(state: &AppState, id: &str, record: Option<Record>) -> Value {
     value
 }
 
-/// Reads, sets or clears a Deployment's path address. The caller has
-/// checked who may.
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
     if name.ends_with("_read") || !state.app_recovery.protects(&deployment.id) {
         return admin_call_inner(state, deployment, name, a).await;
     }
     let id = &deployment.id;
-    let _publication = crate::named_lock(state, &format!("publish:{id}"), true).await;
-    let _serve = crate::named_lock(state, &format!("serve:{id}"), true).await;
-    let _data = database_lock(state, id).await;
+    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
+    let _switch = crate::app_data::lock_release_switch(state, id).await;
     state.app_recovery.ensure_available(id)?;
     let previous = read_record(state, id);
     let result = async {
@@ -366,31 +338,29 @@ async fn set(state: &AppState, deployment: &Deployment, a: &Value) -> Result<Val
         Some(Value::Null) => None,
         _ => previous.name.clone(),
     };
-    let accept_shared_origin = a["acceptSharedOrigin"].as_bool().unwrap_or(previous.accept_shared_origin);
-    if let (true, Some(name)) = (enabled, &name) {
-        ensure_free(state, &deployment.id, name).await?;
-    }
-    if enabled {
+    let record = Record {
+        enabled,
+        name,
+        accept_shared_origin: a["acceptSharedOrigin"].as_bool().unwrap_or(previous.accept_shared_origin),
+    };
+    if record.enabled {
+        if let Some(name) = &record.name {
+            ensure_free(state, &deployment.id, name).await?;
+        }
         let origin = state.path_origin.as_deref().context("Path addresses need KONAE_DOMAIN on this installation. Set it, then turn the path on again.")?;
-        if has_accounts(&deployment) && !accept_shared_origin {
+        if record.needs_shared_origin_acceptance(deployment) {
             return Err(shared_origin(&domain_of(origin)).into());
         }
     }
-    let record = Record { enabled, name, accept_shared_origin };
     write_record(state, &deployment.id, Some(&record)).await?;
     Ok(view(state, &deployment.id, Some(record)))
 }
 
 
-/// The path a package carries, or none when the Deployment has no path record.
 pub fn for_package(state: &AppState, id: &str) -> Option<Carried> {
     read_record(state, id).map(|record| Carried { enabled: record.enabled, name: record.name, accept_shared_origin: record.accept_shared_origin })
 }
 
-/// Puts a package's path on the Deployment it installs as. A name another
-/// enabled Deployment holds, or one the rules refuse, is dropped. A path
-/// without the owner's acceptance, on an app with accounts, stays off. The
-/// returned lines are the import notice; they name what changed and why.
 pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&Carried>) -> Result<Vec<String>> {
     let Some(carried) = carried else { return Ok(Vec::new()) };
     let _paths = database_lock(state, "paths").await;
@@ -411,15 +381,14 @@ pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&
             }
         },
     };
-    let mut enabled = carried.enabled;
-    if enabled && has_accounts(deployment) && !carried.accept_shared_origin {
-        enabled = false;
+    let mut record = Record { enabled: carried.enabled, name, accept_shared_origin: carried.accept_shared_origin };
+    if record.needs_shared_origin_acceptance(deployment) {
+        record.enabled = false;
         notices.push("The path stays off: the app has accounts or is private, and the export does not accept the shared origin. Call path_set with acceptSharedOrigin true to turn it on.".to_owned());
     }
-    if enabled && state.path_origin.is_none() {
+    if record.enabled && state.path_origin.is_none() {
         notices.push("This installation has no KONAE_DOMAIN, so the path address does not answer until it is set.".to_owned());
     }
-    let record = Record { enabled, name, accept_shared_origin: carried.accept_shared_origin };
     write_record(state, &deployment.id, Some(&record)).await?;
     Ok(notices)
 }
@@ -721,9 +690,12 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_segment_answers_not_found() {
         let root = scratch("unknown").await;
-        let (state, _, _) = two_path_apps(&root).await;
+        let (state, first, _) = two_path_apps(&root).await;
         for path in ["/p/missing/", "/p/missing", "/p/", "/p/missing/_konae/mcp"] {
-            let response = get(&state, path).await;
+            let response = call(
+                &state, "GET", PATH_HOST, path,
+                &[(RESOLVED_HEADER, &first.id), (PREFIX_HEADER, "/p/spring-menu")], "",
+            ).await;
             assert_eq!(response.status(), 404, "{path}");
             let body: Value = serde_json::from_str(&text(response).await).unwrap();
             assert_eq!(body["error"], "Konae deployment not found.", "{path}");
@@ -830,7 +802,10 @@ mod tests {
         assert_eq!(crate::app_cookie_name(&state, &second.id, &headers), format!("__Secure-konae_app_session_{}", second.id));
         let session = cookie.split(';').next().unwrap().split_once('=').unwrap().1.to_owned();
 
-        let signed_in = call(&state, "GET", PATH_HOST, &format!("/p/{}/_konae/login", first.id), &[("cookie", &format!("{name}={session}"))], "").await;
+        let signed_in = call(
+            &state, "GET", PATH_HOST, &format!("/p/{}/_konae/login", first.id),
+            &[("cookie", &format!("{name}={session}")), (RESOLVED_HEADER, &second.id), (PREFIX_HEADER, "/p/winter-menu")], "",
+        ).await;
         assert_eq!(signed_in.status(), 303);
         assert_eq!(signed_in.headers()[header::LOCATION], format!("/p/{}/", first.id).as_str());
         let other_app = call(&state, "GET", PATH_HOST, &format!("/p/{}/_konae/login", second.id), &[("cookie", &format!("{name}={session}"))], "").await;

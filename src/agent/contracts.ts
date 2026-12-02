@@ -52,7 +52,6 @@ export interface CapsuleWorkspace {
   serialize(): CapsuleSnapshot;
   reset(): void;
   reseed(files: CapsuleFiles): void;
-  /** Updates confirmed saved files as the comparison base without replacing scratch. */
   adoptBaseline(files: CapsuleFiles): void;
 }
 
@@ -70,7 +69,7 @@ export type ValidationError = {
   stage: ValidationStage;
   message: string;
   detail?: string;
-  code?: RefusalCode;
+  code?: string;
   hint?: RefusalHint;
 };
 
@@ -109,7 +108,6 @@ export type AgentSessionConfig = {
   systemAppend?: string;
 };
 
-/** A provider prompt was rejected before Durable admitted it to native storage. */
 export class AgentSubmissionNotAdmitted extends Error {
   readonly submission = "not-admitted";
   constructor(message: string, options?: ErrorOptions) {
@@ -124,7 +122,6 @@ export function isAgentSubmissionNotAdmitted(error: unknown): error is AgentSubm
 
 export type AgentUiEvent =
   | { type: "assistant-delta"; text: string }
-  /** `id` is the provider's tool call id: two concurrent calls of one tool are distinguishable. */
   | { type: "tool-start"; id: string; name: string; detail: string }
   | { type: "tool-end"; id: string; name: string; ok: boolean; detail: string }
   | { type: "turn-end" }
@@ -150,6 +147,5 @@ export interface KonaeAgent {
   subscribe(callback: (event: AgentUiEvent) => void): () => void;
   proposal(): AgentProposal | null;
   applyGateStatus(): ApplyGateStatus;
-  /** Accepts a source baseline only after the host has read it back through its authoritative source door. */
   adoptSavedBaseline?(project: MiniAppProject, revision: number): void;
 }

@@ -133,19 +133,14 @@ test("invalid bindings are missing pages, and untitled rows leave the file alone
   expect(await failure.text()).toBe("The page query failed.");
 });
 
-test("page queries do not spend the anonymous action limit or stall another caller", async () => {
-  const headers = { "x-forwarded-for": "198.18.1.4" };
-  const baselineStart = performance.now();
-  const baseline = await fetch(`${kernel.url}/api/ping`, { headers: { host: deployment.hostname, "x-forwarded-for": "198.18.1.6" } });
-  const baselineMs = performance.now() - baselineStart;
-  const start = performance.now();
-  const workload = Promise.all(Array.from({ length: 20 }, () => fetch(`${kernel.url}/posts/hello`, { headers: { ...headers, host: deployment.hostname } })));
-  const otherStart = performance.now();
-  const other = await fetch(`${kernel.url}/api/ping`, { headers: { host: deployment.hostname, "x-forwarded-for": "198.18.1.5" } });
-  const otherMs = performance.now() - otherStart;
-  const responses = await workload;
-  const elapsed = performance.now() - start;
-  console.log(`page-load requests=${responses.length} statuses=${new Set(responses.map((response) => response.status)).size} elapsedMs=${elapsed.toFixed(1)} ping=${other.status} pingMs=${otherMs.toFixed(1)} baselinePing=${baseline.status} baselinePingMs=${baselineMs.toFixed(1)}`);
-  expect(responses.every((response) => response.status === 200)).toBe(true);
-  expect(other.status).toBe(200);
+test("page queries leave the anonymous action budget available to the same caller", async () => {
+  const headers = { host: deployment.hostname, "x-forwarded-for": "198.18.1.4" };
+  for (let request = 0; request < 31; request++) {
+    const page = await fetch(`${kernel.url}/posts/hello`, { headers });
+    expect(page.status).toBe(200);
+    await page.arrayBuffer();
+  }
+  const action = await fetch(`${kernel.url}/api/ping`, { headers });
+  expect(action.status).toBe(200);
+  expect(await action.text()).toContain('"ok":1');
 });

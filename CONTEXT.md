@@ -51,7 +51,7 @@ A named operation in `actions.json` and the only way a page reaches the database
 _Avoid_: raw SQL endpoint, database API
 
 **Validation Gate**:
-The editor checks `schema.sql` and `actions.json` against preview state when actions are on, and checks file access declarations when files are on. A proposal stays in a candidate preview with candidate rows, files and actor until Apply accepts it. Apply waits for a successful build and a ready preview, merges the proposal into the editable project and updates the preview. The normal autosave then saves the accepted files through `project_sources_save` without another Gate run. Hand edits autosave the same way. Discard drops candidate state without saving it. A refusal shows its code, detail, remedy and count of remaining errors. The Kernel checks the release at publish and startup, and shares refusal words for the rules both doors enforce (ADR-0004). A source save after release planning makes `release_apply` refuse the stale plan.
+The editor checks `schema.sql` and `actions.json` against preview state when actions are on, and checks file access declarations when files are on. A proposal stays in a candidate preview with its own rows, files and actor until Apply. Apply waits for a successful build and a ready preview. In an ordinary session, Apply updates the editable project and autosave sends the files through `project_sources_save`. Hand edits use the same autosave. In a durable session, Apply saves and observes the expected source revision before adopting the preview. Discard drops the candidate state. The Gate reports refusal details and available remedies. The Kernel checks the candidate at release and shares refusal words for the rules both doors enforce (ADR-0004). A source save after release planning makes `release_apply` refuse the stale plan.
 _Avoid_: linter, preview
 
 **Refusal**:
@@ -161,7 +161,7 @@ A Server Action of `"kind": "call"` that declares one HTTP request, which the Ke
 _Avoid_: webhook out, fetch action, integration
 
 **Outbox**:
-The calls a Deployment queued, in the installation's `calls.sqlite`, which the owner reads with `calls_read`. An export does not carry it.
+The calls a Deployment queued, stored in the app database and read by the owner with `calls_read`. An export carries the outbox, including pending calls.
 _Avoid_: call log, queue (the mail queue holds email)
 
 **SDK Module**:
@@ -195,7 +195,7 @@ _Avoid_: bucket (one kind of store), storage
 ### Taking the app elsewhere
 
 **Export**:
-The portable app folder: `konae.json`, `app/` and `dist/`, plus each published data component (database, accounts, files, Usage) as a separate download with sizes and SHA-256. Pull also stages the sources, artifact, settings and data locally, preserving edits when their saved digest differs. It carries no owner, credential, secret, session or `.konae/`, and its API keys arrive revoked. `project_export` and editor Export download the published app. `konae export` writes the local folder and rebuilds `dist/`; without `--with-data` it makes no MCP call. `konae pull` downloads the published sources, artifact, settings and data into `.konae/pull/`. Downloading published accounts and data needs `export_data`. Tool arguments call the manifest and its downloads a package (ADR-0008).
+The portable app folder with `konae.json`, saved `app/` sources, published `dist/` and any `server/` bundles. Published data components travel as separate downloads with sizes and SHA-256. The saved sources can be ahead of the publication. Export leaves owner accounts, credentials, secrets, sessions and `.konae/` on the installation. API keys arrive revoked. `project_export` and editor Export download the app. `konae export` writes the local folder. `konae pull` stages the downloads in `.konae/pull/`. Downloading published accounts and data needs `export_data`. Tool arguments call the manifest and its downloads a package (ADR-0008).
 _Avoid_: kit, dump, full backup
 
 **Import**:

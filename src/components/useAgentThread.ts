@@ -8,6 +8,7 @@ import type {
   ProviderConfig,
 } from "../agent/contracts";
 import { isAgentSubmissionNotAdmitted } from "../agent/contracts";
+import { readDescribeDraft, writeDescribeDraft } from "./project-draft";
 import {
   agentThreadReducer,
   canSubmit,
@@ -37,21 +38,6 @@ export type AgentThreadInput = {
 export type ProposalApplyResult = boolean | { applied: boolean; message?: string; preserveProposal?: boolean };
 
 export type DraftStorage = { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void; removeItem: (key: string) => void };
-
-export const describeDraftKey = (projectId: string) => `describe-draft:${projectId}`;
-
-function readDraft(storage: DraftStorage | undefined, projectId: string | undefined): string {
-  if (!storage || !projectId) return "";
-  try { return storage.getItem(describeDraftKey(projectId)) ?? ""; } catch { return ""; }
-}
-
-function writeDraft(storage: DraftStorage | undefined, projectId: string | undefined, value: string) {
-  if (!storage || !projectId) return;
-  try {
-    if (value.trim()) storage.setItem(describeDraftKey(projectId), value);
-    else storage.removeItem(describeDraftKey(projectId));
-  } catch { /* A full or blocked storage keeps the draft in memory only. */ }
-}
 
 export type AgentThread = {
   state: AgentThreadState;
@@ -87,16 +73,20 @@ export function useAgentThread({
 }: AgentThreadInput): AgentThread {
   const [state, dispatch] = useReducer(agentThreadReducer, initialAgentThreadState);
   const [recoveryAttempted, setRecoveryAttempted] = useState(false);
-  const [draft, setDraftState] = useState(() => readDraft(draftStorage, draftKey));
+  const [draft, setDraftState] = useState(() => readDescribeDraft(draftStorage, draftKey));
   const submitting = useRef(false);
-  const pendingUnsentDraft = useRef<string | null>(null);
-  const draftKeyRef = useRef(draftKey);
-  draftKeyRef.current = draftKey;
+  const threadScope = useRef({ draftKey, threadResetToken });
+  if (threadScope.current.draftKey !== draftKey || threadScope.current.threadResetToken !== threadResetToken) {
+    threadScope.current = { draftKey, threadResetToken };
+  }
+  const draftVersion = useRef(0);
+  const pendingPrompt = useRef<{ draft: string; clearedAt: number | null; scope: typeof threadScope.current } | null>(null);
   const setDraft = (value: string) => {
+    draftVersion.current++;
     setDraftState(value);
-    writeDraft(draftStorage, draftKeyRef.current, value);
+    writeDescribeDraft(draftStorage, threadScope.current.draftKey, value);
   };
-  const subscription = useRef<{ agent: KonaeAgent; off: () => void } | null>(null);
+  const subscription = useRef<{ agent: KonaeAgent; scope: typeof threadScope.current; off: () => void } | null>(null);
 
   const provider = resolveProvider(providers, sessionConfig.provider);
   const hasKey = useMemo(() => Boolean(keyStore.getKey(provider.id)), [keyStore, provider.id, keyVersion]);
@@ -105,18 +95,24 @@ export function useAgentThread({
   const footer = proposalFooter(state);
   const running = state.busy;
 
+  function undoUnadmittedPrompt() {
+    const pending = pendingPrompt.current;
+    pendingPrompt.current = null;
+    if (!pending || pending.scope !== threadScope.current) return;
+    if (pending.clearedAt === draftVersion.current) setDraft(pending.draft);
+    dispatch({ type: "unsubmit", text: pending.draft });
+  }
+
   function attach(next: KonaeAgent) {
-    if (subscription.current?.agent === next) return;
+    const scope = threadScope.current;
+    if (subscription.current?.agent === next && subscription.current.scope === scope) return;
     subscription.current?.off();
     subscription.current = {
       agent: next,
+      scope,
       off: next.subscribe((event) => {
-        if (event.type === "error" && event.submission === "not-admitted" && pendingUnsentDraft.current !== null) {
-          const unsent = pendingUnsentDraft.current;
-          pendingUnsentDraft.current = null;
-          setDraft(unsent);
-          dispatch({ type: "unsubmit", text: unsent });
-        }
+        if (scope !== threadScope.current) return;
+        if (event.type === "error" && event.submission === "not-admitted") undoUnadmittedPrompt();
         dispatch({ type: "event", event, snapshot: carriesSnapshot(event) ? readSnapshot(next) : undefined, keepBusy: submitting.current });
       }),
     };
@@ -125,53 +121,62 @@ export function useAgentThread({
 
   useEffect(() => {
     if (agent) attach(agent);
+    else {
+      subscription.current?.off();
+      subscription.current = null;
+    }
   }, [agent]);
 
-  useEffect(() => () => subscription.current?.off(), []);
+  useEffect(() => () => {
+    threadScope.current = { ...threadScope.current };
+    subscription.current?.off();
+    subscription.current = null;
+  }, []);
 
   useEffect(() => {
     dispatch({ type: "reset" });
     setRecoveryAttempted(false);
-    setDraftState(readDraft(draftStorage, draftKey));
+    setDraftState(readDescribeDraft(draftStorage, draftKey));
   }, [threadResetToken, draftKey]);
 
   async function submit() {
     const submittedDraft = draft;
     const text = submittedDraft.trim();
     if (!text || running || submitting.current || blocker) return;
+    const scope = threadScope.current;
+    const submittedVersion = draftVersion.current;
     submitting.current = true;
     let handle: KonaeAgent | null = null;
     try {
       handle = await ensureAgent();
+      if (scope !== threadScope.current) return;
       if (!handle) {
         dispatch({ type: "event", event: { type: "error", message: "The agent failed to load." }, keepBusy: true });
         return;
       }
       attach(handle);
-      // Loading the shared agent includes the authoritative lease admission.
-      // Keep the composer intact until that succeeds; a standby that loses
-      // admission has not submitted this prompt and must not lose its draft.
-      setDraft("");
+      const currentDraftWasSubmitted = submittedVersion === draftVersion.current;
+      if (currentDraftWasSubmitted) setDraft("");
+      pendingPrompt.current = { draft: submittedDraft, clearedAt: currentDraftWasSubmitted ? draftVersion.current : null, scope };
       dispatch({ type: "prompt", text });
-      pendingUnsentDraft.current = submittedDraft;
       await handle.send(text);
-      pendingUnsentDraft.current = null;
     } catch (error) {
-      if (!handle || isAgentSubmissionNotAdmitted(error)) {
-        setDraft(submittedDraft);
-        dispatch({ type: "unsubmit", text });
-      }
+      if (scope !== threadScope.current) return;
+      if (isAgentSubmissionNotAdmitted(error)) undoUnadmittedPrompt();
       dispatch({ type: "event", event: { type: "error", message: error instanceof Error ? error.message : String(error) }, keepBusy: true });
     } finally {
+      pendingPrompt.current = null;
       submitting.current = false;
-      dispatch({ type: "settled", snapshot: handle ? readSnapshot(handle) : undefined });
+      if (scope === threadScope.current) dispatch({ type: "settled", snapshot: handle ? readSnapshot(handle) : undefined });
     }
   }
 
   async function recover() {
     if (running || submitting.current || recoveryAttempted) return;
     setRecoveryAttempted(true);
+    const scope = threadScope.current;
     const handle = await ensureAgent();
+    if (scope !== threadScope.current) return;
     if (!handle) {
       setRecoveryAttempted(false);
       dispatch({ type: "event", event: { type: "error", message: "The saved proposal could not be recovered." } });

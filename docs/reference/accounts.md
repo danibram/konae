@@ -217,7 +217,7 @@ An MCP client that starts OAuth while the owner is signed out sends them to `/_k
 | Field | Value |
 | --- | --- |
 | `"admission"` | `"setup-key"` while the key can still create an account, and `"code"` otherwise |
-| `"editor"` | `true` when this server serves the editor from `KONAE_EDITOR_DIR`, so the owner page links to the project list only where one exists |
+| `"editor"` | `true` when Konae serves the editor on the request host. The owner page uses this value to show the link to the project list. |
 | `"mailToFile"` | `true` under `KONAE_MAIL_TRANSPORT=development`, so the page says a link was written to the mailbox file instead of sent |
 | `"defaultSetupKey"` | The development key on a local installation that still runs with it, so the page can fill it in. `null` everywhere else |
 

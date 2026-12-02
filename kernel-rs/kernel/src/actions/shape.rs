@@ -10,12 +10,6 @@ const MAX_STATEMENT_BYTES: usize = 20_000;
 const MAX_BINDINGS: usize = 100;
 const MAX_STRING_LENGTH: usize = 100_000;
 
-/// Reads `actions.json` and checks it, as `parseServerActionSource` does. A
-/// field of the wrong type, such as `"nullable": "yes"`, is refused with the
-/// Gate's code before the Kernel's types read the file, and an action earlier
-/// in name order that breaks a rule is named first, as the Gate names it. A
-/// file that is not JSON, or not version 1, is refused without a code on
-/// both doors.
 pub fn read(source: &str) -> anyhow::Result<ActionProgram> {
     let value: Value = serde_json::from_str(source).map_err(|error_value| anyhow::anyhow!("Invalid actions.json: {error_value}"))?;
     if value["version"] == 1 {
@@ -111,8 +105,6 @@ fn check_binding_types(name: &str, index: usize, binding: &Value) -> Result<(), 
     if valid { Ok(()) } else { Err(invalid()) }
 }
 
-/// Checks the program: its size, then each action in sorted name order, then
-/// that no two actions bind one route.
 pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
     if program.actions.len() > MAX_ACTIONS {
         return Err(refuse("action.count-over", "A project may declare at most 100 actions."));
@@ -137,8 +129,6 @@ pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
     crate::calls::check_program(program)
 }
 
-/// The checks that come before an action's SQL: its name, access, kind,
-/// bindings and size.
 pub fn check_action(name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
     if !valid_name(name) {
         return Err(refuse("action.name-invalid", format!("Invalid server action name: {name}")));
@@ -228,10 +218,6 @@ fn allowed_keys(kind: &str) -> &'static [&'static str] {
     }
 }
 
-/// Refuses a key the action's kind does not take. It runs after the action's
-/// other checks, so a key with its own refusal, such as a guard on a query,
-/// keeps it. A key set to null counts as absent, on both doors. Keys are named
-/// in sorted order, as the editor names them.
 pub fn check_keys(name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
     if let Some(mcp) = action.extra.get("mcp").filter(|value| !value.is_null()) {
         let valid = action.kind == "query"

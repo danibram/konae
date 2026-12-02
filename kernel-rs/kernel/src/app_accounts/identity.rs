@@ -2,7 +2,30 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 
 use crate::auth::{AuthError, AuthService, AuthUser};
-use crate::{AppState, Deployment, accounts, auth, error, http, layout, named_lock, path};
+use crate::{AppLock, AppState, Deployment, accounts, auth, error, http, layout, path};
+
+pub(super) async fn write_identity<T: Send + 'static>(
+    state: &AppState,
+    deployment: &str,
+    work: impl FnOnce(AuthService) -> Result<T, AuthError> + Send + 'static,
+) -> Result<T, AuthError> {
+    let guard = AppLock::Identity.acquire(state, deployment, true).await;
+    let root = state.data_root.clone();
+    let deployment = deployment.to_owned();
+    let verification = state.accounts.verification;
+    crate::blocking(move || {
+        let _guard = guard;
+        work(accounts::open_app_store(&root, &deployment, verification)?)
+    }).await
+}
+
+pub(super) fn session_token(state: &AppState, deployment: &str, headers: &HeaderMap) -> Option<String> {
+    headers.get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::to_owned)
+        .or_else(|| cookie_value(headers, &app_cookie_name(state, deployment, headers)))
+}
 
 pub fn open_auth(
     state: &AppState,
@@ -38,8 +61,7 @@ pub(crate) async fn authenticate_session(
     deployment: &Deployment,
     headers: &HeaderMap,
 ) -> Result<Option<AuthUser>, IdentityFailure> {
-    let token = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("Bearer ")).map(str::to_owned)
-        .or_else(|| cookie_value(headers, &app_cookie_name(state, &deployment.id, headers)));
+    let token = session_token(state, &deployment.id, headers);
     let Some(token) = token.filter(|token| !token.is_empty() && token.len() <= 128) else {
         return Ok(None);
     };
@@ -51,7 +73,6 @@ pub(crate) async fn authenticate_session(
         .map_err(|e| IdentityFailure::Storage(e.to_string()))
 }
 
-/// The blocking task owns the lock until SQLite closes or returns its connection.
 pub(crate) async fn runtime_identity<T: Send + 'static>(
     state: &AppState,
     deployment: &str,
@@ -65,7 +86,7 @@ async fn read_identity<T: Send + 'static>(
     deployment: &str,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, IdentityFailure> {
-    let guard = named_lock(state, &format!("identity:{deployment}"), false).await;
+    let guard = AppLock::Identity.acquire(state, deployment, false).await;
     let permit = state.guards.statement_permit(deployment).await.map_err(IdentityFailure::Busy)?;
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
@@ -76,16 +97,6 @@ async fn read_identity<T: Send + 'static>(
     .map_err(|e| IdentityFailure::Storage(e.to_string()))
 }
 
-/// The app session cookie's name for a request to a Deployment.
-///
-/// A generated hostname and a verified alias keep their own origin, so the
-/// name is the one they always had, with `__Host-` under HTTPS. A path address
-/// shares `<domain>` with every other app and the home, so the name carries
-/// the Deployment id. The cookie is `Path=/` because one app answers on two
-/// addresses, `/p/<id>` and `/p/<name>`, and a `Path=/p/<segment>/` cookie set
-/// on one would not reach the other. A `__Host-` name also needs `Path=/`. The
-/// per-app name keeps two apps' sessions from overwriting each other; it does
-/// not keep a hostile app out, since every path shares one origin (ADR-0014).
 pub fn app_cookie_name(state: &AppState, deployment_id: &str, headers: &HeaderMap) -> String {
     let https = state.public_origin.starts_with("https://");
     if path::on_path_host(state, headers) {

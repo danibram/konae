@@ -39,7 +39,7 @@ async fn exercise_listener(tls: bool) {
     b.manifest["ftps"] = json!({"version":1,"destinations":{"meter":{"kind":"device"}}});
     b.modules.insert("file-intake".into(), json!({"on":true}));
     b.manifest["fileIntake"] =
-        json!({"version":1,"sources":[{"id":"legacy","path":"legacy","replay":"content"}]});
+        json!({"version":1,"sources":[{"id":"legacy","version":1}],"consumers":[]});
     state
         .deployments
         .write()
@@ -159,13 +159,21 @@ async fn exercise_listener(tls: bool) {
     if tls {
         let db = rusqlite::Connection::open(crate::layout::database(&root, &b.id)).unwrap();
         let paths = db
-            .prepare("SELECT path FROM __konae_intake_versions ORDER BY path")
+            .prepare("SELECT source_id,path FROM __konae_intake_versions ORDER BY path")
             .unwrap()
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .unwrap()
             .collect::<rusqlite::Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(paths, vec!["secure-after-login.txt", "secure.txt"]);
+        assert_eq!(
+            paths,
+            [
+                ("legacy", "legacy.txt"),
+                ("ftps:meter", "secure-after-login.txt"),
+                ("ftps:meter", "secure.txt"),
+            ]
+            .map(|(source, path)| (source.to_owned(), path.to_owned()))
+        );
     }
     let _ = std::fs::remove_dir_all(root);
 }

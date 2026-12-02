@@ -1,5 +1,6 @@
 
 use super::{denied_function, limit_database_size, MAX_APP_DATABASE_BYTES};
+use super::database::MAX_SQLITE_VALUE_BYTES;
 use crate::{actions::ActionProgram, notify, refusal::refuse};
 use anyhow::Result;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -21,7 +22,7 @@ pub struct Change {
     pub statements: Vec<String>,
     pub losses: Vec<Loss>,
     pub transformations: Option<Vec<Transformation>>,
-    transformation_confirmation: Option<bool>,
+    transformation_confirmation: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,10 +38,8 @@ pub struct Transformation {
 }
 
 impl Change {
-    /// Binds confirmation to statements, transformation definitions and row
-    /// counts, and reported losses.
     pub fn confirmation(&self) -> Option<String> {
-        (!self.losses.is_empty() || self.transformation_confirmation == Some(true)).then(|| {
+        (!self.losses.is_empty() || self.transformation_confirmation).then(|| {
             let mut scope = json!({
                 "version": 1,
                 "statements": self.statements,
@@ -56,8 +55,6 @@ impl Change {
         })
     }
 
-    /// `{ statements, losses, confirmation }` as `release_plan` answers it.
-    /// `confirmation` is null when no loss or data transformation needs approval.
     pub fn to_json(&self) -> Value {
         let mut output = json!({
             "statements": self.statements,
@@ -80,10 +77,7 @@ impl Change {
     }
 }
 
-/// Whether the change may apply.
 pub enum Mode<'a> {
-    /// Apply what loses nothing, and what loses something only when the
-    /// confirmation matches.
     Apply(Option<&'a str>),
     Plan,
 }
@@ -93,20 +87,13 @@ pub(crate) fn is_internal_table(name: &str) -> bool {
     crate::modules::is_reserved_name(name)
 }
 
-/// Changes the database at `path` to the one `schema` states, in one
-/// transaction, and checks that every action of `program` prepares against
-/// the result. Nothing is kept when any step fails.
 pub fn apply(path: &Path, schema: &str, program: &ActionProgram, mode: Mode<'_>) -> Result<Change> {
     if let Some(refusal) = crate::actions::sql_rules::schema_refusal(schema) {
         anyhow::bail!(refusal);
     }
     let scratch = Scratch::load(schema)?;
     let mut connection = Connection::open(path)?;
-    // Runs before the authorizer below.
-    limit_database_size(&connection, MAX_APP_DATABASE_BYTES)?;
-    // An expression index, a CHECK or a copied row runs SQL once per stored
-    // row, so a value has the runtime's size limit here too, and the whole
-    connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)?;
+    configure_schema_change(&connection)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     connection.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
     connection.execute_batch("PRAGMA foreign_keys=OFF")?;
@@ -124,21 +111,7 @@ pub fn apply(path: &Path, schema: &str, program: &ActionProgram, mode: Mode<'_>)
     if foreign_key_violations(&transaction)?.iter().any(|(key, count)| *count > violations_before.get(key).copied().unwrap_or(0)) {
         anyhow::bail!("schema.sql changes a table so that rows no longer match a foreign key. Keep the referenced columns, or change the rows first.");
     }
-    // Actions prepare without the authorizer, as they always did. The
-    // runtime's own authorizer refuses a denied function when the action runs.
-    transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
-    for (name, action) in program.actions.iter().filter(|(_, action)| action.kind != "signal") {
-        let statement = transaction.prepare(&action.statement).map_err(|error| {
-            anyhow::anyhow!("action {name} does not match the deployed schema: {error}")
-        })?;
-        if action.kind == "mutation" && statement.column_count() > 0 {
-            anyhow::bail!("Action {name} cannot use RETURNING. Mutations return changes and lastInsertId; use a query to read rows.");
-        }
-        drop(statement);
-        notify::check_columns(&transaction, name, action)?;
-        crate::documents::check_snapshot_columns(&transaction, name, action)?;
-    }
-    crate::modules::check_pending_work(&transaction)?;
+    check_published_actions(&transaction, program)?;
     if let Mode::Apply(confirmation) = mode {
         if let Some(expected) = change.confirmation() {
             if confirmation != Some(expected.as_str()) {
@@ -153,9 +126,6 @@ pub fn apply(path: &Path, schema: &str, program: &ActionProgram, mode: Mode<'_>)
     Ok(change)
 }
 
-/// Applies an explicit transformation chain and validates the resulting app
-/// schema and actions in the same transaction. A transformation document
-/// with no transitions keeps the legacy schema-diff path.
 pub fn apply_with_transforms(
     path: &Path,
     schema: &str,
@@ -183,25 +153,20 @@ pub fn apply_with_transforms(
     }
     Scratch::connection(schema)?;
     let mut connection = Connection::open(path)?;
-    limit_database_size(&connection, MAX_APP_DATABASE_BYTES)?;
-    connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)?;
+    configure_schema_change(&connection)?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let transaction = connection.transaction()?;
     transaction.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
-    let is_fresh = transaction.query_row(
-        &format!("SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({0}) AND lower(tbl_name) NOT IN ({0})", crate::modules::reserved_sql_names()),
-        [], |row| row.get::<_, i64>(0),
-    )? == 0 && super::schema_transform::load_history(&transaction).map_err(anyhow::Error::new)?.entries.is_empty();
-    let plan = if is_fresh {
-        None
+    let (applied, transformation_confirmation) = if super::schema_transform::user_schema_is_empty(&transaction)?
+        && super::schema_transform::load_history(&transaction).map_err(anyhow::Error::new)?.entries.is_empty()
+    {
+        (super::schema_transform::initialize_fresh_baseline(&transaction, &definition, schema)
+            .map_err(anyhow::Error::new)?, false)
     } else {
-        Some(super::schema_transform::plan(&transaction, &definition).map_err(anyhow::Error::new)?)
-    };
-    let applied = if is_fresh {
-        super::schema_transform::initialize_fresh_baseline(&transaction, &definition, schema).map_err(anyhow::Error::new)?
-    } else {
-        super::schema_transform::apply_in_transaction(&transaction, plan.as_ref().expect("existing database has a plan"), schema).map_err(anyhow::Error::new)?
+        let plan = super::schema_transform::plan(&transaction, &definition).map_err(anyhow::Error::new)?;
+        (super::schema_transform::apply_in_transaction(&transaction, &plan, schema)
+            .map_err(anyhow::Error::new)?, plan.requires_confirmation)
     };
     transaction.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
     let change = Change {
@@ -218,11 +183,38 @@ pub fn apply_with_transforms(
                 baseline_skipped: applied_transition.baseline_skipped,
             })
         }).collect()),
-        transformation_confirmation: Some(plan.is_some_and(|plan| plan.requires_confirmation)),
+        transformation_confirmation,
         ..Change::default()
     };
     let final_fingerprint = super::schema_transform::fingerprint(&transaction).map_err(anyhow::Error::new)?;
     anyhow::ensure!(final_fingerprint == super::schema_transform::fingerprint_schema(schema).map_err(anyhow::Error::new)?, "schema transformation chain did not produce schema.sql");
+    check_published_actions(&transaction, program)?;
+    let violations: i64 = transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
+    anyhow::ensure!(violations == 0, "schema transformations leave rows that do not match a foreign key.");
+    let integrity: String = transaction.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    anyhow::ensure!(integrity == "ok", "schema transformations fail SQLite integrity_check: {integrity}");
+    match mode {
+        Mode::Apply(confirmation) => {
+            if let Some(expected) = change.confirmation() {
+                if confirmation != Some(expected.as_str()) {
+                    let lead = if confirmation.is_some() { "The schema transformation differs from the plan that was confirmed." } else { "The schema transformation writes existing data." };
+                    anyhow::bail!(refuse(NEEDS_CONFIRMATION, format!("{lead} Confirm the plan release_plan returns to apply it.")));
+                }
+            }
+            transaction.commit()?;
+        }
+        Mode::Plan => transaction.rollback()?,
+    }
+    Ok(change)
+}
+
+fn configure_schema_change(connection: &Connection) -> Result<()> {
+    limit_database_size(connection, MAX_APP_DATABASE_BYTES)?;
+    connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, MAX_SQLITE_VALUE_BYTES)?;
+    Ok(())
+}
+
+fn check_published_actions(transaction: &rusqlite::Transaction<'_>, program: &ActionProgram) -> Result<()> {
     transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
     for (name, action) in program.actions.iter().filter(|(_, action)| action.kind != "signal") {
         let statement = transaction.prepare(&action.statement).map_err(|error| anyhow::anyhow!("action {name} does not match the deployed schema: {error}"))?;
@@ -230,36 +222,18 @@ pub fn apply_with_transforms(
             anyhow::bail!("Action {name} cannot use RETURNING. Mutations return changes and lastInsertId; use a query to read rows.");
         }
         drop(statement);
-        notify::check_columns(&transaction, name, action)?;
-        crate::documents::check_snapshot_columns(&transaction, name, action)?;
+        notify::check_columns(transaction, name, action)?;
+        crate::documents::check_snapshot_columns(transaction, name, action)?;
     }
-    crate::modules::check_pending_work(&transaction)?;
-    let violations: i64 = transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
-    anyhow::ensure!(violations == 0, "schema transformations leave rows that do not match a foreign key.");
-    let integrity: String = transaction.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    anyhow::ensure!(integrity == "ok", "schema transformations fail SQLite integrity_check: {integrity}");
-    if let Mode::Apply(confirmation) = mode {
-        if let Some(expected) = change.confirmation() {
-            if confirmation != Some(expected.as_str()) {
-                let lead = if confirmation.is_some() { "The schema transformation differs from the plan that was confirmed." } else { "The schema transformation writes existing data." };
-                anyhow::bail!(refuse(NEEDS_CONFIRMATION, format!("{lead} Confirm the plan release_plan returns to apply it.")));
-            }
-        }
-        transaction.commit()?;
-    }
-    // Plan mode drops the transaction, so schema/action/fk failures and all
-    // planned writes leave the scratch database at its original state.
-    Ok(change)
+    crate::modules::check_pending_work(transaction)
 }
 
-/// The change from the live database in `transaction` to `scratch`, run
-/// statement by statement into `change`.
 fn derive(transaction: &Connection, scratch: &Scratch, change: &mut Change) -> Result<()> {
     let live = Schema::read(transaction)?;
     for wanted in &scratch.schema.tables {
         match live.table(&wanted.name) {
             None => run(transaction, change, wanted.sql.clone())?,
-            Some(current) if same_sql(&current.sql, &wanted.sql) => {}
+            Some(current) if current.matches(wanted) => {}
             Some(current) => change_table(transaction, scratch, current, wanted, change)?,
         }
     }
@@ -274,7 +248,6 @@ fn derive(transaction: &Connection, scratch: &Scratch, change: &mut Change) -> R
             run(transaction, change, format!("DROP TABLE {}", quote(&current.name)))?;
         }
     }
-    // A rebuilt or dropped table took its indexes with it, so read them again.
     let indexes = Schema::read(transaction)?.indexes;
     for current in &indexes {
         let wanted = scratch.schema.index(&current.name);
@@ -291,36 +264,30 @@ fn derive(transaction: &Connection, scratch: &Scratch, change: &mut Change) -> R
     Ok(())
 }
 
-/// Changes a table whose definition changed. New columns at the end go in
-/// with ADD COLUMN when SQLite takes them and the result matches, and
-/// anything else is a rebuild.
 fn change_table(transaction: &Connection, scratch: &Scratch, current: &Table, wanted: &Table, change: &mut Change) -> Result<()> {
-    let stored = |table: &Table| table.columns.iter().filter(|column| column.stored).map(|column| column.name.to_lowercase()).collect::<Vec<_>>();
-    let wanted_stored = stored(wanted);
     let mut losses = Vec::new();
     for column in current.columns.iter().filter(|column| column.stored) {
-        let target = wanted.columns.iter().find(|other| other.name.eq_ignore_ascii_case(&column.name));
+        let target = wanted.stored_column(&column.name);
+        if target.is_some_and(|target| target.declared.eq_ignore_ascii_case(&column.declared)) {
+            continue;
+        }
         let filled: i64 = transaction.query_row(
             &format!("SELECT count(*) FROM {} WHERE {} IS NOT NULL", quote(&current.name), quote(&column.name)),
             [],
             |row| row.get(0),
         )?;
-        if !wanted_stored.contains(&column.name.to_lowercase()) {
-            losses.push(Loss {
-                table: current.name.clone(),
-                column: Some(column.name.clone()),
-                sentence: format!("Drops column {}.{} and the {} it holds.", current.name, column.name, count(filled, "value")),
-            });
-        } else if let Some(target) = target.filter(|target| !target.declared.eq_ignore_ascii_case(&column.declared)) {
-            losses.push(Loss {
-                table: current.name.clone(),
-                column: Some(column.name.clone()),
-                sentence: format!(
-                    "Changes column {}.{} from {} to {}, and SQLite converts its {} to the new type where it can.",
-                    current.name, column.name, type_name(&column.declared), type_name(&target.declared), count(filled, "value")
-                ),
-            });
-        }
+        let sentence = match target {
+            None => format!("Drops column {}.{} and the {} it holds.", current.name, column.name, count(filled, "value")),
+            Some(target) => format!(
+                "Changes column {}.{} from {} to {}, and SQLite converts its {} to the new type where it can.",
+                current.name, column.name, type_name(&column.declared), type_name(&target.declared), count(filled, "value")
+            ),
+        };
+        losses.push(Loss {
+            table: current.name.clone(),
+            column: Some(column.name.clone()),
+            sentence,
+        });
     }
     if losses.is_empty() && add_columns(transaction, current, wanted, change)? {
         return Ok(());
@@ -329,7 +296,6 @@ fn change_table(transaction: &Connection, scratch: &Scratch, current: &Table, wa
     rebuild(transaction, scratch, current, wanted, change)
 }
 
-/// Adds the columns `wanted` has after all of `current`'s, when that is the
 fn add_columns(transaction: &Connection, current: &Table, wanted: &Table, change: &mut Change) -> Result<bool> {
     let same_start = wanted.columns.len() > current.columns.len()
         && current.columns.iter().zip(&wanted.columns).all(|(a, b)| a.name.eq_ignore_ascii_case(&b.name));
@@ -343,7 +309,7 @@ fn add_columns(transaction: &Connection, current: &Table, wanted: &Table, change
     }
     transaction.execute_batch("SAVEPOINT konae_add_columns")?;
     let added = statements.iter().try_for_each(|statement| transaction.execute_batch(statement)).is_ok()
-        && Schema::read(transaction)?.table(&wanted.name).is_some_and(|table| same_sql(&table.sql, &wanted.sql));
+        && Schema::read(transaction)?.table(&wanted.name).is_some_and(|table| table.matches(wanted));
     if added {
         transaction.execute_batch("RELEASE konae_add_columns")?;
         change.statements.extend(statements);
@@ -363,7 +329,7 @@ fn rebuild(transaction: &Connection, scratch: &Scratch, current: &Table, wanted:
         .columns
         .iter()
         .filter(|column| column.stored)
-        .filter(|column| current.columns.iter().any(|other| other.stored && other.name.eq_ignore_ascii_case(&column.name)))
+        .filter(|column| current.stored_column(&column.name).is_some())
         .map(|column| quote(&column.name))
         .collect::<Vec<_>>()
         .join(", ");
@@ -440,11 +406,9 @@ impl Scratch {
 
 fn schema_connection(schema: &str) -> Result<Connection> {
         let connection = Connection::open_in_memory()?;
-        connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)?;
+        connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, MAX_SQLITE_VALUE_BYTES)?;
         connection.authorizer(Some(|context: AuthContext<'_>| match context.action {
             AuthAction::CreateTable { .. } | AuthAction::CreateIndex { .. } => Authorization::Allow,
-            // CHECK constraints, expression and partial indexes, and generated
-            // columns call SQL functions. The runtime denylist still applies.
             AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,
             AuthAction::Function { .. } => Authorization::Allow,
             AuthAction::Insert { table_name: "sqlite_master" } => Authorization::Allow,
@@ -456,8 +420,6 @@ fn schema_connection(schema: &str) -> Result<Connection> {
         connection
             .execute_batch(schema)
             .map_err(|error| anyhow::anyhow!("schema may only create tables and indexes: {error}"))?;
-        // The editor preview runs schema.sql again on every open, so the
-        // Validation Gate runs it twice and the Kernel does too.
         connection
             .execute_batch(schema)
             .map_err(|error| anyhow::anyhow!("schema.sql is not idempotent: it fails when it is run a second time. {error}"))?;
@@ -484,6 +446,19 @@ struct Table {
     name: String,
     sql: String,
     columns: Vec<Column>,
+}
+
+impl Table {
+    fn matches(&self, wanted: &Self) -> bool {
+        self.columns.len() == wanted.columns.len()
+            && self.columns.iter().zip(&wanted.columns)
+                .all(|(current, target)| current.name.eq_ignore_ascii_case(&target.name))
+            && same_sql(&self.sql, &wanted.sql)
+    }
+
+    fn stored_column(&self, name: &str) -> Option<&Column> {
+        self.columns.iter().find(|column| column.stored && column.name.eq_ignore_ascii_case(name))
+    }
 }
 
 #[derive(Debug)]
@@ -980,6 +955,20 @@ mod tests {
         let history = super::super::schema_transform::load_history(&Connection::open(&path).unwrap()).unwrap();
         assert_eq!(history.entries.len(), 1);
         assert!(history.entries[0].baseline_skipped);
+    }
+
+    #[test]
+    fn a_non_ascii_case_change_in_a_column_requires_confirmation() {
+        let (root, path) = database();
+        let old = r#"CREATE TABLE IF NOT EXISTS notes(id INT, "É" TEXT);"#;
+        let wanted = r#"CREATE TABLE IF NOT EXISTS notes(id INT, "é" TEXT);"#;
+        apply(&path, old, &program(&[]), Mode::Apply(None)).unwrap();
+        Connection::open(&path).unwrap().execute("INSERT INTO notes VALUES(1, 'kept')", []).unwrap();
+        let error = apply(&path, wanted, &program(&[]), Mode::Apply(None)).unwrap_err();
+        assert_eq!(crate::refusal::of(&error).unwrap().code, NEEDS_CONFIRMATION);
+        assert!(error.to_string().contains("Drops column notes.É and the 1 value it holds."));
+        assert_eq!(rows(&path, r#"SELECT "É" FROM notes"#), vec![vec![r#"Text("kept")"#.to_owned()]]);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

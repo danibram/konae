@@ -24,6 +24,16 @@ function project(files: Record<string, string>): MiniAppProject {
   return { files: { "index.html": "<main id=app></main>", "styles.css": "", ...files }, manifest: {} } as unknown as MiniAppProject;
 }
 
+test("the editor previews and builds an HTML-only app without an app.js entry", async () => {
+  const index = "<!doctype html><html><body><h1>Static page</h1></body></html>";
+  const capsule = project({ "index.html": index });
+  expect(await compileProjectInBrowser(capsule)).toEqual({ body: index, styles: "", script: "" });
+  expect((await buildProjectInBrowser(capsule)).files["index.html"]).toContain("<h1>Static page</h1>");
+  await expect(compileProjectInBrowser(project({
+    "index.html": '<script type="module" src="./missing.js"></script>',
+  }))).rejects.toThrow("the Capsule holds no missing.js");
+});
+
 describe("packages in the editor's build", () => {
   test("a bare import is fetched at the version package.json names and linked into the app's bundle", async () => {
     const asked = serve({

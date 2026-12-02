@@ -1,13 +1,103 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpClient } from "../src/mcp/client";
+import { createTar } from "../src/lib/tar";
 import { PULL_DIRECTORY, pullLocal } from "./pull";
+import { settingsDigest } from "./settings-digest";
+import { sourceRevisionScope } from "./source-revision";
+import { fingerprintSourceTree, readSourceTree } from "./source-tree";
 
 let root: string | undefined;
 afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); root = undefined; });
+
+describe("pull source tree", () => {
+  const url = "http://localhost";
+  const id = "app_1";
+  const settings = { id, name: "App", slug: "app", manifest: {} };
+
+  function remoteTree(directories: string[], page = "Page") {
+    const tar = createTar([{ path: "konae.json", contents: JSON.stringify(settings) }, { path: "app/index.html", contents: page }]);
+    const folder = { transferId: "folder", size: tar.length, sha256: createHash("sha256").update(tar).digest("hex"), chunkBytes: 65_536 };
+    const manifest = {
+      format: "konae-package", version: 1, packageId: "pkg_source_tree", createdAt: 1, deploymentId: id, projectId: id,
+      visibility: "private", publishedRevision: 2, sourcesRevision: 2, modules: { actions: { on: false } }, contents: [], excluded: [],
+    };
+    return {
+      async call(name: string) {
+        if (name === "project_inspect") return { deployment: { id } };
+        if (name === "project_export") return { manifest, downloads: {}, folder };
+        if (name === "project_sources_read") return { revision: 2, project: { ...settings, directories } };
+        if (name === "transfer_read") return { data: Buffer.from(tar).toString("base64"), offset: 0, nextOffset: tar.length };
+        throw Error(`Unexpected MCP call ${name}`);
+      },
+      async cancel() {},
+    } as unknown as McpClient;
+  }
+
+  test.each(["current", "legacy"] as const)("preserves a local empty directory with a %s marker", async (format) => {
+    root = await mkdtemp(path.join(tmpdir(), "konae-pull-tree-"));
+    await mkdir(path.join(root, "app"));
+    await writeFile(path.join(root, "app/index.html"), "Page");
+    await writeFile(path.join(root, "konae.json"), JSON.stringify(settings));
+    const { sourceDigest, treeDigest } = await fingerprintSourceTree(await readSourceTree(path.join(root, "app")));
+    await mkdir(path.join(root, ".konae"));
+    await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
+      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings),
+      sourceDigest, ...(format === "current" ? { treeDigest } : {}),
+    }));
+    await mkdir(path.join(root, "app/local/empty"), { recursive: true });
+
+    const pulled = await pullLocal(root, remoteTree(["remote/empty"]), url, id);
+
+    expect(pulled.sourcesInstalled).toBe(false);
+    expect((await stat(path.join(root, "app/local/empty"))).isDirectory()).toBe(true);
+    expect((await stat(path.join(root, PULL_DIRECTORY, "app/remote/empty"))).isDirectory()).toBe(true);
+  });
+
+  test("installs remote empty directories when the previous source tree is intact", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "konae-pull-tree-"));
+    await mkdir(path.join(root, "app/old/empty"), { recursive: true });
+    await writeFile(path.join(root, "app/index.html"), "Page");
+    await writeFile(path.join(root, "konae.json"), JSON.stringify(settings));
+    const old = await fingerprintSourceTree(await readSourceTree(path.join(root, "app")));
+    await mkdir(path.join(root, ".konae"));
+    await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
+      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings), ...old,
+    }));
+
+    const pulled = await pullLocal(root, remoteTree(["remote/empty"]), url, id);
+
+    expect(pulled.sourcesInstalled).toBe(true);
+    const installed = await readSourceTree(path.join(root, "app"));
+    expect(installed.directories).toEqual(["remote", "remote/empty"]);
+    const marker = JSON.parse(await readFile(path.join(root, ".konae/source-revision.json"), "utf8"));
+    expect(marker).toMatchObject({ sourcesRevision: 2, ...await fingerprintSourceTree(installed) });
+  });
+
+  test("upgrades a legacy marker when the tree has no unrecorded local directories", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "konae-pull-tree-"));
+    await mkdir(path.join(root, "app"));
+    await writeFile(path.join(root, "app/index.html"), "Page");
+    await writeFile(path.join(root, "konae.json"), JSON.stringify(settings));
+    const { sourceDigest } = await fingerprintSourceTree(await readSourceTree(path.join(root, "app")));
+    await mkdir(path.join(root, ".konae"));
+    await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
+      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings), sourceDigest,
+    }));
+
+    const pulled = await pullLocal(root, remoteTree(["remote/empty"], "Remote page"), url, id);
+
+    expect(pulled.sourcesInstalled).toBe(true);
+    expect(await readFile(path.join(root, "app/index.html"), "utf8")).toBe("Remote page");
+    expect((await stat(path.join(root, "app/remote/empty"))).isDirectory()).toBe(true);
+    const installed = await readSourceTree(path.join(root, "app"));
+    const marker = JSON.parse(await readFile(path.join(root, ".konae/source-revision.json"), "utf8"));
+    expect(marker).toMatchObject({ sourcesRevision: 2, ...await fingerprintSourceTree(installed) });
+  });
+});
 
 describe("data-only pull", () => {
   test("refreshes staged data without reading or replacing local sources and base markers", async () => {

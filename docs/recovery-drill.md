@@ -69,13 +69,15 @@ The probe does this:
 
 - The writer puts a random 32-byte object under each of `copies/drill-canaries/` and `copies/revocations/`. Each name ends in `.canary`. Konae ignores it when it parses revocations.
 - The probe tries a delete marker, explicit version deletion and governance bypass. Only an S3 `AccessDenied` counts.
-- As the reader, the probe tries to overwrite and delete the canary. After both refusals the reader retrieves the same current version and bytes.
+- As the reader, the probe tries to overwrite the canary, create a delete marker and delete its version. After all three refusals the reader retrieves the same current version and bytes.
 
 Keep the two canaries for normal retention. Check that retained manifests, referenced objects and ledger entries have the same effective deletion rules as the canaries. Record any policy exceptions.
 
 The probe tests a credential with write permission. If the daily operator has no vault access at all, also verify its identity against the issuer and its delete denial on a canary the custodian created. Loss of the usual account needs a separate recovery login with its own custody chain.
 
 ## Run each restore
+
+The drill command covers legacy copies. For a v3 replica, use the [frozen mirror procedure](#recover-from-a-read-only-replica).
 
 1. **Pick the binary, the copy and the witness.** Obtain the operator-approved binary for the installation profile, `konae` or `kernel`. Verify its SHA-256 against the trusted release or build receipt. Choose an explicit copy ID. From the independent custody receipt, take the SHA-256 of the exact stored bytes of an entry that suspended an account or revoked a key after this cut. The subject must exist and lack that revocation in the chosen copy. Directory and signed S3 entry bytes have different hashes.
 2. **Set up S3 access.** For S3, the custodian supplies a dedicated loopback HTTP relay to **one** recovery endpoint, bound on `127.0.0.1` inside the recovery host. A local S3 service with the retained versions also works. Give the drill only the existing reader's `KONAE_S3_ACCESS_KEY`, `KONAE_S3_SECRET_KEY` and the matching `KONAE_COPY_SECRET`, through the credential broker. Keep credentials out of command arguments and shell history. [The S3 relay](#the-s3-relay) lists what the relay must do.

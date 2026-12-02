@@ -6,6 +6,18 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- **gardening.** Organize the Kernel and editor around the Konae domains that own each decision, and document where to find their code and tests. Put the rules that used to need explanatory comments into APIs, types, and tests.
+
+### Fixed
+
+- Recover interrupted local imports before serving an app. A failed import restores the previous publication and data, including existing sessions and files, and preserves maintenance set by the owner.
+- Recover the result of a publication by plan ID after a lost response. The CLI uses the confirmed receipt to save the source revision without reapplying the release.
+- Wait for a new Project to be saved before opening it. The list shows the save in progress and retains the Describe draft if confirmation fails.
+- Download Project sources in parallel and let owners return to Projects while files load.
+- Keep Preview and Describe usable when a long diagnostic appears. Preview accepts HTML-only apps and clears the previous app when a different Project fails to build.
+
 ### Removed
 
 - S3 File Store now uses bucket-root keys only. If `files-store.json` still records `files/`, migrate with v0.14.4 before upgrading. [Upgrade file keys](./docs/operate.md#file-bytes-in-a-bucket)

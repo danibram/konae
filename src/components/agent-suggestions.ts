@@ -36,13 +36,17 @@ const candidates: { sentence: string; done: (actions: ServerActionDefinition[], 
   },
 ];
 
-export function suggestedChanges(facts: SuggestionFacts, count = 3): string[] {
-  let actions: ServerActionDefinition[] = [];
+function suggestedActionFacts(source: string | undefined): ServerActionDefinition[] {
+  if (source === undefined) return [];
   try {
-    actions = Object.values(parseServerActionSource(facts.files["actions.json"] ?? '{"version":1,"actions":{}}').actions);
+    return Object.values(parseServerActionSource(source).actions);
   } catch {
-    // A file the check refuses still gets suggestions; none of them is marked done.
+    return [];
   }
+}
+
+export function suggestedChanges(facts: SuggestionFacts, count = 3): string[] {
+  const actions = suggestedActionFacts(facts.files["actions.json"]);
   if (actions.some((action) => action.name.startsWith("messages."))) {
     return [
       ...(!actions.some((action) => action.notify) ? ["Email me when someone sends a message."] : []),

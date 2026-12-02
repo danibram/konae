@@ -33,7 +33,7 @@ try {
     } },
     visibility: "private",
     artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Private fixture</main>" } },
-    initialModules: { auth: { on: true }, actions: { on: true } },
+    initialModules: { auth: { on: true }, actions: { on: true }, files: { on: true } },
   }, projectId);
   await mcp.call("database_execute", { projectId, operation: "sql", input: { sql: "INSERT INTO notes(title) VALUES ('before')" } });
 
@@ -66,7 +66,8 @@ try {
   const inviteId = "fixture-invitation-lost-ack";
   const invite = await callAgent("app_invitations_create", { projectId, emails: [email], idempotencyKey: "lost-ack-fixture" }, { id: inviteId });
   assert.ok(succeeded(invite), invite.text);
-  const database = new Database(join(root, "mcp.sqlite"), { strict: true });
+  const database = new Database(join(root, "konae.sqlite"), { readwrite: true, create: false, strict: true });
+  database.exec("PRAGMA busy_timeout = 5000");
   database.query("UPDATE conversation_effects SET state='running' WHERE owner=(SELECT owner FROM conversation_effects WHERE call_id=?) AND project=? AND conversation=? AND call_id=?").run(inviteId, projectId, conversationId, inviteId);
   assert.equal((await request(`${conversation}/effects/${inviteId}`, owner)).json.state, "unknown", "read-only receipt GET projects an inactive running row as unknown");
   assert.equal(database.query("SELECT state FROM conversation_effects WHERE call_id=?").get(inviteId).state, "running", "receipt GET does not write the database");
@@ -81,6 +82,19 @@ try {
   const invitationReadback = await callAgent("app_invitations_list", { projectId }, { id: "fixture-invitation-readback", observes: inviteId });
   assert.ok(succeeded(invitationReadback), invitationReadback.text);
   assert.equal((await request(`${conversation}/effects/${inviteId}`, owner)).json.state, "observed");
+
+  for (const [writeTool, arguments_, readTool] of [
+    ["api_keys_create", { name: "Fixture integration key", files: ["private"] }, "api_keys_list"],
+    ["maintenance_set", { on: false }, "maintenance_read"],
+    ["contact_email_set", { email: "operator@example.test" }, "contact_email_read"],
+  ]) {
+    const id = `fixture-${writeTool}`;
+    const effect = await callAgent(writeTool, { projectId, ...arguments_ }, { id });
+    assert.ok(succeeded(effect), `${writeTool} fixture failed`);
+    const readBack = await callAgent(readTool, { projectId }, { id: `${id}-read`, observes: id });
+    assert.ok(succeeded(readBack), readBack.text);
+    assert.equal((await request(`${conversation}/effects/${id}`, owner)).json.state, "observed");
+  }
 
   const sqlWriteId = "fixture-sql-write";
   const write = await callAgent("database_execute", { projectId, operation: "sql", input: { sql: "UPDATE notes SET title = 'after' WHERE id = 1" } }, { id: sqlWriteId });

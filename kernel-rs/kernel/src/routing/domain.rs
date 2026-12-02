@@ -6,7 +6,6 @@ use anyhow::{bail, ensure, Context};
 use std::sync::OnceLock;
 
 pub const RECORD_FILE: &str = "domain.json";
-/// The label under the alias that holds the token.
 pub const TXT_LABEL: &str = "_konae";
 const LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const LOOKUP_ATTEMPTS: usize = 2;
@@ -23,7 +22,16 @@ pub struct Record {
 }
 
 
-/// The installation's own names, which no alias may take.
+impl Record {
+    fn pending(hostname: String, token: String) -> Self {
+        Self { hostname, token, verified: false, verified_at: None, created_at: now_ms() }
+    }
+
+    fn txt_name(&self) -> String {
+        format!("{TXT_LABEL}.{}", self.hostname)
+    }
+}
+
 pub struct Rules {
     pub suffix: String,
     pub installation_hosts: Vec<String>,
@@ -38,8 +46,6 @@ impl Rules {
     }
 }
 
-/// The hostname in its stored form, or the refusal. The CLI checks the same
-/// cases with `src/lib/domain-name.ts`, with the same words.
 pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, Refusal> {
     let trimmed = raw.trim();
     let hostname = trimmed.strip_suffix('.').unwrap_or(trimmed).to_lowercase();
@@ -107,7 +113,6 @@ fn load_index(root: &Path) -> Index {
     index
 }
 
-/// Drops a deleted Deployment's custom domain, so the name answers nothing.
 pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     let _domains = database_lock(state, "domains").await;
     write_record(state, id, None).await
@@ -147,26 +152,19 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// The Deployment ID a verified alias serves.
 pub fn serving(state: &AppState, host: &str) -> Option<String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     with_index(state, |index| index.get(&host).filter(|(_, verified)| *verified).map(|(id, _)| id.clone()))
 }
 
-/// Whether any Deployment claims this name, verified or not. An `Origin` on
-/// such a name counts as an app origin, which only refuses more.
 pub fn claimed(state: &AppState, host: &str) -> bool {
     with_index(state, |index| index.contains_key(host))
 }
 
-/// Whether the request arrived on a verified alias rather than on a host the
-/// installation generated.
 pub fn is_alias_request(state: &AppState, headers: &HeaderMap) -> bool {
     request_host(headers).is_some_and(|host| serving(state, &host).is_some())
 }
 
-/// The address the app's email links use: the
-/// verified alias when there is one, the generated URL otherwise.
 pub fn app_url(state: &AppState, deployment: &Deployment) -> String {
     match read_record(state, &deployment.id).filter(|record| record.verified) {
         Some(record) => deployment_url(&state.public_origin, &record.hostname),
@@ -189,8 +187,6 @@ fn new_token() -> String {
 }
 
 
-/// The resolver the Kernel asks: `KONAE_DNS_RESOLVER` as `ip` or
-/// `ip:port`, else the first `nameserver` in `/etc/resolv.conf`.
 pub fn resolver() -> Result<SocketAddr> {
     if let Ok(value) = std::env::var("KONAE_DNS_RESOLVER") {
         let value = value.trim();
@@ -274,7 +270,6 @@ fn parse_answer(packet: &[u8], id: u16) -> Result<Option<Vec<String>>> {
     Ok((!texts.is_empty()).then_some(texts))
 }
 
-/// Asks `server` for the TXT records of `name` over UDP.
 pub async fn lookup_txt(server: SocketAddr, name: &str) -> Result<Option<Vec<String>>> {
     let bind: SocketAddr = if server.is_ipv4() { "0.0.0.0:0".parse()? } else { "[::]:0".parse()? };
     let socket = tokio::net::UdpSocket::bind(bind).await?;
@@ -306,7 +301,7 @@ fn view(state: &AppState, deployment: &Deployment, record: Option<&Record>, dns:
     let Some(record) = record else {
         return json!({"deploymentId": deployment.id, "hostname": null, "status": "none", "generatedUrl": deployment.url});
     };
-    let name = format!("{TXT_LABEL}.{}", record.hostname);
+    let name = record.txt_name();
     let mut value = json!({
         "deploymentId": deployment.id,
         "hostname": record.hostname,
@@ -327,16 +322,13 @@ fn view(state: &AppState, deployment: &Deployment, record: Option<&Record>, dns:
     value
 }
 
-/// Reads, sets or clears a Deployment's custom domain. The caller has
-/// checked who may.
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
     if name.ends_with("_read") || !state.app_recovery.protects(&deployment.id) {
         return admin_call_inner(state, deployment, name, a).await;
     }
     let id = &deployment.id;
-    let _publication = crate::named_lock(state, &format!("publish:{id}"), true).await;
-    let _serve = crate::named_lock(state, &format!("serve:{id}"), true).await;
-    let _data = database_lock(state, id).await;
+    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
+    let _switch = crate::app_data::lock_release_switch(state, id).await;
     state.app_recovery.ensure_available(id)?;
     let previous = read_record(state, id);
     let result = async {
@@ -382,12 +374,12 @@ async fn set(state: &AppState, deployment: &Deployment, raw: &str, server: Resul
         let token = existing.as_ref().map(|record| record.token.clone()).unwrap_or_else(new_token);
         let (record, fresh) = match existing {
             Some(record) if record.hostname == hostname => (record, false),
-            _ => (Record { hostname: hostname.clone(), token, verified: false, verified_at: None, created_at: now_ms() }, true),
+            _ => (Record::pending(hostname, token), true),
         };
         write_record(state, &deployment.id, Some(&record)).await?;
         (record, fresh)
     };
-    let name = format!("{TXT_LABEL}.{hostname}");
+    let name = record.txt_name();
     let found = match server {
         Ok(server) => lookup_txt(server, &name).await,
         Err(error_value) => Err(error_value),
@@ -397,41 +389,55 @@ async fn set(state: &AppState, deployment: &Deployment, raw: &str, server: Resul
         Ok(None) => return Ok(view(state, &deployment, Some(&record), Some(format!("No TXT record at {name} yet.")))),
         Err(error_value) => return Ok(view(state, &deployment, Some(&record), Some(format!("The DNS lookup of {name} failed: {error_value:#}")))),
     };
-    if !values.iter().any(|value| value.trim() == record.token) {
+    let Some(proof) = TxtProof::from_answer(&deployment.id, &record, &values) else {
         let shown = values.iter().map(|value| format!("\"{}\"", value.chars().take(80).collect::<String>())).collect::<Vec<_>>().join(", ");
         if fresh {
             return Ok(view(state, &deployment, Some(&record), Some(format!("The TXT record at {name} holds {shown}, not this token yet."))));
         }
         bail!("The TXT record at {name} holds {shown}, not this Deployment's token. Set it to {} and call domain_set again.", record.token);
-    }
-    let _domains = database_lock(state, "domains").await;
-    ensure_free(state, &deployment.id, &hostname).await?;
-    let Some(mut current) = read_record(state, &deployment.id).filter(|current| current.hostname == hostname && current.token == record.token) else {
-        bail!("The custom domain of this Deployment changed during the check. Call domain_set again.");
     };
-    if !current.verified {
-        current.verified = true;
-        current.verified_at = Some(now_ms());
-        write_record(state, &deployment.id, Some(&current)).await?;
-    }
-    Ok(view(state, &deployment, Some(&current), Some(format!("{name} holds the token."))))
+    let current = proof.activate(state).await?;
+    Ok(view(state, deployment, Some(&current), Some(format!("{name} holds the token."))))
 }
 
+struct TxtProof<'a> {
+    deployment_id: &'a str,
+    claim: &'a Record,
+}
 
-/// The hostname a package carries, without its token.
+impl<'a> TxtProof<'a> {
+    fn from_answer(deployment_id: &'a str, claim: &'a Record, values: &[String]) -> Option<Self> {
+        values.iter().any(|value| value.trim() == claim.token).then_some(Self { deployment_id, claim })
+    }
+
+    async fn activate(self, state: &AppState) -> Result<Record> {
+        let Self { deployment_id: id, claim: proved } = self;
+        let _domains = database_lock(state, "domains").await;
+        ensure_free(state, id, &proved.hostname).await?;
+        let Some(mut current) = read_record(state, id)
+            .filter(|current| current.hostname == proved.hostname && current.token == proved.token)
+        else {
+            bail!("The custom domain of this Deployment changed during the check. Call domain_set again.");
+        };
+        if !current.verified {
+            current.verified = true;
+            current.verified_at = Some(now_ms());
+            write_record(state, id, Some(&current)).await?;
+        }
+        Ok(current)
+    }
+}
+
 pub fn for_package(state: &AppState, id: &str) -> Option<String> {
     read_record(state, id).map(|record| record.hostname)
 }
 
-/// Records a package's hostname on the Deployment it is installed as, with a
-/// token this Kernel issues. It serves only after `domain_set` finds the new
-/// token in DNS.
 pub async fn arrive(state: &AppState, id: &str, hostname: Option<&str>) -> Result<()> {
     let Some(raw) = hostname else { return Ok(()) };
     let hostname = check_hostname(raw, &Rules::of(state)).map_err(|message| anyhow::anyhow!("The export's custom domain: {message}"))?;
     let _domains = database_lock(state, "domains").await;
     ensure_free(state, &id, &hostname).await?;
-    let record = Record { hostname, token: new_token(), verified: false, verified_at: None, created_at: now_ms() };
+    let record = Record::pending(hostname, new_token());
     write_record(state, &id, Some(&record)).await
 }
 
@@ -635,6 +641,32 @@ mod tests {
         assert_eq!(restored.get("www.example.org"), Some(&(notes.id.clone(), true)));
         assert_eq!(restored.get("shop.example.org"), None);
         assert_eq!(restored.get("notes.example.org"), Some(&("arriving".to_owned(), false)));
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn a_txt_proof_cannot_activate_a_replaced_claim() {
+        let root = std::env::temp_dir().join(format!("konae-domain-stale-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
+        let state = test_state(&root);
+        let deployment = publish(&state, "notes").await;
+        let server = fake_resolver(zone(&[])).await;
+        let original = "notes.example.org";
+        set(&state, &deployment, original, Ok(server)).await.unwrap();
+        let claim = read_record(&state, &deployment.id).unwrap();
+        let proof = TxtProof::from_answer(&deployment.id, &claim, &[claim.token.clone()]).unwrap();
+
+        let changed = "shop.example.org";
+        set(&state, &deployment, changed, Ok(server)).await.unwrap();
+        let replacement = read_record(&state, &deployment.id).unwrap();
+        assert_eq!(replacement.token, claim.token);
+        assert_eq!(
+            proof.activate(&state).await.unwrap_err().to_string(),
+            "The custom domain of this Deployment changed during the check. Call domain_set again."
+        );
+        assert_eq!(read_record(&state, &deployment.id), Some(replacement));
+        assert_eq!(serving(&state, original), None);
+        assert_eq!(serving(&state, changed), None);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

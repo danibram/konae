@@ -22,21 +22,43 @@ pub const DEFAULT_FILE_MAX_BYTES: u64 = 2 * MIB;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The bytes of one stored file, or of one range of them.
+pub struct UploadStream<'a> {
+    pub body: axum::body::Body,
+    pub size: u64,
+    pub sha256: &'a str,
+}
+
+#[derive(Debug)]
+pub enum UploadStreamError {
+    Receive(anyhow::Error),
+    Flush(std::io::Error),
+    Store(anyhow::Error),
+}
+
 pub struct Blob {
-    /// The bytes `reader` yields.
     pub length: u64,
     pub reader: Pin<Box<dyn AsyncRead + Send>>,
 }
 
-/// The bytes of a Deployment's files. Every method names the Deployment, so a
-/// store never derives one Deployment's keys from another's.
 pub trait FileStore: Send + Sync {
     fn kind(&self) -> &'static str;
-    /// Stores the bytes of `source`, a local file, as `file`. A reader sees
-    /// either the whole file or nothing.
     fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> BoxFuture<'a, Result<()>>;
-    /// The file's bytes, or the `range` of them. Returns `None` for a missing file.
+    fn put_stream<'a>(
+        &'a self,
+        deployment: &'a str,
+        file: &'a str,
+        staging: &'a Path,
+        stream: UploadStream<'a>,
+    ) -> BoxFuture<'a, Result<(), UploadStreamError>> {
+        Box::pin(async move {
+            let (staged, mut output) = receive_stream(staging, file, stream)
+                .await
+                .map_err(UploadStreamError::Receive)?;
+            output.flush().await.map_err(UploadStreamError::Flush)?;
+            drop(output);
+            self.put(deployment, file, staged.path()).await.map_err(UploadStreamError::Store)
+        })
+    }
     fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> BoxFuture<'a, Result<Option<Blob>>>;
     fn get_for_copy<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<Option<(Blob, Option<String>)>>> {
         Box::pin(async move { Ok(self.get(deployment, file, None).await?.map(|blob| (blob, None))) })
@@ -44,7 +66,6 @@ pub trait FileStore: Send + Sync {
     fn confirms_version<'a>(&'a self, _deployment: &'a str, _file: &'a str, _version: &'a str, _size: u64) -> BoxFuture<'a, bool> {
         Box::pin(async { false })
     }
-    /// Removes the file. Removing a file that is not there succeeds.
     fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<()>>;
     fn list<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<String>>> {
         Box::pin(async move { Ok(self.objects(deployment).await?.into_iter().map(|object| object.id).collect()) })
@@ -56,17 +77,13 @@ pub trait FileStore: Send + Sync {
     }
 }
 
-/// One file a store holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredObject {
     pub id: String,
-    /// The number of bytes the store lists for this object.
     pub size: u64,
-    /// Milliseconds since the epoch when the bytes were written, when the store says.
     pub modified_ms: Option<u64>,
 }
 
-/// The bytes sit beside the index in the app's `data/files/`.
 pub struct LocalFolder {
     root: PathBuf,
 }
@@ -80,7 +97,6 @@ impl LocalFolder {
         crate::layout::files(&self.root, deployment).join(format!("{file}.blob"))
     }
 
-    /// Receives one upload beside its final path and publishes it by rename.
     pub async fn receive_upload(
         &self,
         deployment: &str,
@@ -91,7 +107,8 @@ impl LocalFolder {
     ) -> Result<()> {
         let target = self.path(deployment, file);
         let directory = target.parent().context("A file has no folder.")?;
-        let (staged, output) = UploadBody::receive(directory, file, body, expected_size, expected_sha256).await?;
+        let stream = UploadStream { body, size: expected_size, sha256: expected_sha256 };
+        let (staged, output) = receive_stream(directory, file, stream).await?;
         output.sync_all().await?;
         drop(output);
         tokio::fs::rename(staged.path(), &target).await?;
@@ -101,58 +118,73 @@ impl LocalFolder {
     }
 }
 
-pub(crate) struct UploadBody(PathBuf);
+struct StagedBlob(PathBuf);
 
-impl UploadBody {
-    pub(crate) fn path(&self) -> &Path {
+impl StagedBlob {
+    fn path(&self) -> &Path {
         &self.0
     }
 
-    pub(crate) async fn receive(
-        directory: &Path,
-        file: &str,
-        body: axum::body::Body,
-        expected_size: u64,
-        expected_sha256: &str,
-    ) -> Result<(Self, tokio::fs::File)> {
-        use futures_util::StreamExt;
-        use sha2::Digest;
-
-        tokio::fs::create_dir_all(directory).await?;
-        let path = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
-        let mut output = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await?;
-        let staged = Self(path);
-        let mut stream = body.into_data_stream();
-        let mut hasher = sha2::Sha256::new();
-        let mut size = 0u64;
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            size = size.saturating_add(chunk.len() as u64);
-            ensure!(size <= expected_size, "Upload size or SHA-256 mismatch.");
-            hasher.update(&chunk);
-            output.write_all(&chunk).await?;
-        }
-        ensure!(
-            size == expected_size && hex::encode(hasher.finalize()) == expected_sha256,
-            "Upload size or SHA-256 mismatch."
-        );
-        Ok((staged, output))
+    async fn create(path: PathBuf) -> Result<(Self, tokio::fs::File)> {
+        let (file, staged) = tokio::task::spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+            Ok::<_, std::io::Error>((file, Self(path)))
+        }).await??;
+        Ok((staged, tokio::fs::File::from_std(file)))
     }
 }
 
-impl Drop for UploadBody {
+impl Drop for StagedBlob {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
 }
 
+async fn receive_stream(
+    directory: &Path,
+    file: &str,
+    upload: UploadStream<'_>,
+) -> Result<(StagedBlob, tokio::fs::File)> {
+    use futures_util::StreamExt;
+    use sha2::Digest;
+
+    tokio::fs::create_dir_all(directory).await?;
+    let path = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
+    let (staged, mut output) = StagedBlob::create(path).await?;
+    let mut stream = upload.body.into_data_stream();
+    let mut hasher = sha2::Sha256::new();
+    let mut size = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        size = size.saturating_add(chunk.len() as u64);
+        ensure!(size <= upload.size, "Upload size or SHA-256 mismatch.");
+        hasher.update(&chunk);
+        output.write_all(&chunk).await?;
+    }
+    ensure!(
+        size == upload.size && hex::encode(hasher.finalize()) == upload.sha256,
+        "Upload size or SHA-256 mismatch."
+    );
+    Ok((staged, output))
+}
+
 impl FileStore for LocalFolder {
     fn kind(&self) -> &'static str {
         "local"
+    }
+
+    fn put_stream<'a>(
+        &'a self,
+        deployment: &'a str,
+        file: &'a str,
+        _staging: &'a Path,
+        stream: UploadStream<'a>,
+    ) -> BoxFuture<'a, Result<(), UploadStreamError>> {
+        Box::pin(async move {
+            self.receive_upload(deployment, file, stream.body, stream.size, stream.sha256)
+                .await
+                .map_err(UploadStreamError::Receive)
+        })
     }
 
     fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> BoxFuture<'a, Result<()>> {
@@ -248,7 +280,6 @@ impl FileStore for LocalFolder {
 
 pub type Vars<'a> = &'a dyn Fn(&str) -> Option<String>;
 
-/// Reads one setting from the environment, trimmed. An empty value counts as unset.
 pub fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|value| value.trim().to_owned()).filter(|value| !value.is_empty())
 }
@@ -266,7 +297,6 @@ impl Default for FileLimits {
 }
 
 impl FileLimits {
-    /// Reads `KONAE_FILES_QUOTA_BYTES` and `KONAE_FILE_MAX_BYTES`.
     pub fn from_env() -> Result<Self> {
         Self::parse(
             std::env::var("KONAE_FILES_QUOTA_BYTES").ok().as_deref(),
@@ -305,18 +335,15 @@ impl FileLimits {
         human_bytes(self.max_file_bytes)
     }
 
-    /// The refusal for an upload past the quota.
     pub fn quota_reached(&self) -> String {
         format!("This deployment has reached its {} file quota.", self.quota())
     }
 
-    /// The refusal for an empty file or one past the per-file cap.
     pub fn file_size_refused(&self) -> String {
         format!("Files must be between 1 byte and {}.", self.max_file())
     }
 }
 
-/// `20 MiB`, `64 KiB` or `1500 bytes`: the unit that writes the number exactly.
 pub fn human_bytes(bytes: u64) -> String {
     const GIB: u64 = 1024 * MIB;
     if bytes >= GIB && bytes % GIB == 0 {
@@ -355,9 +382,6 @@ impl Files {
     }
 }
 
-/// One Deployment's files for code that runs on a blocking thread, such as
-/// the package capture and import, which read and write archives with
-/// `std::io`. Calls from inside `spawn_blocking` only.
 pub struct BlockingFiles {
     store: Arc<dyn FileStore>,
     deployment: String,
@@ -365,12 +389,19 @@ pub struct BlockingFiles {
 }
 
 impl BlockingFiles {
-    /// Takes the current runtime, so call it before `spawn_blocking`.
     pub fn new(store: Arc<dyn FileStore>, deployment: &str) -> Self {
         Self { store, deployment: deployment.to_owned(), handle: tokio::runtime::Handle::current() }
     }
 
-    /// The file's length and a reader over its bytes, or `None`.
+    pub(crate) async fn run<T: Send + 'static>(
+        store: Arc<dyn FileStore>,
+        deployment: &str,
+        operation: impl FnOnce(Self) -> T + Send + 'static,
+    ) -> Result<T, tokio::task::JoinError> {
+        let files = Self::new(store, deployment);
+        tokio::task::spawn_blocking(move || operation(files)).await
+    }
+
     pub fn open(&self, file: &str) -> Result<Option<(u64, impl std::io::Read + use<>)>> {
         let blob = self.handle.block_on(self.store.get(&self.deployment, file, None))?;
         Ok(blob.map(|blob| (blob.length, tokio_util::io::SyncIoBridge::new_with_handle(blob.reader, self.handle.clone()))))
@@ -382,7 +413,6 @@ impl BlockingFiles {
 }
 
 
-/// The file in the data directory that says which store holds the bytes.
 pub const MARKER_FILE: &str = "files-store.json";
 const ORPHAN_GRACE_MS: u64 = 60 * 60 * 1000;
 
@@ -453,9 +483,6 @@ fn configured_s3() -> Result<Option<S3Settings>> {
 }
 
 impl Files {
-    /// The store and limits the environment names, checked against the store
-    /// `files-store.json` records. A Kernel never starts on a store that does
-    /// not hold its files.
     pub async fn from_env(data_root: &Path) -> Result<Self> {
         Self::open(data_root, FileLimits::from_env()?, configured_s3()?).await
     }
@@ -523,7 +550,6 @@ fn root_marker_matches(recorded: &serde_json::Value, wanted: &serde_json::Value)
     recorded == wanted || (recorded["prefix"] == "" && same_s3_bucket(recorded, wanted))
 }
 
-/// The IDs and sizes a Deployment's index names, or none without an index.
 pub async fn indexed_files(data_root: &Path, deployment: &str) -> Result<Option<Vec<(String, u64)>>> {
     let path = crate::layout::files(&data_root, &deployment).join("index.json");
     let references = crate::modules::blob_references(data_root, deployment)?;
@@ -537,14 +563,18 @@ pub async fn indexed_files(data_root: &Path, deployment: &str) -> Result<Option<
 
 pub(crate) fn file_index_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
     let path = directory.join("index.json");
-    let mut references = match std::fs::read(&path) {
-        Ok(bytes) => parse_indexed_files(&bytes, &path)?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error.into()),
-    };
-    let database = directory.parent().map(|parent| parent.join("database.sqlite"));
-    if let Some(database) = database.filter(|path| path.is_file()) {
-        let connection = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    match std::fs::read(&path) {
+        Ok(bytes) => parse_indexed_files(&bytes, &path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn file_references_with_pending_uploads(directory: &Path, database: &Path) -> Result<Vec<(String, u64)>> {
+    let mut references = file_index_references_in(directory)?;
+    if crate::app_db::database_entry_present(database)? {
+        let connection = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
         let has_journal: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='__konae_ftps_uploads')",
             [],
@@ -577,7 +607,6 @@ pub(crate) fn parse_indexed_files(bytes: &[u8], path: &Path) -> Result<Vec<(Stri
         .collect::<Result<Vec<_>>>()
 }
 
-/// Removes every file the store holds for a Deployment whose folder is gone.
 pub async fn forget_deployment(store: &dyn FileStore, deployment: &str) {
     match store.list(deployment).await {
         Ok(ids) => {
@@ -591,10 +620,11 @@ pub async fn forget_deployment(store: &dyn FileStore, deployment: &str) {
     }
 }
 
-/// Copies `blob` into `target`, returning its length and SHA-256.
-pub async fn save_blob(mut blob: Blob, target: &Path) -> Result<(u64, String)> {
-    use tokio::io::AsyncWriteExt;
-    let mut output = tokio::fs::File::create(target).await?;
+pub async fn save_blob(blob: Blob, target: &Path) -> Result<(u64, String)> {
+    save_blob_to(blob, tokio::fs::File::create(target).await?).await
+}
+
+async fn save_blob_to(mut blob: Blob, mut output: tokio::fs::File) -> Result<(u64, String)> {
     let mut hasher = sha2::Sha256::default();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut length = 0u64;
@@ -634,10 +664,9 @@ pub struct Reconciled {
     pub kept_unowned: usize,
 }
 
-/// Removes owned files no readable index names after an hour. App folders and
-/// the installation storage catalog prove which app prefixes belong here.
 pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry_run: bool) -> Result<Reconciled> {
     let mut summary = Reconciled::default();
+    let mut deletions = Vec::new();
     let mut owned: std::collections::HashSet<_> = LocalFolder::new(data_root).deployments().await?
         .into_iter().filter(|id| crate::runtime::valid_app_id(id)).collect();
     if crate::installation::database::path(data_root).try_exists()? {
@@ -655,6 +684,7 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
             .into_iter()
             .map(|(id, _)| id)
             .collect();
+        let mut unreferenced = Vec::new();
         for object in store.objects(&deployment).await? {
             if indexed.contains(&object.id) {
                 continue;
@@ -668,17 +698,22 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
                 continue;
             }
             if !dry_run {
-                store.delete(&deployment, &object.id).await?;
+                unreferenced.push(object.id);
             }
             summary.removed += 1;
+        }
+        if !unreferenced.is_empty() {
+            deletions.push((deployment, unreferenced));
+        }
+    }
+    for (deployment, ids) in deletions {
+        for id in ids {
+            store.delete(&deployment, &id).await?;
         }
     }
     Ok(summary)
 }
 
-/// A running Kernel holds an exclusive lock on this file in its data
-/// directory for as long as it serves, so an operator command that must not
-/// race uploads can tell it is running.
 pub const KERNEL_LOCK_FILE: &str = "kernel.lock";
 
 fn lock_file(data_root: &Path) -> Result<std::fs::File> {
@@ -692,8 +727,6 @@ fn lock_file(data_root: &Path) -> Result<std::fs::File> {
         .with_context(|| format!("Could not open {}.", path.display()))
 }
 
-/// The lock a serving Kernel holds. A second Kernel on the same data
-/// directory, or one started while `files-migrate` runs, refuses to start.
 pub fn hold_kernel_lock(data_root: &Path) -> Result<std::fs::File> {
     let file = lock_file(data_root)?;
     match file.try_lock() {
@@ -709,7 +742,6 @@ pub fn hold_kernel_lock(data_root: &Path) -> Result<std::fs::File> {
     }
 }
 
-/// Cooperating commands hold a shared flock on the data directory while writing.
 pub fn external_operation(root: &Path) -> Result<std::fs::File> {
     std::fs::create_dir_all(root)?;
     let volume = std::fs::File::open(root)?;
@@ -723,8 +755,6 @@ pub struct StoppedVolume {
     _volume: std::fs::File,
 }
 
-/// Takes the Kernel's lock for an operator command, so the command refuses
-/// while a Kernel serves and a Kernel cannot start while the command runs.
 pub fn hold_while_stopped(data_root: &Path, command: &str) -> Result<StoppedVolume> {
     let file = lock_file(data_root)?;
     match file.try_lock() {
@@ -749,8 +779,6 @@ fn reconcile_usage() -> String {
     format!("Usage: {} files-reconcile [--dry-run]", crate::program())
 }
 
-/// `files-migrate` and `files-reconcile`. Both read `KONAE_DATA_DIR` and
-/// the `KONAE_S3_*` settings.
 async fn recover_files_command(root: &Path, installation: &crate::installation::Installation) -> Result<crate::AppState> {
     let startup = crate::Startup::from_env()?;
     let state = crate::state_from_env(&startup, installation.clone(), &crate::operator::mail_key(root)?, Vec::new(), None).await?.0;

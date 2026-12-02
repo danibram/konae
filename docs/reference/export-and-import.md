@@ -10,7 +10,7 @@ This page lists the tools, the parts of an export, the checks an import runs and
 
 `project_export { projectId }` exports the published app and needs `export_data`. It hands over the app folder in two kinds of download:
 
-- `folder`, one download of a ustar archive with `konae.json`, `app/` and `dist/`.
+- `folder`, one ustar archive with `konae.json`, saved `app/`, published `dist/`, and `server/` when the release has Functions.
 - One download per part of `data/`.
 
 The Kernel captures them under the app's locks, so no write lands halfway. Secrets, owners, credentials, sessions and `.konae/` never leave.
@@ -45,9 +45,11 @@ The Kernel captures them under the app's locks, so no write lands halfway. Secre
 | `files` | A ustar archive with the Files index and the bytes referenced by registered modules | The destination's per-file limit and app-wide file quota |
 | `usage` | `usage.sqlite`, present when the app recorded Usage or a Signal | 128 MiB |
 
-Read each download with `transfer_read` until `nextOffset` equals `size`, check its SHA-256, and cancel it. The downloads expire after an hour and need `export_data`. The audit log gets one `project_export` row and one `package_download` row per download.
+Read each download with `transfer_read` until `nextOffset` equals `size`, check its SHA-256, and cancel it. The downloads expire after an hour and need `export_data`. The audit log records `project_export` for the export. For each component read, it records `package_download` when the requested offset is zero or the read is refused.
 
 To move a live app, put the source in maintenance before the final export. Resume delivery on one installation only. Export refuses while a call attempt is in flight, or while a notice awaits a terminal result in the installation mail queue. Pending notice intents that the queue has yet to accept can resume after import.
+
+A package with pending notice intents requires the original app ID. If a pending intent already has a receipt, let the source finish handing off the intent to its mail queue before you export again.
 
 ### Import into a new app
 
@@ -86,7 +88,7 @@ These steps import an export into a new app on another installation.
 
 | Refusal | Message |
 | --- | --- |
-| Export without `export_data` | `Unknown tool or insufficient permission. project_export needs a credential with export_data. Run konae login with --export-data, or use a token from token_create that includes it.` |
+| Export without `export_data` | `Unknown tool or insufficient permission. project_export needs a credential with export_data. Run konae login --browser --export-data --url <installation URL> --dir <folder>, or use a token from token_create that includes it.` |
 | Reading an export's download without `export_data` | `Permission denied for export_data.` |
 | `initialPackage` for a project that has a Deployment | `Portable state can only be imported on the first deployment.` |
 | Upload bytes that differ from the declared SHA-256 | `Upload size or SHA-256 mismatch.` |
@@ -109,9 +111,9 @@ These steps import an export into a new app on another installation.
 | `data` | `package { manifest, components }`, uploaded as for a new app | | Replaces the database, the accounts, the files and Usage. The database takes the live schema |
 | `both` | `transferId` and the data package | `sourcesTransferId` and `artifactTransferId`, to split the source and artifact uploads | Both of the above. The database takes the release's schema |
 
-It never merges rows. It first writes a backup of what it replaces. `database_execute` operation `list-backups` lists that backup as `Before import`, with `holds` naming `data`, `sources` or both, and `restore-backup` brings it back.
+It never merges rows. It first writes a backup of what it replaces. `database_execute` operation `list-backups` lists that backup as `Before import`, with `holds` naming `data`, `sources` or both, and `restore-backup` brings it back. For an app with S3 storage protection, `restore-backup` accepts data backups. It refuses backups that include sources.
 
-The app keeps its Signup Policy, sign-in methods, addresses, secrets, sessions and API keys.
+The app keeps its sign-in methods, addresses, secrets and existing API keys. Sessions remain for accounts that are still active. The app keeps its Signup Policy unless the release takes a public app private, in which case an Open policy becomes Closed.
 
 A schema change that loses data answers `{ imported: false, replace, schema }` and changes nothing. Once the owner agrees, call again with `schema.confirmation` as `confirmSchema`. Otherwise the answer is `{ imported: true, replace, backup, schema }`.
 
@@ -121,12 +123,12 @@ A schema change that loses data answers `{ imported: false, replace, schema }` a
 
 `konae export --dir <folder> --out <empty folder> --with-data` writes the local app folder and rebuilds `dist/`.
 
-`konae pull` downloads the published app folder, data, sources and `dist/` into `.konae/pull/`. It records the observed source revision and digest for that installation and project.
+`konae pull` stages the saved sources, published artifacts, settings, and data in `.konae/pull/`. It records the observed source revision and digest for that installation and project.
 
 - A clean pull installs incoming `app/` and `konae.json`. It leaves `dist/` staged under `.konae/pull/dist/` and does not replace the local build.
 - If local source or settings digests differ, pull preserves them and stages the incoming `app/`, `dist/` and `konae.json`.
 
-The exported `app/` can contain draft sources ahead of the release. `konae.json` carries the applied rules in its `released` snapshot (`konae.json.released`).
+The exported `app/` can contain draft sources ahead of the release. When the draft differs, importing the published snapshot into S3-protected storage also requires the published sources. `konae.json` carries the applied rules in its `released` snapshot (`konae.json.released`).
 
 ### Accept staged sources
 
@@ -149,7 +151,7 @@ On a `kernel` binary without Konae, `kernel import <folder>` replaces the app's 
 
 ## Revisions and drafts
 
-- `publishedRevision` counts releases.
+- `publishedRevision` records the Project publication revision that the package carries.
 - `sourcesRevision` advances when Konae accepts sources through project creation, source saves, release, source import or source-backup restore.
 - `konae.json` and `app/` in an export can carry a draft ahead of the release.
 - The `released` snapshot in `konae.json` (`konae.json.released`) and the Kernel's Installed record retain the effective released settings, actions, schema and artifact identity.

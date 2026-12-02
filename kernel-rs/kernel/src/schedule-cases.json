@@ -1,5 +1,26 @@
 [
  {
+  "case": "a non-ASCII unit receives a schedule refusal",
+  "actions": {
+   "holds.release": {
+    "kind": "mutation",
+    "access": "authenticated",
+    "statement": "UPDATE holds SET released_at = ?1 WHERE released_at IS NULL AND until < ?1",
+    "bindings": [
+     {
+      "source": "kernel",
+      "field": "now"
+     }
+    ],
+    "schedule": {
+     "every": "15分"
+    }
+   }
+  },
+  "error": "Action holds.release has an invalid schedule. Declare \"every\" with minutes or hours, such as \"15m\" or \"6h\", or \"daily\" with a UTC time, such as \"02:00\".",
+  "code": "schedule.invalid"
+ },
+ {
   "case": "every 15 minutes",
   "actions": {
    "holds.release": {

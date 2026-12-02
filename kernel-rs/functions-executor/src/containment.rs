@@ -1,6 +1,16 @@
 use crate::WorkerError;
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::{
+    fs, io,
+    io::Write,
+    path::{Path, PathBuf},
+    thread,
+    time::Duration,
+};
+
+#[cfg(target_os = "linux")]
+const WORKER_CGROUP_PREFIX: &str = "konae-worker-";
+const CGROUP_REMOVAL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Debug)]
 pub enum MemoryPolicy {
@@ -28,7 +38,6 @@ impl Containment {
     }
     #[cfg(target_os = "linux")]
     fn cgroup(root: PathBuf, bytes: usize, generation: &str) -> Result<Self> {
-        use std::fs;
         use std::os::unix::ffi::OsStrExt;
         let unavailable = || WorkerError::new("containment_unavailable");
         let root = root.canonicalize().map_err(|_| unavailable())?;
@@ -49,12 +58,13 @@ impl Containment {
             return Err(unavailable().into());
         }
         reap_orphaned_workers(&root).map_err(|_| unavailable())?;
-        // Solo se escribe el subgrupo nuevo; la delegación pertenece al operador.
         let supervisor = std::process::id();
         let started = process_start_time(supervisor)
             .map_err(|_| unavailable())?
             .ok_or_else(unavailable)?;
-        let path = root.join(format!("konae-worker-{supervisor}-{started}-{generation}"));
+        let path = root.join(format!(
+            "{WORKER_CGROUP_PREFIX}{supervisor}-{started}-{generation}"
+        ));
         fs::create_dir(&path).map_err(|_| unavailable())?;
         let group = Self {
             path: Some(path.clone()),
@@ -65,7 +75,7 @@ impl Containment {
             ("pids.max", "64".into()),
             ("memory.oom.group", "1".into()),
         ] {
-            fs::write(path.join(name), &value).map_err(|_| unavailable())?;
+            write_control(&path, name, &value).map_err(|_| unavailable())?;
             let observed = fs::read_to_string(path.join(name)).map_err(|_| unavailable())?;
             if observed.trim() != value {
                 return Err(unavailable().into());
@@ -79,16 +89,14 @@ impl Containment {
     pub(crate) fn attach(&self, pid: u32) -> Result<()> {
         if let Some(path) = &self.path {
             let unavailable = || WorkerError::new("containment_unavailable");
-            // The child sets oom_score_adj before dropping to its worker UID in pre_exec.
-            // The non-root supervisor cannot reliably inspect the worker's proc entry after
-            // that credential change, so containment setup does not probe it here.
-            std::fs::write(path.join("cgroup.procs"), pid.to_string()).map_err(|error| {
+            let pid = pid.to_string();
+            write_control(path, "cgroup.procs", &pid).map_err(|error| {
                 eprintln!("functions cgroup attach failed: {error}");
                 unavailable()
             })?;
             let processes =
-                std::fs::read_to_string(path.join("cgroup.procs")).map_err(|_| unavailable())?;
-            if !processes.lines().any(|line| line == pid.to_string()) {
+                fs::read_to_string(path.join("cgroup.procs")).map_err(|_| unavailable())?;
+            if !processes.lines().any(|line| line == pid) {
                 return Err(unavailable().into());
             }
         }
@@ -96,12 +104,7 @@ impl Containment {
     }
     fn kill_path(path: Option<&Path>) -> bool {
         if let Some(path) = path {
-            // Open without create: a control file that is gone means the group is gone.
-            let written = std::fs::OpenOptions::new()
-                .write(true)
-                .open(path.join("cgroup.kill"))
-                .and_then(|mut control| std::io::Write::write_all(&mut control, b"1"));
-            match written {
+            match write_control(path, "cgroup.kill", "1") {
                 Ok(()) => true,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                 Err(error) => {
@@ -149,22 +152,30 @@ impl Containment {
         let Some(path) = &self.path else {
             return true;
         };
-        // Tras matar el grupo, la retirada de tareas del cgroup puede tardar un intervalo.
-        for _ in 0..20 {
-            match std::fs::remove_dir(path) {
-                Ok(()) => {
-                    self.path = None;
-                    return true;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    self.path = None;
-                    return true;
-                }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            }
+        if remove_worker_group(path, 20).is_err() {
+            return false;
         }
-        false
+        self.path = None;
+        true
     }
+}
+
+fn write_control(group: &Path, name: &str, value: &str) -> io::Result<()> {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(group.join(name))?
+        .write_all(value.as_bytes())
+}
+
+fn remove_worker_group(path: &Path, attempts: usize) -> io::Result<bool> {
+    for _ in 0..attempts {
+        match fs::remove_dir(path) {
+            Ok(()) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => thread::sleep(CGROUP_REMOVAL_INTERVAL),
+        }
+    }
+    Err(io::Error::other("orphan worker cgroup is still populated"))
 }
 
 #[cfg(target_os = "linux")]
@@ -204,7 +215,7 @@ fn reap_orphaned_workers(root: &std::path::Path) -> std::io::Result<()> {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        let Some(parts) = name.strip_prefix("konae-worker-") else {
+        let Some(parts) = name.strip_prefix(WORKER_CGROUP_PREFIX) else {
             continue;
         };
         let mut parts = parts.splitn(3, '-');
@@ -221,31 +232,13 @@ fn reap_orphaned_workers(root: &std::path::Path) -> std::io::Result<()> {
             }
             Some(_) | None => {}
         }
-        // Names under this exact prefix are created only by this executor.
-        match std::fs::write(path.join("cgroup.kill"), "1") {
+        match write_control(&path, "cgroup.kill", "1") {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         }
-        let mut removed = false;
-        for _ in 0..200 {
-            match std::fs::remove_dir(&path) {
-                Ok(()) => {
-                    eprintln!("orphan_group=removed supervisor_pid={pid}");
-                    removed = true;
-                    break;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    removed = true;
-                    break;
-                }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
-            }
-        }
-        if !removed {
-            return Err(std::io::Error::other(
-                "orphan worker cgroup is still populated",
-            ));
+        if remove_worker_group(&path, 200)? {
+            eprintln!("orphan_group=removed supervisor_pid={pid}");
         }
     }
     Ok(())
@@ -336,6 +329,8 @@ mod tests {
 
         assert!(path.exists());
         std::fs::remove_file(path.join("cgroup.kill")).unwrap();
+        assert!(!containment.kill());
+        assert!(!path.join("cgroup.kill").exists());
         drop(containment);
         assert!(!path.exists());
     }

@@ -53,6 +53,17 @@ pub struct ActionDefinition {
     pub extra: serde_json::Map<String, Value>,
 }
 
+pub(crate) fn mcp_query_description<'a>(
+    kind: &str,
+    access: &str,
+    mcp: &'a Value,
+) -> Option<&'a str> {
+    if kind != "query" || access != "authenticated" {
+        return None;
+    }
+    mcp["description"].as_str().filter(|description| !description.trim().is_empty())
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionBinding {

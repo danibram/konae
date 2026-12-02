@@ -9,8 +9,6 @@ enum Change<'a> {
     Delete,
 }
 
-/// Sets a file's visibility to `private` or `public` and returns the file as
-/// `files_list` shows it to the uploader.
 pub async fn update_file(state: &AppState, headers: &HeaderMap, id: &str, visibility: Option<&str>) -> Response {
     match visibility {
         Some(value @ ("private" | "public" | "app-users")) => change(state, headers, id, Change::Visibility(value)).await,
@@ -18,8 +16,6 @@ pub async fn update_file(state: &AppState, headers: &HeaderMap, id: &str, visibi
     }
 }
 
-/// Removes a file's entry and its bytes. Its size stops counting against the
-/// quota, and a later read of its ID answers as for a file that never existed.
 pub async fn delete_file(state: &AppState, headers: &HeaderMap, id: &str) -> Response {
     change(state, headers, id, Change::Delete).await
 }
@@ -38,15 +34,11 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     if !valid_file_id(id) {
         return not_found();
     }
-    let _guard = database_lock(state, &deployment.id).await;
-    if let Err(failure) = crate::files::reconcile_ftps_uploads(state, &deployment).await {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string());
-    }
-    let directory = crate::layout::files(&state.data_root, &deployment.id);
-    let mut files = match read_file_index(&directory).await {
-        Ok(files) => files,
+    let mut index = match super::index::WritableFileIndex::open(state, &deployment).await {
+        Ok(index) => index,
         Err(response) => return response,
     };
+    let files = &mut index.files;
     let actor_id = actor.user_id.as_str();
     let Some(position) = files.iter().position(|file| file["id"].as_str() == Some(id)) else {
         return not_found();
@@ -81,24 +73,9 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
             json!({"id": id, "deleted": true})
         }
     };
-    let index = match serde_json::to_vec_pretty(&files) {
-        Ok(bytes) => bytes,
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-    if let Err(e) = write_atomic(&directory.join("index.json"), &index).await {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+    if let Err(response) = index.publish().await {
+        return response;
     }
-    files::invalidate_file_index(&directory);
-    if let Err(failure) = super::upload::sync_index(&directory).await {
-        state.app_recovery.mark_unavailable(&deployment.id);
-        return failure;
-    }
-    if let Err(failure) = state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await {
-        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
-    }
-    drop(_guard);
-    // The index no longer names the file, so no reader can reach the bytes
-    // even if removing them fails; `files-reconcile` removes what is left.
     if matches!(change, Change::Delete) {
         if let Err(e) = state.files.store.delete(&deployment.id, id).await {
             eprintln!("konae: could not remove the bytes of deleted file {id}: {e:#}");

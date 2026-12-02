@@ -1,17 +1,15 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ProjectDashboard } from "./ProjectDashboard";
 import type { OwnerSession } from "./owner-session";
-import { ProjectSources, type ProjectMetadata } from "../lib/project-sources";
-import { createWorkspaceProject } from "../lib/workspace";
+import type { ProjectSources, ProjectMetadata } from "../lib/project-sources";
 import { defaultTemplate, type TemplateId } from "../lib/templates/catalog";
-import { plainListProject } from "../lib/starter";
 import type { MiniAppProject } from "../lib/types";
 import type { DeploymentReceipt } from "../deployments/client";
 import { ownerStorage } from "../deployments/deployed-changes";
-import { cachedSourceDigest } from "../deployments/source-digest";
 import { createAgentKeyStore } from "../agent/key-store";
 import { defaultSessionConfig } from "../agent/catalog";
 import { ToastRegion, type ToastItem } from "./ui";
+import { createSavedProject, forgetCreatedDigest, writeDescribeDraft } from "./project-draft";
 
 const LocalHistoryAttachmentDialog = lazy(() => import("./LocalHistoryAttachmentDialog").then((module) => ({ default: module.LocalHistoryAttachmentDialog })));
 
@@ -34,7 +32,7 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
   const projectsRef = useRef(loaded.projects);
   projectsRef.current = loaded.projects;
   const workspaceStorage = ownerStorage(ownerSession.ownerId);
-  const modelConnected = Boolean(createAgentKeyStore(localStorage, ownerSession.ownerId).getKey(defaultSessionConfig().provider));
+  const modelConnected = Boolean(createAgentKeyStore(undefined, ownerSession.ownerId).getKey(defaultSessionConfig().provider));
 
   useEffect(() => {
     try {
@@ -52,35 +50,22 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
     navigationVersion.current++;
     onOpenProject(projectId, entry);
   };
-  const createProject = (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string) => {
-    void (async () => {
-    const project = createWorkspaceProject(name, projectsRef.current);
-    const next = template === "scratch"
-      ? plainListProject(project, description?.trim() ?? "")
-      : (await import("../lib/templates")).applyTemplate(project, template);
-    if (description?.trim()) {
-      try { workspaceStorage.setItem(`describe-draft:${next.id}`, description.trim()); } catch { /* The project can still open with its saved files. */ }
-    }
-    projectsRef.current = [...projectsRef.current, next];
-    rememberCreatedDigest(workspaceStorage, next);
+  const createProject = async (name: string, template: TemplateId | "scratch" = defaultTemplate, description?: string) => {
     const version = navigationVersion.current;
-    void sources.save(next).then(() => {
-      const entry = template === "scratch" || Boolean(description?.trim()) ? "agent" : "preview";
-      onProjectCreated(next, entry);
-      if (navigationVersion.current === version && window.location.pathname === "/") openProject(next.id, entry);
-    }).catch((cause) => {
-      projectsRef.current = projectsRef.current.filter((item) => item.id !== next.id);
-      onNotice(`Could not create the project. ${cause instanceof Error ? cause.message : String(cause)}`);
-      removeWorkspaceItem(workspaceStorage, `created-digest:${next.id}`);
-      removeWorkspaceItem(workspaceStorage, `describe-draft:${next.id}`);
-    });
-    })().catch((cause) => onNotice(`Could not create the project. ${cause instanceof Error ? cause.message : String(cause)}`));
+    try {
+      const { project, entry } = await createSavedProject(workspaceStorage, sources, projectsRef.current, name, template, description);
+      projectsRef.current = [...projectsRef.current, project];
+      onProjectCreated(project, entry);
+      if (navigationVersion.current === version && window.location.pathname === "/") openProject(project.id, entry);
+    } catch (cause) {
+      onNotice(cause instanceof Error ? cause.message : String(cause));
+    }
   };
   const deleteProject = async (item: ProjectMetadata, name: string) => {
     await sources.deleteProject(item.id, name);
     projectsRef.current = projectsRef.current.filter((project) => project.id !== item.id);
-    removeWorkspaceItem(workspaceStorage, `created-digest:${item.id}`);
-    removeWorkspaceItem(workspaceStorage, `describe-draft:${item.id}`);
+    forgetCreatedDigest(workspaceStorage, item.id);
+    writeDescribeDraft(workspaceStorage, item.id, "");
     onProjectDeleted(item.id);
   };
 
@@ -97,15 +82,4 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
     }} /></Suspense>}
     <ToastRegion toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((item) => item.id !== id))} />
   </>;
-}
-
-function rememberCreatedDigest(storage: ReturnType<typeof ownerStorage>, project: MiniAppProject) {
-  try { storage.setItem(`created-digest:${project.id}`, "pending"); } catch { return; }
-  void cachedSourceDigest(project).then((digest) => {
-    try { if (storage.getItem(`created-digest:${project.id}`) === "pending") storage.setItem(`created-digest:${project.id}`, digest); } catch { /* The launch state remains available for this visit. */ }
-  }, () => { try { storage.removeItem(`created-digest:${project.id}`); } catch { /* Storage may be unavailable. */ } });
-}
-
-function removeWorkspaceItem(storage: ReturnType<typeof ownerStorage>, key: string) {
-  try { storage.removeItem(key); } catch { /* The remote delete already succeeded. */ }
 }

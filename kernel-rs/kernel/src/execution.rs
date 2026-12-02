@@ -4,8 +4,6 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// Durable module work is signalled by app ID and claimed from that app's database.
-/// The dispatcher keeps only ready owners in memory, never pending jobs.
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub enum WorkResource {
     Calls,
@@ -22,13 +20,12 @@ struct ReadyQueue {
     active_total: usize,
 }
 
-/// Fair, coalescing wake-up queues and capacity for each registered work resource.
 pub struct Dispatcher {
     queues: HashMap<WorkResource, Arc<WorkQueue>>,
 }
 
-#[derive(Default)]
 struct WorkQueue {
+    limits: WorkLimits,
     ready: Mutex<ReadyQueue>,
     changed: tokio::sync::Notify,
 }
@@ -47,7 +44,6 @@ impl WorkLimits {
     }
 }
 
-/// A module holds its turn until it finishes processing or gives up the job.
 #[must_use]
 pub(crate) struct WorkTurn {
     work: Arc<WorkQueue>,
@@ -77,17 +73,20 @@ impl Drop for WorkTurn {
 impl Default for Dispatcher {
     fn default() -> Self {
         let queues = crate::modules::work_resources()
-            .map(|resource| (resource, Arc::default()))
+            .map(|(resource, limits)| {
+                (resource, Arc::new(WorkQueue {
+                    limits,
+                    ready: Mutex::default(),
+                    changed: tokio::sync::Notify::new(),
+                }))
+            })
             .collect();
         Self { queues }
     }
 }
 
 impl Dispatcher {
-
-    /// Adds one ready app. Repeated signals coalesce by app ID.
-    /// Callers use IDs from a Deployment loaded or validated by the Kernel.
-    pub(crate) async fn wake(&self, resource: WorkResource, app: impl Into<String>) {
+    pub(crate) fn wake(&self, resource: WorkResource, app: impl Into<String>) {
         let work = &self.queues[&resource];
         let app = app.into();
         let mut queue = work.ready.lock().unwrap_or_else(|error| error.into_inner());
@@ -99,9 +98,9 @@ impl Dispatcher {
         work.changed.notify_waiters();
     }
 
-    /// Takes the first ready app with capacity. Every consumer of a resource uses the same limits.
-    pub(crate) async fn next_turn(&self, resource: WorkResource, limits: WorkLimits) -> WorkTurn {
+    pub(crate) async fn next_turn(&self, resource: WorkResource) -> WorkTurn {
         let work = &self.queues[&resource];
+        let limits = work.limits;
         loop {
             let notified = work.changed.notified();
             {
@@ -124,13 +123,28 @@ impl Dispatcher {
         }
     }
 
+    pub(crate) async fn next_due_turn(&self, resource: WorkResource, timers: &mut AppTimers) -> WorkTurn {
+        loop {
+            let Some(deadline) = timers.next_deadline() else {
+                return self.next_turn(resource).await;
+            };
+            tokio::select! {
+                turn = self.next_turn(resource) => return turn,
+                _ = tokio::time::sleep_until(deadline.into()) => {
+                    for app in timers.take_due(Instant::now()) {
+                        self.wake(resource, app);
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) async fn next(&self, resource: WorkResource) -> String {
-        self.next_turn(resource, WorkLimits::SERIAL).await.app.clone()
+        self.next_turn(resource).await.app.clone()
     }
 }
 
-/// Keeps one timer per app and moves it earlier when a new deadline arrives.
 #[derive(Default)]
 pub struct AppTimers {
     deadlines: BTreeMap<String, Instant>,
@@ -145,7 +159,7 @@ impl AppTimers {
             .or_insert(deadline);
     }
 
-    pub fn next_deadline(&self) -> Option<Instant> {
+    fn next_deadline(&self) -> Option<Instant> {
         self.deadlines.values().copied().min()
     }
 
@@ -169,7 +183,7 @@ impl AppTimers {
         self.reset_retries(app);
     }
 
-    pub fn take_due(&mut self, now: Instant) -> Vec<String> {
+    fn take_due(&mut self, now: Instant) -> Vec<String> {
         let due: Vec<String> = self
             .deadlines
             .iter()
@@ -183,28 +197,39 @@ impl AppTimers {
     }
 }
 
-/// Identity and bounded authority carried by one Kernel operation.
-/// The release is pinned by the caller before this value is created.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
     pub app: String,
     pub release: String,
     pub actor: Actor,
-    pub limits: Limits,
     operations: BTreeSet<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits {
-    pub max_operations: usize,
-    pub max_input_bytes: usize,
-    pub deadline: Option<std::time::Instant>,
+pub(crate) trait TransactionEffect {
+    fn prepare(&self, transaction: &EffectTransaction<'_>) -> rusqlite::Result<()>;
 }
 
-/// A Kernel-owned effect that must be prepared on the operation's SQLite
-/// connection before commit. Implementations own their table and validation.
-pub trait TransactionEffect {
-    fn prepare(&self, connection: &rusqlite::Connection) -> rusqlite::Result<()>;
+pub(crate) struct EffectTransaction<'a>(&'a rusqlite::Connection);
+
+impl std::ops::Deref for EffectTransaction<'_> {
+    type Target = rusqlite::Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+    }
+}
+
+pub(crate) fn prepare_effect(
+    connection: &rusqlite::Connection,
+    effect: &impl TransactionEffect,
+) -> rusqlite::Result<()> {
+    if connection.is_autocommit() {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some("A transaction effect requires an open SQLite transaction.".into()),
+        ));
+    }
+    effect.prepare(&EffectTransaction(connection))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,6 +277,11 @@ pub struct AuthorizedAction<'a> {
     actor: &'a Actor,
 }
 
+pub(crate) struct PermittedOperation<'a> {
+    name: &'a str,
+    actor: &'a Actor,
+}
+
 impl AuthorizedAction<'_> {
     pub fn binding_id(&self) -> Option<&str> {
         self.actor.binding_id()
@@ -286,31 +316,32 @@ impl Context {
             app: app.into(),
             release: release.into(),
             actor,
-            limits: Limits {
-                max_operations: 64,
-                max_input_bytes: 1024 * 1024,
-                deadline: None,
-            },
             operations: operations.into_iter().collect(),
         }
     }
 
-    pub fn with_limits(mut self, limits: Limits) -> Self {
-        self.limits = limits;
-        self
+    pub(crate) fn operation(&self, name: &str) -> Option<PermittedOperation<'_>> {
+        Some(PermittedOperation {
+            name: self.operations.get(name)?,
+            actor: &self.actor,
+        })
     }
 
-    pub fn permits(&self, operation: &str) -> bool {
-        self.operations.contains(operation)
-    }
-
-    /// Check the action's declared actor class after checking this context's
-    /// operation allowlist. Module-specific access checks still run separately.
     pub fn authorize_action(&self, name: &str, access: &str) -> Result<AuthorizedAction<'_>, AuthorizationError> {
-        if !self.permits(name) {
-            return Err(AuthorizationError::OperationNotAllowed);
-        }
-        match (&self.actor, access) {
+        self.operation(name)
+            .ok_or(AuthorizationError::OperationNotAllowed)?
+            .authorize_action(access)
+    }
+}
+
+impl<'a> PermittedOperation<'a> {
+    pub(crate) fn name(&self) -> &'a str {
+        self.name
+    }
+
+    pub(crate) fn authorize_action(self, access: &str) -> Result<AuthorizedAction<'a>, AuthorizationError> {
+        let Self { actor, .. } = self;
+        match (actor, access) {
             (_, "anonymous") => Ok(()),
             (Actor::Job { .. }, "scheduled") => Ok(()),
             (
@@ -330,7 +361,7 @@ impl Context {
             }
             _ => Err(AuthorizationError::InvalidAccess),
         }?;
-        Ok(AuthorizedAction { actor: &self.actor })
+        Ok(AuthorizedAction { actor })
     }
 }
 
@@ -488,30 +519,29 @@ mod tests {
     #[tokio::test]
     async fn dispatcher_gives_a_ready_app_a_turn_while_another_app_is_saturated() {
         let dispatcher = Dispatcher::default();
-        let resource = WorkResource::Calls;
-        let limits = WorkLimits::new(NonZeroUsize::new(2).unwrap(), NonZeroUsize::MIN);
-        dispatcher.wake(resource, "app-a").await;
-        let a = dispatcher.next_turn(resource, limits).await;
+        let resource = WorkResource::Documents;
+        dispatcher.wake(resource, "app-a");
+        let a = dispatcher.next_turn(resource).await;
         assert_eq!(a.app(), "app-a");
         for _ in 0..100 {
-            dispatcher.wake(resource, "app-a").await;
+            dispatcher.wake(resource, "app-a");
         }
-        dispatcher.wake(resource, "app-b").await;
-        dispatcher.wake(WorkResource::Notices, "mail-app").await;
+        dispatcher.wake(resource, "app-b");
+        dispatcher.wake(WorkResource::Notices, "mail-app");
 
-        let b = dispatcher.next_turn(resource, limits).await;
+        let b = dispatcher.next_turn(resource).await;
         assert_eq!(b.app(), "app-b");
         assert_eq!(dispatcher.next(WorkResource::Notices).await, "mail-app");
 
-        dispatcher.wake(resource, "app-c").await;
+        dispatcher.wake(resource, "app-c");
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-        let mut pending = std::pin::pin!(dispatcher.next_turn(resource, limits));
+        let mut pending = std::pin::pin!(dispatcher.next_turn(resource));
         assert!(std::future::Future::poll(pending.as_mut(), &mut context).is_pending());
         drop(b);
         let c = pending.await;
         assert_eq!(c.app(), "app-c");
 
-        let mut retried = std::pin::pin!(dispatcher.next_turn(resource, limits));
+        let mut retried = std::pin::pin!(dispatcher.next_turn(resource));
         assert!(std::future::Future::poll(retried.as_mut(), &mut context).is_pending());
         drop(a);
         assert_eq!(retried.await.app(), "app-a");
@@ -538,7 +568,7 @@ mod tests {
                 .unwrap()
         };
         for app in scan() {
-            dispatcher.wake(WorkResource::Calls, app).await;
+            dispatcher.wake(WorkResource::Calls, app);
         }
 
         let mut handled = BTreeSet::new();
@@ -590,6 +620,25 @@ mod tests {
             timers.next_deadline(),
             Some(now + std::time::Duration::from_secs(25))
         );
+    }
+
+    #[tokio::test]
+    async fn a_due_retry_receives_one_turn_through_the_dispatcher() {
+        let dispatcher = Dispatcher::default();
+        let resource = WorkResource::Calls;
+        let mut timers = AppTimers::default();
+        let now = Instant::now();
+        timers.schedule("app-a".into(), now);
+        timers.schedule("app-a".into(), now + std::time::Duration::from_secs(30));
+        let retry = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            dispatcher.next_due_turn(resource, &mut timers),
+        ).await.unwrap();
+        assert_eq!(retry.app(), "app-a");
+        assert_eq!(timers.next_deadline(), None);
+        drop(retry);
+        dispatcher.wake(resource, "app-b");
+        assert_eq!(dispatcher.next_due_turn(resource, &mut timers).await.app(), "app-b");
     }
 
     #[test]

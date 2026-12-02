@@ -15,9 +15,9 @@ class ProbeFailure(Exception):
 
 
 def probe(args):
-    # A named profile selects each identity. Environment credentials can belong to the operator.
+    profile_inputs = {"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CA_BUNDLE"}
     env = {k: v for k, v in os.environ.items() if not k.startswith("AWS_") or k in
-           {"AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CA_BUNDLE"}}
+           profile_inputs}
     env.update(AWS_EC2_METADATA_DISABLED="true", AWS_PAGER="", AWS_MAX_ATTEMPTS="1")
     command = ["aws", "--region", args.region, "--output", "json"]
     if args.endpoint:
@@ -39,7 +39,7 @@ def probe(args):
 
     if args.reader == args.writer:
         raise ProbeFailure("profiles-must-differ")
-    count = 0
+    counts = {"canariesReadBack": 0, "deniedDeleteRequests": 0, "deniedReaderWrites": 0}
     with TemporaryDirectory(prefix="konae-canary-") as tmp:
         body = Path(tmp) / "canary"
         body.write_bytes(secrets.token_bytes(32))
@@ -52,14 +52,17 @@ def probe(args):
                 raise ProbeFailure("bucket-versioning-required")
             for options in [[], ["--version-id", version], ["--version-id", version, "--bypass-governance-retention"]]:
                 s3(args.writer, "delete-object", key, *options, denied=True)
-                count += 1
-            s3(args.reader, "put-object", key, "--body", str(body), denied=True)
-            s3(args.reader, "delete-object", key, "--version-id", version, denied=True)
+                counts["deniedDeleteRequests"] += 1
+            reader_writes = [("put-object", "--body", str(body)), ("delete-object",), ("delete-object", "--version-id", version)]
+            for operation, *options in reader_writes:
+                s3(args.reader, operation, key, *options, denied=True)
+                counts["deniedReaderWrites"] += 1
             restored = Path(tmp) / "readback"
             current = s3(args.reader, "get-object", key, str(restored))
             if current.get("VersionId") != version or restored.read_bytes() != body.read_bytes():
                 raise ProbeFailure("current-version-changed")
-    return count
+            counts["canariesReadBack"] += 1
+    return counts
 
 
 if __name__ == "__main__":
@@ -70,8 +73,7 @@ if __name__ == "__main__":
     parser.add_argument("--region", default="us-east-1")
     args = parser.parse_args()
     try:
-        count = probe(args)
-        print(json.dumps({"result": "passed", "canariesReadBack": 2, "deniedDeleteRequests": count, "deniedReaderWrites": 4}))
+        print(json.dumps({"result": "passed", **probe(args)}))
     except (ProbeFailure, OSError, ValueError, subprocess.SubprocessError) as error:
         print(json.dumps({"result": "failed", "reason": str(error) if isinstance(error, ProbeFailure) else type(error).__name__}))
         sys.exit(1)

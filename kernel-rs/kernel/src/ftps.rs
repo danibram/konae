@@ -103,6 +103,26 @@ struct BoundUser {
     deployment: Arc<Deployment>,
 }
 
+pub(crate) struct LegacyIntakeBinding<'a> {
+    deployment: &'a Deployment,
+    source_id: &'a str,
+}
+
+impl<'a> LegacyIntakeBinding<'a> {
+    pub(crate) fn target(self) -> (&'a Deployment, &'a str) {
+        (self.deployment, self.source_id)
+    }
+}
+
+impl BoundUser {
+    fn legacy_intake_binding(&self) -> Option<LegacyIntakeBinding<'_>> {
+        self.legacy.as_ref().map(|credential| LegacyIntakeBinding {
+            deployment: &self.deployment,
+            source_id: &credential.source_id,
+        })
+    }
+}
+
 impl fmt::Debug for BoundUser {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BoundUser")
@@ -150,63 +170,22 @@ impl fmt::Debug for BackendState {
 
 struct StagedFile {
     path: PathBuf,
-    file: Option<tokio::fs::File>,
-}
-
-struct UploadReservation {
-    root: PathBuf,
-    app_id: String,
-    credential_id: String,
-    upload_id: String,
-    finished: bool,
-}
-
-impl UploadReservation {
-    fn finish(&mut self, accepted: bool) {
-        self.finished = credentials::finish(
-            &self.root,
-            &self.app_id,
-            &self.credential_id,
-            &self.upload_id,
-            accepted,
-        )
-        .is_ok();
-    }
-}
-
-impl Drop for UploadReservation {
-    fn drop(&mut self) {
-        if self.finished {
-            return;
-        }
-        let root = std::mem::take(&mut self.root);
-        let app = std::mem::take(&mut self.app_id);
-        let credential = std::mem::take(&mut self.credential_id);
-        let upload = std::mem::take(&mut self.upload_id);
-        tokio::task::spawn_blocking(move || {
-            let _ = credentials::finish(&root, &app, &credential, &upload, false);
-        });
-    }
 }
 
 impl StagedFile {
-    fn create(staging: &Path) -> std::io::Result<Self> {
+    fn open(staging: &Path) -> std::io::Result<(std::fs::File, Self)> {
         std::fs::create_dir_all(staging)?;
         let path = staging.join(format!("{}.part", Uuid::new_v4()));
         let file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)?;
-        Ok(Self {
-            path,
-            file: Some(tokio::fs::File::from_std(file)),
-        })
+        Ok((file, Self { path }))
     }
 }
 
 impl Drop for StagedFile {
     fn drop(&mut self) {
-        drop(self.file.take());
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -260,11 +239,11 @@ async fn stage(
     max_bytes: u64,
 ) -> std::result::Result<(StagedFile, u64), FsError> {
     let staging = staging.to_owned();
-    // The open task owns cleanup even if the transfer stops before it receives the file.
-    let mut staged = tokio::task::spawn_blocking(move || StagedFile::create(&staging))
+    let (file, staged) = tokio::task::spawn_blocking(move || StagedFile::open(&staging))
         .await
         .map_err(|error| FsError::Local(format!("Could not open FTPS staging file: {error}")))?
         .map_err(file_error)?;
+    let mut file = tokio::fs::File::from_std(file);
     let mut total = 0u64;
     let mut buffer = [0u8; 64 * 1024];
     loop {
@@ -278,18 +257,8 @@ async fn stage(
         if total > max_bytes {
             return Err(FsError::QuotaExceeded);
         }
-        staged
-            .file
-            .as_mut()
-            .ok_or_else(|| FsError::Local("FTPS staging file was closed".into()))?
-            .write_all(&buffer[..count])
-            .await
-            .map_err(file_error)?;
+        file.write_all(&buffer[..count]).await.map_err(file_error)?;
     }
-    let mut file = staged
-        .file
-        .take()
-        .ok_or_else(|| FsError::Local("FTPS staging file was closed".into()))?;
     file.flush().await.map_err(file_error)?;
     file.sync_all().await.map_err(file_error)?;
     drop(file);
@@ -489,14 +458,12 @@ impl Backend for BackendState {
             }
         }
         let (staged, bytes) = stage(data, &self.staging, self.max_upload_bytes).await?;
-        if let Some(legacy) = &user.legacy {
-            crate::file_intake::accept_staged(
+        if let Some(binding) = user.legacy_intake_binding() {
+            crate::file_intake::accept_legacy_ftps_staged(
                 &self.state,
-                &user.deployment,
-                &legacy.source_id,
+                binding,
                 &staged.path,
                 &relative_path,
-                None,
             )
             .await
             .map_err(|error| {
@@ -523,27 +490,13 @@ impl Backend for BackendState {
             let root = self.state.data_root.clone();
             let app_id = user.deployment.id.clone();
             let owner_id = credential.user_id.clone();
-            if !credentials::reserve(
-                &root,
-                &app_id,
-                &credential.id,
-                credential.generation,
-                &upload_id,
-                owner_id.as_deref(),
-            )
-            .map_err(|error| FsError::Local(format!("Could not reserve FTPS upload: {error:#}")))?
-            {
+            let Some(reservation) = credentials::reserve_upload(&root, credential, &upload_id)
+                .map_err(|error| FsError::Local(format!("Could not reserve FTPS upload: {error:#}")))?
+            else {
                 return Err(FsError::PermissionDenied);
-            }
-            let mut reservation = UploadReservation {
-                root: root.clone(),
-                app_id: app_id.clone(),
-                credential_id: credential.id.clone(),
-                upload_id: upload_id.clone(),
-                finished: false,
             };
-            let auth_root = root.clone();
-            let auth_app = app_id.clone();
+            let auth_root = root;
+            let auth_app = app_id;
             let auth_credential = credential.clone();
             let auth_upload = upload_id.clone();
             let auth_state = self.state.clone();
@@ -769,7 +722,6 @@ impl Drop for Runtime {
     }
 }
 
-/// Loads installation-only FTPS settings and starts the optional listener.
 pub async fn start(state: &AppState) -> Result<Option<Runtime>> {
     let settings_path = state.data_root.join(SETTINGS_FILE);
     let bytes = match tokio::fs::read(&settings_path).await {
@@ -1190,7 +1142,6 @@ async fn active_deployment(state: &AppState, observed: &Deployment) -> Result<De
         .context("Deployment changed or stopped while handling FTPS credentials.")
 }
 
-/// Issues one short-lived FTPS ticket for an authenticated app account.
 pub async fn issue_member_upload(
     state: &AppState,
     deployment: &Deployment,
@@ -1203,7 +1154,7 @@ pub async fn issue_member_upload(
         "An app account is required for FTPS uploads."
     );
     let endpoint = endpoint_for_credentials(&state.data_root)?;
-    let _lock = crate::database_lock(state, &deployment.id).await;
+    let lock = crate::database_lock(state, &deployment.id).await;
     let active = active_deployment(state, deployment).await?;
     crate::modules::require_on(&active.modules, "files")?;
     let target = crate::ftps_declaration::published_destination(&active, destination)
@@ -1215,7 +1166,7 @@ pub async fn issue_member_upload(
         ),
         "FTPS destination requires an app user."
     );
-    let _identity = crate::database_lock(state, &format!("identity:{}", active.id)).await;
+    let identity = crate::database_lock(state, &format!("identity:{}", active.id)).await;
     ensure!(
         crate::accounts::app_store(state, &active)?.is_active(user_id)?,
         "Only an active app account can request an FTPS upload."
@@ -1237,10 +1188,16 @@ pub async fn issue_member_upload(
         .is_some(),
         "FTPS credential read-back failed."
     );
-    Ok(credential_result(issued, &endpoint, &active))
+    let upload_id = issued.upload_id.clone();
+    let response = credential_result(issued, &endpoint, &active);
+    drop(identity);
+    drop(lock);
+    if let Some(upload_id) = upload_id {
+        member_upload_status(state, deployment, user_id, &upload_id).await?;
+    }
+    Ok(response)
 }
 
-/// Reads a member ticket's status from the Files receipt, which is authoritative after a crash.
 pub async fn member_upload_status(
     state: &AppState,
     deployment: &Deployment,
@@ -1251,26 +1208,19 @@ pub async fn member_upload_status(
     let active = active_deployment(state, deployment).await?;
     let ticket = credentials::ticket_status(&state.data_root, upload_id, &active.id, user_id)?;
     crate::files::reconcile_ftps_uploads(state, &active).await?;
-    let file_id =
-        crate::files::ftps_upload_file_id(&state.data_root, &active.id, user_id, upload_id)?;
-    if file_id.is_some() {
+    if let Some(file_id) =
+        crate::files::ftps_upload_file_id(&state.data_root, &active.id, user_id, upload_id)?
+    {
         if ticket.is_some() {
             let _ = credentials::mark_receipt(&state.data_root, &active.id, upload_id)?;
         }
         state.app_recovery.verify_available(&active.id).await?;
         return Ok(json!({"uploadId": upload_id, "status": "complete", "fileId": file_id}));
     }
-    let (expired, consumed) = ticket.context("FTPS upload not found.")?;
-    if consumed {
-        return Ok(json!({"uploadId": upload_id, "status": "complete"}));
-    }
-    if expired {
-        return Ok(json!({"uploadId": upload_id, "status": "expired"}));
-    }
-    Ok(json!({"uploadId": upload_id, "status": "pending"}))
+    let status = ticket.context("FTPS upload not found.")?.name();
+    Ok(json!({"uploadId": upload_id, "status": status}))
 }
 
-/// Runs owner operations after the MCP layer has checked manage_users.
 pub async fn owner_credentials_call(
     state: &AppState,
     deployment: &Deployment,
@@ -1369,6 +1319,34 @@ pub async fn owner_credentials_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn abandoned_staging_open_removes_the_temporary_file() {
+        let staging = std::env::temp_dir().join(format!("konae-ftps-stage-{}", Uuid::new_v4()));
+        let (opened_tx, opened_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let task = tokio::task::spawn_blocking({
+            let staging = staging.clone();
+            move || {
+                let opened = StagedFile::open(&staging).unwrap();
+                opened_tx.send(opened.1.path.clone()).unwrap();
+                release_rx.recv().unwrap();
+                opened
+            }
+        });
+        let path = opened_rx.await.unwrap();
+        assert!(path.is_file());
+        drop(task);
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while path.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::remove_dir(staging).unwrap();
+    }
 
     #[test]
     fn normalizes_device_paths_and_rejects_root() {

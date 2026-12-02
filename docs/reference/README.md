@@ -64,13 +64,13 @@ The setup key never authenticates a tool. Konae refuses to start on a reachable 
 | --- | --- |
 | A missing or unknown token | The plain 401 |
 | An expired token | 401 with the time it expired and the way back |
-| A tool the credential does not list | `Unknown tool or insufficient permission.` and the permission it needs |
+| A tool the credential does not list | `Unknown tool or insufficient permission.` with a remedy when available |
 | A project outside a token limited to some projects | `Project is outside this token's grants.` Such a token cannot create projects either |
 
 A missing permission names its fix, such as:
 
 ```text
-app_invitations_create needs a credential with manage_users. Run konae login with --manage-users, or use a token from token_create that includes it.
+app_invitations_create needs a credential with manage_users. Run konae login --browser --manage-users --url <installation URL> --dir <folder>, or use a token from token_create that includes it.
 ```
 
 ## Read next

@@ -8,7 +8,7 @@ Each record states one standing decision as it holds now, with its reason and th
 | [0002](0002-browsers-reach-data-through-named-server-actions-and-owners-through-konae.md) | Browsers reach data only through named Server Actions; the Kernel owns visibility and the Signup Policy; owners operate through Konae's MCP; hosted code stays on its own origin |
 | [0003](0003-an-account-proves-its-email-before-it-holds-a-session.md) | One verified account core for owners and app users; invitations; owner admission; Google sign-in with the app's own client |
 | [0004](0004-the-gate-and-the-kernel-refuse-with-the-same-code-and-words.md) | The Validation Gate and the Kernel share every rule, the query bound and one table of refusal codes |
-| [0005](0005-schema-sql-is-the-only-model-and-a-release-is-all-or-nothing.md) | `schema.sql` is the only model and the Kernel derives the change; a release swaps everything or nothing; WAL with kept connections |
+| [0005](0005-schema-sql-is-the-only-model-and-a-release-is-all-or-nothing.md) | `schema.sql` is the only model and the Kernel derives the change; release staging, rollback and recovery; WAL with kept connections |
 | [0006](0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md) | `dist/` is the publishing contract and its static rules; the editor builds in the browser; npm packages through `package.json` |
 | [0007](0007-the-build-agent-edits-a-scratch-copy-and-operates-through-the-owners-mcp.md) | The build agent runs in the browser, edits a scratch copy behind the Gate, and uses the owner's MCP pinned to the open project |
 | [0008](0008-an-app-leaves-by-export-and-returns-by-import.md) | Export and import of the app folder; maintenance; copies, restore and the revocation record |
@@ -18,9 +18,9 @@ Each record states one standing decision as it holds now, with its reason and th
 | [0012](0012-email-leaves-through-one-queue-to-addresses-the-app-has-proved.md) | One persistent mail queue with limits; a mutation's notice to the contact email, the actor or the accounts its rows name |
 | [0013](0013-http-routes-take-named-callers-and-calls-leave-through-the-kernel.md) | HTTP routes, callers, API keys, signature schemes and secrets; call actions the Kernel queues and sends |
 | [0014](0014-an-app-answers-on-its-hostname-a-custom-domain-or-a-path.md) | `KONAE_DOMAIN` names the hosts; a custom domain proved by TXT; a path address on a shared origin the owner accepts |
-| [0015](0015-an-app-turns-on-the-modules-it-uses.md) | Proposed. A module is one capability of an app; `konae.json` holds state for modules whose switch is available; two tools manage it |
-| [0016](0016-an-app-is-listed-in-search-only-when-its-owner-turns-that-on.md) | Proposed. The `seo` module: `noindex` unless the owner turns listing on; the owner chooses the canonical address; the Kernel writes the card, `robots.txt` and the sitemap |
-| [0017](0017-a-query-may-answer-a-page-path.md) | Proposed. An anonymous query may declare a page path with parameters, and the Kernel writes the row's title and card |
+| [0015](0015-an-app-turns-on-the-modules-it-uses.md) | `konae.json` holds state for modules with a switch. Two tools manage each module |
+| [0016](0016-an-app-is-listed-in-search-only-when-its-owner-turns-that-on.md) | The owner turns on `seo` and can choose the canonical address. The Kernel writes the card, `robots.txt`, and the sitemap |
+| [0017](0017-a-query-may-answer-a-page-path.md) | An anonymous query may declare a page path with parameters, and the Kernel writes the row's title and card |
 | [0018](0018-typescript-functions-load-on-demand-and-use-kernel-services.md) | Experimental. Funciones TypeScript con carga bajo demanda, Server Actions y traslado entre instalaciones |
 | [0019](0019-functions-stream-request-bodies-with-bounded-ipc.md) | Functions transmiten cuerpos HTTP por chunks binarios, con contabilidad de bytes, backpressure y fingerprints versionados |
 | [0020](0020-wasm-functions-runner.md) | Functions can run in a WASM runner behind the shared contract |

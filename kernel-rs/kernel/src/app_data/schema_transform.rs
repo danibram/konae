@@ -22,7 +22,6 @@ const MAX_STATEMENTS: usize = 100;
 const MAX_STATEMENT_BYTES: usize = 20_000;
 const MAX_DOCUMENT_BYTES: usize = 20 * 1024 * 1024;
 const MAX_ROWS: u64 = 100_000;
-const MAX_SQLITE_BYTES: i32 = 2 * 1024 * 1024;
 const STATE_TABLE: &str = "__konae_schema_state";
 const HISTORY_TABLE: &str = "__konae_schema_history";
 
@@ -82,9 +81,7 @@ pub struct PlannedTransition {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
-    /// Digests for every definition in file order, including applied entries.
     pub ordered_definition_digests: Vec<String>,
-    /// Entries that still need to run, in predecessor order.
     pub transitions: Vec<PlannedTransition>,
     pub current_fingerprint: String,
     pub final_fingerprint: String,
@@ -121,7 +118,6 @@ fn after_error(message: impl Into<String>) -> Refusal {
     refuse(AFTER_MISMATCH, message)
 }
 
-/// Parses and statically checks the bounded v1 file.
 pub fn parse(source: &str) -> Result<Definition, Refusal> {
     if source.len() > MAX_DOCUMENT_BYTES {
         return Err(invalid(format!(
@@ -423,10 +419,6 @@ fn is_forbidden_object(name: &str) -> bool {
     )
 }
 
-/// SHA-256 of sorted SQLite definitions. Names are sorted case-insensitively;
-/// each definition uses the existing SQL tokenizer, which drops whitespace
-/// and comments, normalizes identifiers and keywords, and preserves literal
-/// string case. It does not claim equivalence beyond those token rules.
 pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
     let mut statement = connection.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'")
         .map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?;
@@ -501,8 +493,6 @@ pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
     Ok(format!("sha256:{}", hex::encode(hash.finalize())))
 }
 
-/// Fingerprints the schema produced by the same safe loader used for
-/// `schema.sql`, without touching an app database.
 pub fn fingerprint_schema(schema: &str) -> Result<String, Refusal> {
     let connection = schema_change::Scratch::connection(schema)
         .map_err(|error| invalid(format!("schema.sql is invalid: {error}")))?;
@@ -539,8 +529,6 @@ fn refuse_stored_trigger_or_view(connection: &Connection) -> Result<(), Refusal>
     Ok(())
 }
 
-/// Reads the app database's portable transition journal. No tables means an
-/// untracked legacy app; exactly one of the pair is a damaged journal.
 pub fn load_history(connection: &Connection) -> Result<HistoryState, Refusal> {
     let state_exists = object_exists(connection, STATE_TABLE)?;
     let history_exists = object_exists(connection, HISTORY_TABLE)?;
@@ -630,8 +618,6 @@ fn object_exists(connection: &Connection, name: &str) -> Result<bool, Refusal> {
         })
 }
 
-/// Refuses an app-folder load that omits a document after a transition journal
-/// has been created. Folder/import wiring calls this when the file is absent.
 pub fn check_document_presence(
     connection: &Connection,
     document_present: bool,
@@ -645,8 +631,6 @@ pub fn check_document_presence(
     Ok(())
 }
 
-/// Builds a static, read-only plan against the current DB fingerprint and
-/// journal. It does not execute SQL or change either metadata table.
 pub fn plan(connection: &Connection, definition: &Definition) -> Result<Plan, Refusal> {
     refuse_stored_trigger_or_view(connection)?;
     validate_definition(definition)?;
@@ -763,9 +747,6 @@ fn definition_digest(transition: &Transition) -> Result<String, Refusal> {
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
-/// Initializes a genuinely fresh database from final schema and records every
-/// supplied transition as baseline-skipped. Fresh means no user schema; rows
-/// in unrelated stores do not affect this decision.
 pub fn initialize_fresh_baseline(
     transaction: &Transaction<'_>,
     definition: &Definition,
@@ -780,7 +761,9 @@ pub fn initialize_fresh_baseline(
             "A fresh schema baseline cannot replace an existing transformation journal.",
         ));
     }
-    if !user_schema_is_empty(transaction)? {
+    if !user_schema_is_empty(transaction)
+        .map_err(|error| history_error(format!("Cannot inspect the app schema: {error}")))?
+    {
         return Err(history_error(
             "A fresh schema baseline requires a database with no app tables or indexes.",
         ));
@@ -822,12 +805,11 @@ pub fn initialize_fresh_baseline(
     Ok(applied)
 }
 
-fn user_schema_is_empty(connection: &Connection) -> Result<bool, Refusal> {
-    let count: i64 = connection.query_row(
-        &format!("SELECT count(*) FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({0}) AND lower(tbl_name) NOT IN ({0})", crate::modules::reserved_sql_names()),
+pub(super) fn user_schema_is_empty(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row(
+        &format!("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({0}) AND lower(tbl_name) NOT IN ({0}))", crate::modules::reserved_sql_names()),
         [], |row| row.get(0),
-    ).map_err(|error| history_error(format!("Cannot inspect the app schema: {error}")))?;
-    Ok(count == 0)
+    )
 }
 
 fn apply_initial_schema(transaction: &Transaction<'_>, schema: &str) -> Result<(), Refusal> {
@@ -845,9 +827,6 @@ fn apply_initial_schema(transaction: &Transaction<'_>, schema: &str) -> Result<(
     })
 }
 
-/// Applies a previously planned transition chain inside the caller's outer
-/// transaction. On error, the caller must roll back that transaction. This
-/// function clears its authorizer and deadline but never commits.
 pub fn apply_in_transaction(
     transaction: &Transaction<'_>,
     plan: &Plan,
@@ -913,7 +892,7 @@ pub fn apply_in_transaction(
     transaction
         .set_limit(
             rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
-            MAX_SQLITE_BYTES,
+            super::database::MAX_SQLITE_VALUE_BYTES,
         )
         .map_err(|error| {
             refused(format!(
@@ -944,8 +923,6 @@ pub fn apply_in_transaction(
                         planned.transition.id
                     ))
                 })?;
-                // total_changes counts INSERT/UPDATE row writes, including
-                // trigger effects. SQLite DDL statements count as zero.
                 let changed = transaction.total_changes().saturating_sub(before_changes) as u64;
                 affected_rows = affected_rows.saturating_add(changed);
                 if affected_rows > planned.transition.max_rows {
@@ -1107,9 +1084,6 @@ fn transform_authorizer(context: AuthContext<'_>) -> Authorization {
         AuthAction::AlterTable { table_name, .. } if is_internal_name(table_name) => {
             Authorization::Deny
         }
-        // SQLite reports sqlite_master inserts/updates while carrying out
-        // approved CREATE/ALTER statements. Static parsing rejects direct
-        // author SQL writes to those tables before the authorizer runs.
         AuthAction::CreateTable { .. }
         | AuthAction::CreateIndex { .. }
         | AuthAction::AlterTable { .. }

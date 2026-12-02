@@ -9,15 +9,13 @@ use crate::{
 };
 use super::settings::released_settings;
 
-/// Persists the applied Deployment while keeping editable settings.
 pub async fn persist_deployment(state: &AppState, deployment: &Deployment) -> Result<()> {
     let id = &deployment.id;
-    let _serve = crate::AppLock::Serving.acquire(state, id, true).await;
-    let _database = crate::database_lock(state, id).await;
+    let _switch = crate::app_data::lock_release_switch(state, id).await;
     state.app_recovery.ensure_available(id)?;
     let previous = Recorded::read(&state.data_root, id).await;
     let result = async {
-        persist_applied(state, deployment, None, None).await?;
+        persist_applied(state, deployment, None, SchemaTransforms::Preserve).await?;
         let references = crate::installation::source_objects::capture_configuration(&state.data_root, id).await?;
         let protected = state.app_recovery.protects(id);
         anyhow::ensure!(protected || references.is_none(),
@@ -42,16 +40,20 @@ pub async fn persist_deployment(state: &AppState, deployment: &Deployment) -> Re
     result
 }
 
-/// Records the artifact currently in a folder without replacing its saved draft.
 pub async fn persist_folder_snapshot(state: &AppState, deployment: &Deployment, artifact_digest: &str) -> Result<()> {
-    persist_applied(state, deployment, Some(artifact_digest), None).await
+    persist_applied(state, deployment, Some(artifact_digest), SchemaTransforms::Preserve).await
 }
 
 pub async fn persist_folder_snapshot_with_transforms(state: &AppState, deployment: &Deployment, artifact_digest: &str, schema_transforms: Option<&str>) -> Result<()> {
-    persist_applied(state, deployment, Some(artifact_digest), Some(schema_transforms)).await
+    persist_applied(state, deployment, Some(artifact_digest), SchemaTransforms::Replace(schema_transforms)).await
 }
 
-async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_digest: Option<&str>, schema_transforms: Option<Option<&str>>) -> Result<()> {
+enum SchemaTransforms<'a> {
+    Preserve,
+    Replace(Option<&'a str>),
+}
+
+async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_digest: Option<&str>, schema_transforms: SchemaTransforms<'_>) -> Result<()> {
     let mut settings = match Settings::read(&state.data_root, &deployment.id) {
         Ok(settings) => settings,
         Err(_) if !layout::settings(&state.data_root, &deployment.id).exists() => Settings::of(deployment),
@@ -76,18 +78,16 @@ async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_dig
     settings.manifest = crate::sources::manifest_without_runtime(&settings.manifest);
     let mut released = released_settings(deployment);
     if released.schema_sql.trim().is_empty() { released.schema_sql = recovered.schema_sql; }
-    if let Some(schema_transforms) = schema_transforms {
-        released.schema_transforms = schema_transforms.map(str::to_owned);
-    } else if released.schema_transforms.is_none() {
-        released.schema_transforms = recovered.schema_transforms;
-    }
+    released.schema_transforms = match schema_transforms {
+        SchemaTransforms::Preserve => released.schema_transforms.or(recovered.schema_transforms),
+        SchemaTransforms::Replace(replacement) => replacement.map(str::to_owned),
+    };
     if released.source_digest.is_none() { released.source_digest = recovered.source_digest; }
     released.artifact_digest = artifact_digest.map(str::to_owned).or(recovered.artifact_digest);
     settings.released = Some(released.clone());
     persist_settings_and_record(&state.data_root, deployment, settings, released).await
 }
 
-/// Persists the new source and artifact state after a successful release.
 pub async fn persist_release(state: &AppState, deployment: &Deployment, artifact_digest: &str, directories: &[String], schema_transforms: Option<&str>, initial_modules: Option<&std::collections::BTreeMap<String, Value>>) -> Result<()> {
     persist_release_at(&state.data_root, deployment, artifact_digest, directories, schema_transforms, initial_modules).await
 }
@@ -151,7 +151,6 @@ async fn restore_optional(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
     Ok(())
 }
 
-/// Writes the Deployment's two files without a runtime, for tests that seed a volume.
 #[cfg(any(test, feature = "testing"))]
 pub fn write_record_for_test(root: &Path, deployment: &Deployment) {
     let installed = Installed {
@@ -168,9 +167,6 @@ pub fn write_record_for_test(root: &Path, deployment: &Deployment) {
     std::fs::write(layout::record(root, &deployment.id), serde_json::to_vec(&installed).unwrap()).unwrap();
 }
 
-/// Reads every published app on the volume. A folder without a Deployment
-/// record is an app that was never published. A Kernel on a fresh volume
-/// starts empty; the `restore` command installs copied folders first.
 pub async fn load_deployments(root: &Path, public_origin: &str) -> Result<HashMap<String, Deployment>> {
     let mut result = HashMap::new();
     let mut entries = tokio::fs::read_dir(layout::apps(root)).await?;

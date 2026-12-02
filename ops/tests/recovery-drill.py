@@ -113,6 +113,7 @@ def permissions(store):
            "--bucket", BUCKET, "--reader", "reader", "--writer"]
     success = json.loads(check([*cmd, "writer"], env))
     assert success["deniedDeleteRequests"] == 6
+    assert success["deniedReaderWrites"] == 6
     print(json.dumps(success), flush=True)
     unsafe = subprocess.run([*cmd, store.access], env=env, capture_output=True, timeout=120)
     assert unsafe.returncode and json.loads(unsafe.stdout)["reason"] == "writer-deleted-canary"
