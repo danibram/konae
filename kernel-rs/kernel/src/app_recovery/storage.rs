@@ -337,6 +337,15 @@ pub fn list_apps(root: &Path) -> Result<Vec<String>> {
     Ok(apps)
 }
 
+pub(crate) fn delete_app(db: &rusqlite::Connection, app: &str) -> Result<()> {
+    for table in ["installation_storage_apps", "installation_storage_pending_apps"] {
+        if crate::table_exists(db, table)? {
+            db.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [app])?;
+        }
+    }
+    Ok(())
+}
+
 fn list_catalog(root: &Path, table: &str) -> Result<Vec<String>> {
     let connection = super::open_read_only(&root.join("konae.sqlite"))?;
     let exists: bool = connection.query_row(

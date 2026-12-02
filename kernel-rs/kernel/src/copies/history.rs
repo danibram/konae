@@ -107,17 +107,38 @@ pub(crate) fn checked_record(dir: &Path, id: &str) -> Result<DatabaseBackup> {
     disk_record(dir, id).map(|v| v.0).map_err(|e| anyhow::anyhow!("{e:#}"))
 }
 
+pub(crate) fn add_empty_copy_marker(dir: &Path, id: &str) -> Result<()> {
+    let (_, files, _) = disk_record(dir, id)?;
+    if files.is_empty() {
+        let payload = dir.join(id);
+        fs::create_dir_all(&payload)?;
+        fs::write(payload.join(EMPTY), [])?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn copy_records(source: &Path, target: &Path) -> Result<()> {
     stage_records(source, target, |from, to| Ok(fs::copy(from, to)?))
 }
 
-pub(super) fn stage_records(source: &Path, target: &Path, mut copy: impl FnMut(&Path, &Path) -> Result<u64>) -> Result<()> {
+#[cfg(test)]
+pub(super) fn stage_records(source: &Path, target: &Path, copy: impl FnMut(&Path, &Path) -> Result<u64>) -> Result<()> {
+    stage_records_excluding(source, target, &std::collections::HashSet::new(), copy)
+}
+
+pub(super) fn stage_records_excluding(
+    source: &Path,
+    target: &Path,
+    excluded: &std::collections::HashSet<String>,
+    mut copy: impl FnMut(&Path, &Path) -> Result<u64>,
+) -> Result<()> {
     fs::create_dir_all(target)?;
     for entry in fs::read_dir(source)? {
         let name = entry?.file_name();
         if Path::new(&name).extension().is_none_or(|ext| ext != "json") { continue; }
         let id = name.to_str().context("Backup record filename must be UTF-8.")?.strip_suffix(".json").unwrap();
+        if excluded.contains(id) { continue; }
         let (backup, files, _) = disk_record(source, id).with_context(|| format!("Internal backup {id}"))?;
         if files.is_empty() {
             fs::create_dir(target.join(id))?;
@@ -239,4 +260,28 @@ pub(crate) async fn operator_command() -> Result<bool> {
     }
     ensure!(complete, "Some internal backup contents are missing or could not be verified.");
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_skips_partial_local_payload_when_a_remote_reference_replaces_it() {
+        let root = std::env::temp_dir().join(format!("copy-history-{}", uuid::Uuid::new_v4()));
+        let source = root.join("source");
+        let target = root.join("target");
+        fs::create_dir_all(source.join("partial")).unwrap();
+        fs::write(source.join("partial/part.sqlite"), b"partial").unwrap();
+        fs::write(source.join("partial.json"), b"invalid record").unwrap();
+        let excluded = std::collections::HashSet::from(["partial".to_owned()]);
+
+        stage_records_excluding(&source, &target, &excluded, |from, to| {
+            Ok(fs::copy(from, to)?)
+        })
+        .unwrap();
+
+        assert!(!target.join("partial.json").exists());
+        let _ = fs::remove_dir_all(root);
+    }
 }

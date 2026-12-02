@@ -116,7 +116,17 @@ async fn common_cut_keeps_wal_rollback_journal_and_reused_file_id() {
     writer
         .execute_batch("BEGIN IMMEDIATE; UPDATE seq SET n=2")
         .unwrap();
-    let views = pin(&f.state, &stage, &HashMap::new(), u64::MAX, 32, None, PAUSE)
+    let views = pin(
+        &f.state,
+        &stage,
+        &HashMap::new(),
+        u64::MAX,
+        32,
+        None,
+        &stage,
+        vec![],
+        PAUSE,
+    )
         .await
         .unwrap()
         .unwrap();
@@ -175,6 +185,8 @@ async fn common_cut_releases_partial_inventory_on_space_and_reader_limits() {
             bytes,
             readers,
             None,
+            &f.stage(),
+            vec![],
             PAUSE,
         )
         .await
@@ -336,7 +348,20 @@ async fn common_cut_timeout_and_abort_reopen_admission_in_drain() {
         let start = Instant::now();
         let worker = tokio::spawn({
             let (state, stage) = (f.state.clone(), f.stage());
-            async move { pin(&state, &stage, &HashMap::new(), u64::MAX, 32, None, PAUSE).await }
+            async move {
+                pin(
+                    &state,
+                    &stage,
+                    &HashMap::new(),
+                    u64::MAX,
+                    32,
+                    None,
+                    &stage,
+                    vec![],
+                    PAUSE,
+                )
+                .await
+            }
         });
         while f.state.copies.operations.try_read().is_ok() {
             tokio::task::yield_now().await;
@@ -419,6 +444,8 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
             u64::MAX,
             32,
             Some(prepared),
+            &stage,
+            vec![],
             PAUSE,
         )
         .await
@@ -494,6 +521,8 @@ fn common_cut_releases_readers_after_os_descriptor_exhaustion() {
             u64::MAX,
             512,
             None,
+            &f.stage(),
+            vec![],
             PAUSE,
         )
         .await

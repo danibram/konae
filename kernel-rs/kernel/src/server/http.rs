@@ -87,14 +87,8 @@ pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneS
 #[derive(Clone)]
 pub(crate) struct Operation(pub(crate) Arc<tokio::sync::OwnedRwLockReadGuard<()>>);
 
-#[derive(Clone)]
-pub(crate) struct ActionRequest {
-    pub(crate) _operation: Operation,
-    pub(crate) cancellation: CancellationToken,
-}
-
 tokio::task_local! {
-    pub(crate) static ACTION_REQUEST: ActionRequest;
+    pub(crate) static ACTION_REQUEST: crate::actions::group_commit::BatchAdmission;
 }
 
 #[derive(Clone)]
@@ -160,7 +154,8 @@ async fn serve_non_function(
     let task = tokio::spawn(async move {
         match (operation, cancellation) {
             (Some(operation), Some(cancellation)) => {
-                ACTION_REQUEST.scope(ActionRequest { _operation: operation, cancellation }, next.run(request)).await
+                let admission = crate::actions::group_commit::BatchAdmission { _operation: operation.0, cancellation };
+                ACTION_REQUEST.scope(admission, next.run(request)).await
             }
             (operation, _) => {
                 let _operation = operation;

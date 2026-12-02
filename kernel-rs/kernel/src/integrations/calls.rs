@@ -1141,24 +1141,29 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
 /// Queues a call whose caller and inputs `invoke_action` has checked, and
 /// answers `{ callId, queued: true }`.
 pub async fn enqueue(state: &AppState, deployment: &Deployment, name: &str, input: &Value) -> Response {
-    enqueue_with_traceparent(state, deployment, name, input, None).await
+    match enqueue_with_traceparent(state, deployment, name, input, None).await {
+        Ok(result) => Json(json!({"result": result})).into_response(),
+        Err(failure) => crate::actions::action_failure_response(failure),
+    }
 }
 
-pub async fn enqueue_with_traceparent(state: &AppState, deployment: &Deployment, name: &str, input: &Value, traceparent: Option<&str>) -> Response {
+pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Deployment, name: &str, input: &Value, traceparent: Option<&str>) -> std::result::Result<Value, crate::actions::ActionFailure> {
+    use crate::actions::ActionFailure;
+
     if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "queue an app call") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
+        return Err(ActionFailure::Conflict(failure.to_string()));
     }
-    if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") { return crate::refusal_error(&refused); }
+    if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") { return Err(ActionFailure::Refused(refused)); }
     let source: Value = match serde_json::from_str(&deployment.actions) {
         Ok(source) => source,
-        Err(error_value) => return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string()),
+        Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())),
     };
     let program: ActionProgram = match serde_json::from_value(source.clone()) {
         Ok(program) => program,
-        Err(error_value) => return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string()),
+        Err(error_value) => return Err(ActionFailure::Internal(error_value.to_string())),
     };
-    let Some(definition) = program.actions.get(name) else { return error(StatusCode::BAD_REQUEST, "Call action is not declared.") };
-    let Some(call) = check_kind(name, definition).ok().flatten() else { return error(StatusCode::BAD_REQUEST, "Call action declaration is invalid.") };
+    let Some(definition) = program.actions.get(name) else { return Err(ActionFailure::Invalid("Call action is not declared.".into())) };
+    let Some(call) = check_kind(name, definition).ok().flatten() else { return Err(ActionFailure::Invalid("Call action declaration is invalid.".into())) };
     let declaration = source["actions"][name].clone();
     let continuation = call.then.as_ref().and_then(|then| source["actions"].get(&then.action).map(|definition| json!({
         "action": then.action,
@@ -1218,11 +1223,11 @@ pub async fn enqueue_with_traceparent(state: &AppState, deployment: &Deployment,
         Ok(Ok(Some(id))) => {
             crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Call(name.to_owned()));
             state.dispatcher.wake(crate::execution::WorkResource::Calls, deployment.id.clone()).await;
-            Json(json!({"result": {"callId": id, "queued": true}})).into_response()
+            Ok(json!({"callId": id, "queued": true}))
         }
-        Ok(Ok(None)) => error(StatusCode::TOO_MANY_REQUESTS, RATE_LIMITED),
-        Ok(Err(error_value)) => error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string()),
-        Err(error_value) => error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string()),
+        Ok(Ok(None)) => Err(ActionFailure::CallQueueFull(RATE_LIMITED)),
+        Ok(Err(error_value)) => Err(ActionFailure::Internal(error_value.to_string())),
+        Err(error_value) => Err(ActionFailure::Internal(error_value.to_string())),
     }
 }
 

@@ -6,6 +6,16 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- `files-migrate --to s3` verifies the indexed files before switching a bucket that used `files/`. [Upgrade file keys](./docs/operate.md#file-bytes-in-a-bucket)
+
+### Fixed
+
+- Owner OAuth uses the installation database in both S3 recovery modes. It waits for concurrent database operations and returns a token after confirming that the code was consumed.
+- Scheduled copies run as soon as a new S3 installation starts. After recovery, they include saved import backups and download them within the copy's staging budget.
+- `files-reconcile` checks which S3 objects Konae wrote before removing orphaned files.
+
 ## [0.14.3] - 2026-12-01
 
 ### Changed

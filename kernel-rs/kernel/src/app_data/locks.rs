@@ -77,8 +77,30 @@ pub async fn named_lock(state: &AppState, name: &str, alone: bool) -> NamedLockG
 /// no one else holds the name, until the guard drops.
 pub async fn database_lock(state: &AppState, id: &str) -> NamedLockGuard {
     let held = named_lock(state, id, true).await;
-
-
-    app_db::forget(&database_path(state, id));
+    if crate::runtime::valid_app_id(id) {
+        app_db::forget(&database_path(state, id));
+    }
     held
+}
+
+#[derive(Clone, Copy)]
+pub enum AppLock {
+    Project,
+    Publication,
+    Serving,
+    Identity,
+    ReleaseValidation,
+}
+
+impl AppLock {
+    pub async fn acquire(self, state: &AppState, app: &str, alone: bool) -> NamedLockGuard {
+        let scope = match self {
+            Self::Project => "project",
+            Self::Publication => "publish",
+            Self::Serving => "serve",
+            Self::Identity => "identity",
+            Self::ReleaseValidation => "release",
+        };
+        named_lock(state, &format!("{scope}:{app}"), alone).await
+    }
 }

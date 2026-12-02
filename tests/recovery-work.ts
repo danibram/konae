@@ -7,6 +7,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 type Access = "seed" | "observe" | "frozen";
+const installationDatabase = "konae.sqlite";
 
 function query<T>(file: string, readonly: boolean, run: (db: Database) => T) {
   const db = new Database(file, readonly ? { readonly: true } : { readwrite: true });
@@ -44,7 +45,10 @@ function readonlySnapshot<T>(file: string, run: (db: Database) => T) {
 function use<T>(file: string, access: Access, run: (db: Database) => T, deadline = performance.now() + 5000): T {
   if (access === "seed") {
     const db = new Database(file, { readwrite: true, create: true });
-    try { return run(db); } finally { db.close(true); }
+    try {
+      db.run("PRAGMA busy_timeout=5000");
+      return run(db);
+    } finally { db.close(true); }
   }
   if (access === "frozen") return query(pathToFileURL(file).href + "?immutable=1", true, run);
   for (;;) {
@@ -112,15 +116,12 @@ export async function seedWork(root: string, id: string) {
     db.query<{id:string}, []>("SELECT id FROM calls WHERE state='pending' AND leased_until IS NOT NULL").get());
   expect(claimed?.id).toBe("ack-lost");
   await loseAcknowledgement(path.join(root, "../receiver.sqlite"), claimed!.id);
-  use(path.join(root, "mail.sqlite"), "seed", db => {
+  use(path.join(root, installationDatabase), "seed", db => {
     for (const state of ["pending", "accepted", "delivered", "failed"]) {
       db.run(`INSERT INTO jobs(id,purpose,recipient,scope,app_name,token_hash,link_expires_at,state,
         next_attempt_at,created_at,updated_at) VALUES(?,'notify','receiver@lab.test',?,'Lab','lab',?,?,?,1,1)`,
         [state, "deployment:" + id, later, state, later]);
     }
-  });
-  use(path.join(root, "mcp.sqlite"), "seed", db => {
-    db.run("CREATE TABLE IF NOT EXISTS oauth_codes(hash TEXT PRIMARY KEY, body TEXT NOT NULL, expires INTEGER NOT NULL)");
     db.run("INSERT INTO credentials(hash,owner,scopes,projects,expires) SELECT 'b07',owner,'[]','[]',? FROM projects WHERE id=?", [later,id]);
     db.run("INSERT INTO oauth_codes VALUES('b07','{}',?)", [later]);
     db.run("INSERT INTO plans(id,owner,project,revision,transfer,expires) SELECT 'b07',owner,id,0,'b07',? FROM projects WHERE id=?", [later,id]);
@@ -153,18 +154,18 @@ export function checkWork(root: string, id: string, restored: boolean, access: A
     ["unsent",restored ? "failed" : "pending",0,null],
   ]);
   expect(rows("calls.sqlite", "SELECT count(*) FROM calls WHERE error='restored-outcome-unknown' AND leased_until IS NULL")).toEqual([[restored ? 2 : 0]]);
-  expect(rows("mail.sqlite", "SELECT id,state FROM jobs WHERE id IN ('accepted','delivered','failed','pending') ORDER BY id"))
+  expect(rows(installationDatabase, "SELECT id,state FROM jobs WHERE id IN ('accepted','delivered','failed','pending') ORDER BY id"))
     .toEqual([["accepted","accepted"],["delivered","delivered"],["failed","failed"],["pending",restored ? "failed" : "pending"]]);
-  expect(rows("mcp.sqlite", "SELECT count(*) FROM oauth_codes WHERE hash='b07'")).toEqual([[restored ? 0 : 1]]);
-  expect(rows("mcp.sqlite", "SELECT count(*) FROM plans WHERE id='b07' AND receipt IS NULL")).toEqual([[restored ? 0 : 1]]);
-  const completed = rows("mcp.sqlite", "SELECT count(*) FROM plans WHERE receipt IS NOT NULL")[0][0];
+  expect(rows(installationDatabase, "SELECT count(*) FROM oauth_codes WHERE hash='b07'")).toEqual([[restored ? 0 : 1]]);
+  expect(rows(installationDatabase, "SELECT count(*) FROM plans WHERE id='b07' AND receipt IS NULL")).toEqual([[restored ? 0 : 1]]);
+  const completed = rows(installationDatabase, "SELECT count(*) FROM plans WHERE receipt IS NOT NULL")[0][0];
   if (restored) expect(completed).toBe(0);
   else expect(Number(completed)).toBeGreaterThan(0);
-  expect(rows("mcp.sqlite", "SELECT count(*) FROM credentials WHERE hash='b07'")).toEqual([[restored ? 0 : 1]]);
+  expect(rows(installationDatabase, "SELECT count(*) FROM credentials WHERE hash='b07'")).toEqual([[restored ? 0 : 1]]);
   const identity = `apps/${id}/data/identity.sqlite`;
   expect(rows(identity, "SELECT count(*) FROM account_challenges WHERE purpose='recovery' AND expires_at=2")).toEqual([[restored ? 0 : 1]]);
   expect(rows(identity, "SELECT count(*) FROM entry_links")).toEqual([[restored ? 0 : 1]]);
-  const transfers = rows("transfers.sqlite", "SELECT count(*) FROM transfers")[0][0] as number;
+  const transfers = Number(rows(installationDatabase, "SELECT count(*) FROM transfers")[0][0]);
   if (restored) expect(transfers).toBe(0);
   else expect(transfers).toBeGreaterThan(0);
   const usage = `apps/${id}/data/usage.sqlite`;
@@ -201,6 +202,6 @@ export async function checkWorkers(root: string, id: string) {
   expect(use(path.join(root, "calls.sqlite"), "observe", db =>
     db.query("SELECT id,attempts FROM calls WHERE error='restored-outcome-unknown' ORDER BY id").values()))
     .toEqual([["ack-lost",1],["unsent",0]]);
-  expect(use(path.join(root, "mail.sqlite"), "observe", db =>
+  expect(use(path.join(root, installationDatabase), "observe", db =>
     db.query("SELECT attempts,error_kind FROM jobs WHERE id='pending'").values())).toEqual([[0,"restored"]]);
 }

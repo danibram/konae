@@ -332,6 +332,20 @@ pub fn revoke(db: &Connection, token: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const REVOCATION_STORE: kernel::installation::RevocationStore = kernel::installation::RevocationStore {
+    applied: |db, owner| Ok(db.query_row(
+        "SELECT suspended FROM creator_identities WHERE owner=?1", [owner], |row| row.get(0),
+    )?),
+    apply: |db, owner| {
+        if !crate::table_exists(db, "creator_identities")? {
+            return Ok(0);
+        }
+        Ok(db.execute(
+            "UPDATE creator_identities SET suspended=1 WHERE owner=?1 AND suspended=0", [owner],
+        )?)
+    },
+};
+
 /// The operator suspends an owner without deleting projects or app users.
 pub fn suspend(db: &mut Connection, owner: &str) -> Result<()> {
     install(db)?;
