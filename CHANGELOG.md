@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-02
+
 ### Changed
 
 - **gardening.** Organize the Kernel and editor around the Konae domains that own each decision, and document where to find their code and tests. Put the rules that used to need explanatory comments into APIs, types, and tests.
