@@ -1583,7 +1583,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "0.14.4"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "konae"
-version = "0.14.4"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "aws-credential-types",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "konae-backup"
-version = "0.14.4"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "aws-sdk-s3",
