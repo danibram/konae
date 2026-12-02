@@ -280,7 +280,7 @@ const buildScript = `import { mkdir, readFile, readdir, rm, writeFile } from 'no
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appEntries, appEntry, assembleStaticArtifact } from './static-artifact.mjs';
+import { appEntry, assembleStaticArtifact } from './static-artifact.mjs';
 import { bundleModule, bundleFunctions } from './local-builder.mjs';
 import { checkAppTypes, needsTypeCheck } from './typecheck-app.mjs';
 import { createHash } from 'node:crypto';
@@ -316,8 +316,7 @@ const artifact = await assembleStaticArtifact({
   },
   compile: async () => {
     const entry = appEntry(paths);
-    if (entry === null) throw new Error('Expected ' + appEntries.map((file) => 'app/' + file).join(', ') + '.');
-    const { script, styles } = await bundleModule(app, entry, development);
+    const { script, styles } = entry === null ? { script: '', styles: '' } : await bundleModule(app, entry, development);
     const sourceStyles = paths.includes('styles.css') ? await readFile(path.join(app, 'styles.css'), 'utf8') : '';
     return { script, styles: [sourceStyles, styles].filter(Boolean).join('\\n') };
   },

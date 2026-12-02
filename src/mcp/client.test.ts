@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { McpClient, McpError } from "./client";
+import { checksum, encodeBase64, McpClient, McpError } from "./client";
 
 function endpoint(refusal?: unknown) {
   const calls: { name: string; arguments: Record<string, unknown> }[] = [];
@@ -121,6 +121,47 @@ describe("McpClient.upload", () => {
     await expect(client.download({ transferId: "bad", size: 32 * 1024 * 1024 + 1, sha256: "", chunkBytes: 1 })).rejects.toThrow("Invalid MCP download size");
     expect(calls.map((call) => call.name)).toEqual(["transfer_cancel"]);
   });
+});
+
+test.each([false, true])("parallel download bounds reads and cancels after validation (invalid block: %s)", async (invalidBlock) => {
+  const contents = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  const waiting = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const batchStarted = Promise.withResolvers<void>();
+  const reads: number[] = [];
+  let cancels = 0;
+  const fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const request = JSON.parse(String(init?.body));
+    const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: request.id, result });
+    if (request.method === "initialize") return reply({ protocolVersion: "2025-11-25" });
+    if (request.method !== "tools/call") return new Response(null, { status: 202 });
+    if (request.params.name === "transfer_cancel") {
+      cancels++;
+      return reply({ structuredContent: { result: {} } });
+    }
+    const offset = Number(request.params.arguments.offset);
+    reads.push(offset);
+    if (reads.length === waiting.length) batchStarted.resolve();
+    await waiting[offset / 2]?.promise;
+    const data = contents.subarray(offset, offset + 2);
+    const nextOffset = offset === 2 && invalidBlock ? offset + 1 : offset + data.length;
+    return reply({ structuredContent: { result: { data: encodeBase64(data), offset, nextOffset } } });
+  }) as typeof globalThis.fetch;
+  const client = new McpClient("/mcp", { fetch });
+  const result = client.download({ transferId: "source", size: contents.length, sha256: await checksum(contents), chunkBytes: 2 }, undefined, { parallel: true });
+  await batchStarted.promise;
+  expect(reads).toEqual([0, 2, 4]);
+  waiting[2].resolve();
+  waiting[1].resolve();
+  expect(cancels).toBe(0);
+  waiting[0].resolve();
+  if (invalidBlock) {
+    await expect(result).rejects.toThrow("Invalid MCP download block.");
+    expect(reads).toEqual([0, 2, 4]);
+  } else {
+    expect(await result).toEqual(contents);
+    expect(reads).toEqual([0, 2, 4, 6, 8]);
+  }
+  expect(cancels).toBe(1);
 });
 
 describe("McpClient.cancelSourceRead", () => {
