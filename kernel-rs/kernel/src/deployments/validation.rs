@@ -1,37 +1,96 @@
-use std::path::Path;
+use std::{collections::{BTreeMap, HashMap}, path::Path};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{
-    AppState, DeployInput, SignupPolicy, database_lock, database_path,
+    AppState, DeployInput, SignupPolicy, database_path,
     find_project_deployment, initialize_database, safe_relative_path,
 };
 
 /// Plans a release against the live database, a database the caller supplies,
 /// or the initial package or empty database for a first release.
 pub async fn validate_release(state: &AppState, input: &DeployInput, against: Option<&Path>) -> Result<crate::schema_change::Change> {
-    if let Some(snapshot) = &input.initial_released {
-        anyhow::ensure!(!state.deployments.read().await.values().any(|d| d.id == input.project.id), "A published snapshot can only enter an existing app through project_import.");
-        let package = input.initial_package.as_ref().context("A published snapshot requires an initial package.")?;
-        anyhow::ensure!(package.manifest.released.as_ref().is_some_and(|published| serde_json::to_value(published).ok() == serde_json::to_value(snapshot).ok()), "Published snapshot does not match the package.");
-    }
-    validate_import_release(state, input, against).await
+    Ok(validate_candidate(state, input, against, false).await?.change)
 }
 
 /// The owner import door has already checked permission and package integrity.
 pub async fn validate_import_release(state: &AppState, input: &DeployInput, against: Option<&Path>) -> Result<crate::schema_change::Change> {
+    Ok(validate_candidate(state, input, against, true).await?.change)
+}
+
+pub(super) struct ValidatedRelease {
+    change: crate::schema_change::Change,
+    pub(super) modules: BTreeMap<String, Value>,
+    pub(super) artifact_files: HashMap<String, Vec<u8>>,
+    pub(super) program: crate::ActionProgram,
+}
+
+pub(super) async fn validate_candidate(state: &AppState, input: &DeployInput, against: Option<&Path>, restoring_import: bool) -> Result<ValidatedRelease> {
+    let _guard = crate::AppLock::ReleaseValidation.acquire(state, &input.project.id, true).await;
+    let deployments = state.deployments.read().await;
+    if let Some(snapshot) = input.initial_released.as_ref().filter(|_| !restoring_import) {
+        anyhow::ensure!(!deployments.values().any(|d| d.id == input.project.id), "A published snapshot can only enter an existing app through project_import.");
+        let package = input.initial_package.as_ref().context("A published snapshot requires an initial package.")?;
+        anyhow::ensure!(package.manifest.released.as_ref().is_some_and(|published| serde_json::to_value(published).ok() == serde_json::to_value(snapshot).ok()), "Published snapshot does not match the package.");
+    }
+    let existing = find_project_deployment(&deployments, &input.project.id);
+    drop(deployments);
     crate::sources::check_files(&input.project.sources().map_err(anyhow::Error::msg)?)?;
     let restored = input.restored()?;
-    validate_release_inner(state, &restored, against, input.initial_released.is_some()).await
+    validate_against(state, &restored, against, existing.as_ref(), input.initial_released.is_some())
 }
 
 pub(crate) async fn validate_published_release(state: &AppState, input: &DeployInput, against: Option<&Path>) -> Result<crate::schema_change::Change> {
-    validate_release_inner(state, input, against, true).await
+    let _guard = crate::AppLock::ReleaseValidation.acquire(state, &input.project.id, true).await;
+    let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
+    Ok(validate_against(state, input, against, existing.as_ref(), true)?.change)
 }
 
-async fn validate_release_inner(state: &AppState, input: &DeployInput, against: Option<&Path>, published: bool) -> Result<crate::schema_change::Change> {
+fn validate_against(
+    state: &AppState, input: &DeployInput, against: Option<&Path>, existing: Option<&crate::Deployment>, published: bool,
+) -> Result<ValidatedRelease> {
+    validate_release_inner(&state.data_root, &crate::domain::Rules::of(state), existing, input, published, |temp| {
+        if let Some(database) = against {
+            std::fs::copy(database, temp)?;
+            Ok(())
+        } else if let Some(deployment) = existing {
+            copy_database(&database_path(state, &deployment.id), temp)
+        } else if let Some(package) = input.initial_package.as_ref() {
+            crate::package::copy_database(state, package, temp)
+        } else {
+            initialize_database(temp)
+        }
+    })
+}
+
+pub(super) fn validate_staged(
+    root: &Path, rules: &crate::domain::Rules, existing: &crate::Deployment, input: &DeployInput,
+) -> Result<ValidatedRelease> {
+    crate::sources::check_files(&input.project.sources().map_err(anyhow::Error::msg)?)?;
+    let restored = input.restored()?;
+    validate_release_inner(root, rules, Some(existing), &restored, input.initial_released.is_some(), |temp| {
+        copy_database(&crate::layout::database(root, &existing.id), temp)
+    })
+}
+
+fn copy_database(live: &Path, temp: &Path) -> Result<()> {
+    if live.try_exists()? {
+        crate::copies::vacuum_into(live, temp)
+    } else {
+        initialize_database(temp)
+    }
+}
+
+fn validate_release_inner(
+    root: &Path,
+    rules: &crate::domain::Rules,
+    existing: Option<&crate::Deployment>,
+    input: &DeployInput,
+    published: bool,
+    prepare_database: impl FnOnce(&Path) -> Result<()>,
+) -> Result<ValidatedRelease> {
     if let Some(initial_modules) = input.initial_modules.as_ref() {
         crate::modules::validate_state(initial_modules).map_err(anyhow::Error::new)?;
     }
@@ -65,12 +124,12 @@ async fn validate_release_inner(state: &AppState, input: &DeployInput, against: 
             "Invalid or reserved artifact path."
         );
     }
-    let artifact = crate::artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
-    let uses_files = crate::modules::artifact_uses_files(artifact.values().map(Vec::as_slice))
+    let artifact_files = crate::artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
+    let uses_files = crate::modules::artifact_uses_files(artifact_files.values().map(Vec::as_slice))
         || crate::modules::sources_use_files(input.project.files.values().map(String::as_bytes))
         || input.project.manifest["fileAccess"] == "app-users";
     let uses_auth = crate::modules::sources_use_auth(input.project.files.values().map(String::as_bytes))
-        || crate::modules::artifact_uses_auth(artifact.values().map(Vec::as_slice));
+        || crate::modules::artifact_uses_auth(artifact_files.values().map(Vec::as_slice));
     let action_files = input.project.files.iter().map(|(name, text)| (name.as_str(), text.as_bytes())).collect::<Vec<_>>();
     let uses_actions = crate::modules::named_sources_use_actions(action_files.iter().copied());
     let uses_http = crate::modules::sources_use_http(action_files.iter().copied());
@@ -82,10 +141,8 @@ async fn validate_release_inner(state: &AppState, input: &DeployInput, against: 
     let uses_documents = crate::modules::sources_use_documents(action_files.iter().copied());
     crate::artifact::check_routing(&input.project.manifest).map_err(anyhow::Error::msg)?;
     crate::calls::check_connects(&input.project.manifest)?;
-    let artifact = crate::artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
-    let sizes = artifact.iter().map(|(path, bytes)| (path.as_str(), bytes.len()));
+    let sizes = artifact_files.iter().map(|(path, bytes)| (path.as_str(), bytes.len()));
     anyhow::ensure!(sizes.clone().map(|(_, bytes)| bytes).sum::<usize>() <= crate::size::ARTIFACT_BYTES, "{}", crate::size::artifact_refused(sizes));
-    drop(artifact);
     crate::sources::check_files(&input.project.sources().map_err(anyhow::Error::msg)?)?;
     let empty_actions = r#"{"version":1,"actions":{}}"#;
     let actions_source = input.project.files.get("actions.json").map(String::as_str).unwrap_or(empty_actions);
@@ -95,7 +152,7 @@ async fn validate_release_inner(state: &AppState, input: &DeployInput, against: 
     )?;
     let package_modules = input.initial_package.as_ref().map(|package| &package.manifest.modules);
     let initial_modules = input.initial_modules.as_ref().or(package_modules);
-    let existing_modules = state.deployments.read().await.values().find(|deployment| deployment.id == input.project.id).map(|deployment| deployment.modules.clone());
+    let existing_modules = existing.map(|deployment| deployment.modules.clone());
     let first_release = existing_modules.is_none();
     let mut candidate_modules = existing_modules.unwrap_or_else(|| crate::modules::initial_for_release(initial_modules, uses_files || uses_ftps_member, uses_auth || uses_ftps_member || input.visibility != "public", uses_http, uses_calls));
     crate::functions::enable_cron_modules(&mut candidate_modules, functions.as_ref());
@@ -109,7 +166,7 @@ async fn validate_release_inner(state: &AppState, input: &DeployInput, against: 
         candidate_modules.get_mut("actions").expect("actions is switchable")["on"] = json!(true);
     }
     if first_release
-        && input.initial_modules.as_ref().is_none_or(|modules| !modules.contains_key("auth"))
+        && initial_modules.is_none_or(|modules| !modules.contains_key("auth"))
         && (input.visibility != "public" || input.initial_signup_policy.is_some() || uses_auth) {
         candidate_modules.get_mut("auth").expect("auth is switchable")["on"] = json!(true);
     }
@@ -158,9 +215,7 @@ async fn validate_release_inner(state: &AppState, input: &DeployInput, against: 
         else { crate::functions::validate(manifest, &files, &candidate_modules, &actions["actions"], &paths)?; }
     }
     crate::functions::validate_artifact(functions.as_ref(), input.server_artifact.as_ref())?;
-    crate::calls::check_release(&crate::domain::Rules::of(state), &*crate::http::read_secrets(&state.data_root, &input.project.id)?, &program)?;
-    let _guard = database_lock(state, &format!("release:{}", input.project.id)).await;
-    let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
+    crate::calls::check_release(rules, &*crate::http::read_secrets(root, &input.project.id)?, &program)?;
     anyhow::ensure!(
         existing.is_none() || (input.initial_signup_policy.is_none()
             && input.initial_package.is_none()),
@@ -169,26 +224,13 @@ async fn validate_release_inner(state: &AppState, input: &DeployInput, against: 
     if let Some(policy) = input.initial_signup_policy.as_ref() {
         SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
     }
-    let temp = state
-        .data_root
-        .join(format!("validate-{}.sqlite", Uuid::new_v4()));
+    let temp = root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
     let result = (|| -> Result<crate::schema_change::Change> {
-        if !crate::modules::is_on(&candidate_modules, "actions") { return Ok(crate::schema_change::Change::default()); }
-        std::fs::create_dir_all(&state.data_root)?;
-        if let Some(database) = against {
-            std::fs::copy(database, &temp)?;
-        } else if let Some(ref deployment) = existing {
-            let live = database_path(state, &deployment.id);
-            if live.try_exists()? {
-                crate::copies::vacuum_into(&live, &temp)?;
-            } else {
-                initialize_database(&temp)?;
-            }
-        } else if let Some(package) = input.initial_package.as_ref() {
-            crate::package::copy_database(state, package, &temp)?;
-        } else {
-            initialize_database(&temp)?;
+        if !crate::modules::is_on(&candidate_modules, "actions") {
+            return Ok(crate::schema_change::Change::default());
         }
+        std::fs::create_dir_all(root)?;
+        prepare_database(&temp)?;
         let change = crate::schema_change::apply_with_transforms(
             &temp,
             input
@@ -203,6 +245,9 @@ async fn validate_release_inner(state: &AppState, input: &DeployInput, against: 
         )?;
         Ok(change)
     })();
-    let _ = tokio::fs::remove_file(temp).await;
-    result
+    let _ = std::fs::remove_file(temp);
+    crate::modules::complete(&mut candidate_modules);
+    Ok(ValidatedRelease {
+        change: result?, modules: candidate_modules, artifact_files, program,
+    })
 }

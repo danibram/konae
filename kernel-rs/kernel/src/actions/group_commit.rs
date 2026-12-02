@@ -4,22 +4,28 @@ use std::{
     ffi::{c_char, c_int, c_void},
     path::Path,
     rc::Rc,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
-use axum::{http::StatusCode, response::Response};
+use super::ActionFailure;
 use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi, types::Value};
 use tokio::{runtime::Handle, sync::oneshot};
 
-use crate::server::{ACTION_REQUEST, ActionRequest};
 use crate::{ActionDefinition, ActionLock, AppState, Deployment, Ran, action_lock};
+use tokio_util::sync::CancellationToken;
 
 const MAX_QUEUED: usize = 64;
 const MAX_BATCH: usize = 8;
 
-type Reply = std::result::Result<Result<Ran>, Response>;
+type Reply = std::result::Result<Result<Ran>, ActionFailure>;
+
+#[derive(Clone)]
+pub(crate) struct BatchAdmission {
+    pub(crate) _operation: Arc<tokio::sync::OwnedRwLockReadGuard<()>>,
+    pub(crate) cancellation: CancellationToken,
+}
 
 #[derive(Default)]
 pub(crate) struct Queues(Mutex<HashMap<String, VecDeque<Job>>>);
@@ -35,7 +41,7 @@ struct Job {
     private: bool,
     action: ActionDefinition,
     params: Vec<Value>,
-    request: ActionRequest,
+    request: BatchAdmission,
     reply: oneshot::Sender<Reply>,
 }
 
@@ -51,15 +57,12 @@ impl Job {
     }
 }
 
-pub(super) fn eligible_request(
+pub(super) fn supports_batch(
     state: &AppState,
     deployment: &Deployment,
     action: &ActionDefinition,
-) -> Option<ActionRequest> {
-    if !eligible(action) || !state.app_recovery.protects(&deployment.id) {
-        return None;
-    }
-    ACTION_REQUEST.try_with(Clone::clone).ok()
+) -> bool {
+    eligible(action) && state.app_recovery.protects(&deployment.id)
 }
 
 fn eligible(action: &ActionDefinition) -> bool {
@@ -75,7 +78,7 @@ pub(super) async fn submit(
     deployment: &Deployment,
     action: &ActionDefinition,
     params: Vec<Value>,
-    request: ActionRequest,
+    request: BatchAdmission,
 ) -> Reply {
     let (reply, response) = oneshot::channel();
     let job = Job {
@@ -103,7 +106,7 @@ pub(super) async fn submit(
                 if queue.len() == MAX_QUEUED {
                     queue.retain(|job| !job.cancelled());
                     if queue.len() == MAX_QUEUED {
-                        return Err(crate::http::rate_limited(crate::limits::STATEMENT_WAIT));
+                        return Err(ActionFailure::Busy(crate::limits::STATEMENT_WAIT));
                     }
                 }
                 queue.push_back(job);
@@ -154,9 +157,8 @@ impl Writer {
                     .as_ref()
                     .is_some_and(|deployment| job.matches(deployment))
             }) {
-                let _ = job.reply.send(Err(crate::error(
-                    StatusCode::CONFLICT,
-                    "The app changed while the action was waiting. Retry the request.",
+                let _ = job.reply.send(Err(ActionFailure::Conflict(
+                    "The app changed while the action was waiting. Retry the request.".into(),
                 )));
             }
             if batch.jobs.is_empty() {
@@ -183,8 +185,8 @@ impl Drop for Writer {
     }
 }
 
-fn unavailable(message: &str) -> Response {
-    crate::error(StatusCode::SERVICE_UNAVAILABLE, message)
+fn unavailable(message: &str) -> ActionFailure {
+    ActionFailure::Unavailable(message.into())
 }
 
 enum Outcome {
@@ -205,7 +207,7 @@ impl Batch {
                 for (job, outcome) in self.jobs.into_iter().zip(outcomes) {
                     let response = match outcome {
                         Outcome::Sql(result) => Ok(result),
-                        Outcome::Busy(wait) => Err(crate::http::rate_limited(wait)),
+                        Outcome::Busy(wait) => Err(ActionFailure::Busy(wait)),
                         Outcome::Cancelled => continue,
                     };
                     let _ = job.reply.send(response);

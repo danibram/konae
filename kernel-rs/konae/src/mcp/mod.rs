@@ -3,6 +3,11 @@ use super::runtime::*;
 use super::transfers::{ADMIN_CHUNK, ADMIN_MCP_BODY_BYTES, MAX_TRANSFER, transfer, transfer_call, transfer_path};
 use rusqlite::params;
 
+mod catalog;
+pub(super) use catalog::{check_storage_catalog, initialize_store, installation, store};
+#[cfg(test)]
+use catalog::check_restored_catalog;
+
 #[path = "function_candidate.rs"]
 mod function_candidate;
 use crate::projects::sources::{ensure_no_component, validate_sources};
@@ -116,140 +121,6 @@ async fn admin_guard(state: &Konae, name: &str, a: &Value) -> Result<()> {
 
 
 
-
-pub(super) fn installation() -> super::installation::Installation {
-    use super::installation::AccountDatabase;
-    let mut installation = super::installation::Installation::kernel();
-    installation.databases[0].sign_out = &[
-        "transfers", "app_oauth_codes", "app_oauth_tokens",
-        "app_sessions", "creator_sessions", "account_challenges", "entry_links",
-        "credentials", "oauth_codes", "plans", "source_read_requests", "package_imports",
-        "conversation_live_authority", "conversation_execution_leases", "conversation_stop_requests",
-    ];
-    installation.accounts.push(AccountDatabase { scope: super::owners::CREATOR_SCOPE, kind: "creator", file: "konae.sqlite" });
-    installation.accounts.push(AccountDatabase { scope: super::owners::CREATOR_SCOPE, kind: "clerk-owner", file: "konae.sqlite" });
-    installation.mail_group = project_owner;
-    installation.check_catalog = check_restored_catalog;
-    installation.check_cut = super::owners::check_suspensions;
-    installation
-}
-
-
-pub(super) fn check_storage_catalog(state: &Konae) -> Result<()> {
-    if kernel::app_recovery::StorageConfig::from_env()?.is_none() { return Ok(()); }
-    check_restored_catalog(&state.data_root)?;
-    let db = kernel::installation::database::open(&state.data_root)?;
-    kernel::installation::source_objects::install(&db)?;
-    let missing: Option<String> = db.query_row(
-        "SELECT p.id FROM projects p LEFT JOIN source_versions v ON v.project=p.id AND v.kind='draft' WHERE v.project IS NULL LIMIT 1",
-        [], |row| row.get(0)).optional()?;
-    anyhow::ensure!(missing.is_none(), "Project {} has no confirmed source reference.", missing.unwrap_or_default());
-    Ok(())
-}
-
-fn check_restored_catalog(root: &Path) -> Result<()> {
-    let path = root.join("konae.sqlite");
-    if !path.try_exists()? {
-        return Ok(());
-    }
-    let read = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-    let catalog = kernel::installation::database::open_with_flags(path, read)?;
-    if !crate::table_exists(&catalog, "projects")? || !catalog.query_row("SELECT EXISTS(SELECT 1 FROM projects)", [], |row| row.get::<_, bool>(0))? {
-        return Ok(());
-    }
-    let mut owner_tables = Vec::new();
-    for (table, column) in [("app_users", "id"), ("creator_identities", "owner")] {
-        if crate::table_exists(&catalog, table)? {
-            owner_tables.push(format!("SELECT 1 FROM {table} WHERE {column}=?1"));
-        }
-    }
-    anyhow::ensure!(!owner_tables.is_empty(), "The project catalog has no owner store.");
-    let mut owner = catalog.prepare(&format!("SELECT EXISTS({})", owner_tables.join(" UNION ALL ")))?;
-    let mut projects = catalog.prepare("SELECT id, owner FROM projects")?;
-    let mut rows = projects.query([])?;
-    while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        let account: String = row.get(1)?;
-        anyhow::ensure!(crate::runtime::valid_app_id(&id) && crate::layout::settings(root, &id).is_file(),
-            "Catalog project {id} has no matching app folder.");
-        anyhow::ensure!(owner.query_row([account], |r| r.get::<_, bool>(0))?, "Catalog project {id} has no matching owner.");
-    }
-    catalog.verify_read()?;
-    Ok(())
-}
-
-fn project_owner(root: &Path, project_id: &str) -> Option<String> {
-    let connection = kernel::installation::database::open_with_flags(root.join("konae.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    connection
-        .query_row("SELECT owner FROM projects WHERE id = ?1", [project_id], |row| row.get(0))
-        .optional()
-        .ok()
-        .flatten()
-}
-
-pub(super) fn store(state: &Konae) -> Result<kernel::installation::database::ProtectedConnection> {
-    store_at(&state.data_root)
-}
-
-fn store_at(root: &Path) -> Result<kernel::installation::database::ProtectedConnection> {
-    Ok(kernel::installation::database::open(root)?)
-}
-
-pub(super) fn initialize_store(root: &Path) -> Result<()> {
-    let db = store_at(root)?;
-    db.execute_batch("PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, owner TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, sources INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE IF NOT EXISTS credentials(hash TEXT PRIMARY KEY, owner TEXT NOT NULL, scopes TEXT NOT NULL, projects TEXT NOT NULL, expires INTEGER NOT NULL, audience TEXT);
-        CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT NOT NULL, revision INTEGER NOT NULL, transfer TEXT NOT NULL, expires INTEGER NOT NULL, receipt TEXT, source_revision INTEGER NOT NULL DEFAULT 0, cleanup_uploads TEXT NOT NULL DEFAULT '[]');
-        CREATE TABLE IF NOT EXISTS source_read_requests(owner TEXT NOT NULL, request_id TEXT NOT NULL, project TEXT NOT NULL, transfer TEXT, cancelled INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL, PRIMARY KEY(owner, request_id));
-        CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, tool TEXT NOT NULL, target TEXT, ok INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor, id);")?;
-    let has_audience: bool = db
-        .prepare("PRAGMA table_info(credentials)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .any(|name| name == "audience");
-    if !has_audience {
-        db.execute("ALTER TABLE credentials ADD COLUMN audience TEXT", [])?;
-    }
-    let has_detail: bool = db
-        .prepare("PRAGMA table_info(audit)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .any(|name| name == "detail");
-    if !has_detail {
-        db.execute("ALTER TABLE audit ADD COLUMN detail TEXT", [])?;
-    }
-    let has_project_sources: bool = db
-        .prepare("PRAGMA table_info(projects)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .any(|name| name == "sources");
-    if !has_project_sources {
-        db.execute("ALTER TABLE projects ADD COLUMN sources INTEGER NOT NULL DEFAULT 0", [])?;
-    }
-
-    let has_sources: bool = db
-        .prepare("PRAGMA table_info(plans)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .any(|name| name == "sources");
-    if !has_sources {
-        db.execute("ALTER TABLE plans ADD COLUMN sources TEXT", [])?;
-    }
-    let has_source_revision = db.prepare("PRAGMA table_info(plans)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "source_revision");
-    if !has_source_revision { db.execute("ALTER TABLE plans ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 0", [])?; }
-    let has_cleanup_uploads = db.prepare("PRAGMA table_info(plans)")?.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|name| name == "cleanup_uploads");
-    if !has_cleanup_uploads { db.execute("ALTER TABLE plans ADD COLUMN cleanup_uploads TEXT NOT NULL DEFAULT '[]'", [])?; }
-    db.execute("CREATE INDEX IF NOT EXISTS audit_at ON audit(at)", [])?;
-    super::owners::oauth::install(&db)?;
-    super::projects::release::install_imports(&db)?;
-    db.verify_read()
-}
 
 #[derive(Clone)]
 pub(super) struct Owner {
@@ -435,12 +306,7 @@ async fn delete_project(state: &Konae, id: &str) -> Result<Vec<String>> {
             tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [id])?;
         }
     }
-    if crate::table_exists(&tx, "source_versions")? {
-        tx.execute("DELETE FROM source_versions WHERE project=?1", [id])?;
-    }
-    for table in ["installation_storage_apps", "installation_storage_pending_apps", "installation_storage_auxiliary", "installation_app_imports", "installation_app_import_backups"] {
-        if crate::table_exists(&tx, table)? { tx.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [id])?; }
-    }
+    kernel::installation::delete_app_records(&tx, id)?;
     tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
     tx.commit()?;
     pending.finish()?;
@@ -1119,7 +985,7 @@ pub(super) fn runtime_audit(root: PathBuf) -> super::runtime::AuditSink {
 
 
 fn record_audit(root: &Path, principal: &str, name: &str, target: Option<&str>, detail: Option<&str>, ok: bool) {
-    let written = store_at(root).and_then(|db| {
+    let written = kernel::installation::database::open(root).and_then(|db| {
         let text = |value: &str| value.chars().take(AUDIT_TEXT_CHARACTERS).collect::<String>();
         db.execute(
             "INSERT INTO audit(at,actor,tool,target,ok,detail) VALUES(?1,?2,?3,?4,?5,?6)",
@@ -2066,7 +1932,7 @@ mod tests {
         check_restored_catalog(&root).unwrap();
         assert!(!root.join("konae.sqlite").exists());
         initialize_store(&root).unwrap();
-        let db = store_at(&root).unwrap();
+        let db = kernel::installation::database::open(&root).unwrap();
         db.execute("INSERT INTO projects(id,owner,body) VALUES('notes','fixture','{}')", []).unwrap();
         let owners = Connection::open(root.join("konae.sqlite")).unwrap();
         super::super::owners::clerk::install(&owners).unwrap();
@@ -2445,7 +2311,7 @@ mod tests {
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
         let state = Konae::for_test(AppState::for_test(&root));
         let owner = Owner { id:"o".into(), display:None, scopes:vec!["read".into(),"publish".into()], projects:vec![], session:false };
-        let body = json!({"project":{"id":"app_actions_in_use","name":"Actions in use","slug":"actions-in-use","manifest":{},"files":{"actions.json":"{\"version\":1,\"actions\":{}}","schema.sql":""}},"visibility":"public","artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<title>Actions</title>"}}});
+        let body = json!({"project":{"id":"app_actions_in_use","name":"Actions in use","slug":"actions-in-use","manifest":{},"files":{"actions.json":"{\"version\":1,\"actions\":{}}","schema.sql":""}},"visibility":"public","initialModules":{"actions":{"on":true}},"artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<title>Actions</title>"}}});
         assert_eq!(deploy(&state, body.to_string().as_bytes()).await.status(), StatusCode::OK);
         store(&state).unwrap().execute("INSERT INTO projects(id,owner,body) VALUES('app_actions_in_use','o','{}')", []).unwrap();
         let cases = [
@@ -2464,10 +2330,6 @@ mod tests {
             let mut installed: Value = serde_json::from_slice(&tokio::fs::read(&record).await.unwrap()).unwrap();
             installed["actions"] = json!(serde_json::to_string(&actions).unwrap());
             tokio::fs::write(&record, serde_json::to_vec(&installed).unwrap()).await.unwrap();
-            let before = admin_call(&state, &owner, "owner:o", "modules_read", json!({"projectId":"app_actions_in_use"})).await.unwrap();
-            if before["modules"]["actions"]["state"]["on"] != true {
-                admin_call(&state, &owner, "owner:o", "module_set", json!({"projectId":"app_actions_in_use","module":"actions","on":true,"expected":before["modules"]["actions"]["state"]})).await.unwrap();
-            }
             let current = admin_call(&state, &owner, "owner:o", "modules_read", json!({"projectId":"app_actions_in_use"})).await.unwrap();
             let error = admin_call(&state, &owner, "owner:o", "module_set", json!({"projectId":"app_actions_in_use","module":"actions","on":false,"expected":current["modules"]["actions"]["state"]})).await.unwrap_err();
             let refusal = error.downcast_ref::<kernel::refusal::Refusal>().unwrap();

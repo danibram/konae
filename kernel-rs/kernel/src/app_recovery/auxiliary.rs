@@ -78,6 +78,13 @@ fn install_catalog(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
+    if crate::table_exists(db, "installation_storage_auxiliary")? {
+        db.execute("DELETE FROM installation_storage_auxiliary WHERE app_id=?1", [app])?;
+    }
+    Ok(())
+}
+
 fn catalog_state(root: &Path, app_id: &str, kind: Kind) -> Result<Option<String>> {
     let connection = crate::installation::database::open(root)?;
     install_catalog(&connection)?;

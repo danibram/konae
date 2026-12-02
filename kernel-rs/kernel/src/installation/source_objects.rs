@@ -27,6 +27,13 @@ pub fn install(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn delete_app(db: &Connection, app: &str) -> Result<()> {
+    if crate::table_exists(db, "source_versions")? {
+        db.execute("DELETE FROM source_versions WHERE project=?1", [app])?;
+    }
+    Ok(())
+}
+
 /// The caller commits this reference in the same transaction as its revision.
 /// Only references returned after a completed upload may enter this table.
 pub fn set_reference(db: &Connection, id: &str, kind: &str, reference: Option<&str>) -> Result<()> {
@@ -148,8 +155,8 @@ pub async fn preserve(root: &Path, id: &str) -> Result<()> {
 }
 
 pub struct ConfigurationReferences {
-    draft: String,
-    released: Option<String>,
+    pub(crate) draft: String,
+    pub(crate) released: Option<String>,
 }
 
 /// Uploads configuration with each version's own source bytes before its app cut.

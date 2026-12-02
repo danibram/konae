@@ -3,10 +3,20 @@ use crate::app_recovery::{
     StorageConfig,
     auxiliary::{self, Kind},
 };
-use konae_backup::{SqliteSnapshot, database_log::{PreparedAppCut, Repository}};
-use rusqlite::{OpenFlags, OptionalExtension, params};
+use konae_backup::{
+    SqliteSnapshot,
+    database_log::{PreparedAppCut, Repository},
+};
+use rusqlite::{OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::Arc};
+
+#[path = "import_durable/backups.rs"]
+mod backups;
+pub(crate) use backups::{
+    DurableBackup, prepare_for_copy as prepare_backups_for_copy, reference as backup_reference,
+    references_match as backup_references_match,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,6 +48,15 @@ fn install(connection: &Connection) -> Result<()> {
         app_id TEXT NOT NULL, backup_id TEXT NOT NULL, package TEXT NOT NULL, record TEXT NOT NULL,
         PRIMARY KEY(app_id,backup_id));",
     )?;
+    Ok(())
+}
+
+pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
+    for table in ["installation_app_imports", "installation_app_import_backups"] {
+        if crate::table_exists(db, table)? {
+            db.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [app])?;
+        }
+    }
     Ok(())
 }
 
@@ -136,14 +155,21 @@ fn snapshot(source: &Path, target: &Path) -> Result<()> {
 }
 
 fn close_staged_sqlite(root: &Path, id: &str) -> Result<()> {
-    for name in ["database.sqlite", "identity.sqlite", usage::USAGE_DATABASE, layout::SECRETS_DATABASE] {
+    for name in [
+        "database.sqlite",
+        "identity.sqlite",
+        usage::USAGE_DATABASE,
+        layout::SECRETS_DATABASE,
+    ] {
         let path = layout::data(root, id).join(name);
         let image = path.with_extension("confirmed-image");
         crate::app_db::forget(&path);
         SqliteSnapshot::pin(&path)?.materialize(&image, || Ok(()))?;
         for suffix in ["-wal", "-shm", "-journal"] {
             let sidecar = path.with_file_name(format!("{name}{suffix}"));
-            if sidecar.try_exists()? { fs::remove_file(sidecar)?; }
+            if sidecar.try_exists()? {
+                fs::remove_file(sidecar)?;
+            }
         }
         fs::rename(image, path)?;
     }
@@ -177,7 +203,12 @@ async fn stage_current(state: &AppState, id: &str, root: &Path) -> Result<()> {
             &layout::data(root, id).join(name),
         )?;
     }
-    for name in ["domain.json", "hostname.json", "path.json", crate::maintenance::MARKER_FILE] {
+    for name in [
+        "domain.json",
+        "hostname.json",
+        "path.json",
+        crate::maintenance::MARKER_FILE,
+    ] {
         let source = layout::private(&state.data_root, id).join(name);
         if source.is_file() {
             fs::copy(source, layout::private(root, id).join(name))?;
@@ -238,7 +269,8 @@ pub(super) async fn replace_with_release(
     incoming: Incoming,
     release: super::ImportRelease,
 ) -> Result<()> {
-    let config = StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
+    let config =
+        StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
     replace_configured(state, deployment, incoming, None, &config, Some(release)).await?;
     Ok(())
 }
@@ -264,7 +296,7 @@ async fn replace_configured(
         tokio::task::spawn_blocking(usage::flush_status).await?,
         "Could not drain Usage before import."
     );
-    let _identity = database_lock(state, &format!("identity:{id}")).await;
+    let _identity = crate::AppLock::Identity.acquire(state, id, true).await;
     let marker = maintenance_path(&state.data_root, id);
     let previous = match fs::read(&marker) {
         Ok(bytes) => Some(bytes),
@@ -317,23 +349,10 @@ async fn replace_configured(
         fill_missing_blobs(state,id,&stage).await?;
         let release = match release {
             Some(release) => {
-                let mut candidate = state.clone();
-                candidate.data_root = stage.clone();
-                candidate.app_recovery = Default::default();
-                candidate.db_locks = Default::default();
-                candidate.files = file_store::Files::new(Arc::new(file_store::LocalFolder::new(&stage)), state.files.limits);
-                candidate.deployments = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([(deployment.hostname.clone(), deployment.clone())])));
-                candidate.copies = Default::default();
-                candidate.dispatcher = Arc::new(execution::Dispatcher::default());
-                candidate.functions = Arc::new(functions::runtime::Runtime::from_env()?);
-                let response = copies::Pending::through_catalogue(async {
-                    Ok(crate::deployments::stage_import_release(&candidate, release.input).await)
-                }).await?;
-                let status = response.status();
-                if !status.is_success() {
-                    let bytes = axum::body::to_bytes(response.into_body(), 65536).await?;
-                    anyhow::bail!("Import release failed ({status}): {}", String::from_utf8_lossy(&bytes));
-                }
+                crate::deployments::stage_import_release(
+                    &stage, deployment, &crate::domain::Rules::of(state), &state.functions,
+                    state.accounts.verification, release.input,
+                ).await?;
                 let reference = crate::installation::source_objects::capture_configured(&stage, id, config).await?;
                 fs::create_dir_all(build.join(".konae"))?;
                 fs::copy(layout::settings(&stage,id), build.join(layout::SETTINGS_FILE))?;
@@ -356,8 +375,10 @@ async fn replace_configured(
         close_staged_sqlite(&stage,id)?;
         let files=file_store::LocalFolder::new(&stage);
         let cut=crate::app_recovery::repository::prepare(&config.repository(id)?,&stage,id,&files,None).await?;
-        let permissions=crate::digest(b"installation app import package");
-        let package=config.repository("installation")?.prepare_app_cut(&stage,json!({"publishedRevision":1,"permissionsSha256":permissions,"appId":id}),1,&permissions).await?;
+        let package = config.repository("installation")?.prepare_operation_payload(
+            &stage, "installation app import package",
+            serde_json::Map::from_iter([("appId".into(), json!(id))]),
+        ).await?;
         Ok::<_,anyhow::Error>((change,Pending {version:1,operation:Uuid::new_v4().to_string(),app:id.clone(),package,cut,maintenance:previous.clone(),release}))
     }.await;
     let (change, pending) = match prepared {
@@ -371,27 +392,51 @@ async fn replace_configured(
     apply(state, &config, &confirmed).await?;
     if confirmed.0.release.is_some() {
         let activated = async {
-            ensure!(crate::deployments::retain_recovered_build(&build, &layout::folder(&state.data_root, id), id).await?,
-                "The imported publication needs its build regenerated.");
+            ensure!(
+                crate::deployments::retain_recovered_build(
+                    &build,
+                    &layout::folder(&state.data_root, id),
+                    id
+                )
+                .await?,
+                "The imported publication needs its build regenerated."
+            );
             let existing = crate::load_deployments(&state.data_root, &state.public_origin).await?;
-            let published = existing.into_values().find(|app| &app.id == id).context("The imported publication remains unavailable.")?;
+            let published = existing
+                .into_values()
+                .find(|app| &app.id == id)
+                .context("The imported publication remains unavailable.")?;
             let artifact = functions::read_artifact(&layout::server(&state.data_root, id))?;
             let prepared = functions::prepare_artifact(state, artifact.as_ref()).await?;
             state.functions.retain_prepared(id, prepared);
-            state.deployments.write().await.insert(published.hostname.clone(), published.clone());
+            state
+                .deployments
+                .write()
+                .await
+                .insert(published.hostname.clone(), published.clone());
             http::routes_published(&published);
-            state.functions.release_changed(id, &published.artifact_version).await;
+            state
+                .functions
+                .release_changed(id, &published.artifact_version)
+                .await;
             Ok::<_, anyhow::Error>(())
-        }.await;
+        }
+        .await;
         if let Err(failure) = activated {
             state.app_recovery.mark_unavailable(id);
-            return Err(failure.context("The import was confirmed. Rebuild the app before serving it."));
+            return Err(
+                failure.context("The import was confirmed. Rebuild the app before serving it.")
+            );
         }
     }
     Ok(change)
 }
 
-async fn apply(state: &AppState, config: &StorageConfig, confirmed: &ConfirmedImport) -> Result<()> {
+async fn apply(
+    state: &AppState,
+    config: &StorageConfig,
+    confirmed: &ConfirmedImport,
+) -> Result<()> {
     let pending = &confirmed.0;
     ensure!(
         pending.version == 1
@@ -473,8 +518,7 @@ async fn apply(state: &AppState, config: &StorageConfig, confirmed: &ConfirmedIm
         let mut connection = crate::installation::database::open(&state.data_root)?;
         let tx = connection.transaction()?;
         if let Some(release) = &pending.release {
-            ensure!(tx.execute("UPDATE projects SET revision=revision+1,sources=sources+1,body=?1 WHERE id=?2 AND owner=?3 AND revision=?4",
-                params![release.metadata.to_string(), id, release.owner, release.revision])? == 1, "The project changed before the import could complete.");
+            (state.installation.confirm_import)(&tx, id, &release.owner, release.revision, &release.metadata)?;
             for kind in ["draft", "released"] {
                 crate::installation::source_objects::set_reference(&tx,id,kind,Some(&release.reference))?;
             }
@@ -521,14 +565,12 @@ pub async fn save_backup(
         return Ok(());
     }
     let config = StorageConfig::from_env()?.context("Backup requires installation storage.")?;
-    let permissions = crate::digest(b"installation app import backup");
     let package = config
         .repository("installation")?
-        .prepare_app_cut(
+        .prepare_operation_payload(
             folder,
-            json!({"publishedRevision":1,"permissionsSha256":permissions,"appId":id}),
-            1,
-            &permissions,
+            "installation app import backup",
+            serde_json::Map::from_iter([("appId".into(), json!(id))]),
         )
         .await?;
     let connection = crate::installation::database::open(&state.data_root)?;
@@ -538,29 +580,21 @@ pub async fn save_backup(
 }
 
 fn restore_backup_catalogue(state: &AppState) -> Result<()> {
-    let connection = crate::installation::database::open(&state.data_root)?;
-    install(&connection)?;
-    let entries = connection
-        .prepare("SELECT app_id,backup_id,record FROM installation_app_import_backups")?
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    connection.verify_read()?;
-    drop(connection);
-    for (app, id, record) in entries {
-        if !state.app_recovery.protects(&app) { continue; }
+    for entry in backups::catalogue(&state.data_root)? {
+        if !state.app_recovery.protects(&entry.app) {
+            continue;
+        }
         ensure!(
-            crate::runtime::valid_app_id(&app) && uuid::Uuid::parse_str(&id).is_ok(),
+            crate::runtime::valid_app_id(&entry.app)
+                && uuid::Uuid::parse_str(&entry.record.id).is_ok(),
             "Invalid durable app backup identity."
         );
-        let folder = layout::backups(&state.data_root, &app);
+        let folder = layout::backups(&state.data_root, &entry.app);
         fs::create_dir_all(&folder)?;
-        fs::write(folder.join(format!("{id}.json")), record)?;
+        fs::write(
+            folder.join(format!("{}.json", entry.record.id)),
+            serde_json::to_vec(&entry.record)?,
+        )?;
     }
     Ok(())
 }
@@ -570,43 +604,11 @@ pub async fn materialize_backup(state: &AppState, id: &str, record: &DatabaseBac
         return Ok(());
     }
     let config = StorageConfig::from_env()?.context("Backup requires installation storage.")?;
-    let saved = {
-        let connection = crate::installation::database::open(&state.data_root)?;
-        install(&connection)?;
-        let saved=connection.query_row("SELECT package FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2",params![id,record.id],|row|row.get::<_,String>(0)).optional()?;
-        connection.verify_read()?;
-        saved.context("This backup has no confirmed S3 reference.")?
-    };
+    let saved = backups::reference(&state.data_root, id, &record.id)?
+        .map(|entry| entry.package)
+        .context("This backup has no confirmed S3 reference.")?;
     let repository = config.repository("installation")?;
     materialize_saved_backup(&state.data_root, &repository, id, record, &saved).await
-}
-
-pub(crate) async fn prepare_backups_for_copy(state: &AppState) -> Result<()> {
-    let Some(config) = StorageConfig::from_env()? else { return Ok(()) };
-    let entries = {
-        let db = crate::installation::database::open_with_flags(
-            crate::installation::database::path(&state.data_root), OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
-        let entries = db
-            .prepare("SELECT app_id, backup_id, record, package FROM installation_app_import_backups ORDER BY app_id, backup_id")?
-            .query_map([], |row| Ok((
-                row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?, row.get::<_, String>(3)?,
-            )))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        db.verify_read()?;
-        entries
-    };
-    let repository = config.repository("installation")?;
-    for (app, id, record, package) in entries {
-        if !state.app_recovery.protects(&app) { continue; }
-        let record: DatabaseBackup = serde_json::from_str(&record)?;
-        ensure!(record.id == id, "Backup reference belongs to another backup.");
-        materialize_saved_backup(&state.data_root, &repository, &app, &record, &package)
-            .await
-            .with_context(|| format!("Cannot prepare backup {id} of app {app} for the copy."))?;
-    }
-    Ok(())
 }
 
 async fn materialize_saved_backup(
@@ -617,24 +619,49 @@ async fn materialize_saved_backup(
     package: &str,
 ) -> Result<()> {
     ensure!(
-        crate::runtime::valid_app_id(app) && record.key == record.id && uuid::Uuid::parse_str(&record.id).is_ok(),
+        crate::runtime::valid_app_id(app)
+            && record.key == record.id
+            && uuid::Uuid::parse_str(&record.id).is_ok(),
         "Invalid durable app backup path."
     );
     let directory = layout::backups(root, app);
     let target = directory.join(&record.id);
-    if target.is_dir() {
+    if crate::copies::history::checked_record(&directory, &record.id).is_ok() {
         return Ok(());
     }
+    fs::create_dir_all(&directory)?;
     let staging = directory.join(format!(".backup-{}", uuid::Uuid::new_v4()));
     let _cleanup = Cleanup(staging.clone());
+    let payload = staging.join(&record.id);
     repository
-        .materialize_prepared(&serde_json::from_str(package)?, &staging)
+        .materialize_prepared(&serde_json::from_str(package)?, &payload)
         .await?;
-    match fs::rename(staging, &target) {
-        Ok(()) => Ok(()),
-        Err(_) if target.is_dir() => Ok(()),
-        Err(error) => Err(error.into()),
+    fs::write(
+        staging.join(format!("{}.json", record.id)),
+        serde_json::to_vec(record)?,
+    )?;
+    crate::copies::history::checked_record(&staging, &record.id)?;
+    let old = staging.join(".old-payload");
+    if target.exists() {
+        fs::rename(&target, &old)?;
     }
+    if let Err(error) = fs::rename(&payload, &target) {
+        if old.exists() {
+            let _ = fs::rename(&old, &target);
+        }
+        return Err(error.into());
+    }
+    if let Err(error) = fs::rename(
+        staging.join(format!("{}.json", record.id)),
+        directory.join(format!("{}.json", record.id)),
+    ) {
+        let _ = fs::remove_dir_all(&target);
+        if old.exists() {
+            let _ = fs::rename(&old, &target);
+        }
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 struct Cleanup(PathBuf);

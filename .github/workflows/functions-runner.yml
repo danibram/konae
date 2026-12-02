@@ -10,7 +10,13 @@ on:
       - kernel-rs/functions-runner-wasm/**
       - kernel-rs/functions-prepare/**
       - kernel-rs/vendor/wasmtime/**
+      - kernel-rs/kernel/src/actions/**
+      - kernel-rs/kernel/src/app_accounts/**
+      - kernel-rs/kernel/src/deployments/**
+      - kernel-rs/kernel/src/execution.rs
       - kernel-rs/kernel/src/functions/**
+      - kernel-rs/kernel/src/server/http.rs
+      - kernel-rs/kernel/src/server/operator.rs
       - kernel-rs/kernel/src/app_folders/folder.rs
       - scripts/build-functions-runner.sh
       - scripts/build-functions-images.sh
@@ -101,11 +107,13 @@ jobs:
       - name: Run exported Wasm app under default Compose security profiles
         env:
           KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
+          KONAE_FUNCTIONS_PARITY_REPORT: reports/functions-parity-wasm.json
         run: scripts/test-exported-functions-compose.sh wasm
       - name: Run exported deno_core app with development polling
         if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         env:
           KONAE_EXPORT_CHECK_IMAGE: konae-export-ci-kernel
+          KONAE_FUNCTIONS_PARITY_REPORT: reports/functions-parity-deno.json
         run: scripts/test-exported-functions-compose.sh deno
       - name: Measure packaged runners on native Linux
         if: ${{ !cancelled() && steps.images.outcome == 'success' }}
@@ -115,6 +123,12 @@ jobs:
         with:
           name: functions-performance-${{ matrix.arch }}
           path: reports/functions-performance.json
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: functions-parity-${{ matrix.arch }}
+          path: reports/functions-parity-*.json
           if-no-files-found: warn
 
   strict-linux:

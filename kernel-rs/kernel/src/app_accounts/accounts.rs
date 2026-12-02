@@ -252,12 +252,12 @@ pub struct Delivery {
 
 /// Issues a challenge with `issue` and gets its message out. Through the
 /// queue, the limits run first and the job commits with the challenge;
-/// a refusal stores neither. Returns whether a challenge was issued.
+/// a refusal stores neither. Returns the account ID when a challenge was issued.
 pub async fn issue_and_send(
     outbox: Outbox,
     delivery: Delivery,
     issue: impl FnOnce(Option<&dyn auth::ChallengeOutbox>) -> Result<Option<IssuedChallenge>, AuthError> + Send + 'static,
-) -> Result<bool, AuthError> {
+) -> Result<Option<String>, AuthError> {
     match outbox {
         Outbox::Queue(queue) => {
             let recipient = delivery.email.trim().to_lowercase();
@@ -285,13 +285,17 @@ pub async fn issue_and_send(
             })
             .await?;
             worker.wake();
-            Ok(issued.is_some())
+            Ok(issued.map(|challenge| challenge.user_id))
         }
         Outbox::Direct(mail) => {
             let issued = blocking(move || issue(None)).await?;
             match issued {
-                Some(challenge) => send(&*mail, challenge, &delivery.page).map(|()| true),
-                None => Ok(false),
+                Some(challenge) => {
+                    let user_id = challenge.user_id.clone();
+                    send(&*mail, challenge, &delivery.page)?;
+                    Ok(Some(user_id))
+                }
+                None => Ok(None),
             }
         }
     }

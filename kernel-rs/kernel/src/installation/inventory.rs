@@ -279,6 +279,7 @@ mod tests {
             kind: "next",
             scope: "next",
             file: "new.sqlite",
+            revocation: crate::installation::RevocationStore::PASSWORD,
         });
         assert!(check_registry(&rows, &next_release)
             .unwrap_err()

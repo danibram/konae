@@ -1,10 +1,9 @@
 
-use crate::installation::Installation;
+use crate::installation::{Installation, RevocationStore};
 use std::sync::{LazyLock, RwLock as SyncRwLock};
 
 use anyhow::{Context, bail, ensure};
 use aws_sdk_s3::primitives::ByteStream;
-use rusqlite::params;
 
 use crate::copies::{CopyKey, Target};
 use crate::*;
@@ -256,6 +255,15 @@ fn identity_path(root: &Path, installation: &Installation, entry: &Entry) -> Opt
     (!app.is_empty() && !app.contains(['/', '\\', '.'])).then(|| layout::identity(root, app))
 }
 
+fn revocation_store(installation: &Installation, entry: &Entry) -> Option<RevocationStore> {
+    match (entry.kind.as_str(), entry.state.as_str()) {
+        ("api-key", "revoked") => Some(RevocationStore::API_KEY),
+        ("app-user", "suspended") => Some(RevocationStore::PASSWORD),
+        (kind, "suspended") => installation.account_for_kind(kind).map(|account| account.revocation),
+        _ => None,
+    }
+}
+
 /// The custodian supplies the hash of one entry recorded after the cut.
 /// Read the same subject before and after applying the verified record.
 pub(crate) fn prove_revocation(
@@ -269,14 +277,9 @@ pub(crate) fn prove_revocation(
     ensure!(entry.at > cut, "The required revocation must follow the selected cut.");
     let path = identity_path(root, installation, &entry).context("The required revocation has no identity store.")?;
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let query = match (entry.kind.as_str(), entry.state.as_str()) {
-        ("clerk-owner", "suspended") => "SELECT suspended FROM creator_identities WHERE owner=?1",
-        ("api-key", "revoked") => "SELECT revoked_at IS NOT NULL FROM api_keys WHERE id=?1",
-        (kind, "suspended") if kind == "app-user" || installation.account_for_kind(kind).is_some() =>
-            "SELECT state='suspended' FROM app_users WHERE id=?1",
-        _ => bail!("The required entry must suspend an account or revoke an API key."),
-    };
-    let applied = || db.query_row(query, [&entry.subject], |row| row.get::<_, bool>(0));
+    let store = revocation_store(installation, &entry)
+        .context("The required entry must suspend an account or revoke an API key.")?;
+    let applied = || (store.applied)(&db, &entry.subject);
     ensure!(!applied()?, "The required revocation already holds at the cut.");
     let changed = reconcile(root, installation, &parse(&files)?)?;
     ensure!(applied()?, "The required revocation did not take effect.");
@@ -308,25 +311,12 @@ pub fn reconcile(root: &Path, installation: &Installation, entries: &[Entry]) ->
         if !identity.try_exists()? {
             continue;
         }
-        let db = crate::app_recovery::open_read_write(&identity)?;
-        changed += match (entry.kind.as_str(), entry.state.as_str()) {
-            ("clerk-owner", "suspended") if table_exists(&db, "creator_identities")? =>
-                db.execute("UPDATE creator_identities SET suspended=1 WHERE owner=?1 AND suspended=0", [&entry.subject])?,
-            ("clerk-owner", _) => 0,
-            (kind, "suspended") if kind == "app-user" || installation.account_for_kind(kind).is_some() => {
-                let mut rows = db.execute("UPDATE app_users SET state='suspended' WHERE id=?1 AND state<>'suspended'", [&entry.subject])?;
-                rows += db.execute("DELETE FROM app_sessions WHERE user_id=?1", [&entry.subject])?;
-                if table_exists(&db, "account_challenges")? {
-                    rows += db.execute("DELETE FROM account_challenges WHERE user_id=?1 AND consumed_at IS NULL", [&entry.subject])?;
-                }
-                rows
-            }
-            ("api-key", "revoked") if table_exists(&db, "api_keys")? => db.execute(
-                "UPDATE api_keys SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
-                params![now_ms() as i64, entry.subject],
-            )?,
-            _ => 0,
-        };
+        if let Some(store) = revocation_store(installation, entry) {
+            let mut db = crate::app_recovery::open_read_write(&identity)?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            changed += (store.apply)(&tx, &entry.subject)?;
+            tx.commit()?;
+        }
     }
     Ok(changed)
 }

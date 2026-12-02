@@ -627,6 +627,25 @@ impl AppRecovery {
             .map(|app| app.database.clone())
     }
 
+    pub(crate) fn database_for_path(&self, path: &Path) -> Result<Option<Database>> {
+        let path = normalized_path(path)?;
+        let app = protected_databases()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&path)
+            .and_then(Weak::upgrade);
+        let Some(app) = app else {
+            return Ok(None);
+        };
+        self.ensure_available(&app.id)?;
+        ensure!(
+            app.is_ready(),
+            "Database {} has no valid S3 writer lease.",
+            app.id
+        );
+        Ok(Some(app.database.clone()))
+    }
+
     pub fn mark_unavailable(&self, app_id: &str) {
         self.blocked
             .lock()

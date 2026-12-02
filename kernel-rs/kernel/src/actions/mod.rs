@@ -1,4 +1,9 @@
 mod http;
+mod failure;
+mod invoke;
+pub(crate) use invoke::ActionReply;
+pub(crate) use failure::ActionFailure;
+pub(crate) use http::action_failure_response;
 pub(crate) mod group_commit;
 mod binding;
 mod execution;
@@ -30,4 +35,4 @@ pub use sql::{
 };
 pub use validation::{validate_action, validate_declarations};
 pub use http::{invoke_action};
-pub(crate) use http::{invoke_action_for_runtime, invoke_action_pinned};
+pub(crate) use http::{RuntimeActionActor, invoke_action_for_runtime, invoke_action_pinned};

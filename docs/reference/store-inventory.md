@@ -153,10 +153,10 @@ python3 ops/tests/inventory-mail-key.py
 | Real installation comparison and optional data | The production survey accounted for the sixth root database and exposed three missing backup payloads. The additional local root refused certification. The fixtures retained their original entries and timestamps. A directory restore reopened the original legacy draft with zero Deployments and no app data directory. Listing keys, secrets and calls on a static app left the optional stores absent. Importing an ownerless file left the app identity database absent. |
 | Refuse a missing policy and distinguish the operations | Removing any one of a registered root store, an app database or the page module policy failed validation. Registering a new account store without a snapshot also failed. The commands returned separate recovery instructions for an installation copy, portable app and internal backup. |
 
-A separate trial on native MinIO on loopback recovered an S3-backed attachment from a directory copy onto an empty volume. The local file contained the original bytes. To repeat with a disposable S3-compatible endpoint, provision an empty bucket and its test credential as defined by `test_s3_store` in `file_store.rs`, set `TEST_PORT` and `TEST_BUCKET` to that endpoint's port and bucket, then run the file-byte test.
+A separate trial on native MinIO on loopback recovered an S3-backed attachment from a directory copy onto an empty volume. The local file contained the original bytes. The smoke wrapper creates an empty bucket and supplies its endpoint and credentials to the file-byte test. The test only needs access to that bucket.
 
 ```sh
-KONAE_TEST_S3_ENDPOINT="http://127.0.0.1:${TEST_PORT}" KONAE_TEST_S3_BUCKET="${TEST_BUCKET}" \
+python3 tests/smoke/with-minio.py \
   cargo test --locked --offline --manifest-path kernel-rs/Cargo.toml -p kernel --lib a_copy_of_an_s3_installation_carries_the_file_bytes
 ```
 

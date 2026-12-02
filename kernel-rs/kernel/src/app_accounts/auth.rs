@@ -91,11 +91,26 @@ impl Purpose {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedChallenge {
+    #[serde(skip)]
+    pub user_id: String,
     pub token: String,
     pub email: String,
     pub purpose: Purpose,
     pub scope: String,
     pub expires_at: i64,
+}
+
+pub fn is_suspended(db: &Connection, user: &str) -> anyhow::Result<bool> {
+    Ok(db.query_row("SELECT state='suspended' FROM app_users WHERE id=?1", [user], |row| row.get(0))?)
+}
+
+pub fn restore_suspension(db: &Connection, user: &str) -> anyhow::Result<usize> {
+    let mut changed = db.execute("UPDATE app_users SET state='suspended' WHERE id=?1 AND state<>'suspended'", [user])?;
+    changed += db.execute("DELETE FROM app_sessions WHERE user_id=?1", [user])?;
+    if crate::table_exists(db, "account_challenges")? {
+        changed += db.execute("DELETE FROM account_challenges WHERE user_id=?1 AND consumed_at IS NULL", [user])?;
+    }
+    Ok(changed)
 }
 
 /// Where a challenge's message is recorded in the transaction that stores
@@ -920,6 +935,7 @@ impl AuthService {
             )
             .map_err(AuthError::Storage)?;
         Ok(IssuedChallenge {
+            user_id: user_id.to_owned(),
             token,
             email: email.to_owned(),
             purpose,

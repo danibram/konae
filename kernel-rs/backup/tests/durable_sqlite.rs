@@ -666,6 +666,14 @@ async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
             &permissions,
         )
         .await?;
+    let oversized = root.0.join("oversized-cut");
+    let error = repository
+        .materialize_prepared_with_limit(&second_cut, &oversized, 1)
+        .await
+        .err()
+        .context("A cut larger than its staging budget was accepted.")?;
+    assert!(error.to_string().contains("staging limit"), "{error:#}");
+    assert!(!oversized.exists());
     database
         .write_with_app_cut(second_cut, |transaction| {
             transaction.execute("INSERT INTO writes VALUES (2)", [])?;

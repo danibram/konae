@@ -4,11 +4,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
-use crate::{
-    AppState, Ran, action_lock, authenticate_deployment, calls, copies,
-    deployment_for, enter, error, guard, http, is_private, modules, notify, now_ms, refusal_error,
-    resolve_bindings, run_action_in_slot, usage,
-};
+use super::{ActionFailure, ActionReply, invoke::Invocation};
+use crate::app_accounts::{IdentityFailure, authenticate_session};
+
+use crate::{AppState, deployment_for, error, http, refusal_error};
 
 pub async fn invoke_action(
     State(state): State<AppState>,
@@ -16,7 +15,31 @@ pub async fn invoke_action(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Response {
-    invoke_action_for_runtime(state, name, headers, input, None).await
+    let reply = invoke_action_for_runtime(state, name, headers.clone(), input, None).await;
+    let mut response = match reply.result {
+        Ok(value) => Json(json!({"result": value})).into_response(),
+        Err(failure) => action_failure_response(failure),
+    };
+    crate::functions::trace::attach_request_response(&headers, &mut response);
+    response
+}
+
+pub(crate) fn action_failure_response(failure: ActionFailure) -> Response {
+    let (status, message) = match failure {
+        ActionFailure::Missing(message) => (StatusCode::NOT_FOUND, message),
+        ActionFailure::Invalid(message) => (StatusCode::BAD_REQUEST, message),
+        ActionFailure::Forbidden(message) => (StatusCode::FORBIDDEN, message),
+        ActionFailure::Unauthorized(message) => (StatusCode::UNAUTHORIZED, message),
+        ActionFailure::Conflict(message) => (StatusCode::CONFLICT, message),
+        ActionFailure::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
+        ActionFailure::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),
+        ActionFailure::Refused(refused) => return refusal_error(&refused),
+        ActionFailure::Busy(wait) => return http::rate_limited(wait),
+        ActionFailure::CallQueueFull(message) => {
+            return error(StatusCode::TOO_MANY_REQUESTS, message);
+        }
+    };
+    error(status, &message)
 }
 
 pub(crate) async fn invoke_action_for_runtime(
@@ -25,272 +48,95 @@ pub(crate) async fn invoke_action_for_runtime(
     headers: HeaderMap,
     input: Value,
     deferred_app: Option<&str>,
-) -> Response {
-    let mut response = invoke_action_inner(state, name, headers.clone(), input, None, deferred_app).await;
-    crate::functions::trace::attach_request_response(&headers, &mut response);
-    response
+) -> ActionReply {
+    run_action(state, name, headers, input, None, deferred_app).await
 }
 
-fn pinned_mcp_query(action: &crate::actions::ActionDefinition) -> bool {
-    action.kind == "query"
-        && action.access == "authenticated"
-        && action.extra.get("mcp").is_some_and(|value| {
-            value["description"].as_str().is_some_and(|description| !description.trim().is_empty())
-        })
+pub(crate) enum RuntimeActionActor {
+    Sdk(Option<crate::auth::AuthUser>),
+    AppMcp(crate::auth::AuthUser),
 }
 
 pub(crate) async fn invoke_action_pinned(
     state: AppState,
     deployment: crate::Deployment,
-    actor: crate::auth::AuthUser,
+    actor: RuntimeActionActor,
     name: String,
     headers: HeaderMap,
     input: Value,
-) -> Response {
-    let mut response = invoke_action_inner(state, name, headers.clone(), input, Some((deployment, actor)), None).await;
-    crate::functions::trace::attach_request_response(&headers, &mut response);
-    response
+    deferred_app: Option<&str>,
+) -> ActionReply {
+    run_action(
+        state,
+        name,
+        headers,
+        input,
+        Some((deployment, actor)),
+        deferred_app,
+    )
+    .await
 }
 
-async fn invoke_action_inner(
+async fn run_action(
     state: AppState,
     name: String,
     headers: HeaderMap,
     input: Value,
-    pinned: Option<(crate::Deployment, crate::auth::AuthUser)>,
+    pinned: Option<(crate::Deployment, RuntimeActionActor)>,
     deferred_app: Option<&str>,
-) -> Response {
-    let (deployment, pinned_actor) = match pinned {
+) -> ActionReply {
+    let (deployment, actor) = match pinned {
         Some((deployment, actor)) => (deployment, Some(actor)),
         None => match deployment_for(&state, &headers).await {
-            Some(value) => (value, None),
-            None => return error(StatusCode::NOT_FOUND, "Deployment not found."),
+            Some(deployment) => (deployment, None),
+            None => {
+                return ActionReply {
+                    result: Err(ActionFailure::Missing("Deployment not found.".into())),
+                    database_read: false,
+                };
+            }
         },
     };
-    if let Err(refused) = modules::require_on(&deployment.modules, "actions") {
-        return refusal_error(&refused);
-    }
-    let program = match super::program_cache::get(&state.data_root, &deployment) {
-        Ok(value) => value,
-        Err(_) => {
-            return error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Stored action program is invalid.",
-            );
-        }
+    let invocation = Invocation {
+        state: &state,
+        deployment: &deployment,
+        app_mcp: matches!(&actor, Some(RuntimeActionActor::AppMcp(_))),
+        deferred: deferred_app == Some(deployment.id.as_str()),
+        batch: crate::server::ACTION_REQUEST.try_with(Clone::clone).ok(),
+        traceparent: state.otlp.as_ref().and_then(|_| {
+            let name = crate::functions::trace::TRACEPARENT;
+            (headers.get_all(name).iter().count() == 1)
+                .then(|| headers.get(name).and_then(|value| value.to_str().ok()))
+                .flatten()
+        }),
     };
-    let action = match program.program.actions.get(&name) {
-        Some(value) => value,
-        None => return error(StatusCode::NOT_FOUND, "Server action not declared."),
-    };
-    let deferred = deferred_app == Some(deployment.id.as_str());
-    let verify_read_response = deferred && action.kind == "query";
-    if deferred && !verify_read_response
-        && let Err(failure) = state.app_recovery.verify_available(&deployment.id).await
-    {
-        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
-    }
-    if pinned_actor.is_some() && !pinned_mcp_query(action) {
-        return error(StatusCode::FORBIDDEN, "Action is not a published authenticated MCP query.");
-    }
-    if action.access == "scheduled" {
-        return error(StatusCode::FORBIDDEN, &format!("Action {name} runs only inside a scheduled Function."));
-    }
-    // An action whose route does not answer anyone answers only there.
-    if let Some(route) = http::route_only(&name, action, is_private(&deployment)) {
-        return error(
-            StatusCode::FORBIDDEN,
-            &format!("Action {name} answers only on its HTTP route, {route}."),
-        );
-    }
-    // A call's then mutation records what the call's answer said, so no one
-    // else may write it.
-    if let Some(call) = calls::then_of(&program.program, &name) {
-        return error(
-            StatusCode::FORBIDDEN,
-            &format!("Action {name} runs only after the call {call} answers."),
-        );
-    }
-    // A scheduled mutation with no route belongs to the Kernel's timer
-
-    if action.schedule.is_some() && action.http.is_none() {
-        return error(
-            StatusCode::FORBIDDEN,
-            &format!("Action {name} runs only on its schedule."),
-        );
-    }
-    let actor = match pinned_actor {
-        Some(actor) => Some(actor),
-        None => match authenticate_deployment(&state, &deployment, &headers).await {
-            Ok(actor) => actor,
-            Err(response) => return response,
-        },
-    };
-    if action.access == "granted" {
-        return error(StatusCode::FORBIDDEN, "action-grant-required");
-    }
-
-    let execution = crate::execution::Context::new(
-        deployment.id.clone(),
-        deployment.artifact_version.clone(),
-        actor.as_ref().map(|user| crate::execution::Actor::Human(user.user_id.clone())).unwrap_or(crate::execution::Actor::Anonymous),
-        [name.clone()],
-    );
-    if let Err(code) = execution.authorize_action(&name, &action.access) {
-        return if code == crate::execution::AuthorizationError::AuthenticationRequired {
-            error(StatusCode::UNAUTHORIZED, "authentication-required")
-        } else {
-            error(StatusCode::FORBIDDEN, "action-actor-not-allowed")
-        };
-    }
-
-    if (action.access != "anonymous" || is_private(&deployment)) && actor.is_none() {
-        return error(StatusCode::UNAUTHORIZED, "authentication-required");
-    }
-    let params = match resolve_bindings(
-        action,
-        &input,
-        actor.as_ref().map(|user| user.user_id.as_str()),
-    ) {
-        Ok(value) => value,
-        Err(message) => return error(StatusCode::BAD_REQUEST, &message),
-    };
-
-    if action.kind == "call" {
-        let _guard = action_lock(&state, &deployment.id, "call").await;
-        let traceparent = state.otlp.as_ref().and_then(|_| (headers.get_all(crate::functions::trace::TRACEPARENT).iter().count() == 1)
-            .then(|| headers.get(crate::functions::trace::TRACEPARENT).and_then(|value| value.to_str().ok()))
-            .flatten());
-        let response = calls::enqueue_with_traceparent(&state, &deployment, &name, &input, traceparent).await;
-        if response.status().is_success() && !enter::entered(actor.as_ref()) {
-            if let Some(user) = actor.as_ref() {
-                usage::count_account(
-                    &state.data_root,
-                    &deployment.id,
-                    &user.user_id,
-                    usage::AccountKind::Action,
-                );
+    invocation
+        .run(name, input, async {
+            match actor {
+                Some(RuntimeActionActor::Sdk(actor)) => Ok(actor),
+                Some(RuntimeActionActor::AppMcp(actor)) => Ok(Some(actor)),
+                None => authenticate_session(&state, &deployment, &headers)
+                    .await
+                    .map_err(|failure| match failure {
+                        IdentityFailure::Busy(wait) => ActionFailure::Busy(wait),
+                        IdentityFailure::Storage(message) => ActionFailure::Internal(message),
+                    }),
             }
-        }
-        return response;
-    }
-    let db_path = crate::layout::database(&state.data_root, &deployment.id);
-
-    let mut response = copies::operation::action(&state, &deployment.id, &name, action, async {
-        let result = if action.kind == "signal" {
-            Ok(Ran {
-                answer: json!({"recorded": true}),
-                rows: Vec::new(),
-                notify_intent: None,
-                sqlite: std::time::Duration::ZERO,
-            })
-        } else if let Some(request) = super::group_commit::eligible_request(&state, &deployment, action) {
-            match super::group_commit::submit(&state, &deployment, action, params, request).await {
-                Ok(result) => result,
-                Err(response) => return response,
-            }
-        } else {
-            let _guard = action_lock(&state, &deployment.id, &action.kind).await;
-            match state.guards.statement_permit(&deployment.id).await {
-                Ok(permit) if verify_read_response => super::execution::run_query_for_response(db_path, action, params, permit).await,
-                Ok(permit) if action.notify.is_some() || action.issue.is_some() => crate::run_action_in_slot_with_notify(db_path, action, params, permit,
-                    notify::MutationContext { app: deployment.id.clone(), release: deployment.artifact_version.clone(), action: name.clone(),
-                        input: input.clone(), account: actor.as_ref().map(|user| user.user_id.clone()),
-                        actor_id: actor.as_ref().map(|user| user.user_id.clone()), at: now_ms(),
-                        documents_rule: action.issue.as_ref().and_then(|issue| {
-                            serde_json::to_string(program.raw["actions"].get(&issue.download)?).ok()
-                        }) }).await,
-                Ok(permit) => run_action_in_slot(db_path, action, params, permit).await,
-                Err(wait) => return http::rate_limited(wait),
-            }
-        };
-        let actor_id = actor.as_ref().map(|user| user.user_id.as_str());
-
-        let counted = !enter::entered(actor.as_ref());
-        match result {
-            Ok(ran) => match guard::outcome(&name, action, &ran.answer) {
-                guard::Outcome::Refused(message) => {
-                    if counted {
-                        usage::execution(
-                            &state.data_root,
-                            &deployment.id,
-                            &name,
-                            "runtime",
-                            "refused",
-                        );
-                        usage::count(
-                            &state.data_root,
-                            &deployment.id,
-                            usage::Operation::Refused(name.clone()),
-                        );
-                    }
-                    error(StatusCode::FORBIDDEN, &message)
-                }
-                changed => {
-                    if counted {
-                        usage::execution(&state.data_root, &deployment.id, &name, "runtime", "ok");
-                        usage::count(
-                            &state.data_root,
-                            &deployment.id,
-                            usage::Operation::Action(name.clone()),
-                        );
-                        if let Some(account) = actor_id {
-                            usage::count_account(
-                                &state.data_root,
-                                &deployment.id,
-                                account,
-                                usage::AccountKind::Action,
-                            );
-                        }
-                    }
-                    if matches!(changed, guard::Outcome::Changed) {
-                        if counted {
-                            usage::signal(
-                                &state.data_root,
-                                &deployment.id,
-                                &name,
-                                action,
-                                &input,
-                                actor_id,
-                            );
-                        }
-                        if let Some(id) = ran.notify_intent.as_deref() { notify::record_intent(&state, &deployment, id).await; }
-                        if action.issue.is_some() && ran.answer["changes"].as_u64().unwrap_or_default() > 0 {
-                            crate::documents::record_issue(&state, &deployment).await;
-                        }
-                    }
-                    Json(json!({"result": ran.answer})).into_response()
-                }
-            },
-            Err(error_value) => {
-                if counted {
-                    usage::execution(&state.data_root, &deployment.id, &name, "runtime", "failed");
-                }
-                error(StatusCode::BAD_REQUEST, &error_value.to_string())
-            }
-        }
-    })
-    .await;
-    if verify_read_response {
-        response.extensions_mut().insert(crate::server::DatabaseReadResponse);
-    }
-    response
+        })
+        .await
 }
 
 #[cfg(test)]
-mod pinned_tests {
-    use super::pinned_mcp_query;
+mod tests {
+    use super::*;
 
     #[test]
-    fn pinned_execution_refuses_a_replaced_non_mcp_action() {
-        let published: crate::actions::ActionDefinition = serde_json::from_value(serde_json::json!({
-            "kind":"query","access":"authenticated","statement":"SELECT 1 LIMIT 1","bindings":[],
-            "mcp":{"description":"Read published rows."}
-        })).unwrap();
-        let replacement: crate::actions::ActionDefinition = serde_json::from_value(serde_json::json!({
-            "kind":"mutation","access":"authenticated","statement":"DELETE FROM notes","bindings":[]
-        })).unwrap();
-        assert!(pinned_mcp_query(&published));
-        assert!(!pinned_mcp_query(&replacement));
+    fn busy_actions_keep_the_retry_delay_in_http_and_mcp() {
+        let wait = std::time::Duration::from_millis(100);
+        let response = action_failure_response(ActionFailure::Busy(wait));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[axum::http::header::RETRY_AFTER], "1");
+        let error = ActionFailure::Busy(wait).into_tool_error();
+        assert_eq!(error.downcast_ref::<crate::limits::Busy>().unwrap().0.as_secs(), 1);
     }
 }
