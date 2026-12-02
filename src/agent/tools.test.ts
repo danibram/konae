@@ -280,6 +280,30 @@ describe("validate_capsule", () => {
     }] });
   });
 
+  test("shows a preparation refusal when the Kernel supplies no usable hint", async () => {
+    const files = {
+      ...starterProject.files,
+      "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
+      "functions/main.ts": "export const handle = () => new Response('ok');",
+    };
+    for (const code of ["function.wasm-init", "function.future-check"]) {
+      const message = "A function failed during top-level initialization.";
+      const tools = createCapsuleTools(createCapsuleWorkspace(files), createCapsuleValidator(loadSql), {
+        releaseFacts: async () => ({ modules: { functions: { on: true }, auth: { on: true } } }),
+        functionPreparation: async () => { throw { refusal: { code, message, hint: { fix: 123 } } }; },
+      });
+      const result = await call(tools, "validate_capsule", {});
+      expect(result.details).toMatchObject({ ok: false, errors: [{ code, message }] });
+      expect(result.details).not.toHaveProperty("functionPreparation");
+      expect(textOf(result)).toContain(message);
+      if (code === "function.wasm-init") {
+        expect(result.details).toMatchObject({ errors: [{ hint: { fix: "capsule" } }] });
+      } else {
+        expect(result.details).not.toMatchObject({ errors: [{ hint: expect.anything() }] });
+      }
+    }
+  });
+
   test("keeps a disconnected function preparation pending", async () => {
     const files = {
       ...starterProject.files,

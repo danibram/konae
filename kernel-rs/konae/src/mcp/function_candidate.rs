@@ -48,7 +48,7 @@ where
         "Candidate upload belongs to another project."
     );
     ensure!(
-        upload["size"].as_u64().unwrap_or(u64::MAX) <= kernel::size::RELEASE_BYTES as u64,
+        upload["size"].as_u64().unwrap_or(u64::MAX) <= kernel::size::MAX_RELEASE_JSON_BYTES as u64,
         "Candidate Server Artifact exceeds 26000000 UTF-8 bytes."
     );
     let expected = args["buildFingerprint"]

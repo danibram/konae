@@ -1,4 +1,3 @@
-//! Write directory v1 and S3 v2 copies. Read directory and S3 copies in either format.
 pub mod blocks;
 #[cfg(feature = "s3")]
 pub mod database_log;
@@ -22,7 +21,6 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path};
 
-/// The application selects which paths can enter a copy or a restored volume.
 pub trait PathScope: Sync {
     fn allows(&self, path: &str) -> bool;
 
@@ -57,11 +55,8 @@ pub struct Manifest {
     pub copy_id: String,
     pub created_at: u64,
     pub files: Vec<ManifestFile>,
-    /// Present when the files are sealed; sizes and checksums are of the
-    /// plain files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<Encryption>,
-    /// HMAC-SHA256 covers the copy ID and the manifest with this field omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mac: Option<String>,
 }
@@ -182,7 +177,6 @@ pub fn sealed_manifest(manifest: &Manifest, key: &CopyKey) -> Manifest {
 }
 
 impl Manifest {
-    /// Inventory the regular files in a caller-owned staging directory.
     pub fn capture(staging: &Path, created_at: u64) -> Result<Self> {
         Ok(Self {
             version: 1,

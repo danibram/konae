@@ -731,7 +731,6 @@ pub(crate) mod tests {
 
 
 impl crate::DeployInput {
-    /// Builds the active declarations from an imported snapshot, leaving saved sources separate.
     pub fn restored(&self) -> Result<Self> {
         let Some(snapshot) = &self.initial_released else { return Ok(self.clone()); };
         let dist = crate::artifact::decode(&self.artifact).map_err(anyhow::Error::msg)?;

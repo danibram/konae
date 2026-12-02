@@ -57,7 +57,7 @@ Pick `schedule` when the work is one SQL mutation on a fixed interval or at a da
 
 - Read the runs with `usage_summary` and the project's `projectId`, plus `from` and `to` dates. It returns the newest 500 scheduled runs in the range, including row counts for mutations. On `konae dev`, `bun run konae -- events --dir <folder>` lists them.
 - Call the query that reads the rows the run wrote, through the page.
-- After `release_apply`, read the Deployment back with `project_inspect`.
+- After `release_apply`, read its receipt with `release_read` using the same `planId` and the `projectId`.
 
 Use `konae dev` for manual runs and a published Deployment for automatic runs.
 
@@ -72,7 +72,7 @@ A schedule fits work such as releasing a hold that lapsed or closing a day. The 
 - Only the timer runs it. `miniapp.actions.call`, `actions_invoke` and the editor preview refuse it with `Action <name> runs only on its schedule.` It can also declare an `http` route, which then runs it.
 - A Deployment in maintenance runs nothing and runs each due action once when it leaves maintenance.
 - A run that changes a row can `notify` the app's contact email, or with `{ "column": "<name>" }` the app users its rows name. A notice to `actor` records `no-account`, because the timer has no caller.
-- The Kernel keeps the last period it ran in `data/usage.sqlite`, so a restart, a copy, or an export and its import does not run it twice.
+- The last period stays in `data/usage.sqlite` across a restart and travels with an app export. Restoring an installation copy clears the slot. The timer marks the current slot on its first check and keeps the run history.
 
 ## Read next
 

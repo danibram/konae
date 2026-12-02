@@ -39,8 +39,7 @@ export function namedSecrets(source: string | undefined): Map<string, { actions:
   }
   for (const name of Object.keys(program.actions).sort()) {
     const action = program.actions[name];
-    const auth = action.call?.auth;
-    const uses: [string | undefined, boolean][] = [[action.http?.signature?.secret, true], [auth ? ("secret" in auth ? auth.secret : auth.key) : undefined, false]];
+    const uses: [string | undefined, boolean][] = [[action.http?.signature?.secret, true], [action.call?.auth?.secretName, false]];
     for (const [secret, route] of uses) {
       if (!secret) continue;
       const entry = named.get(secret) ?? { actions: [], route: false };

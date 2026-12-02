@@ -1,23 +1,23 @@
 # An app turns on the modules it uses
 
-Status: proposed.
+Status: accepted.
 
-Every app carries a database, accounts, files and routes whether it uses them or not. The Konae home is HTML, CSS and one script, and it still ships an `actions.json` with no action, a `schema.sql`, and the SDK in every page. Each option of an app has a tool of its own, so a new one needs a tool, an entry in the build agent's allowlist and a form in the editor, and the permission it needs lives in code under the tool's name. Search listing (ADR-0016) is the next capability, and it should not add a fourth way to set an option.
+Before module switches, a static app carried declarations and loaded the SDK even when its pages used none of the calls. Each new option also needed its own tool, permission, and editor form. Search listing needed the same way to manage a capability as the existing modules. [Current module controls](../guides/manage-modules.md)
 
 ## Decision
 
 ### A module is one capability of an app
 
-- A module holds four things: the calls a page makes on `window.miniapp`, the keys it adds to Capsule files, the options an owner sets, and what the Kernel does for it. `auth`, `actions`, `files`, `calls` and `http` are modules today, and `calls` and `http` have no browser call.
-- `src/sdk/contract.ts` describes every module once. It gains, for each module, its options, the permission a change needs, whether the build agent may change it after the owner confirms or never, the modules it requires, and how to tell that an app uses it.
+- A module can expose browser calls, Capsule declarations, and owner options. The Kernel implements its operations. Modules such as `calls` and `http` need no browser call.
+- `src/sdk/contract.ts` describes module permissions and options for its generated readers. The Kernel also registers the module's runtime behavior and data contracts.
 - `bun run sdk:render` writes the readers: the build agent's prompt, the `sdk` topic of `platform_guide`, `docs/sdk.md` and `kernel-rs/kernel/src/modules.json`. The Kernel reads the last one, so the `kernel` binary checks an option the way Konae does. `src/sdk/contract.test.ts` fails when a reader disagrees.
 
 ### `konae.json` says which modules are on
 
 - `konae.json` holds state only for modules whose switch is available: `"modules": { "<name>": { "on": true, "<option>": <value> } }`. An export carries it. A secret never goes there.
-- A switchable module is off until someone turns it on. `konae init` and the editor's templates turn on what the template uses.
+- A switchable module defaults to off. On a first release, the Kernel can infer the state of files, auth, HTTP and Calls when the app has no explicit setting for that module. `konae init` and the editor's templates turn on what the template uses.
 - `modules_read` and `module_set` expose auth options beside the module switch. In `konae.json`, Signup Policy and sign-in methods stay in the existing top-level `signupPolicy` and `signInMethods` fields, and the `auth` entry stores only `on`. A public app defaults to Open and a private app to Closed. A private first release turns auth on, as does a first release that turns on files. Later changes apply at once and have no draft. This keeps an export readable by the release that predates module settings.
-- A module that `konae.json` does not name has never been decided for that app. Only an app made before the module existed is in that state.
+- A module that `konae.json` does not name has no explicit setting for that app.
 
 ### The published app never uses a module that is off
 
@@ -49,10 +49,9 @@ Every app carries a database, accounts, files and routes whether it uses them or
 - `files` requires `auth` because an upload needs a signed-in app user. A later decision may allow uploads without an account, with its own rules for ownership and access.
 - `connects` stays in the Capsule manifest. It adds origins to the page's `connect-src` and does not govern what a call action can reach.
 
-### Modules move one at a time
+### Module switches
 
-- `seo` comes first, because it is new and replaces no tool. Then `files`, `auth`, `actions`, and last `http` and `calls`.
-- Moving a module puts its options under `module_set` and removes the tools they had in the same change. Until a module moves, it behaves as it does today.
+- The switchable modules use `module_set` to change their options and switch.
 
 ## Rejected options
 
@@ -66,7 +65,7 @@ Every app carries a database, accounts, files and routes whether it uses them or
 
 ## Consequences
 
-- After `actions` moves, an app with every module off is its static files: no `actions.json`, no `schema.sql`, no SDK script and no database. Until then the home keeps what it ships today.
+- A static app can omit `actions.json` and `schema.sql`. The builder omits the SDK when the app needs no browser calls. Installation recovery can still initialize the app database.
 - A publish can now be refused for a module that is off. The refusal names the module and the tool, so one call clears it.
 - The Validation Gate needs the project's module state. The editor reads it with `modules_read`, and the CLI reads the folder's `konae.json`.
 - A tool that a moved module replaces stops existing. An agent that still calls it gets the name of `module_set` from `platform_guide`.

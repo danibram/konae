@@ -1,4 +1,3 @@
-//! A fenced, S3-backed history of complete SQLite WAL commits.
 
 mod database;
 mod repository;

@@ -10,13 +10,12 @@ use serde_json::{Value, json};
 
 use crate::{
     AppState, MAX_APP_DATABASE_BYTES, QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge,
-    SqlTokKind, bounded_row, bounded_rows, browse_column_json_cost, create_backup,
-    database_lock, database_path, error, limit_database_size, list_backups, modules, named_lock,
-    refusal_error, restore_backup, restrict_database, schema_transform, sql_json, sql_tokens,
+    SqlTokKind, bounded_row, bounded_rows, browse_column_json_cost,
+    database_path, error, limit_database_size, list_backups, modules,
+    refusal_error, restrict_database, schema_transform, sql_json, sql_tokens,
 };
+use super::{backups::{BackupRestore, create_backup_held}, locks::lock_admin_database};
 
-/// Runs one operation of the owner's database door on a Deployment: inspect,
-/// browse, SQL, row edits and backups. `body` is its JSON input.
 pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response {
     let Some(deployment) = state
         .deployments
@@ -50,26 +49,25 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
     if !matches!(operation, "list-backups" | "restore-backup") {
         if let Err(refused) = modules::require_on(&deployment.modules, "actions") { return refusal_error(&refused); }
     }
-    let _backup_prepared_pin = if operation == "restore-backup" {
-        match crate::app_data::prepare_backup(
+    if operation == "restore-backup" {
+        let prepared = match BackupRestore::prepare(
             state,
             &deployment.id,
             body.get("backupId").and_then(Value::as_str).unwrap_or(""),
         ).await {
-            Ok(pin) => Some(pin),
+            Ok(prepared) => prepared,
             Err(failure) => return match crate::refusal::of(&failure) {
                 Some(refused) => refusal_error(refused),
                 None => error(StatusCode::BAD_REQUEST, &failure.to_string()),
             },
-        }
-    } else { None };
-    let _project_guard = database_lock(&state, &format!("project:{}", deployment.project_id)).await;
-    let _release_guard = named_lock(state, &format!("publish:{}", deployment.id), operation == "restore-backup").await;
-    // A source restore swaps `dist/` and the Deployment, so static pages wait. Take
-    // this before the database lock, as a release does.
-    let _serve_guard = if operation == "restore-backup" { Some(named_lock(state, &format!("serve:{}", deployment.id), true).await) } else { None };
+        };
+        return match prepared.restore().await {
+            Ok(result) => Json(json!({"result": result})).into_response(),
+            Err(failure) => error(StatusCode::BAD_REQUEST, &failure.to_string()),
+        };
+    }
+    let _locks = lock_admin_database(state, &deployment.id, &deployment.project_id).await;
     let path = database_path(&state, &deployment.id);
-    let _guard = database_lock(&state, &deployment.id).await;
     match operation {
         "inspect" => match inspect_database(&path) {
             Ok(result) => Json(json!({"result": result})).into_response(),
@@ -92,7 +90,7 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
             Ok(result) => Json(json!({"result": result})).into_response(),
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         },
-        "create-backup" => match create_backup(
+        "create-backup" => match create_backup_held(
             &state,
             &deployment.id,
             body.get("label")
@@ -103,16 +101,6 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
         {
             Ok(result) => Json(json!({"result": result})).into_response(),
             Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
-        "restore-backup" => match restore_backup(
-            &state,
-            &deployment.id,
-            body.get("backupId").and_then(Value::as_str).unwrap_or(""),
-        )
-        .await
-        {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
         },
         _ => error(StatusCode::BAD_REQUEST, "Unknown database operation."),
     }

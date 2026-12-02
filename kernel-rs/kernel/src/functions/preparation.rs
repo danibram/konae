@@ -83,8 +83,6 @@ impl Drop for PreparationJob {
     }
 }
 
-/// Verified native objects of one release, by alias key. Shared file locks keep them in the cache,
-/// and workers get duplicates of these descriptors instead of a second verification.
 #[derive(Default)]
 pub struct PreparedPin(BTreeMap<String, File>);
 
@@ -319,8 +317,8 @@ impl Preparation {
             })
             .collect();
         match verified_objects(&cache.directory, entries, pin.as_ref())? {
-            Ok(files) => Ok(files),
-            Err(key) => {
+            CachedComponents::Ready(files) => Ok(files),
+            CachedComponents::MissingAlias(key) => {
                 self.repair(key, bundles, pin);
                 Err(konae_functions_executor::WorkerError::new("cache_busy").into())
             }
@@ -363,7 +361,6 @@ pub async fn check_preparation(
     )
 }
 
-/// Verifies initialization and, when serving Wasm, pins the native components.
 pub async fn prepare_artifact(
     state: &crate::AppState,
     artifact: Option<&ServerArtifact>,
@@ -410,15 +407,16 @@ pub(super) fn prepare_test_bundles(bundles: &BTreeMap<String, String>) -> Result
         .prepare(bundles, PreparationJob::claim(None)?)
 }
 
-/// Returns a descriptor per function, or the alias key of an object missing from the cache.
-/// Objects already in the release pin are duplicated without reading them again. The cache
-/// directory is private to the Kernel user, which installs objects by rename and never writes
-/// one in place, so a retained descriptor keeps the bytes it was verified with.
+enum CachedComponents {
+    Ready(BTreeMap<String, File>),
+    MissingAlias(String),
+}
+
 fn verified_objects(
     cache: &Path,
     entries: Vec<(String, String)>,
     pin: Option<&ReleasePin>,
-) -> Result<Result<BTreeMap<String, File>, String>> {
+) -> Result<CachedComponents> {
     let mut files = BTreeMap::new();
     let mut unverified = Vec::new();
     {
@@ -462,19 +460,17 @@ fn verified_objects(
     };
     for (name, key, file) in opened {
         let Some(file) = file else {
-            return Ok(Err(key));
+            return Ok(CachedComponents::MissingAlias(key));
         };
         if let Some(pin) = pin {
             let mut pinned = pin.lock().unwrap();
-            // Eviction locks a file exclusively just before removing it. The open descriptor
-            // still serves this request, and the next spawn verifies the object again.
             if !pinned.0.contains_key(&key) {
                 let _ = pin_file(&mut pinned, &key, file.try_clone()?);
             }
         }
         files.insert(name, file);
     }
-    Ok(Ok(files))
+    Ok(CachedComponents::Ready(files))
 }
 
 fn pin_file(pins: &mut PreparedPin, key: &str, file: File) -> Result<()> {
@@ -706,7 +702,6 @@ fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {
 
 fn alias_key(source: &str, identity: &HelperIdentity, target: &NativeTarget) -> String {
     let mut hash = Sha256::new();
-    // ring uses the CPU's SHA-256 instructions; a spawn hashes every bundle of the version.
     let source_sha256 = hex::encode(ring::digest::digest(
         &ring::digest::SHA256,
         source.as_bytes(),
@@ -844,12 +839,10 @@ fn replace_cache_entry(source: &Path, destination: &Path) -> io::Result<()> {
 }
 
 fn isolate_preparation_command(command: &mut Command) {
-    // Wizer inherits the preparer's process group so both can be stopped together.
     command.process_group(0);
     #[cfg(target_os = "linux")]
     unsafe {
         command.pre_exec(|| {
-            // Keep Rust's exec error pipe open until exec, but pass only stdio to the tool.
             if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC)
                 != 0
             {
@@ -1101,13 +1094,15 @@ fi
         .unwrap();
         let pin = Arc::new(Mutex::new(PreparedPin::default()));
         let entries = || vec![("orders".to_owned(), key.clone())];
-        let read = |files: BTreeMap<String, File>| {
+        let read = |cache: CachedComponents| {
+            let CachedComponents::Ready(files) = cache else {
+                panic!("expected a verified function component");
+            };
             let mut bytes = [0; 4];
             files["orders"].read_exact_at(&mut bytes, 0).unwrap();
             bytes
         };
         let first = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap()
             .unwrap();
         assert_eq!(&read(first), b"good");
 
@@ -1122,22 +1117,18 @@ fi
         )
         .unwrap();
         let pinned = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap()
             .unwrap();
         assert_eq!(&read(pinned), b"good");
         let unpinned = verified_objects(&cache.path, entries(), None)
-            .unwrap()
             .unwrap();
         assert_eq!(&read(unpinned), b"evil");
 
         fs::remove_file(&path).unwrap();
-        assert!(
-            verified_objects(&cache.path, entries(), None)
-                .unwrap()
-                .is_err()
-        );
+        assert!(matches!(
+            verified_objects(&cache.path, entries(), None).unwrap(),
+            CachedComponents::MissingAlias(missing) if missing == key
+        ));
         let still_pinned = verified_objects(&cache.path, entries(), Some(&pin))
-            .unwrap()
             .unwrap();
         assert_eq!(&read(still_pinned), b"good");
     }

@@ -43,7 +43,8 @@ try {
   assert.equal(exactHistory.checkpoints[0].sequence,receipt.lastSeq);
   const before=await ok(fetch(href+"/batches"),"exact native replay");
   assert.deepEqual(before.batches.map(batch=>batch.writes),saved.batches);
-  db=new Database(path.join(root,"mcp.sqlite"));
+  db=new Database(path.join(root,"konae.sqlite"), { readwrite: true, create: false });
+  db.exec("PRAGMA busy_timeout = 5000");
 
   for (const {label,formatVersion,piVersion,registryVersion} of versionCases) {
     db.prepare("UPDATE conversations SET format_version=?,pi_version=?,registry_version=? WHERE id=?").run(formatVersion,piVersion,registryVersion,id);

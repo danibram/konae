@@ -175,7 +175,6 @@ function AppUsage({ summary }: { summary: UsageSummary }) {
       {summary.functionActionLatency.seriesTruncated && <p className="usage-note">Showing the {number.format(summary.functionActionLatency.seriesLimit)} most recently active action groups.</p>}
     </section> : null}
     {notices.notSent > 0 && <Alert tone="warning" className="usage-error" title={`${number.format(notices.notSent)} email ${notices.notSent === 1 ? "notice was" : "notices were"} not sent`}>{[...new Set(notices.reasons.map((r) => r.label))].map((label) => label[0].toUpperCase() + label.slice(1)).join(". ")}. The actions themselves completed; only the email is missing.{notices.reasons.some((r) => r.reason === "no-transport") && " Whoever runs this installation can connect an email service."}</Alert>}
-    {/* Only what makes this period's numbers incomplete stays in view; how they are counted waits in the disclosure. */}
     {incomplete && <section className="usage-coverage" aria-label="Data coverage">
       {pruned && <p>Retention has removed some records through {new Date(coverage.prunedThrough ?? 0).toISOString().slice(0, 10)}. This period is incomplete.</p>}
       {coverage.queueFlushed === false && <p role="status">The capture queue did not finish writing before this read. Recent activity may be missing. Refresh to try again.</p>}

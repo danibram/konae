@@ -30,5 +30,4 @@ uuid = { version = "1", features = ["v4"] }
 url = "2"
 
 [profile.dev]
-# On macOS, unpacked debuginfo leaves .o files in target/debug/deps that cargo never removes (60+ GB). No debuginfo, no leftovers.
 debug = false

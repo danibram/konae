@@ -5,15 +5,11 @@ use rusqlite::{Connection, hooks::{AuthAction, AuthContext, Authorization}};
 
 use crate::app_data::schema_change;
 
-/// The longest LIKE or GLOB pattern an action may compare.
 pub const MAX_LIKE_PATTERN_BYTES: i32 = 500;
 
-/// Each app database may grow to this size. Writes past it fail with
-/// "database or disk is full".
 pub const MAX_APP_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_SQLITE_VALUE_BYTES: i32 = 2 * 1024 * 1024;
 
-/// Caps the database file behind this connection. SQLite keeps the setting per
-/// connection, so every connection that may write needs it.
 pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<()> {
     let page_size: u64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
     let pages = (max_bytes / page_size.max(1)).max(1);
@@ -21,8 +17,6 @@ pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<
     Ok(())
 }
 
-/// SQL functions no app statement or schema may call. They reach the file
-/// system, load native code, or swap full-text tokenizers by pointer.
 pub const DENIED_FUNCTIONS: &[&str] = &[
     "load_extension",
     "readfile",
@@ -63,7 +57,7 @@ fn configure_database_limits(db: &Connection) -> rusqlite::Result<()> {
     use_wal(db);
 
     limit_database_size(db, MAX_APP_DATABASE_BYTES)?;
-    db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)?;
+    db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, MAX_SQLITE_VALUE_BYTES)?;
     db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH, 100_000)?;
     db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
 
@@ -101,8 +95,6 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
         AuthAction::Insert { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
         AuthAction::Update { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
         AuthAction::Delete { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
-        // Konae runs no triggers or views, and Studio and the schema change
-        // use this connection too, so neither can add one the Gate never saw.
         AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. } => Authorization::Deny,
         AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } => Authorization::Deny,
         AuthAction::Pragma { pragma_name, .. } if !["table_info", "table_xinfo", "index_list", "index_info", "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check"].contains(&pragma_name.to_ascii_lowercase().as_str()) => Authorization::Deny,
@@ -113,7 +105,6 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
     Ok(())
 }
 
-/// Interrupts any statement on `db` that runs past 2 seconds from now.
 pub fn arm_deadline(db: &Connection) -> rusqlite::Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     db.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))
@@ -125,10 +116,6 @@ pub fn initialize_database(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Moves a Database written before WAL mode, or arrived from a snapshot or a
-/// backup, into it. The mode is stored in the file, so this runs once. A
-/// switch that meets another connection is left for the next one: the
-/// Database still answers in its old mode meanwhile.
 pub fn use_wal(db: &Connection) {
     let mode = db.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0));
     if !mode.is_ok_and(|mode| mode.eq_ignore_ascii_case("wal")) {
@@ -136,11 +123,8 @@ pub fn use_wal(db: &Connection) {
     }
 }
 
-/// Puts `replacement` where the Database at `path` was. The old file's WAL
-/// and shared-memory index go first: left beside the new file, SQLite would
-/// read the old file's pages into it. The caller holds the Database's lock
-/// alone, so no connection has them open.
 pub fn replace_database_file(replacement: &Path, path: &Path) -> std::io::Result<()> {
+    super::connection::forget(path);
     for suffix in ["-wal", "-shm"] {
         let mut sidecar = path.as_os_str().to_owned();
         sidecar.push(suffix);

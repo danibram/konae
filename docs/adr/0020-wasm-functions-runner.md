@@ -14,6 +14,8 @@ The offline Gate checks the ESM artifact. For an online function change it also 
 
 The Kernel selects the Wasm launch policy by default. Operators can select deno_core with `KONAE_FUNCTIONS_RUNNER_KIND=deno`. Both policies run the same initialization check when the preparer is installed. IPC/4 Ready confirms the kind. Wasm workers keep separate Linux identities, rlimits, RSS polling and deadline kill and reap. Docker's default security profiles apply. The Wasm path requires no cgroup delegation or privileged mounts.
 
+Wasmtime maps precompiled components through read-only descriptors that the Kernel opens and verifies. Wasmtime reads mapped pages lazily and requires the backing file to stay unchanged while it is mapped. The Kernel replaces cache entries by rename so a worker can continue to use the verified file. The runner uses that file to initialize linear memory without a memfd under the worker's zero file-size limit. On macOS, the runner disables native unwind info to avoid the libunwind cost of unregistering a StarlingMonkey image.
+
 ## Consequences
 
 The destination builds the snapshot and native code once for each prepared version. This adds work before serving a moved app and keeps the export small. Carrying a portable component would add an engine snapshot to each version and require a separate way to trust its relationship to the ESM. A separate Node build in each door would also split the preparation contract.

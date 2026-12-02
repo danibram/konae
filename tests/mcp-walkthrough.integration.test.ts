@@ -172,7 +172,11 @@ describe("the MCP walkthrough", () => {
     r.step("operator");
     const first = await cli(["login", "--dir", path.join(root, "operator"), "--url", a.url], { KONAE_EMAIL: "operator@walkthrough.test", KONAE_PASSWORD: password, KONAE_SETUP_KEY: setupKey });
     expect(first.code).toBe(0);
+    a.child.kill();
+    await a.child.exited;
     const issued = Bun.spawnSync([path.join(repo, "kernel-rs/target/debug/konae"), "owner-code-create", "--note", "Walkthrough agent"], { env: { PATH: process.env.PATH ?? "", KONAE_DATA_DIR: a.data } });
+    expect(issued.exitCode, issued.stderr.toString()).toBe(0);
+    a = await startKernel(a.port, a.data, setupKey);
     const printed = issued.stdout.toString().trim();
     s.code = printed.match(/shown once: (\S+)/)![1];
     r.name(s.code, "<invitation code>");
@@ -340,7 +344,7 @@ describe("the MCP walkthrough", () => {
     expect(publisher.code).toBe(0);
     const publishOnly = JSON.parse(await readFile(path.join(root, "publisher/.konae/credentials.json"), "utf8")).token;
     const refused = await tool("app_invitations_create", { projectId: s.deploymentId, emails: ["member@walkthrough.test"], idempotencyKey: "walkthrough-invite-1" }, { token: publishOnly });
-    expect(refused.error).toBe("Unknown tool or insufficient permission. app_invitations_create needs a credential with manage_users. Run konae login with --manage-users, or use a token from token_create that includes it.");
+    expect(refused.error).toBe("Unknown tool or insufficient permission. app_invitations_create needs a credential with manage_users. Run konae login --browser --manage-users --url <installation URL> --dir <folder>, or use a token from token_create that includes it.");
 
     r.step("invite");
     await tool("mail_status", {}, { pick: (value) => ({ transport: value.transport, sending: value.sending }) });
@@ -440,7 +444,7 @@ describe("the MCP walkthrough", () => {
   test("13. export the package, import it on a second Kernel", async () => {
     r.step("export-refused");
     const refused = await tool("project_export", { projectId: s.deploymentId }, { token: s.oauth });
-    expect(refused.error).toBe("Unknown tool or insufficient permission. project_export needs a credential with export_data. Run konae login with --export-data, or use a token from token_create that includes it.");
+    expect(refused.error).toBe("Unknown tool or insufficient permission. project_export needs a credential with export_data. Run konae login --browser --export-data --url <installation URL> --dir <folder>, or use a token from token_create that includes it.");
 
     r.step("export");
     const exported = await tool("project_export", { projectId: s.deploymentId }, {

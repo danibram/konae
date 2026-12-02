@@ -1,25 +1,18 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 use rusqlite::{Connection, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
 
 use crate::{
-    ActionDefinition,
+    ActionDefinition, ActionLock,
     actions::{
-        QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge, bounded_row, bounded_rows, sql_json,
+        QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge, bounded_row, bounded_rows,
     },
     app_db, notify,
 };
+use super::results::bounded_object;
 
-/// Runs an action's statement on a blocking thread while the caller holds
-/// the Deployment's database lock. The statement deadline is checked between
-/// SQLite steps, and one step, such as `instr` or `replace` over two large
-/// values, can run past it. On a blocking thread that delays only this
-/// Deployment, never the async workers every other app shares.
-/// What a statement did. `answer` is what the caller reads. `rows` are the
-/// changed rows a mutation's notice reads back through the Kernel's own
-/// RETURNING clause (ADR-0012); they never reach the answer.
 pub struct Ran {
     pub answer: Value,
     pub rows: Vec<serde_json::Map<String, Value>>,
@@ -28,7 +21,6 @@ pub struct Ran {
 }
 
 impl Ran {
-    /// What a notice reads of this run, at `now` in milliseconds.
     pub fn changed(&self, now: u64) -> notify::Changed<'_> {
         notify::Changed {
             count: self.answer["changes"].as_u64().unwrap_or(0),
@@ -38,82 +30,74 @@ impl Ran {
     }
 }
 
-pub async fn run_action(
-    path: PathBuf,
-    action: &ActionDefinition,
-    params: Vec<SqlValue>,
-) -> Result<Ran> {
-    run_action_holding(path, action, params, None, None, false).await
+pub(crate) enum SqlExecution {
+    Standard,
+    QueryForResponse,
+    MutationWithEffects(notify::MutationContext),
 }
 
-/// Like `run_action`, for a statement that holds one of the Deployment's
-/// slots (`Guards::statement_permit`). The permit moves into the blocking
-/// thread, so the slot stays held until the statement ends, whether or not
-/// the caller still waits for it.
-pub async fn run_action_in_slot(
-    path: PathBuf,
-    action: &ActionDefinition,
-    params: Vec<SqlValue>,
-    permit: crate::limits::StatementPermit,
-) -> Result<Ran> {
-    run_action_holding(path, action, params, Some(permit), None, false).await
+impl ActionLock {
+    pub(crate) async fn run_sql(
+        &self,
+        action: &ActionDefinition,
+        params: Vec<SqlValue>,
+        permit: crate::limits::StatementPermit,
+        execution: SqlExecution,
+    ) -> Result<Ran> {
+        self.run_blocking(action, params, Some(permit), execution).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn run_sql_unmetered(
+        &self,
+        action: &ActionDefinition,
+        params: Vec<SqlValue>,
+    ) -> Result<Ran> {
+        self.run_blocking(action, params, None, SqlExecution::Standard).await
+    }
+
+    async fn run_blocking(
+        &self,
+        action: &ActionDefinition,
+        params: Vec<SqlValue>,
+        permit: Option<crate::limits::StatementPermit>,
+        execution: SqlExecution,
+    ) -> Result<Ran> {
+        let lock = self.clone();
+        let action = action.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            execute_sql(lock.path(), &action, params, execution)
+        }).await?
+    }
 }
 
-pub(super) async fn run_query_for_response(
-    path: PathBuf,
-    action: &ActionDefinition,
-    params: Vec<SqlValue>,
-    permit: crate::limits::StatementPermit,
-) -> Result<Ran> {
-    run_action_holding(path, action, params, Some(permit), None, true).await
-}
-
-pub async fn run_action_in_slot_with_notify(
-    path: PathBuf,
-    action: &ActionDefinition,
-    params: Vec<SqlValue>,
-    permit: crate::limits::StatementPermit,
-    context: notify::MutationContext,
-) -> Result<Ran> {
-    run_action_holding(path, action, params, Some(permit), Some(context), false).await
-}
-
-async fn run_action_holding(
-    path: PathBuf,
-    action: &ActionDefinition,
-    params: Vec<SqlValue>,
-    permit: Option<crate::limits::StatementPermit>,
-    notify_context: Option<notify::MutationContext>,
-    verify_response: bool,
-) -> Result<Ran> {
-    let action = action.clone();
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        if action.kind == "query" {
-            let run = |connection: &Connection| {
-                let started = std::time::Instant::now();
-                run_query_on_connection(connection, &action, params).map(|rows| Ran {
-                    answer: Value::from(rows),
-                    rows: Vec::new(),
-                    notify_intent: None,
-                    sqlite: started.elapsed(),
-                })
-            };
-            if verify_response {
-                let connection = crate::app_recovery::open_read_for_response(&path)?;
-                crate::app_data::restrict_app_database(&connection, Default::default())?;
-                crate::app_data::arm_deadline(&connection)?;
-                run(&connection)
-            } else {
-                let connection = app_db::open(&path)?;
-                run(&connection)
-            }
-        } else {
-            run_mutation(&path, &action, params, notify_context)
+fn execute_sql(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, execution: SqlExecution) -> Result<Ran> {
+    match (action.kind.as_str(), execution) {
+        ("query", SqlExecution::QueryForResponse) => {
+            let connection = crate::app_recovery::open_read_for_response(path)?;
+            crate::app_data::restrict_app_database(&connection, Default::default())?;
+            crate::app_data::arm_deadline(&connection)?;
+            query_answer(&connection, action, params)
         }
+        ("query", _) => {
+            let connection = app_db::open(path)?;
+            query_answer(&connection, action, params)
+        }
+        (_, SqlExecution::MutationWithEffects(context)) => run_mutation(path, action, params, Some(context)),
+        _ => run_mutation(path, action, params, None),
+    }
+}
+
+fn query_answer(connection: &Connection, action: &ActionDefinition, params: Vec<SqlValue>) -> Result<Ran> {
+    let started = std::time::Instant::now();
+    let rows = run_query_on_connection(connection, action, params)?;
+    Ok(Ran {
+        answer: Value::from(rows),
+        rows: Vec::new(),
+        notify_intent: None,
+        sqlite: started.elapsed(),
     })
-    .await
-    .map_err(anyhow::Error::from)?
 }
 
 pub fn run_query(
@@ -137,14 +121,10 @@ pub fn run_query_on_connection(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut budget = ResultBudget::default();
-    let rows = bounded_rows(statement.query_map(params_from_iter(params), |row| {
+    bounded_rows(statement.query_map(params_from_iter(params), |row| {
         bounded_row(row, &names, &mut budget)?
             .ok_or_else(|| rusqlite::Error::ToSqlConversionFailure(Box::new(ResultTooLarge)))
-    })?)?;
-    if rows.len() > 1000 {
-        anyhow::bail!("Action returned more than 1000 rows.");
-    }
-    Ok(rows)
+    })?)
 }
 
 pub fn run_mutation(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, notify_context: Option<notify::MutationContext>) -> Result<Ran> {
@@ -180,17 +160,8 @@ pub fn run_mutation_on_connection(
 
         while let Some(row) = cursor.next()? {
             if rows.len() < notify::MAX_RETURNED_ROWS {
-                let mut object = serde_json::Map::new();
-                if !budget.begin_row(2) {
-                    anyhow::bail!("{QUERY_RESULT_TOO_LARGE}");
-                }
-                for (index, column) in columns.iter().enumerate() {
-                    let value = row.get_ref(index)?;
-                    if !budget.spend_column(column, value, index == 0) {
-                        anyhow::bail!("{QUERY_RESULT_TOO_LARGE}");
-                    }
-                    object.insert(column.clone(), sql_json(value));
-                }
+                let object = bounded_object(row, &columns, &mut budget)?
+                    .ok_or_else(|| anyhow::anyhow!("{QUERY_RESULT_TOO_LARGE}"))?;
                 serialized_bytes = serialized_bytes
                     .saturating_add(usize::from(!rows.is_empty()))
                     .saturating_add(serde_json::to_vec(&object)?.len());
@@ -214,7 +185,7 @@ pub fn run_mutation_on_connection(
 }
 
 pub(crate) fn run_mutation_effects_on_connection(
-    connection: &Connection,
+    connection: &rusqlite::Transaction<'_>,
     internal_access: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     action: &ActionDefinition,
     params: Vec<SqlValue>,
@@ -227,7 +198,7 @@ pub(crate) fn run_mutation_effects_on_connection(
         let id = uuid::Uuid::new_v4().to_string();
         let effect = notify::IntentEffect::new(id.clone(), action, context, &ran)?;
         crate::app_data::with_kernel_effect_access(internal_access, || {
-            crate::execution::TransactionEffect::prepare(&effect, connection)
+            crate::execution::prepare_effect(connection, &effect)
         })?;
         ran.notify_intent = Some(id);
     }
@@ -238,9 +209,67 @@ pub(crate) fn run_mutation_effects_on_connection(
             at: context.at, read_rule: context.documents_rule.ok_or_else(|| anyhow::anyhow!("The Documents download rule is unavailable."))?,
         }, &ran)? {
             crate::app_data::with_kernel_effect_access(internal_access, || {
-                crate::execution::TransactionEffect::prepare(&effect, connection)
+                crate::execution::prepare_effect(connection, &effect)
             })?;
         }
     }
     Ok(ran)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{future::{Future, poll_fn}, task::Poll, time::Duration};
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn cancelled_request_keeps_the_database_locked_until_sql_finishes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let root = std::env::temp_dir().join(format!("konae-action-cancel-{}", uuid::Uuid::new_v4()));
+            let state = crate::AppState::for_test(&root);
+            let app = "waiting";
+            let path = crate::database_path(&state, app);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            crate::initialize_database(&path).unwrap();
+            Connection::open(&path).unwrap().execute_batch("CREATE TABLE notes(body TEXT)").unwrap();
+            let action: ActionDefinition = serde_json::from_value(json!({
+                "kind": "mutation", "access": "anonymous", "bindings": [],
+                "statement": "INSERT INTO notes VALUES ('wrote')"
+            })).unwrap();
+            let (started, running) = oneshot::channel();
+            let (release, queued) = oneshot::channel();
+            let blocker = tokio::task::spawn_blocking(move || {
+                started.send(()).unwrap();
+                queued.blocking_recv().unwrap();
+            });
+            running.await.unwrap();
+            {
+                let lock = crate::action_lock(&state, app, &action.kind).await;
+                let permit = state.guards.statement_permit(app).await.unwrap();
+                let run = lock.run_sql(&action, Vec::new(), permit, SqlExecution::Standard);
+                tokio::pin!(run);
+                poll_fn(|cx| {
+                    assert!(run.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                }).await;
+            }
+            let waiting = tokio::time::timeout(
+                Duration::from_millis(30),
+                crate::database_lock(&state, app),
+            ).await;
+            release.send(()).unwrap();
+            blocker.await.unwrap();
+            assert!(waiting.is_err());
+            let _database = crate::database_lock(&state, app).await;
+            let rows: i64 = Connection::open(&path).unwrap()
+                .query_row("SELECT count(*) FROM notes", [], |row| row.get(0)).unwrap();
+            assert_eq!(rows, 1);
+            std::fs::remove_dir_all(root).unwrap();
+        });
+    }
 }

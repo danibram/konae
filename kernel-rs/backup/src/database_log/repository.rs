@@ -44,7 +44,6 @@ struct SegmentRef {
     object: Object,
 }
 
-/// Authenticated pointer to the immutable non-WAL parts of one app cut.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppCutRef {
@@ -55,7 +54,6 @@ pub struct AppCutRef {
     pub permissions_sha256: String,
 }
 
-/// An uploaded app-cut manifest that has not yet been installed in the head.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PreparedAppCut {
     scope: String,
@@ -64,7 +62,6 @@ pub struct PreparedAppCut {
     permissions_sha256: String,
 }
 
-/// The authenticated app metadata and immutable file blocks selected by a head.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppCutPackage {
@@ -90,7 +87,6 @@ pub struct AppCutBlock {
     pub sha256: String,
 }
 
-/// Immutable dependencies of the authenticated, previously confirmed app cut.
 pub struct AppCutReuse {
     scope: String,
     files: BTreeMap<String, AppCutFile>,
@@ -164,7 +160,6 @@ impl std::fmt::Display for LeaseHeld {
 }
 impl std::error::Error for LeaseHeld {}
 
-/// An observed head of one repository. All updates consume its version.
 pub struct Lease {
     scope: String,
     version: VersionedHead,
@@ -209,21 +204,18 @@ impl Lease {
     }
 }
 
-/// A claimed and replayed database that has not been opened to the Kernel.
-/// The caller validates and installs its app cut before handing it to `Database`.
 pub struct Recovery {
     repository: Repository,
     lease: Lease,
     destination: PathBuf,
-    app_cut_manifest: Option<Vec<u8>>,
     readiness: CutReadiness,
 }
 
-#[derive(PartialEq, Eq)]
 enum CutReadiness {
-    NeedsMaterialization,
-    NeedsValidation,
-    Ready,
+    Standalone,
+    NeedsMaterialization(Vec<u8>),
+    NeedsValidation(Vec<u8>),
+    Ready(Vec<u8>),
 }
 
 impl Recovery {
@@ -236,19 +228,22 @@ impl Recovery {
     }
 
     pub fn app_cut_manifest(&self) -> Option<&[u8]> {
-        self.app_cut_manifest.as_deref()
+        match &self.readiness {
+            CutReadiness::Standalone => None,
+            CutReadiness::NeedsMaterialization(manifest)
+            | CutReadiness::NeedsValidation(manifest)
+            | CutReadiness::Ready(manifest) => Some(manifest),
+        }
     }
 
     pub fn destination(&self) -> &Path {
         &self.destination
     }
 
-    /// Verifies that no other owner replaced the head during staging.
     pub async fn verify_lease(&mut self) -> Result<()> {
         self.repository.verify_lease(&mut self.lease).await
     }
 
-    /// Updates the unopened database path after the staged app tree is installed.
     pub fn relocate_database(&mut self, destination: &Path) -> Result<()> {
         if destination == self.destination {
             return Ok(());
@@ -273,16 +268,10 @@ impl Recovery {
         Ok(())
     }
 
-    /// Downloads and verifies every file selected by the authenticated cut manifest.
     pub async fn materialize_app_cut(&mut self, destination: &Path) -> Result<AppCutPackage> {
-        ensure!(
-            self.readiness == CutReadiness::NeedsMaterialization,
-            "This recovery does not need app-cut materialization."
-        );
-        let manifest = self
-            .app_cut_manifest
-            .as_deref()
-            .context("Durable database head has no app cut.")?;
+        let CutReadiness::NeedsMaterialization(manifest) = &mut self.readiness else {
+            bail!("This recovery does not need app-cut materialization.");
+        };
         let reference = self
             .lease
             .app_cut_ref()
@@ -298,18 +287,16 @@ impl Recovery {
                 u64::MAX,
             )
             .await?;
-        self.readiness = CutReadiness::NeedsValidation;
+        self.readiness = CutReadiness::NeedsValidation(std::mem::take(manifest));
         Ok(package)
     }
 
-    /// The Kernel calls this after validating and installing the materialized app cut.
     pub async fn mark_app_cut_ready(&mut self) -> Result<()> {
-        ensure!(
-            self.readiness == CutReadiness::NeedsValidation,
-            "The app cut must be materialized before it can open."
-        );
-        self.verify_lease().await?;
-        self.readiness = CutReadiness::Ready;
+        let CutReadiness::NeedsValidation(manifest) = &mut self.readiness else {
+            bail!("The app cut must be materialized before it can open.");
+        };
+        self.repository.verify_lease(&mut self.lease).await?;
+        self.readiness = CutReadiness::Ready(std::mem::take(manifest));
         Ok(())
     }
 
@@ -319,7 +306,7 @@ impl Recovery {
 
     pub(super) fn into_parts(self) -> Result<(Repository, Lease, PathBuf)> {
         ensure!(
-            self.readiness == CutReadiness::Ready,
+            matches!(self.readiness, CutReadiness::Standalone | CutReadiness::Ready(_)),
             "The recovered app cut must be validated before it can open."
         );
         Ok((self.repository, self.lease, self.destination))
@@ -369,12 +356,10 @@ impl Repository {
         self.duration / 4
     }
 
-    /// Seeds a new repository from a closed SQLite image.
     pub async fn create(&self, image: &Path) -> Result<Lease> {
         self.create_inner(image, None).await
     }
 
-    /// Seeds a new repository and its first app cut under one conditional head write.
     pub async fn create_with_app_cut(
         &self,
         image: &Path,
@@ -409,7 +394,6 @@ impl Repository {
         .await
     }
 
-    /// Uploads an immutable cut manifest without changing the authoritative head.
     pub async fn prepare_app_cut(
         &self,
         staging: &Path,
@@ -434,7 +418,6 @@ impl Repository {
         mut metadata: serde_json::Map<String, serde_json::Value>,
     ) -> Result<PreparedAppCut> {
         let binding = hex::encode(Sha256::digest(purpose.as_bytes()));
-        // The v1 envelope binds an operation payload with the same fields as an app cut.
         metadata.insert("publishedRevision".into(), 1.into());
         metadata.insert("permissionsSha256".into(), binding.clone().into());
         self.prepare_app_cut(staging, serde_json::Value::Object(metadata), 1, &binding).await
@@ -579,7 +562,6 @@ impl Repository {
         })
     }
 
-    /// Materializes authenticated staged bytes without publishing them as the current head.
     pub async fn materialize_prepared(
         &self,
         prepared: &PreparedAppCut,
@@ -727,7 +709,6 @@ impl Repository {
         Ok(package)
     }
 
-    /// Publishes a cut whose dependencies were uploaded before this call.
     pub async fn publish_app_cut(
         &self,
         lease: &mut Lease,
@@ -742,7 +723,6 @@ impl Repository {
         Ok(reference)
     }
 
-    /// Takes an expired lease and pins the version the receiver must recover.
     pub async fn claim(&self) -> Result<Lease> {
         let version = self
             .read_head()
@@ -765,7 +745,6 @@ impl Repository {
         self.advance(lease, proposed).await
     }
 
-    /// Reads back the authoritative head to reject an owner displaced by clock skew.
     pub async fn verify_lease(&self, lease: &mut Lease) -> Result<()> {
         self.require_writer(lease)?;
         let observed = self
@@ -807,7 +786,6 @@ impl Repository {
         self.append_with_app_cut(lease, segment, None).await
     }
 
-    /// Publishes the WAL segment and optional app cut with the same head CAS.
     pub async fn append_with_app_cut(
         &self,
         lease: &mut Lease,
@@ -863,12 +841,10 @@ impl Repository {
         Ok(last)
     }
 
-    /// The image represents the lease's confirmed sequence.
     pub async fn checkpoint(&self, lease: &mut Lease, image: &Path) -> Result<()> {
         self.checkpoint_with_app_cut(lease, image, None).await
     }
 
-    /// Publishes a closed database image and optional app cut with the same head CAS.
     pub async fn checkpoint_with_app_cut(
         &self,
         lease: &mut Lease,
@@ -893,7 +869,6 @@ impl Repository {
         self.advance(lease, proposed).await
     }
 
-    /// Replaces the durable database image and app cut in one head CAS.
     pub async fn replace_with_app_cut(
         &self,
         lease: &mut Lease,
@@ -904,18 +879,15 @@ impl Repository {
             .await
     }
 
-    /// Claims and replays one repository without opening the recovered database.
     pub async fn begin_recovery(&self, destination: &Path) -> Result<Recovery> {
         let lease = self.claim().await?;
         self.recover_lease(lease, destination).await
     }
 
-    /// Distinguishes an absent head from an unavailable or unreadable backend.
     pub async fn has_head(&self) -> Result<bool> {
         Ok(self.read_head().await?.is_some())
     }
 
-    /// Creates an independent database head and returns its recovered lease.
     pub async fn seed_database_recovery(
         &self,
         image: &Path,
@@ -925,7 +897,6 @@ impl Repository {
         self.recover_lease(lease, destination).await
     }
 
-    /// Creates an app head and hands its lease to the normal recovery path.
     pub async fn seed_recovery(
         &self,
         image: &Path,
@@ -938,25 +909,18 @@ impl Repository {
 
     async fn recover_lease(&self, mut lease: Lease, destination: &Path) -> Result<Recovery> {
         self.recover(&mut lease, destination).await?;
-        let app_cut_manifest = match lease.app_cut_ref() {
-            Some(reference) => Some(self.read_app_cut(reference).await?),
-            None => None,
-        };
-        let readiness = if app_cut_manifest.is_some() {
-            CutReadiness::NeedsMaterialization
-        } else {
-            CutReadiness::Ready
+        let readiness = match lease.app_cut_ref() {
+            Some(reference) => CutReadiness::NeedsMaterialization(self.read_app_cut(reference).await?),
+            None => CutReadiness::Standalone,
         };
         Ok(Recovery {
             repository: self.clone(),
             lease,
             destination: destination.to_owned(),
-            app_cut_manifest,
             readiness,
         })
     }
 
-    /// Reads and authenticates the immutable manifest selected by the head.
     pub async fn read_app_cut(&self, reference: &AppCutRef) -> Result<Vec<u8>> {
         ensure!(
             reference.key.starts_with("app-cuts/")
@@ -974,7 +938,6 @@ impl Repository {
         Ok(bytes)
     }
 
-    /// Uploads immutable source bytes, then reads them back before returning their reference.
     pub async fn put_source_object(&self, bytes: &[u8]) -> Result<String> {
         ensure!(
             bytes.len() <= 64 * 1024 * 1024,
@@ -992,7 +955,6 @@ impl Repository {
             .body(encrypted.into())
             .send()
             .await;
-        // A lost PUT response is resolved by reading the content-addressed object.
         let observed = self.read_source_object(&sha256).await;
         match observed {
             Ok(observed) if observed == bytes => Ok(sha256),
@@ -1048,7 +1010,6 @@ impl Repository {
         }
     }
 
-    /// Rebuilds an unopened image. The caller must hold admission closed through this call.
     pub async fn recover(&self, lease: &mut Lease, destination: &Path) -> Result<()> {
         self.require_writer(lease)?;
         ensure!(
@@ -1107,7 +1068,6 @@ impl Repository {
         }
         ensure!(bytes == descriptor.bytes, "Durable snapshot is incomplete.");
 
-        // The links point backwards, so stage them in reverse order before applying.
         let mut chain = Vec::new();
         let mut expected = head.sequence;
         let mut next = head.tail;
@@ -1348,7 +1308,6 @@ impl Repository {
                 });
             }
         }
-        // A lost response is only a success if this exact head is still current.
         let observed = self.read_head().await?;
         if let Some(observed) = observed {
             if observed.head.revision == proposed.revision && observed.head.owner == proposed.owner

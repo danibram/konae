@@ -9,7 +9,6 @@ const relativeUrlOrigin = "https://redaction.invalid";
 export type BoundedText = { text: string; originalLength: number; retainedLength: number; truncated: boolean; redacted: boolean; method: "head" };
 export const DURABLE_SELF_ENTRY = "$self";
 
-/** Redact before persistence. This is trace hygiene, not an authorization boundary. */
 export function redactDurableValue(value: unknown, knownCredentials: readonly string[] = []): unknown {
   if (typeof value === "string") return redactText(value, knownCredentials);
   if (Array.isArray(value)) return value.map((item) => redactDurableValue(item, knownCredentials));
@@ -53,12 +52,6 @@ export function declaredIntent(origin: "owner-message" | "assistant-declaration"
   return { origin, sourceEntryId, text: safe.slice(0, 500), declaredAt };
 }
 
-/**
- * An explicit first-line `Objective: ...` convention. The full, credential-redacted
- * owner prompt remains model-visible; this adds only redacted trace metadata to
- * that same native entry. `declaredAt` is the browser's assertion time, not a
- * trusted or server-observed clock.
- */
 export function durableOwnerMessage(text: string, declaredAt: number, knownCredentials: readonly string[] = []) {
   const safe = redactText(text, knownCredentials);
   const firstLine = safe.split(/\r?\n/, 1)[0];

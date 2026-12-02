@@ -72,11 +72,13 @@ function readable(file: string): string {
   return [...text.matchAll(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g)].map((match) => match[0]).join("\n");
 }
 
-function capitalizedUses(file: string, term: string): string[] {
-  const wrong = titled(term);
-  if (wrong === term) return [];
-  const pattern = new RegExp(`(?<=[a-z,;(] )${wrong.replace(/ /g, " ")}s?\\b(?! only)`, "g");
-  return [...readable(file).matchAll(pattern)].map((match) => `${file}: ${match[0]}`);
+function capitalizedUses(text: string, terms: string[]): string[] {
+  return terms.flatMap((term) => {
+    const wrong = titled(term);
+    if (wrong === term) return [];
+    const pattern = new RegExp(`(?<=[a-z,;(] )${wrong}s?\\b(?! only)`, "g");
+    return text.match(pattern) ?? [];
+  });
 }
 
 describe("the words of CONTEXT.md", () => {
@@ -100,14 +102,14 @@ describe("the words of CONTEXT.md", () => {
 
   test("docs, the editor and the Kernel write those terms the way CONTEXT.md does", () => {
     const terms = lowercaseTerms();
-    const found = ["CONTEXT.md", ...prose, ...code].flatMap((file) => terms.flatMap((term) => capitalizedUses(file, term)));
+    const found = ["CONTEXT.md", ...prose, ...code].flatMap((file) =>
+      capitalizedUses(readable(file), terms).map((use) => `${file}: ${use}`),
+    );
     expect(found).toEqual([]);
   });
 
   test("the check finds a capitalized term in the middle of a sentence and leaves a policy name alone", () => {
     const sample = "A key is an API Key. The app is Invitation only, and an Invitation is sent.";
-    const pattern = (term: string) => new RegExp(`(?<=[a-z,;(] )${titled(term)}s?\\b(?! only)`, "g");
-    expect(sample.match(pattern("API key"))).toEqual(["API Key"]);
-    expect(sample.match(pattern("invitation"))).toEqual(["Invitation"]);
+    expect(capitalizedUses(sample, ["API key", "invitation"])).toEqual(["API Key", "Invitation"]);
   });
 });

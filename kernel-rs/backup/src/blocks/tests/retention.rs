@@ -53,6 +53,39 @@ fn source(root: &Path) -> Result<Source> {
 }
 
 #[tokio::test]
+#[ignore = "requires an empty loopback bucket and KONAE_LAB_TARGET=s3"]
+async fn dropping_a_reader_releases_only_the_read_reservation() -> Result<()> {
+    let source = source(Path::new("."))?;
+    ensure!(matches!(source, Source::S3 { .. }), "Expected a remote repository.");
+    let publish = Reservation::acquire(&source, Access::Publish).await?;
+    let reservations = store::list(&source, "users").await?;
+    let [publisher] = reservations.as_slice() else {
+        bail!("Expected the publisher's reservation to be the only user reservation.");
+    };
+    let read = Reservation::acquire(&source, Access::Read).await?;
+    assert_eq!(store::list(&source, "users").await?.len(), 2);
+    drop(read);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let reservations = store::list(&source, "users").await?;
+            if matches!(reservations.as_slice(), [remaining] if remaining.name == publisher.name) {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await??;
+    drop(publish);
+    let observe_until = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+    while tokio::time::Instant::now() < observe_until {
+        let reservations = store::list(&source, "users").await?;
+        assert!(matches!(reservations.as_slice(), [remaining] if remaining.name == publisher.name));
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(Reservation::acquire(&source, Access::Collect).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
 #[ignore = "Run tests/smoke/block-retention.py for directory and disposable S3"]
 async fn worker() -> Result<()> {
     let root = PathBuf::from(setting("KONAE_LAB_ROOT")?);

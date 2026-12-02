@@ -69,7 +69,7 @@ test("an owner enters as an app user once per link, and the audit log names both
   const signals = await kernel.owner.call<{ signals: { properties: Record<string, unknown> }[] }>("signals_read", { projectId: receipt.id, name: "note.added" });
   expect(signals.signals.map((signal) => signal.properties)).toEqual([{ actor: ana.userId }]);
 
-  const audit = new Database(path.join(kernel.data, "mcp.sqlite"));
+  const audit = new Database(path.join(kernel.data, "konae.sqlite"), { readwrite: true });
   try {
     const row = audit.query("SELECT actor, target, detail, ok FROM audit WHERE tool = 'app_user_enter'").get() as { actor: string; target: string; detail: string; ok: number };
     expect(row).toMatchObject({ target: receipt.id, detail: `as ana@enter.test (${ana.userId})`, ok: 1 });

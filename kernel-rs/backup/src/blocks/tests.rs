@@ -85,7 +85,7 @@ async fn signed_geometry_order_length_and_independent_points() -> Result<()> {
     assert_eq!(again.directory_bytes_written, 0);
     let id = &manifest.copy_id;
     let point = repo.open(id, &Sqlite).await?;
-    let bytes = serde_json::to_vec(&point.point)?;
+    let bytes = serde_json::to_vec(&point.checked.point)?;
     let value: serde_json::Value = serde_json::from_slice(&bytes)?;
     for (name, wrong) in [
         ("size", json!(65537)),
@@ -121,11 +121,16 @@ async fn signed_geometry_order_length_and_independent_points() -> Result<()> {
         .as_array_mut()
         .unwrap()
         .swap(1, 2);
-    let swapped = repo.decode(
+    let checked = repo.decode(
         id,
         &repo.keys.seal_point(id, serde_json::to_vec(&swapped)?)?,
         &Sqlite,
     )?;
+    let swapped = VerifiedPoint {
+        source: &source,
+        reservation: Reservation::acquire(&source, Access::Read).await?,
+        checked,
+    };
     let restored = scratch.join("restore");
     assert!(repo.restore(&swapped, &restored).await.is_err());
     assert!(!restored.exists());
@@ -224,7 +229,7 @@ async fn a_reader_holds_the_expiring_point_until_it_closes() -> Result<()> {
             &HashMap::new(),
         )
         .await?;
-    let collector = Reservation::acquire(&replica, true).await?;
+    let collector = Reservation::acquire(&replica, Access::Collect).await?;
     let output = scratch.join("from-replica");
     assert!(second.restore(&reader, &output).await.is_err());
     collector.release().await?;

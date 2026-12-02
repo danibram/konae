@@ -271,7 +271,7 @@ pub fn html_response(
     headers: &HeaderMap,
     cache: &ArtifactCache,
 ) -> Option<Response> {
-    if !(candidate.to_ascii_lowercase().ends_with(".html") || candidate.to_ascii_lowercase().ends_with(".htm")) {
+    if !super::serving::is_html_file(candidate) {
         return None;
     }
     let is_template = page_template(&deployment.actions, candidate);
@@ -286,7 +286,7 @@ pub fn html_response(
     let body = enrich_html(bytes, &canonical, &title, &description, image.as_deref());
     let option_state = serde_json::to_string(&deployment.modules["seo"]).unwrap_or_default();
     let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes(), option_state.as_bytes()].concat());
-    let tagged = ArtifactCache { version: format!("{}-{}", deployment.artifact_version, hex::encode(digest)), private: cache.private };
+    let tagged = cache.for_document(deployment, digest);
     if crate::etag_matches(headers, &tagged.version_tag()) { return Some(tagged.not_modified(tagged.version_tag())); }
     let mut response = tagged.respond(&HeaderMap::new(), body, candidate);
     if is_template { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
@@ -316,7 +316,7 @@ pub fn robots_response(
         body.extend_from_slice(format!("Sitemap: {}/sitemap.xml\n", address.url.trim_end_matches('/')).as_bytes());
     }
     let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());
-    let tagged = ArtifactCache { version: format!("{}-{}", deployment.artifact_version, hex::encode(digest)), private: cache.private };
+    let tagged = cache.for_document(deployment, digest);
     if !navigation && crate::etag_matches(headers, &tagged.version_tag()) { return Some(tagged.not_modified(tagged.version_tag())); }
     Some(tagged.respond(&HeaderMap::new(), body, candidate))
 }
@@ -372,7 +372,7 @@ pub fn sitemap_response(
         built
     };
     let digest = sha2::Sha256::digest([body.as_slice(), address.url.as_bytes()].concat());
-    let tagged = ArtifactCache { version: format!("{}-{}", deployment.artifact_version, hex::encode(digest)), private: cache.private };
+    let tagged = cache.for_document(deployment, digest);
     Some(tagged.respond(headers, body, candidate))
     }
 }

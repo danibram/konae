@@ -11,6 +11,7 @@ const MAX_NOTE_CHARS: usize = 200;
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const CODE_SYMBOLS: usize = 25;
 const MAX_RETURN_BYTES: usize = 4096;
+const STORED_CODE_HASH_PREFIX: &str = "creator-code:";
 
 pub(crate) const CODE_REFUSED: &str =
     "This invitation code is not valid. It may be mistyped, expired, revoked or already used.";
@@ -55,13 +56,10 @@ fn install(connection: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// The label is part of every stored hash. Renaming it would stop each issued
-/// code from matching, so it keeps the name the commands had before they said `owner`.
 fn hash_code(normalized: &str) -> String {
-    hex::encode(Sha256::digest(format!("creator-code:{normalized}").as_bytes()))
+    hex::encode(Sha256::digest(format!("{STORED_CODE_HASH_PREFIX}{normalized}").as_bytes()))
 }
 
-/// Uppercases, drops separators and maps the letters Crockford's base32
 fn normalize_code(raw: &str) -> Option<String> {
     let mut code = String::with_capacity(CODE_SYMBOLS);
     for character in raw.chars() {
@@ -138,13 +136,15 @@ pub(crate) fn admit(
                 if *development {
                     return Ok(());
                 }
-                // A pending first creator may sign up again to get a new link.
-                let others: i64 = connection.query_row(
-                    "SELECT COUNT(*) FROM app_users WHERE id IS NOT ?1",
-                    [creator],
+                let Some(admitted_owner) = creator else {
+                    return Err(AuthError::AdmissionRefused(CODE_REQUIRED));
+                };
+                let another_owner_exists: bool = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM app_users WHERE id IS NOT ?1)",
+                    [admitted_owner],
                     |row| row.get(0),
                 )?;
-                if creator.is_none() || others > 0 {
+                if another_owner_exists {
                     return Err(AuthError::AdmissionRefused(CODE_REQUIRED));
                 }
             }
@@ -153,28 +153,25 @@ pub(crate) fn admit(
     }
 }
 
-/// `setup-key` while the installation key can still create a creator;
-/// `code` once any code exists or, for a configured key, any creator exists.
 pub(crate) fn mode(state: &Konae) -> Mode {
     let development = state.setup_key == DEFAULT_SETUP_KEY;
     match store_counts(&state.data_root) {
         Ok((0, _)) if development => Mode::SetupKey,
         Ok((0, 0)) => Mode::SetupKey,
-        // An unreadable store asks for a code, the stricter form.
         _ => Mode::Code,
     }
 }
 
-/// Codes ever issued and accounts that exist, without creating the store.
-fn store_counts(root: &Path) -> rusqlite::Result<(i64, i64)> {
+fn store_counts(root: &Path) -> Result<(i64, i64)> {
     let path = owners_path(root);
-    if !path.exists() {
+    if !path.try_exists()? {
         return Ok((0, 0));
     }
     let connection = kernel::installation::database::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let snapshot = connection.unchecked_transaction()?;
     let count = |table: &str| -> rusqlite::Result<i64> {
-        let exists: bool = connection.query_row(
+        let exists: bool = snapshot.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
             [table],
             |row| row.get(0),
@@ -182,26 +179,19 @@ fn store_counts(root: &Path) -> rusqlite::Result<(i64, i64)> {
         if !exists {
             return Ok(0);
         }
-        connection.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+        snapshot.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
     };
     Ok((count("creator_codes")?, count("app_users")?))
 }
 
-/// The OAuth consent path a verification link sends the creator back to.
-/// Only `/oauth/authorize?...` on this host is carried; anything else is
-/// dropped, so an emailed link never redirects elsewhere.
-pub(crate) fn return_to(body: &Value) -> Option<String> {
-    let value = body["returnTo"].as_str()?;
-    (value.starts_with("/oauth/authorize?")
+fn is_oauth_consent_path(value: &str) -> bool {
+    value.starts_with("/oauth/authorize?")
         && value.len() <= MAX_RETURN_BYTES
-        && !value.chars().any(|character| character.is_control() || character == '#'))
-    .then(|| value.to_owned())
+        && !value.chars().any(|character| character.is_control() || character == '#')
 }
 
-/// The page a creator verification link opens, with the consent path when
-/// the signup started from an MCP client.
-pub(crate) fn login_page(origin: &str, return_to: Option<&str>) -> String {
-    match return_to {
+pub(crate) fn account_link_page(origin: &str, return_to: Option<&str>) -> String {
+    match return_to.filter(|target| is_oauth_consent_path(target)) {
         Some(target) => format!(
             "{origin}/_konae/owner/login?{}",
             url::form_urlencoded::Serializer::new(String::new()).append_pair("returnTo", target).finish()
@@ -210,10 +200,6 @@ pub(crate) fn login_page(origin: &str, return_to: Option<&str>) -> String {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Operator commands
-
-/// One issued code, as `owner-code-list` shows it.
 #[derive(Debug, PartialEq, Eq)]
 struct CodeRow {
     id: String,
@@ -224,9 +210,6 @@ struct CodeRow {
     creator: Option<(String, String)>,
 }
 
-/// Runs `owner-code-create`, `owner-code-list` or `owner-code-revoke`
-/// against `KONAE_DATA_DIR`. Returns false when the arguments name
-/// another command.
 pub fn operator_command() -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if !args.first().is_some_and(|name| name.starts_with("owner-code-")) {
@@ -381,14 +364,11 @@ fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
 
 fn parse_duration(value: &str) -> Result<i64> {
     let invalid = || anyhow::anyhow!("--expires-in takes hours or days, such as 36h or 14d, from 1h to 90d.");
-    let (number, unit) = value.split_at(value.len().saturating_sub(1));
+    let (number, unit_seconds) = value.strip_suffix('h').map(|number| (number, 3600))
+        .or_else(|| value.strip_suffix('d').map(|number| (number, 86400)))
+        .ok_or_else(invalid)?;
     let amount: i64 = number.parse().map_err(|_| invalid())?;
-    let seconds = match unit {
-        "h" => amount.checked_mul(60 * 60),
-        "d" => amount.checked_mul(24 * 60 * 60),
-        _ => None,
-    }
-    .ok_or_else(invalid)?;
+    let seconds = amount.checked_mul(unit_seconds).ok_or_else(invalid)?;
     anyhow::ensure!((MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&seconds), invalid());
     Ok(seconds)
 }
@@ -518,11 +498,27 @@ mod tests {
     fn expiry_options_take_hours_or_days_within_bounds() {
         assert_eq!(parse_duration("36h").unwrap(), 36 * 3600);
         assert_eq!(parse_duration("14d").unwrap(), DEFAULT_TTL_SECONDS);
-        for refused in ["0h", "91d", "2w", "d", "", "-1d", "99999999999999999d"] {
+        for refused in ["0h", "91d", "2w", "d", "", "-1d", "99999999999999999d", "3ñ"] {
             assert!(parse_duration(refused).is_err(), "{refused}");
         }
         assert_eq!(timestamp(0), "1970-01-01 00:00Z");
         assert_eq!(timestamp(1_795_000_000), "2026-11-18 11:06Z");
+    }
+
+    #[tokio::test]
+    async fn a_code_issued_with_the_original_hash_admits_an_owner() {
+        let fixture = fixture(Verification::Local, KEY);
+        open_store(&fixture.root).unwrap().execute(
+            "INSERT INTO creator_codes(id,code_hash,created_at,expires_at) VALUES('legacy',?1,?2,?3)",
+            params!["4872ddca9f00ed0cdf8ecef941a5c2e99ff72ef14f5c4176331ad7f12dd2ce2a", now_seconds(), now_seconds() + 3600],
+        ).unwrap();
+        let response = fixture.signup(json!({
+            "email": "legacy-owner@example.test",
+            "password": PASSWORD,
+            "code": "01234-56789-abcde-fghjk-mnpqr",
+        })).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(list(&fixture.root, now_seconds()).unwrap()[0].state, "used");
     }
 
     #[test]
@@ -749,9 +745,10 @@ mod tests {
         assert!(mcp::authenticate_owner(&fixture.state, &headers).unwrap().is_some());
 
         for foreign in ["https://evil.example/oauth/authorize?x", "//evil.example/", "/projects", "/oauth/authorize?a#b", "/oauth/authorize?\nx"] {
-            assert_eq!(return_to(&json!({"returnTo": foreign})), None, "{foreign}");
+            assert_eq!(account_link_page("http://localhost", Some(foreign)), "http://localhost/_konae/owner/login", "{foreign}");
         }
-        assert_eq!(return_to(&json!({"returnTo": format!("/oauth/authorize?{}", "a".repeat(MAX_RETURN_BYTES))})), None);
-        assert_eq!(login_page("http://localhost", None), "http://localhost/_konae/owner/login");
+        let oversized = format!("/oauth/authorize?{}", "a".repeat(MAX_RETURN_BYTES));
+        assert_eq!(account_link_page("http://localhost", Some(&oversized)), "http://localhost/_konae/owner/login");
+        assert_eq!(account_link_page("http://localhost", None), "http://localhost/_konae/owner/login");
     }
 }

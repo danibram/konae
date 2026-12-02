@@ -43,7 +43,9 @@ The owner sets a secret with `secret_set`, or the `kernel` binary's `secret`, an
 ### A call action sends one request from the Kernel
 
 - An action of `"kind": "call"` declares one request: `"method"` `GET` or `POST`, `"url"`, `"body"` as a map from body keys to its inputs, an optional `"auth"` and an optional `"then"`. Its bindings may only be inputs, so the Kernel adds no identity or clock to a request that leaves the app.
-- The runtime endpoint checks the caller and the inputs, queues the call in the app database and answers `{ callId, queued: true }`. The dispatcher sends it in the background. The call survives restart and travels with the app. [Legacy queues](../architecture.md#migrating-the-legacy-queues)
+- The runtime endpoint checks the caller and the inputs, queues the call in the app database and answers `{ callId, queued: true }`. The dispatcher sends it in the background. The call survives restart and travels with the app. [Legacy queues](../operate.md#migrating-the-legacy-queues)
+- An import attaches the queue to the destination Deployment. It keeps the accepted request, continuation and delivery history. Recovering a continuation gives the worker a new lease without counting another HTTP attempt.
+- Workers select sends and saved continuations for their own execution mode. A live Kernel leaves synthetic Calls in the outbox for inspection.
 - `"auth": { "secret": "<name>" }` signs with Konae's scheme, in `X-Konae-Signature` or the header the call names. `"auth": { "key": "<name>" }` sends the secret's value as a bearer token.
 - A URL is https, or http only to an app of the same installation. Both doors refuse credentials, fragments, IP addresses, `localhost`, `metadata`, `instance-data` and `.internal` names. Before each attempt to an outside host the Kernel resolves the name, refuses the call when any address is not public, and connects to the address it checked. It follows no redirect and uses no proxy from the environment.
 - A call to an app of the same installation goes through the same route code an outside request meets, with its callers, signature, replay memory, guard and Usage.
@@ -72,6 +74,6 @@ The manifest's `"connects"` adds origins to the page's `connect-src`, and a GET 
 
 - A body-only MAC binds no path, so each provider route gets its own secret. A delivery replayed more than 72 hours later passes an `hmac-body` route, and the provider's event ID in a `UNIQUE` column is the lasting guard.
 - A form-encoded body and a scheme with its timestamp in its own header, such as Slack's, are still refused.
-- An export carries no secret and every key revoked, so the owner sets secrets and issues keys again on a new installation. Pending calls stay on the installation that queued them.
+- An export carries no secret and every key revoked, so the owner sets secrets and issues keys again on a new installation. The export leaves the original queue on its installation. For a move, pause the origin before the final export and keep it paused while the destination delivers.
 - The editor preview answers a call with `{ callId, queued: true }` and sends nothing. Calls run on `konae dev` and on a Deployment.
 - The Action Contract names each route's scheme and fields, and `konae conform` signs its probes in that scheme.

@@ -1,4 +1,4 @@
-use super::{hex_lower, store, PathScope, Repository, Reservation};
+use super::{hex_lower, store, Access, PathScope, Repository, Reservation, Source};
 use anyhow::{ensure, Context, Result};
 use std::collections::{HashMap, HashSet};
 
@@ -9,38 +9,18 @@ struct Plan {
 }
 
 impl Repository<'_> {
-    /// Collect garbage from one complete inventory under repository exclusion.
-    /// A caller pruning after publication supplies the ID it just committed.
     pub async fn prune(&self, scope: &dyn PathScope, now: u64, current: &str) -> Result<usize> {
-        let guard = Reservation::acquire(self.source, true).await?;
-        let plan = self.mark(scope, now, current).await;
-        let result = match plan {
-            Ok(plan) => {
-                #[cfg(test)]
-                super::tests::checkpoint("mark");
-                // Keep an S3 reservation on an unconfirmed DELETE. Recovery
-                // fences the failed collector before admitting another writer.
-                for id in plan.points.iter().chain(&plan.abandoned) {
-                    store::remove(self.source, "points", id).await?;
-                }
-                if !plan.points.is_empty() || !plan.abandoned.is_empty() {
-                    store::sync_group(self.source, "points")?;
-                }
-                for id in &plan.objects {
-                    store::remove(self.source, "objects", id).await?;
-                }
-                if !plan.objects.is_empty() {
-                    store::sync_group(self.source, "objects")?;
-                }
-                Ok(plan.points.len())
+        let guard = Reservation::acquire(self.source, Access::Collect).await?;
+        match self.mark(scope, now, current, &guard).await {
+            Ok(plan) => plan.sweep(self.source, guard).await,
+            Err(error) => {
+                guard.release().await?;
+                Err(error)
             }
-            Err(error) => Err(error),
-        };
-        guard.release().await?;
-        result
+        }
     }
 
-    async fn mark(&self, scope: &dyn PathScope, now: u64, current: &str) -> Result<Plan> {
+    async fn mark(&self, scope: &dyn PathScope, now: u64, current: &str, guard: &Reservation) -> Result<Plan> {
         let store::Roots { points, abandoned } = store::roots(self.source).await?;
         ensure!(
             points.iter().any(|id| id == current),
@@ -51,7 +31,7 @@ impl Repository<'_> {
         let mut reachable = HashMap::new();
         for id in &points {
             let point = self
-                .read_point(id, scope)
+                .read_point(id, scope, guard)
                 .await
                 .with_context(|| format!("Cannot prune with unreadable point {id}"))?;
             if expired.contains(id) {
@@ -89,5 +69,26 @@ impl Repository<'_> {
             objects,
             abandoned,
         })
+    }
+}
+
+impl Plan {
+    async fn sweep(self, source: &Source, guard: Reservation) -> Result<usize> {
+        #[cfg(test)]
+        super::tests::checkpoint("mark");
+        for id in self.points.iter().chain(&self.abandoned) {
+            store::remove(source, "points", id).await?;
+        }
+        if !self.points.is_empty() || !self.abandoned.is_empty() {
+            store::sync_group(source, "points")?;
+        }
+        for id in &self.objects {
+            store::remove(source, "objects", id).await?;
+        }
+        if !self.objects.is_empty() {
+            store::sync_group(source, "objects")?;
+        }
+        guard.release().await?;
+        Ok(self.points.len())
     }
 }

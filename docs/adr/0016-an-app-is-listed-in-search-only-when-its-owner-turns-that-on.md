@@ -1,8 +1,8 @@
 # An app is listed in search only when its owner turns that on
 
-Status: proposed.
+Status: accepted.
 
-A crawler gets an app's built files as they are. The same page answers on the generated hostname, the custom domain, `/p/<id>` and `/p/<name>`, with and without `.html`, and nothing says which address is the real one. A private app answers 200 with its sign-in page on every path, `/robots.txt` included. A link shared in a chat shows no card, because no page says its own address or image. Public means that whoever has the link may open the app. It does not mean the owner asked to be in a search engine.
+The same built page can answer on the generated hostname, a custom domain, and a path address. A crawler needs one canonical address. A chat service needs metadata in the HTML to make a card. Search listing remains an explicit choice for the owner of a public app.
 
 ## Decision
 
@@ -32,7 +32,7 @@ A crawler gets an app's built files as they are. The same page answers on the ge
 
 ### The page says what it is about
 
-- The title and the description are the app's. The builder moves every `<meta>`, `<link>` and JSON-LD script a fragment opens with into `<head>`. Today it moves only the title and the icons, so a description written in a fragment stays in `<body>`.
+- The app supplies its title and description. The builder moves leading titles, named or property metadata, canonical, alternate or icon links, and JSON-LD from the fragment into the document head.
 
 ## Rejected options
 
@@ -49,5 +49,4 @@ A crawler gets an app's built files as they are. The same page answers on the ge
 - An app on a path address, other than the home, has no `robots.txt` of its own. The header is its control, and its sitemap at `/p/<name>/sitemap.xml` reaches a search engine only when its owner submits it.
 - The editor preview writes none of this. `konae dev` does, with the local host as the address, because it has no domain.
 - The Kernel changes HTML it serves for the first time. It adds tags to `<head>` and nothing else.
-- The docs site renders its pages in the browser, and the home swaps to Spanish there. Each needs its content in the HTML it ships before listing helps it.
 - An app in `spa` routing lists one page.

@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{AppState, copies, database_path, import, layout, now_ms, replace_database_file};
+use crate::{AppLock, AppState, Deployment, copies, database_path, import, layout, now_ms, replace_database_file};
+
+use super::locks::{lock_admin_database, lock_release_switch};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,7 +23,6 @@ pub struct DatabaseBackup {
 }
 
 impl DatabaseBackup {
-    /// The backup as `list-backups` lists it.
     pub fn view(&self) -> Value {
         json!({"id": self.id, "label": self.label, "createdAt": self.created_at, "sizeBytes": self.size_bytes, "holds": self.holds})
     }
@@ -51,8 +52,15 @@ pub async fn list_backups(state: &AppState, id: &str) -> Result<Vec<Value>> {
 }
 
 pub async fn create_backup(state: &AppState, id: &str, label: &str) -> Result<Value> {
+    let app = deployment(state, id).await;
+    let project = app.as_ref().map_or(id, |app| app.project_id.as_str());
+    let _locks = lock_admin_database(state, id, project).await;
+    create_backup_held(state, id, label).await
+}
+
+pub(super) async fn create_backup_held(state: &AppState, id: &str, label: &str) -> Result<Value> {
     if state.app_recovery.protects(id) {
-        let deployment = state.deployments.read().await.values().find(|app| app.id == id).cloned().context("Deployment not found.")?;
+        let deployment = deployment(state, id).await.context("Deployment not found.")?;
         return import::backup_data_held(state, &deployment, label).await;
     }
     let db_path = database_path(state, id);
@@ -78,6 +86,10 @@ pub async fn create_backup(state: &AppState, id: &str, label: &str) -> Result<Va
     Ok(backup.view())
 }
 
+async fn deployment(state: &AppState, id: &str) -> Option<Deployment> {
+    state.deployments.read().await.values().find(|app| app.id == id).cloned()
+}
+
 async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result<DatabaseBackup> {
     if state.app_recovery.protects(id) {
         let record = import::backup_reference(&state.data_root, id, backup_id)?
@@ -90,48 +102,55 @@ async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result
 }
 
 pub async fn restore_backup(state: &AppState, id: &str, backup_id: &str) -> Result<Value> {
-    if backup_id.is_empty() || backup_id.contains('/') || backup_id.contains("..") {
-        anyhow::bail!("Invalid backup ID.");
-    }
-
-    let record = recovered_record(state, id, backup_id).await?;
-    if !record.holds.is_empty() {
-        let deployment = state.deployments.read().await.values().find(|d| d.id == id).cloned().context("Deployment not found.")?;
-        return import::restore_held(state, &deployment, &record).await;
-    }
-    anyhow::ensure!(!state.app_recovery.protects(id), "This local backup has no confirmed S3 reference. Import its data through the app data import operation.");
-    let backup_path = backup_dir(state, id).join(format!("{backup_id}.sqlite"));
-    let bytes = tokio::fs::read(&backup_path).await?;
-    create_backup(state, id, "Before restore").await?;
-    let temp_path = database_path(state, id).with_extension("restore.sqlite");
-    tokio::fs::write(&temp_path, &bytes).await?;
-    let check = Connection::open(&temp_path)?;
-    let integrity: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    drop(check);
-    if integrity != "ok" {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        anyhow::bail!("The backup failed SQLite's integrity check.");
-    }
-    let _generation = state.copies.generations.read().await;
-    replace_database_file(&temp_path, &database_path(state, id))?;
-    Ok(json!({"id":backup_id,"sizeBytes":bytes.len()}))
+    BackupRestore::prepare(state, id, backup_id).await?.restore().await
 }
 
-/// Prepares a source backup's published functions before the caller takes app locks.
-pub async fn prepare_backup(state: &AppState, id: &str, backup_id: &str) -> Result<crate::functions::PreparedPin> {
-    if backup_id.is_empty() || backup_id.contains('/') || backup_id.contains("..") {
-        anyhow::bail!("Invalid backup ID.");
+pub(super) struct BackupRestore<'a> {
+    state: &'a AppState,
+    id: &'a str,
+    record: DatabaseBackup,
+    publication: Option<import::PreparedSourceRestore>,
+}
+
+impl<'a> BackupRestore<'a> {
+    pub(super) async fn prepare(state: &'a AppState, id: &'a str, backup_id: &str) -> Result<Self> {
+        if backup_id.is_empty() || backup_id.contains('/') || backup_id.contains("..") {
+            anyhow::bail!("Invalid backup ID.");
+        }
+        let record = recovered_record(state, id, backup_id).await?;
+        let publication = import::prepare_source_restore(state, id, &record).await?;
+        Ok(Self { state, id, record, publication })
     }
-    let record = recovered_record(state, id, backup_id).await?;
-    if !record.holds.iter().any(|part| part == import::HOLDS_SOURCES) {
-        return Ok(crate::functions::PreparedPin::default());
+
+    pub(super) async fn restore(self) -> Result<Value> {
+        let Self { state, id, record, publication } = self;
+        let backup_id = &record.id;
+        let observed = deployment(state, id).await;
+        let project = observed.as_ref().map_or(id, |app| app.project_id.as_str());
+        let _project = AppLock::Project.acquire(state, project, true).await;
+        let _publication = AppLock::Publication.acquire(state, id, true).await;
+        let _switch = lock_release_switch(state, id).await;
+        let current = copies::history::checked_record(&backup_dir(state, id), backup_id)?;
+        anyhow::ensure!(record == current, "Backup {backup_id} changed while preparing restore.");
+        if !record.holds.is_empty() {
+            let deployment = deployment(state, id).await.context("Deployment not found.")?;
+            return import::restore_held(state, &deployment, &record, publication).await;
+        }
+        anyhow::ensure!(!state.app_recovery.protects(id), "This local backup has no confirmed S3 reference. Import its data through the app data import operation.");
+        let backup_path = backup_dir(state, id).join(format!("{backup_id}.sqlite"));
+        let bytes = tokio::fs::read(&backup_path).await?;
+        create_backup_held(state, id, "Before restore").await?;
+        let temp_path = database_path(state, id).with_extension("restore.sqlite");
+        tokio::fs::write(&temp_path, &bytes).await?;
+        let check = Connection::open(&temp_path)?;
+        let integrity: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        drop(check);
+        if integrity != "ok" {
+            let _ = tokio::fs::remove_file(&temp_path).await;
+            anyhow::bail!("The backup failed SQLite's integrity check.");
+        }
+        let _generation = state.copies.generations.read().await;
+        replace_database_file(&temp_path, &database_path(state, id))?;
+        Ok(json!({"id":backup_id,"sizeBytes":bytes.len()}))
     }
-    let release_path = backup_dir(state, id).join(&record.key).join("release.json");
-    if !tokio::fs::try_exists(&release_path).await? {
-        return Ok(crate::functions::PreparedPin::default());
-    }
-    let release: Value = serde_json::from_slice(&tokio::fs::read(release_path).await?)?;
-    let artifact: Option<crate::functions::ServerArtifact> =
-        serde_json::from_value(release["serverArtifact"].clone())?;
-    crate::functions::prepare_artifact(state, artifact.as_ref()).await
 }

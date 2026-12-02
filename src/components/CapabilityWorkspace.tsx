@@ -137,7 +137,6 @@ function RulesView({ host, onFilesChanged, actionsSource, onSetAccess, visibilit
   const actions = rules(actionsSource);
   return (
     <div className="access-view rules-view">
-      {/* The top bar's marker and Deploy button ask for the deploy; this line only states the fact. */}
       {deployment && accessUndeployed && <p className="access-note access-saved" role="status">Saved. It applies to the live app when you deploy.</p>}
       <Card className="access-card" role="group" aria-label="Who can open the app">
         <OpenAccessFields visibility={visibility} onSetVisibility={onSetVisibility} />
@@ -149,15 +148,13 @@ function RulesView({ host, onFilesChanged, actionsSource, onSetAccess, visibilit
         {actions.length > 0 && <ul className="rule-list">
           {actions.map((action) => {
             const title = actionTitle(action.name);
-            const fixed = Boolean(action.http && routeCallers(action.http, visibility));
+            const editable = visibility === "public" && !(action.http && routeCallers(action.http, visibility));
             return <li key={action.name}>
               <div className="rule-text">
                 <strong>{title}</strong>
-                {/* The sentence the Deploy dialog says for this rule on this visibility. */}
                 <span>{actionSentence(action, visibility)}</span>
               </div>
-              {/* On a private app every action needs an app account, so there is no choice to offer. */}
-              {!fixed && visibility === "public" && <Select
+              {editable && <Select
                 aria-label={`Who can ${title.toLowerCase()}`}
                 value={action.access === "anonymous" ? "anonymous" : "authenticated"}
                 onChange={(event) => onSetAccess?.(action.name, event.target.value === "anonymous" ? "anonymous" : "authenticated")}

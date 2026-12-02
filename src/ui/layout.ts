@@ -445,20 +445,20 @@ function readHome(raw: unknown): Home | null {
 
 const storageKey = "konae:layout-v2";
 
-export function loadLayout(storage: Pick<Storage, "getItem"> = localStorage): LayoutState {
+export function loadLayout(storage?: Pick<Storage, "getItem">): LayoutState {
   try {
-    const raw = storage.getItem(storageKey);
+    const raw = (storage === undefined ? localStorage : storage).getItem(storageKey);
     return raw ? normalizeLayout(JSON.parse(raw)) : defaultLayout();
   } catch {
     return defaultLayout();
   }
 }
 
-export function saveLayout(state: LayoutState, storage: Pick<Storage, "setItem"> = localStorage): void {
+export function saveLayout(state: LayoutState, storage?: Pick<Storage, "setItem">): void {
   try {
-    storage.setItem(storageKey, JSON.stringify(state));
+    (storage === undefined ? localStorage : storage).setItem(storageKey, JSON.stringify(state));
   } catch {
-    /* a workshop that cannot persist its layout still works */
+    return;
   }
 }
 

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    AppState,
+    AppState, app_recovery::StorageConfig,
     installation::{database, source_objects},
     layout,
 };
@@ -83,8 +83,7 @@ impl Publication {
             if let Some(project) = &self.project {
                 (state.installation.confirm_release)(&tx, &self.app, project, &self.receipt)?;
             }
-            source_objects::set_reference(&tx, &self.app, "draft", self.draft.as_deref())?;
-            source_objects::set_reference(&tx, &self.app, "released", self.released.as_deref())?;
+            source_objects::record_versions(&tx, &self.app, self.draft.as_deref(), self.released.as_deref())?;
         }
         if self.draft.is_some() {
             ensure!(
@@ -118,7 +117,27 @@ pub(crate) struct RecoveredPublication {
 }
 
 impl RecoveredPublication {
-    pub(crate) fn read(root: &Path, cut: &Path, app: &str) -> Result<Option<Self>> {
+    pub(crate) async fn read(
+        root: &Path,
+        cut: &Path,
+        app: &str,
+        config: &StorageConfig,
+        sources_digest: &str,
+    ) -> Result<Option<Self>> {
+        let Some(recovered) = Self::read_pending(root, cut, app)? else {
+            return Ok(None);
+        };
+        if recovered.confirmed {
+            let publication = &recovered.publication;
+            let draft = publication.draft.as_deref().expect("pending publication has a draft");
+            let released = publication.released.as_deref()
+                .ok_or_else(|| anyhow::anyhow!("Missing published source reference for {app}."))?;
+            source_objects::verify_publication(config, cut, app, sources_digest, draft, released).await?;
+        }
+        Ok(Some(recovered))
+    }
+
+    fn read_pending(root: &Path, cut: &Path, app: &str) -> Result<Option<Self>> {
         let db = database::open(root)?;
         if !crate::table_exists(&db, "installation_app_publications")? {
             return Ok(None);
@@ -218,17 +237,17 @@ mod tests {
             )
         };
         record()?;
-        RecoveredPublication::read(&root, &restored, app)?
+        RecoveredPublication::read_pending(&root, &restored, app)?
             .unwrap()
             .complete(&state)?;
-        assert!(RecoveredPublication::read(&root, &restored, app)?.is_none());
+        assert!(RecoveredPublication::read_pending(&root, &restored, app)?.is_none());
         let db = database::open(&root)?;
         assert!(!crate::table_exists(&db, "source_versions")?);
         drop(db);
 
         record()?;
         fs::copy(layout::record(&root, app), layout::record(&restored, app))?;
-        RecoveredPublication::read(&root, &restored, app)?
+        RecoveredPublication::read_pending(&root, &restored, app)?
             .unwrap()
             .complete(&state)?;
         let count = database::open(&root)?.query_row(
@@ -237,7 +256,78 @@ mod tests {
             |row| row.get::<_, u64>(0),
         )?;
         assert_eq!(count, 2);
-        assert!(RecoveredPublication::read(&root, &restored, app)?.is_none());
+        assert!(RecoveredPublication::read_pending(&root, &restored, app)?.is_none());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated loopback S3"]
+    async fn recovery_verifies_v1_source_references_before_confirming_the_catalog() -> Result<()> {
+        let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
+        ensure!(url::Url::parse(&endpoint)?.host_str() == Some("127.0.0.1"), "Test requires loopback S3.");
+        let config = StorageConfig {
+            bootstrap: false,
+            s3: crate::file_store::S3Settings {
+                endpoint,
+                bucket: std::env::var("KONAE_TEST_S3_BUCKET")?,
+                region: "us-east-1".into(),
+                access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
+                secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
+                path_style: true,
+            },
+            key: std::sync::Arc::new(konae_backup::CopyKey::derive("publication recovery fixture key")),
+        };
+        let root = std::env::temp_dir().join(format!("konae-verify-release-{}", uuid::Uuid::new_v4()));
+        let state = AppState::for_test(&root);
+        let app = "pending_source";
+        fs::create_dir_all(crate::layout::sources(&root, app))?;
+        fs::write(crate::layout::sources(&root, app).join("index.html"), "before")?;
+        let empty = layout::sources(&root, app).join("empty");
+        fs::create_dir(&empty)?;
+        let digest = crate::sources::digest_folder(&layout::sources(&root, app)).await?;
+        let settings = crate::Settings::new(app, "Pending source", "pending-source", &serde_json::json!({"version":1,"visibility":"private"}));
+        let installed = crate::Installed {
+            hostname: "pending-source.localhost".into(),
+            created_at: 1,
+            released_at: Some(2),
+            source_digest: Some(digest.clone()),
+            actions: "{}".into(),
+            artifact_version: "v1".into(),
+            released: None,
+        };
+        let mut deployment = settings.deployment(installed, "http://localhost");
+        deployment.released_schema = "CREATE TABLE fixture(id INTEGER);".into();
+        crate::write_record_for_test(&root, &deployment);
+        let previous = source_objects::capture_configured(&root, app, &config).await?;
+        deployment.artifact_version = "v2".into();
+        crate::write_record_for_test(&root, &deployment);
+        let candidate = source_objects::capture_configured(&root, app, &config).await?;
+        fs::remove_dir(empty)?;
+
+        for invalid in ["a".repeat(64), previous] {
+            let pending = Publication::prepare(
+                &root, app, Some(candidate.clone()), Some(invalid), None, Value::Null,
+            )?;
+            assert!(RecoveredPublication::read(&root, &root, app, &config, &digest).await.is_err());
+            assert!(RecoveredPublication::read_pending(&root, &root, app)?.is_some());
+            let db = database::open(&root)?;
+            assert!(!crate::table_exists(&db, "source_versions")?);
+            drop(db);
+            pending.complete(&state, false)?;
+        }
+
+        Publication::prepare(
+            &root, app, Some(candidate.clone()), Some(candidate.clone()), None, Value::Null,
+        )?;
+        RecoveredPublication::read(&root, &root, app, &config, &digest).await?.unwrap().complete(&state)?;
+        let count = database::open(&root)?.query_row(
+            "SELECT count(*) FROM source_versions WHERE project=?1 AND reference=?2",
+            params![app, candidate],
+            |row| row.get::<_, u64>(0),
+        )?;
+        assert_eq!(count, 2);
+        assert!(RecoveredPublication::read_pending(&root, &root, app)?.is_none());
         fs::remove_dir_all(root)?;
         Ok(())
     }

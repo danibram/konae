@@ -45,7 +45,7 @@ The project now opens in the editor too, with the same `app/` files.
 
 The URL `publish` prints is not proof. Read the Deployment back through MCP, the same door the CLI wrote through.
 
-- `project_inspect` reads back `release_apply` and `project_create`. It shows the live Deployment and its URL.
+- `release_read` reads the receipt of `release_apply` by project and plan ID. `project_inspect` reads back `project_create` and shows the live Deployment and its URL.
 - Open the Deployment URL and call one Server Action. `actions_invoke` is its own read-back, so call a query to see a row you wrote.
 - Decide what your credential may do from `session_inspect`'s `can` map, not from memory of which flags `login` took.
 

@@ -6,13 +6,21 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+mod outbox;
+
+pub(crate) use outbox::{prepare_transfer, resume_import, retire_recovered_outcomes};
+use outbox::{
+    app_connection, claim_live_work, claim_recovery, finish, read_outbox, release, store_response,
+};
+use crate::execution::ExecutionMode;
+#[cfg(test)]
+use outbox::claim;
+
 pub const CALLS_DATABASE: &str = "calls.sqlite";
 const MAX_URL_CHARS: usize = 2048;
 const MAX_BODY_KEYS: usize = 32;
 const MAX_POINTER_CHARS: usize = 200;
-/// How long one attempt may take, from connecting to the last byte of the answer.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
-/// The largest answer a call reads. A larger one ends the call as failed.
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
 const DEFAULT_PER_MINUTE: i64 = 20;
 const MAX_ATTEMPTS: i64 = 5;
@@ -34,6 +42,44 @@ struct ThenAttempt<'a> {
     call_id: &'a str,
     release: &'a str,
     number: i64,
+    leased_until: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ThenOutcome {
+    Done,
+    Refused(String),
+    Failed(String),
+}
+
+impl ThenOutcome {
+    fn record(&self) -> (&'static str, Option<&str>) {
+        match self {
+            Self::Done => ("done", None),
+            Self::Refused(message) => ("refused", Some(message)),
+            Self::Failed(message) => ("failed", Some(message)),
+        }
+    }
+}
+
+impl ThenAttempt<'_> {
+    fn complete(
+        self,
+        connection: &rusqlite::Connection,
+        app: &str,
+        action: &str,
+        outcome: &ThenOutcome,
+    ) -> Result<()> {
+        let (state, message) = outcome.record();
+        let changed = connection.execute(
+            "UPDATE __konae_calls SET then_action=?1, then_state=?2, then_message=?3, leased_until=NULL, updated_at=?4
+             WHERE id=?5 AND deployment=?6 AND release=?7 AND attempts=?8 AND then_state='processing'
+               AND leased_until=?9 AND leased_until>=?4",
+            rusqlite::params![action, state, message, now(), self.call_id, app, self.release, self.number, self.leased_until],
+        )?;
+        anyhow::ensure!(changed == 1, "The call attempt no longer owns its continuation.");
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -47,16 +93,14 @@ impl std::fmt::Display for GuardRefused {
 
 impl std::error::Error for GuardRefused {}
 
-fn continuation_error(error: &anyhow::Error) -> (&'static str, String) {
+fn continuation_error(error: &anyhow::Error) -> ThenOutcome {
     if let Some(refused) = error.downcast_ref::<GuardRefused>() {
-        ("refused", refused.to_string())
+        ThenOutcome::Refused(refused.to_string())
     } else {
-        ("failed", error.to_string())
+        ThenOutcome::Failed(error.to_string())
     }
 }
 
-/// Checks every accepted continuation that can still run against a candidate
-/// database. The saved declaration remains authoritative across releases.
 #[cfg(test)]
 fn check_pending_continuations(database: &std::path::Path) -> Result<()> {
     let connection = rusqlite::Connection::open(database)?;
@@ -106,7 +150,6 @@ pub struct CallKeys {
 }
 
 impl CallKeys {
-    /// The call keys the action declares, for `action_shape::check_keys`.
     pub fn present(&self) -> Vec<&'static str> {
         [
             ("url", &self.url),
@@ -131,37 +174,27 @@ impl CallKeys {
     }
 }
 
-/// A checked call declaration.
 #[derive(Clone, Debug)]
 pub struct Call {
     pub url: url::Url,
     pub method: String,
-    /// Body key to what it sends, sorted by body key. A key with `.` expands
-    /// into nested JSON on POST, so a Checkout Session can send `line_items.0.price`.
     pub body: Vec<(String, BodyValue)>,
-    /// Extra request headers, sorted by name. Only `Idempotency-Key` is allowed.
     pub headers: Vec<(String, BodyValue)>,
     pub auth: Option<Auth>,
     pub then: Option<Then>,
 }
 
-/// What one body key sends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum BodyValue {
-    /// The value of this input.
     Input(String),
-    /// A value fixed in actions.json, which the caller cannot change.
     Constant(Value),
 }
 
-/// The longest constant string a body may carry.
 const MAX_CONSTANT_CHARS: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Auth {
-    /// Sign with Konae's route scheme, in `header`, with the secret's value.
     Sign { secret: String, header: String },
-    /// Send the secret's value, an API key, as `Authorization: Bearer`.
     Key { secret: String },
 }
 
@@ -176,13 +209,10 @@ impl Auth {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Then {
     pub action: String,
-    /// Input key of the then mutation to a JSON pointer into the answer, sorted by key.
     pub inputs: Vec<(String, String)>,
 }
 
 
-/// Refuses call keys on an action of another kind, and checks a call. Runs
-/// after `action_shape::check_action`. `Ok(None)` for an action that is not a call.
 pub fn check_kind(name: &str, action: &ActionDefinition) -> Result<Option<Call>, Refusal> {
     if action.kind != "call" {
         if action.call.any() {
@@ -200,7 +230,6 @@ pub fn check_kind(name: &str, action: &ActionDefinition) -> Result<Option<Call>,
     declaration(name, action).map(Some)
 }
 
-/// Parses and checks one call.
 pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Call, Refusal> {
     if !action.statement.trim().is_empty() || action.signal.is_some() || action.guard.is_some() || action.http.is_some() {
         return Err(refuse("call.keys-refused", format!(
@@ -458,8 +487,6 @@ fn then(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Option<The
     Ok(Some(Then { action: action.to_owned(), inputs: pairs }))
 }
 
-/// Checks each call's `then` against the program, in sorted name order. Runs
-/// after every action passed its own checks and no two routes collide.
 pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
     let mut names = program.actions.keys().collect::<Vec<_>>();
     names.sort();
@@ -511,18 +538,20 @@ pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The call that names `action` as its `then`, if any. Such a mutation runs
-/// only after its call, so `actions_invoke` refuses it.
 pub fn then_of(program: &ActionProgram, action: &str) -> Option<String> {
-    let mut names = program.actions.keys().collect::<Vec<_>>();
-    names.sort();
-    names.into_iter().find_map(|name| {
-        let call = check_kind(name, &program.actions[name]).ok().flatten()?;
-        (call.then?.action == action).then(|| name.clone())
+    continuations(program)
+        .filter_map(|(name, continuation)| (continuation == action).then_some(name))
+        .min()
+        .map(str::to_owned)
+}
+
+pub(crate) fn continuations(program: &ActionProgram) -> impl Iterator<Item = (&str, String)> {
+    program.actions.iter().filter_map(|(name, definition)| {
+        let call = check_kind(name, definition).ok().flatten()?;
+        Some((name.as_str(), call.then?.action))
     })
 }
 
-/// The secrets a program's calls use, by action, in sorted name order.
 pub fn secrets(program: &ActionProgram) -> Vec<(String, String)> {
     let mut names = program.actions.keys().collect::<Vec<_>>();
     names.sort();
@@ -563,7 +592,6 @@ pub fn check_connects(manifest: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The origins a published manifest adds to the page's connect-src.
 pub fn connects(manifest: &Value) -> Vec<String> {
     if check_connects(manifest).is_err() {
         return Vec::new();
@@ -588,11 +616,6 @@ fn installation_host(rules: &crate::domain::Rules, host: &str) -> bool {
     !rules.suffix.is_empty() && (host == rules.suffix || host.ends_with(&format!(".{}", rules.suffix)))
 }
 
-/// Every check release_plan runs on a parsed program before it builds
-/// anything, in order: route secrets (http.rs `require_secrets`), then
-/// calls. The cases are in release-cases.json, which the Validation Gate
-/// runs too.
-/// `secrets` is the app's secrets store (`http::secrets_store`).
 pub fn check_release(rules: &crate::domain::Rules, secrets: &Connection, program: &ActionProgram) -> Result<()> {
     crate::http::require_secrets(secrets, program)?;
     check_calls(rules, secrets, program)
@@ -626,11 +649,6 @@ fn check_calls(rules: &crate::domain::Rules, db: &Connection, program: &ActionPr
     Ok(())
 }
 
-/// Whether an address may be reached by a call that leaves the installation:
-/// not loopback, private, link-local (where cloud metadata answers), shared,
-/// documentation, benchmarking, multicast, reserved or unspecified, and for
-/// IPv6 not unique-local, link-local, or an IPv4 address in disguise that is
-/// any of those.
 pub fn public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(v4) => public_v4(v4),
@@ -688,7 +706,6 @@ async fn target(state: &AppState, url: &url::Url) -> Result<Target, (&'static st
     if let Some(deployment) = state.deployments.read().await.get(&host).cloned() {
         return Ok(Target::App(deployment));
     }
-    // A name the app held before hostname_set reaches it, as the 308 does for a browser.
     if let Some(id) = crate::hostname::held_by(state, &host) {
         if let Some(deployment) = crate::deployment_by_id(state, &id).await {
             return Ok(Target::App(deployment));
@@ -711,60 +728,12 @@ async fn target(state: &AppState, url: &url::Url) -> Result<Target, (&'static st
     if addresses.is_empty() {
         return Err(("dns-failed", true));
     }
-    // Every address must be public, so a name that resolves to one public and
-    // one private address cannot be steered to the private one.
     if addresses.iter().any(|address| !public_address(address.ip())) {
         return Err(("address-refused", false));
     }
     Ok(Target::Outside(addresses[0]))
 }
 
-// ---------------------------------------------------------------------------
-// The queue.
-
-pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
-    let database = crate::layout::database(&state.data_root, app);
-    if !database.is_file() {
-        return Ok(());
-    }
-    let connection = crate::app_recovery::open_read_only(&database)?;
-    if !crate::table_exists(&connection, "__konae_calls")? {
-        return Ok(());
-    }
-    let in_flight: Option<String> = connection.query_row(
-        "SELECT id FROM __konae_calls WHERE leased_until >= ?1
-         AND (state = 'pending' OR then_state = 'processing') ORDER BY leased_until LIMIT 1",
-        [now()],
-        |row| row.get(0),
-    ).optional()?;
-    anyhow::ensure!(
-        in_flight.is_none(),
-        "App transfer is blocked while Call {} has an in-flight attempt. Keep the app in maintenance and retry after the attempt finishes.",
-        in_flight.as_deref().unwrap_or_default()
-    );
-    Ok(())
-}
-
-fn app_connection(data_root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedConnection> {
-    let path = crate::layout::database(data_root, app_id);
-    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
-    let db = crate::app_recovery::open_read_write(&path)?;
-    db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch(include_str!("calls-app.sql"))?;
-    Ok(db)
-}
-
-pub(crate) fn retire_recovered_outcomes(data_root: &Path, app_id: &str) -> Result<()> {
-    let path = crate::layout::database(data_root, app_id);
-    let db = crate::app_recovery::open_read_write(&path)?;
-    if crate::table_exists(&db, "__konae_calls")? {
-        db.execute("UPDATE __konae_calls SET state='failed', error='recovery-outcome-unknown', leased_until=NULL,
-            then_state=CASE WHEN then_action IS NULL THEN then_state ELSE 'interrupted' END,
-            then_message='The process stopped before the external outcome was confirmed.', updated_at=?1
-            WHERE state='pending' AND leased_until IS NOT NULL AND execution_mode='live'", [now()])?;
-    }
-    db.verify_read()
-}
 
 fn legacy_connection(data_root: &Path) -> Result<Connection> {
     let db = Connection::open(data_root.join(CALLS_DATABASE))?;
@@ -877,6 +846,13 @@ fn now() -> i64 {
     now_ms() as i64
 }
 
+fn mode_key(mode: ExecutionMode) -> &'static str {
+    match mode {
+        ExecutionMode::Live => "live",
+        ExecutionMode::Test => "test",
+    }
+}
+
 fn sensitive_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["authorization", "cookie", "token", "secret", "password", "signature", "credential", "key"]
@@ -923,7 +899,7 @@ pub enum SyntheticSubmission {
 
 enum SyntheticProgress {
     RetryScheduled,
-    Completed { attempt: i64 },
+    Completed { attempt: i64, leased_until: i64 },
 }
 
 struct RecordedSyntheticResponse {
@@ -934,7 +910,6 @@ struct RecordedSyntheticResponse {
     progress: SyntheticProgress,
 }
 
-/// Returns test-mode calls that are waiting for an operator response.
 pub async fn list_captured_requests(state: &AppState) -> Result<Vec<Value>> {
     anyhow::ensure!(state.execution_mode.is_test(), "Captured calls require test execution mode.");
     let data_root = state.data_root.clone();
@@ -965,12 +940,10 @@ pub async fn list_captured_requests(state: &AppState) -> Result<Vec<Value>> {
     }).await?
 }
 
-/// Returns captured requests for one app folder.
 pub async fn list_captured_requests_for_app(state: &AppState, app_id: &str) -> Result<Vec<Value>> {
     Ok(list_captured_requests(state).await?.into_iter().filter(|request| request["deployment"] == app_id).collect())
 }
 
-/// Reads pending test calls and continuations whose outcome is uncertain.
 pub async fn list_test_calls_for_app(state: &AppState, app_id: &str) -> Result<Vec<Value>> {
     anyhow::ensure!(state.execution_mode.is_test(), "Test call readback requires test execution mode.");
     let root = state.data_root.clone();
@@ -1013,8 +986,6 @@ pub async fn list_test_calls_for_app(state: &AppState, app_id: &str) -> Result<V
     }).await?
 }
 
-/// Retires call work when `konae dev --reset` replaces local app data.
-/// Completed rows remain as history, and this function never runs a `then`.
 pub async fn retire_after_local_reset(state: &AppState, app_id: &str) -> Result<usize> {
     anyhow::ensure!(state.execution_mode.is_test(), "Call retirement requires test execution mode.");
     let data_root = state.data_root.clone();
@@ -1036,8 +1007,6 @@ pub async fn retire_after_local_reset(state: &AppState, app_id: &str) -> Result<
     }).await?
 }
 
-/// Supplies one HTTP or network result to a captured call. A duplicate reply
-/// sees a row that is no longer awaiting and has no effect.
 pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str, response_number: i64, outcome: SyntheticOutcome) -> Result<SyntheticSubmission> {
     anyhow::ensure!(state.execution_mode.is_test(), "Synthetic responses require test execution mode.");
     let (status, error, body, retryable) = match outcome {
@@ -1093,12 +1062,14 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
             }));
         }
         let final_state = if attempt.ok() { "delivered" } else { "failed" };
+        let at = now();
+        let leased_until = at + LEASE_MS;
         let changed = tx.execute(
             "UPDATE __konae_calls SET state = ?1, attempts = ?2, leased_until = CASE WHEN then_action IS NULL THEN NULL ELSE ?7 END,
                status = ?3, error = ?4, answer = ?5, response_body = ?6,
                then_state = CASE WHEN then_action IS NULL THEN NULL ELSE 'processing' END, updated_at = ?8
              WHERE id = ?9 AND deployment = ?10 AND state = 'pending' AND execution_mode = 'test' AND error = 'awaiting-response'",
-            rusqlite::params![final_state, next_attempt, attempt.status, attempt.error, attempt.excerpt(), body.clone(), now() + LEASE_MS, now(), id_for_query, app_id],
+            rusqlite::params![final_state, next_attempt, attempt.status, attempt.error, attempt.excerpt(), body.clone(), leased_until, at, id_for_query, app_id],
         )?;
         if changed != 1 { return Ok(None); }
         tx.commit()?;
@@ -1107,11 +1078,11 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
             input: serde_json::from_str(&input).unwrap_or(json!({})),
             continuation: continuation.and_then(|value| serde_json::from_str(&value).ok()),
             revision,
-            progress: SyntheticProgress::Completed { attempt: next_attempt },
+            progress: SyntheticProgress::Completed { attempt: next_attempt, leased_until },
         }))
     }).await??;
     let Some(RecordedSyntheticResponse { deployment: deployment_id, input, continuation, revision, progress }) = response else { return Ok(SyntheticSubmission::Unchanged) };
-    let SyntheticProgress::Completed { attempt: attempt_number } = progress else { return Ok(SyntheticSubmission::Accepted) };
+    let SyntheticProgress::Completed { attempt: attempt_number, leased_until } = progress else { return Ok(SyntheticSubmission::Accepted) };
     let deployment = state.deployments.read().await.values().find(|row| row.id == deployment_id).cloned();
     if let Some(mut deployment) = deployment {
         deployment.artifact_version = revision.clone();
@@ -1129,7 +1100,7 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
                     &then,
                     &input,
                     &attempt,
-                    ThenAttempt { call_id: &id, release: &revision, number: attempt_number },
+                    ThenAttempt { call_id: &id, release: &revision, number: attempt_number, leased_until },
                 )
                 .await?;
             }
@@ -1138,8 +1109,6 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
     Ok(SyntheticSubmission::Accepted)
 }
 
-/// Queues a call whose caller and inputs `invoke_action` has checked, and
-/// answers `{ callId, queued: true }`.
 pub async fn enqueue(state: &AppState, deployment: &Deployment, name: &str, input: &Value) -> Response {
     match enqueue_with_traceparent(state, deployment, name, input, None).await {
         Ok(result) => Json(json!({"result": result})).into_response(),
@@ -1176,7 +1145,7 @@ pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Depl
     let action = name.to_owned();
     let input = input.clone();
     let limit = per_minute();
-    let execution_mode = if state.execution_mode.is_test() { "test" } else { "live" };
+    let execution_mode = mode_key(state.execution_mode);
     let traceparent = if execution_mode == "live" && state.otlp.is_some() {
         traceparent.and_then(|value| {
             let trace_id = crate::functions::trace::traceparent_id(value)?;
@@ -1222,7 +1191,7 @@ pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Depl
     match queued {
         Ok(Ok(Some(id))) => {
             crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Call(name.to_owned()));
-            state.dispatcher.wake(crate::execution::WorkResource::Calls, deployment.id.clone()).await;
+            state.dispatcher.wake(crate::execution::WorkResource::Calls, deployment.id.clone());
             Ok(json!({"callId": id, "queued": true}))
         }
         Ok(Ok(None)) => Err(ActionFailure::CallQueueFull(RATE_LIMITED)),
@@ -1240,6 +1209,7 @@ struct Claimed {
     continuation: Option<Value>,
     input: Value,
     attempts: i64,
+    leased_until: i64,
     stored_response: Option<StoredResponse>,
     traceparent: Option<String>,
 }
@@ -1249,76 +1219,6 @@ struct StoredResponse {
     status: Option<u16>,
     error: Option<&'static str>,
     answer: Vec<u8>,
-}
-
-fn claim(data_root: &Path, app_id: &str) -> Result<Vec<Claimed>> {
-    let mut db = app_connection(data_root, app_id)?;
-    let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let at = now();
-    let mut statement = transaction.prepare(
-        "UPDATE __konae_calls SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
-         WHERE id = (SELECT id FROM __konae_calls WHERE state = 'pending' AND execution_mode = 'live'
-           AND next_attempt_at <= ?2 AND (leased_until IS NULL OR leased_until < ?2)
-           ORDER BY next_attempt_at, created_at, rowid LIMIT 1)
-         RETURNING id, deployment, action, release, declaration, continuation, input, attempts, traceparent",
-    )?;
-    let rows = statement
-        .query_map(rusqlite::params![at + LEASE_MS, at], |row| {
-            Ok(Claimed {
-                id: row.get(0)?,
-                deployment: row.get(1)?,
-                action: row.get(2)?,
-                release: row.get(3)?,
-                declaration: serde_json::from_str(&row.get::<_, String>(4)?).unwrap_or(Value::Null),
-                continuation: row.get::<_, Option<String>>(5)?.and_then(|value| serde_json::from_str(&value).ok()),
-                input: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or(json!({})),
-                attempts: row.get(7)?,
-                stored_response: None,
-                traceparent: row.get(8)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
-    transaction.commit()?;
-    Ok(rows)
-}
-
-fn claim_recovery(data_root: &Path, app_id: &str) -> Result<Option<Claimed>> {
-    let mut db = app_connection(data_root, app_id)?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let at = now();
-    let row = tx.query_row(
-        "SELECT id, deployment, action, release, declaration, continuation, input, attempts, status, error, response_body, traceparent
-         FROM __konae_calls WHERE state IN ('delivered','failed') AND then_state='processing'
-           AND (leased_until IS NULL OR leased_until < ?1) ORDER BY updated_at, created_at LIMIT 1",
-        [at], |row| Ok((
-            row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?, row.get::<_, String>(6)?, row.get::<_, i64>(7)?,
-            row.get::<_, Option<i64>>(8)?, row.get::<_, Option<String>>(9)?, row.get::<_, Option<Vec<u8>>>(10)?, row.get::<_, Option<String>>(11)?,
-        )),
-    ).optional()?;
-    let Some((id, deployment, action, release, declaration, continuation, input, attempts, status, error, answer, traceparent)) = row else {
-        tx.commit()?;
-        return Ok(None);
-    };
-    let changed = tx.execute(
-        "UPDATE __konae_calls SET leased_until=?1, updated_at=?2 WHERE id=?3 AND then_state='processing'
-           AND (leased_until IS NULL OR leased_until < ?2)",
-        rusqlite::params![at + LEASE_MS, at, id],
-    )?;
-    if changed != 1 { tx.commit()?; return Ok(None); }
-    tx.commit()?;
-    Ok(Some(Claimed {
-        id, deployment, action, release,
-        declaration: serde_json::from_str(&declaration).unwrap_or(Value::Null),
-        continuation: continuation.and_then(|value| serde_json::from_str(&value).ok()),
-        input: serde_json::from_str(&input).unwrap_or(json!({})), attempts,
-        traceparent,
-        stored_response: Some(StoredResponse {
-            status: status.and_then(|value| u16::try_from(value).ok()),
-            error: error.as_deref().and_then(stored_error), answer: answer.unwrap_or_default(),
-        }),
-    }))
 }
 
 fn stored_error(value: &str) -> Option<&'static str> {
@@ -1344,8 +1244,6 @@ impl Attempt {
         self.error.is_none() && self.status.is_some_and(|status| (200..300).contains(&status))
     }
 
-    /// Whether a later attempt might get another answer: a network failure,
-    /// a timeout, a DNS failure, 408, 425, 429 or a 5xx.
     fn retryable(&self, retry: bool) -> bool {
         match self.status {
             Some(status) if self.error.is_none() => matches!(status, 408 | 425 | 429) || status >= 500,
@@ -1358,70 +1256,6 @@ impl Attempt {
     }
 }
 
-/// Puts a claimed call back for a later attempt. `counted` keeps the attempt.
-fn release(data_root: &Path, app_id: &str, id: &str, attempt_number: i64, delay_ms: i64, counted: bool, attempt: &Attempt) -> Result<()> {
-    let at = now();
-    app_connection(data_root, app_id)?.execute(
-        "UPDATE __konae_calls SET leased_until = NULL, next_attempt_at = ?1, updated_at = ?2, attempts = attempts - ?3,
-           method = COALESCE(?4, method), url = COALESCE(?5, url), status = ?6, error = ?7, answer = ?8
-         WHERE id = ?9 AND state = 'pending' AND attempts = ?10 AND leased_until >= ?2",
-        rusqlite::params![
-            at + delay_ms,
-            at,
-            if counted { 0 } else { 1 },
-            attempt.method,
-            attempt.url,
-            attempt.status,
-            attempt.error,
-            attempt.excerpt(),
-            id,
-            attempt_number
-        ],
-    )?;
-    Ok(())
-}
-
-fn finish(data_root: &Path, app_id: &str, id: &str, attempt_number: i64, attempt: &Attempt, then: Option<(&str, &str, Option<&str>)>) -> Result<()> {
-    let state = if attempt.ok() { "delivered" } else { "failed" };
-    let (then_action, then_state, then_message) = match then {
-        Some((action, state, message)) => (Some(action), Some(state), message),
-        None => (None, None, None),
-    };
-    app_connection(data_root, app_id)?.execute(
-        "UPDATE __konae_calls SET state = ?1, leased_until = NULL, updated_at = ?2, method = COALESCE(?3, method),
-           url = COALESCE(?4, url), status = ?5, error = ?6, answer = ?7, then_action = ?8, then_state = ?9, then_message = ?10
-         WHERE id = ?11 AND state = 'pending' AND attempts = ?12 AND leased_until >= ?2",
-        rusqlite::params![
-            state,
-            now(),
-            attempt.method,
-            attempt.url,
-            attempt.status,
-            attempt.error,
-            attempt.excerpt(),
-            then_action,
-            then_state,
-            then_message,
-            id,
-            attempt_number
-        ],
-    )?;
-    Ok(())
-}
-
-fn store_response(data_root: &Path, job: &Claimed, attempt: &Attempt) -> Result<bool> {
-    let state = if attempt.ok() { "delivered" } else { "failed" };
-    let changed = app_connection(data_root, &job.deployment)?.execute(
-        "UPDATE __konae_calls SET state=?1, method=?2, url=?3, status=?4, error=?5, answer=?6, response_body=?7,
-           then_action=COALESCE(then_action, ?8), then_state='processing', leased_until=?9, updated_at=?10
-         WHERE id=?11 AND deployment=?12 AND release=?13 AND state='pending' AND attempts=?14 AND leased_until>=?10",
-        rusqlite::params![state, attempt.method, attempt.url, attempt.status, attempt.error, attempt.excerpt(), attempt.answer,
-            job.continuation.as_ref().and_then(|value| value["action"].as_str()), now() + LEASE_MS, now(), job.id, job.deployment, job.release, job.attempts],
-    )?;
-    Ok(changed == 1)
-}
-
-/// Sends the calls that are due. Returns how many it looked at.
 #[cfg(any(test, feature = "testing"))]
 pub async fn run_once(state: &AppState) -> Result<usize> {
     let mut deployments = state.deployments.read().await.values().cloned().collect::<Vec<_>>();
@@ -1431,7 +1265,7 @@ pub async fn run_once(state: &AppState) -> Result<usize> {
         for deployment in &deployments {
             let root = state.data_root.clone();
             let app_id = deployment.id.clone();
-            if let Some(job) = tokio::task::spawn_blocking(move || claim_recovery(&root, &app_id)).await?? {
+            if let Some(job) = tokio::task::spawn_blocking(move || claim_recovery(&root, &app_id, ExecutionMode::Test)).await?? {
                 process(state, job).await?;
             }
         }
@@ -1452,16 +1286,8 @@ pub async fn run_once(state: &AppState) -> Result<usize> {
         if claimed.len() >= BATCH as usize { break; }
         let app_id = deployment.id.clone();
         let root = data_root.clone();
-        let mut jobs = tokio::task::spawn_blocking(move || {
-            let mut claimed = claim(&root, &app_id)?;
-            if claimed.is_empty()
-                && let Some(recovery) = claim_recovery(&root, &app_id)?
-            {
-                claimed.push(recovery);
-            }
-            Ok::<_, anyhow::Error>(claimed)
-        }).await??;
-        if let Some(job) = jobs.pop() {
+        let job = tokio::task::spawn_blocking(move || claim_live_work(&root, &app_id)).await??;
+        if let Some(job) = job {
             last_app = Some(deployment.id);
             claimed.push(job);
         }
@@ -1511,24 +1337,22 @@ fn capture_test_requests(data_root: &Path, deployment_row: &Deployment) -> Resul
     let app_id = &deployment_row.id;
     let db = app_connection(data_root, app_id)?;
     let mut statement = db.prepare(
-        "SELECT id, deployment, action, input, declaration FROM __konae_calls
-         WHERE state = 'pending' AND execution_mode = 'test' AND next_attempt_at <= ?1
+        "SELECT id, action, input, declaration FROM __konae_calls
+         WHERE deployment=?3 AND state = 'pending' AND execution_mode = 'test' AND next_attempt_at <= ?1
            AND (error IS NULL OR error <> 'awaiting-response')
          ORDER BY created_at LIMIT ?2",
     )?;
-    let rows = statement.query_map(rusqlite::params![now(), BATCH], |row| {
+    let rows = statement.query_map(rusqlite::params![now(), BATCH, app_id], |row| {
         Ok((
             row.get::<_, String>(0)?,
             row.get::<_, String>(1)?,
             row.get::<_, String>(2)?,
             row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
         ))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let mut captured = 0;
-    for (id, deployment, action, input, declaration) in rows {
+    for (id, action, input, declaration) in rows {
         let input: Value = serde_json::from_str(&input).unwrap_or(json!({}));
-        if deployment != deployment_row.id { continue; }
         let definition: ActionDefinition = serde_json::from_str(&declaration)?;
         let Some(call) = check_kind(&action, &definition).ok().flatten() else { continue };
         let (url, body) = request_parts(&call, &input);
@@ -1552,27 +1376,16 @@ fn capture_test_requests(data_root: &Path, deployment_row: &Deployment) -> Resul
     Ok(captured)
 }
 
-/// Runs one module handler per ready app. Sending happens here, never in a request handler.
 pub fn spawn_worker(state: AppState) {
     tokio::spawn(async move {
+        let resource = crate::execution::WorkResource::Calls;
         let apps = state.deployments.read().await.values().map(|deployment| deployment.id.clone()).collect::<Vec<_>>();
         for app in apps {
-            state.dispatcher.wake(crate::execution::WorkResource::Calls, app).await;
+            state.dispatcher.wake(resource, app);
         }
         let mut timers = crate::execution::AppTimers::default();
         loop {
-            let turn = match timers.next_deadline() {
-                Some(deadline) => tokio::select! {
-                    turn = state.dispatcher.next_turn(crate::execution::WorkResource::Calls, crate::execution::WorkLimits::SERIAL) => turn,
-                    _ = tokio::time::sleep_until(deadline.into()) => {
-                        for due in timers.take_due(std::time::Instant::now()) {
-                            state.dispatcher.wake(crate::execution::WorkResource::Calls, due).await;
-                        }
-                        continue;
-                    }
-                },
-                None => state.dispatcher.next_turn(crate::execution::WorkResource::Calls, crate::execution::WorkLimits::SERIAL).await,
-            };
+            let turn = state.dispatcher.next_due_turn(resource, &mut timers).await;
             let app = turn.app().to_owned();
             timers.cancel(&app);
             if state.app_recovery.allow_store_change(&app, "deliver app calls").is_err() {
@@ -1609,23 +1422,26 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
     }
     let root = state.data_root.clone();
     let query_app = app.to_owned();
+    let mode = mode_key(state.execution_mode);
     let due = tokio::task::spawn_blocking(move || -> Result<Option<i64>> {
         if !crate::layout::database(&root, &query_app).is_file() { return Ok(None); }
         app_connection(&root, &query_app)?.query_row(
             "SELECT MIN(due_at) FROM (
                SELECT CASE WHEN leased_until IS NOT NULL AND leased_until >= ?1 THEN leased_until + 1 ELSE next_attempt_at END AS due_at
-                 FROM __konae_calls WHERE state='pending' AND COALESCE(error,'') <> 'awaiting-response'
+                 FROM __konae_calls WHERE deployment=?2 AND state='pending' AND execution_mode=?3
+                   AND (?3='live' OR COALESCE(error,'') <> 'awaiting-response')
                UNION ALL
                SELECT CASE WHEN leased_until IS NOT NULL AND leased_until >= ?1 THEN leased_until + 1 ELSE ?1 END AS due_at
-                 FROM __konae_calls WHERE state IN ('delivered','failed') AND then_state='processing'
+                 FROM __konae_calls WHERE deployment=?2 AND execution_mode=?3
+                   AND state IN ('delivered','failed') AND then_state='processing'
              )",
-            [now()], |row| row.get::<_, Option<i64>>(0),
+            rusqlite::params![now(), query_app, mode], |row| row.get::<_, Option<i64>>(0),
         ).map_err(Into::into)
     }).await??;
     let Some(at) = due else { return Ok(None) };
     let now = now();
     if at <= now {
-        state.dispatcher.wake(crate::execution::WorkResource::Calls, app.to_owned()).await;
+        state.dispatcher.wake(crate::execution::WorkResource::Calls, app.to_owned());
         return Ok(None);
     }
     let delay = (at - now) as u64;
@@ -1643,7 +1459,7 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
     if state.execution_mode.is_test() {
         let root = state.data_root.clone();
         let id = app_id.to_owned();
-        let job = tokio::task::spawn_blocking(move || claim_recovery(&root, &id)).await??;
+        let job = tokio::task::spawn_blocking(move || claim_recovery(&root, &id, ExecutionMode::Test)).await??;
         drop(claim_lock);
         if let Some(job) = job {
             process(state, job).await?;
@@ -1654,15 +1470,7 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
     }
     let root = state.data_root.clone();
     let id = app_id.to_owned();
-    let job = tokio::task::spawn_blocking(move || {
-        let mut claimed = claim(&root, &id)?;
-        if claimed.is_empty()
-            && let Some(recovery) = claim_recovery(&root, &id)?
-        {
-            claimed.push(recovery);
-        }
-        Ok::<_, anyhow::Error>(claimed.pop())
-    }).await??;
+    let job = tokio::task::spawn_blocking(move || claim_live_work(&root, &id)).await??;
     drop(claim_lock);
     let Some(job) = job else { return Ok(0) };
     let pending = crate::copies::Pending::begin(&state.data_root, &format!("{app_id}/{} job {}", job.action, job.id), "delivering a call and committing its continuation")?;
@@ -1671,7 +1479,6 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
     Ok(1)
 }
 
-/// Resolves one declared body or header value from the call's inputs.
 fn resolve_sent(sent: &BodyValue, input: &Value) -> Option<Value> {
     match sent {
         BodyValue::Constant(value) => Some(value.clone()),
@@ -1791,22 +1598,22 @@ fn caller_address(deployment_id: &str) -> IpAddr {
     IpAddr::V6(Ipv6Addr::from(octets))
 }
 
-async fn process(state: &AppState, job: Claimed) -> Result<()> {
+async fn process(state: &AppState, mut job: Claimed) -> Result<()> {
     let data_root = state.data_root.clone();
     let deployment = state.deployments.read().await.values().find(|deployment| deployment.id == job.deployment).cloned();
     let Some(mut deployment) = deployment else {
         let attempt = Attempt { error: Some("app-gone"), ..Default::default() };
-        return finish(&data_root, &job.deployment, &job.id, job.attempts, &attempt, None);
+        return finish(&data_root, &job, &attempt, None);
     };
     deployment.artifact_version = job.release.clone();
     if crate::maintenance::pause(&data_root, &deployment.id).is_some() {
-        return release(&data_root, &job.deployment, &job.id, job.attempts, PAUSE_WAIT_MS, false, &Attempt::default());
+        return release(&data_root, &job, PAUSE_WAIT_MS, false, &Attempt::default());
     }
     let definition: ActionDefinition = serde_json::from_value(job.declaration.clone())?;
     let call = check_kind(&job.action, &definition).ok().flatten();
     let Some(call) = call else {
         let attempt = Attempt { error: Some("action-gone"), ..Default::default() };
-        return finish(&data_root, &job.deployment, &job.id, job.attempts, &attempt, None);
+        return finish(&data_root, &job, &attempt, None);
     };
     let (url, body) = request_parts(&call, &job.input);
     let attempt = if let Some(stored) = &job.stored_response {
@@ -1821,12 +1628,13 @@ async fn process(state: &AppState, job: Claimed) -> Result<()> {
         }
         if !attempt.ok() && attempt.retryable(retry) && job.attempts < MAX_ATTEMPTS {
             let backoff = FIRST_BACKOFF_MS << (job.attempts - 1).clamp(0, 10);
-            return release(&data_root, &job.deployment, &job.id, job.attempts, backoff, true, &attempt);
+            return release(&data_root, &job, backoff, true, &attempt);
         }
-        if call.then.is_some() && job.continuation.is_some()
-            && !store_response(&data_root, &job, &attempt)?
-        {
-            return Ok(());
+        if call.then.is_some() && job.continuation.is_some() {
+            let Some(leased_until) = store_response(&data_root, &job, &attempt)? else {
+                return Ok(());
+            };
+            job.leased_until = leased_until;
         }
         attempt
     };
@@ -1841,7 +1649,7 @@ async fn process(state: &AppState, job: Claimed) -> Result<()> {
                 then,
                 &job.input,
                 &attempt,
-                ThenAttempt { call_id: &job.id, release: &job.release, number: job.attempts },
+                ThenAttempt { call_id: &job.id, release: &job.release, number: job.attempts, leased_until: job.leased_until },
             )
             .await?;
             return Ok(());
@@ -1850,7 +1658,7 @@ async fn process(state: &AppState, job: Claimed) -> Result<()> {
         (Some(_), None) => Some((call.then.as_ref().unwrap().action.clone(), ("failed", Some(String::from("The accepted continuation declaration is missing."))))),
     };
     let then = then.as_ref().map(|(action, (state, message))| (action.as_str(), *state, message.as_deref()));
-    finish(&data_root, &job.deployment, &job.id, job.attempts, &attempt, then)
+    finish(&data_root, &job, &attempt, then)
 }
 
 async fn send(
@@ -1948,8 +1756,6 @@ async fn send_in_process(
     }
 }
 
-/// Sends one attempt to a host outside the installation, connected to the
-/// address `target` checked. Redirects are not followed: a 3xx is the answer.
 pub async fn send_outside(
     url: &url::Url,
     address: SocketAddr,
@@ -1989,7 +1795,6 @@ pub async fn send_outside(
     Ok((status, answer))
 }
 
-/// The document a `then` mutation's pointers read.
 fn answer_document(input: &Value, attempt: &Attempt) -> Value {
     let body = serde_json::from_slice::<Value>(&attempt.answer).ok().filter(|_| !attempt.answer.is_empty());
     json!({
@@ -2009,16 +1814,13 @@ async fn run_then(
     input: &Value,
     attempt: &Attempt,
     identity: ThenAttempt<'_>,
-) -> Result<(&'static str, Option<String>)> {
+) -> Result<()> {
     if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") {
-        let message = refused.message;
-        persist_then_failure(state, deployment, identity, &then.action, "failed", &message).await?;
-        return Ok(("failed", Some(message)));
+        return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(refused.message)).await;
     }
     let Some(mutation) = program.actions.get(&then.action) else {
         let message = format!("Action {} is not declared.", then.action);
-        persist_then_failure(state, deployment, identity, &then.action, "failed", &message).await?;
-        return Ok(("failed", Some(message)));
+        return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(message)).await;
     };
     let execution = crate::execution::Context::new(
         deployment.id.clone(),
@@ -2031,8 +1833,7 @@ async fn run_then(
     );
     if let Err(code) = execution.authorize_action(&then.action, &mutation.access) {
         let message = format!("Continuation action is not authorized: {code}.");
-        persist_then_failure(state, deployment, identity, &then.action, "failed", &message).await?;
-        return Ok(("failed", Some(message)));
+        return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(message)).await;
     }
     let document = answer_document(input, attempt);
     let mut values = serde_json::Map::new();
@@ -2043,7 +1844,6 @@ async fn run_then(
             .iter()
             .find(|binding| binding.key.as_deref() == Some(key.as_str()))
             .and_then(|binding| binding.value_type.as_deref());
-        // A string input takes a number, a boolean or a structure as its JSON text.
         let value = match (declared, value) {
             (Some("string"), Value::String(_)) => value.clone(),
             (Some("string"), other) => Value::String(other.to_string()),
@@ -2055,13 +1855,9 @@ async fn run_then(
     let params = match resolve_bindings(mutation, &values, None) {
         Ok(params) => params,
         Err(message) => {
-            persist_then_failure(state, deployment, identity, &then.action, "failed", &message).await?;
-            return Ok(("failed", Some(message)));
+            return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(message)).await;
         },
     };
-    let call_id = identity.call_id.to_owned();
-    let release = identity.release.to_owned();
-    let app_id = deployment.id.clone();
     let path = database_path(state, &deployment.id);
     let action = mutation.clone();
     let notify_context = crate::notify::MutationContext {
@@ -2069,15 +1865,18 @@ async fn run_then(
         input: values.clone(), account: None, actor_id: None, at: crate::now_ms(), documents_rule: None,
     };
     let operation = {
-        let _guard = action_lock(state, &deployment.id, &mutation.kind).await;
+        let guard = action_lock(state, &deployment.id, &mutation.kind).await;
         match state.guards.statement_permit(&deployment.id).await {
             Ok(permit) => {
                 let parameters = params;
                 let call_name = then.action.clone();
-                let receipt_call_id = call_id.clone();
-                let receipt_app_id = app_id.clone();
-                let receipt_release = release.clone();
+                let receipt_call_id = identity.call_id.to_owned();
+                let receipt_app_id = deployment.id.clone();
+                let receipt_release = identity.release.to_owned();
+                let number = identity.number;
+                let leased_until = identity.leased_until;
                 tokio::task::spawn_blocking(move || -> anyhow::Result<crate::Ran> {
+                    let _guard = guard;
                     let _permit = permit;
                     let mut connection = crate::app_db::open(&path)?;
                     let internal_access = connection.kernel_effect_token();
@@ -2090,20 +1889,17 @@ async fn run_then(
                     {
                         return Err(GuardRefused(message).into());
                     }
-                    let changed = crate::app_data::with_kernel_effect_access(&internal_access, || transaction.execute(
-                        "UPDATE __konae_calls SET then_action=?1, then_state='done', then_message=NULL, leased_until=NULL, updated_at=?2
-                         WHERE id=?3 AND deployment=?4 AND release=?5 AND attempts=?6 AND then_state='processing' AND leased_until>=?2",
-                        rusqlite::params![call_name, now(), receipt_call_id, receipt_app_id, receipt_release, identity.number],
-                    ))?;
-                    anyhow::ensure!(changed == 1, "The call attempt no longer owns its continuation.");
+                    let identity = ThenAttempt { call_id: &receipt_call_id, release: &receipt_release, number, leased_until };
+                    crate::app_data::with_kernel_effect_access(&internal_access, || {
+                        identity.complete(&transaction, &receipt_app_id, &call_name, &ThenOutcome::Done)
+                    })?;
                     transaction.commit()?;
                     Ok(ran)
                 }).await
             },
             Err(_) => {
                 let message = "The continuation could not acquire an app and installation SQL slot.";
-                persist_then_failure(state, deployment, identity, &then.action, "failed", message).await?;
-                return Ok(("failed", Some(message.into())));
+                return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(message.into())).await;
             },
         }
     };
@@ -2114,77 +1910,50 @@ async fn run_then(
             crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Action(then.action.clone()));
             if matches!(outcome, crate::guard::Outcome::Changed) {
                 crate::usage::signal(&state.data_root, &deployment.id, &then.action, mutation, &values, None);
-                if let Some(id) = ran.notify_intent.as_deref() { crate::notify::record_intent(state, deployment, id).await; }
+                if ran.notify_intent.is_some() { crate::notify::wake_for_commit(state, &deployment.id); }
             }
-            Ok(("done", None))
+            Ok(())
         }
         Ok(Err(error_value)) => {
-            let state_name = continuation_error(&error_value);
-            let root = state.data_root.clone();
-            let app = app_id.clone();
-            let receipt_app_id = app.clone();
-            let id = call_id;
-            let action = then.action.clone();
-            let attempt = identity.number;
-            let saved = state_name.1.clone();
-            let revision = release.clone();
-            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-                let changed = app_connection(&root, &app)?.execute(
-                    "UPDATE __konae_calls SET then_action=?1, then_state=?2, then_message=?3, leased_until=NULL, updated_at=?4
-                     WHERE id=?5 AND deployment=?6 AND release=?7 AND attempts=?8 AND then_state='processing' AND leased_until>=?4",
-                    rusqlite::params![action, state_name.0, saved, now(), id, receipt_app_id, revision, attempt],
-                )?;
-                anyhow::ensure!(changed == 1, "The call attempt no longer owns its continuation.");
-                Ok(())
-            }).await??;
-            if state_name.0 == "refused" {
+            let outcome = continuation_error(&error_value);
+            let refused = matches!(outcome, ThenOutcome::Refused(_));
+            persist_then_outcome(state, deployment, identity, &then.action, outcome).await?;
+            if refused {
                 crate::usage::execution(&state.data_root, &deployment.id, &then.action, "continuation", "refused");
                 crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Refused(then.action.clone()));
             } else {
                 crate::usage::execution(&state.data_root, &deployment.id, &then.action, "continuation", "failed");
             }
-            Ok((state_name.0, Some(state_name.1)))
+            Ok(())
         }
         Err(error_value) => {
-            let message = error_value.to_string();
-            persist_then_failure(state, deployment, identity, &then.action, "failed", &message).await?;
-            Ok(("failed", Some(message)))
+            persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(error_value.to_string())).await
         },
     }
 }
 
-async fn persist_then_failure(
+async fn persist_then_outcome(
     state: &AppState,
     deployment: &Deployment,
     identity: ThenAttempt<'_>,
     action: &str,
-    state_name: &str,
-    message: &str,
+    outcome: ThenOutcome,
 ) -> Result<()> {
     let root = state.data_root.clone();
     let app = deployment.id.clone();
     let call = identity.call_id.to_owned();
     let action = action.to_owned();
-    let state_name = state_name.to_owned();
-    let message = message.to_owned();
     let revision = identity.release.to_owned();
-    tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let changed = app_connection(&root, &app)?.execute(
-            "UPDATE __konae_calls SET then_action=?1, then_state=?2, then_message=?3, leased_until=NULL, updated_at=?4
-             WHERE id=?5 AND deployment=?6 AND release=?7 AND attempts=?8 AND then_state='processing' AND leased_until>=?4",
-            rusqlite::params![action, state_name, message, now(), call, app, revision, identity.number],
-        )?;
-        anyhow::ensure!(changed == 1, "The call attempt no longer owns its continuation.");
-        Ok(())
-    }).await??;
-    Ok(())
+    let number = identity.number;
+    let leased_until = identity.leased_until;
+    tokio::task::spawn_blocking(move || {
+        let identity = ThenAttempt { call_id: &call, release: &revision, number, leased_until };
+        let db = app_connection(&root, &app)?;
+        identity.complete(&db, &app, &action, &outcome)
+    }).await?
 }
 
-// ---------------------------------------------------------------------------
-// The outbox, which the caller has authorized for one Deployment.
 
-/// The row before which a page starts: `cursor` is the nextCursor of an
-/// earlier page. `notices_read` pages the same way.
 pub fn page_before(a: &Value) -> Result<i64> {
     match a.get("cursor").and_then(Value::as_str) {
         None => Ok(i64::MAX),
@@ -2203,45 +1972,6 @@ pub async fn admin_call(state: &AppState, deployment: &Deployment, a: &Value) ->
     tokio::task::spawn_blocking(move || read_outbox(&data_root, &id, before)).await?
 }
 
-fn read_outbox(data_root: &Path, deployment: &str, before: i64) -> Result<Value> {
-    let Some(db) = crate::app_db::read_optional(&crate::layout::database(data_root, deployment))? else {
-        return Ok(json!({"calls": [], "nextCursor": null}));
-    };
-    let mut query = db.prepare(
-        "SELECT rowid, id, action, state, attempts, method, url, status, error, answer, then_action, then_state, then_message,
-                created_at, updated_at, next_attempt_at
-         FROM __konae_calls WHERE deployment = ?1 AND rowid < ?2 ORDER BY rowid DESC LIMIT ?3",
-    )?;
-    let rows = query
-        .query_map(rusqlite::params![deployment, before, OUTBOX_PAGE + 1], |row| {
-            let state: String = row.get(3)?;
-            let then_action: Option<String> = row.get(10)?;
-            Ok((
-                row.get::<_, i64>(0)?,
-                json!({
-                    "callId": row.get::<_, String>(1)?,
-                    "action": row.get::<_, String>(2)?,
-                    "state": state,
-                    "attempts": row.get::<_, i64>(4)?,
-                    "method": row.get::<_, Option<String>>(5)?,
-                    "url": row.get::<_, Option<String>>(6)?,
-                    "status": row.get::<_, Option<i64>>(7)?,
-                    "error": row.get::<_, Option<String>>(8)?,
-                    "answer": row.get::<_, Option<String>>(9)?,
-                    "then": then_action.map(|action| json!({"action": action, "state": row.get::<_, Option<String>>(11).ok().flatten(), "message": row.get::<_, Option<String>>(12).ok().flatten()})),
-                    "createdAt": row.get::<_, i64>(13)?,
-                    "updatedAt": row.get::<_, i64>(14)?,
-                    "nextAttemptAt": if state == "pending" { Some(row.get::<_, i64>(15)?) } else { None },
-                }),
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let more = rows.len() as i64 > OUTBOX_PAGE;
-    let page: Vec<_> = rows.into_iter().take(OUTBOX_PAGE as usize).collect();
-    let next = if more { page.last().map(|(rowid, _)| rowid.to_string()) } else { None };
-    Ok(json!({"calls": page.into_iter().map(|(_, call)| call).collect::<Vec<_>>(), "nextCursor": next}))
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2254,9 +1984,8 @@ mod tests {
         }
         retire_recovered_outcomes(&root, "app").unwrap();
         retire_recovered_outcomes(&root, "app").unwrap();
-        let claimed = claim(&root, "app").unwrap();
-        assert_eq!(claimed.len(), 1);
-        assert_eq!(claimed[0].id, "waiting");
+        let claimed = claim(&root, "app").unwrap().unwrap();
+        assert_eq!(claimed.id, "waiting");
         let db = app_connection(&root, "app").unwrap();
         let row: (String,String) = db.query_row("SELECT state,error FROM __konae_calls WHERE id='claimed'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(row, ("failed".into(), "recovery-outcome-unknown".into()));
@@ -2282,16 +2011,16 @@ mod tests {
         };
         assert_eq!(
             continuation_error(&guard_error),
-            ("refused", "No item changed.".into()),
+            ThenOutcome::Refused("No item changed.".into()),
         );
         assert_eq!(
             continuation_error(&anyhow::anyhow!("guard-refused:database is locked")),
-            ("failed", "guard-refused:database is locked".into()),
+            ThenOutcome::Failed("guard-refused:database is locked".into()),
         );
     }
 
     #[tokio::test]
-    async fn continuation_persistence_rejects_an_update_that_matches_no_attempt() {
+    async fn continuation_persistence_requires_a_matching_active_attempt() {
         let root = std::env::temp_dir().join(format!("konae-continuation-persist-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
         let state = test_state(&root, "https://editor.example.org");
@@ -2303,17 +2032,23 @@ mod tests {
         .await
         .unwrap();
 
-        let error = persist_then_failure(
-            &state,
-            &app,
-            ThenAttempt { call_id: "missing-call", release: &app.artifact_version, number: 1 },
-            "hook.logged",
-            "failed",
-            "synthetic persistence check",
-        )
-        .await
-        .unwrap_err();
-        assert!(error.to_string().contains("no longer owns its continuation"));
+        app_connection(&root, &app.id).unwrap().execute(
+            "INSERT INTO __konae_calls (id,deployment,release,action,input,state,attempts,next_attempt_at,leased_until,then_state,created_at,updated_at)
+             VALUES ('expired-call',?1,?2,'hook.send','{}','delivered',1,0,0,'processing',0,0)",
+            rusqlite::params![app.id, app.artifact_version],
+        ).unwrap();
+        for call_id in ["missing-call", "expired-call"] {
+            let error = persist_then_outcome(
+                &state,
+                &app,
+                ThenAttempt { call_id, release: &app.artifact_version, number: 1, leased_until: 0 },
+                "hook.logged",
+                ThenOutcome::Failed("synthetic persistence check".into()),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("no longer owns its continuation"));
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -2341,6 +2076,60 @@ mod tests {
 
         assert!(schedule_next_call(&state, &app.id).await.unwrap().is_some());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recovering_a_continuation_does_not_restore_the_previous_lease() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-call-lease-{}", Uuid::new_v4()));
+        let db = app_connection(&root, "app")?;
+        db.execute(
+            "INSERT INTO __konae_calls(id,deployment,action,release,input,state,attempts,next_attempt_at,leased_until,then_state,created_at,updated_at)
+             VALUES ('job','app','hook.send','published','{}','delivered',2,0,1,'processing',0,0)",
+            [],
+        )?;
+        drop(db);
+
+        let old = ThenAttempt { call_id: "job", release: "published", number: 2, leased_until: 1 };
+        let claimed = claim_recovery(&root, "app", ExecutionMode::Live)?.context("The expired continuation was not reclaimed.")?;
+        assert_eq!(claimed.attempts, old.number);
+        assert!(claimed.leased_until > old.leased_until);
+        let db = app_connection(&root, "app")?;
+        assert!(old.complete(&db, "app", "hook.logged", &ThenOutcome::Done).is_err());
+        let current = ThenAttempt { leased_until: claimed.leased_until, ..old };
+        current.complete(&db, "app", "hook.logged", &ThenOutcome::Done)?;
+        assert!(claim_recovery(&root, "app", ExecutionMode::Live)?.is_none());
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_calls_do_not_rearm_the_live_worker() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-test-call-deadline-{}", Uuid::new_v4()));
+        let db = app_connection(&root, "app")?;
+        db.execute(
+            "INSERT INTO __konae_calls(id,deployment,action,input,state,execution_mode,next_attempt_at,created_at,updated_at)
+             VALUES ('fixture','app','hook.send','{}','pending','test',?1,0,0)",
+            [now() + PAUSE_WAIT_MS],
+        )?;
+        drop(db);
+        let mut state = AppState::for_test(&root);
+        state.execution_mode = crate::execution::ExecutionMode::Live;
+        assert!(schedule_next_call(&state, "app").await?.is_none());
+        let db = app_connection(&root, "app")?;
+        db.execute(
+            "UPDATE __konae_calls SET state='delivered',then_state='processing',leased_until=?1",
+            [now() + PAUSE_WAIT_MS],
+        )?;
+        assert!(schedule_next_call(&state, "app").await?.is_none());
+        state.execution_mode = crate::execution::ExecutionMode::Test;
+        assert!(schedule_next_call(&state, "app").await?.is_some());
+        db.execute("UPDATE __konae_calls SET leased_until=0", [])?;
+        assert!(claim_recovery(&root, "app", ExecutionMode::Live)?.is_none());
+        assert!(claim_recovery(&root, "app", ExecutionMode::Test)?.is_some());
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
@@ -2603,8 +2392,8 @@ mod tests {
         }
 
         for app in ["app-a", "app-b"] {
-            assert_eq!(claim(&root, app).unwrap().len(), 1);
-            assert_eq!(claim(&root, app).unwrap().len(), 1);
+            assert!(claim(&root, app).unwrap().is_some());
+            assert!(claim(&root, app).unwrap().is_some());
         }
         let _ = std::fs::remove_dir_all(root);
     }
@@ -2618,9 +2407,10 @@ mod tests {
              VALUES ('call-stale','app','hook.send','{}','pending',0,0,0)", [],
         ).unwrap();
         drop(db);
-        let job = claim(&root, "app").unwrap().remove(0);
+        let job = claim(&root, "app").unwrap().unwrap();
         let success = Attempt { method: Some("POST".into()), url: Some("https://example.test".into()), status: Some(200), ..Default::default() };
-        finish(&root, "app", &job.id, job.attempts + 1, &success, None).unwrap();
+        let stale = Claimed { attempts: job.attempts - 1, ..job };
+        finish(&root, &stale, &success, None).unwrap();
         let db = app_connection(&root, "app").unwrap();
         let state: String = db.query_row("SELECT state FROM __konae_calls WHERE id='call-stale'", [], |row| row.get(0)).unwrap();
         assert_eq!(state, "pending", "an old attempt cannot complete a job claimed by another attempt");
@@ -2715,7 +2505,7 @@ mod tests {
             [parent],
         ).unwrap();
         drop(db);
-        let first = claim(&root, &deployment.id).unwrap().pop().unwrap();
+        let first = claim(&root, &deployment.id).unwrap().unwrap();
         assert_eq!(first.traceparent.as_deref(), Some(parent));
         let (address, request) = server(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n".to_vec(), Duration::ZERO).await;
         let first_answer = send_to_target(&state, &deployment, &call, &url, body, &[], first.traceparent.as_deref(), Target::Outside(address)).await.unwrap();
@@ -2725,9 +2515,9 @@ mod tests {
         verify_captured_signature(&root, &first_headers["x-signature"], &first_body).await;
         let first_attempt = first_headers["traceparent"].clone();
         assert_eq!(crate::functions::trace::traceparent_id(&first_attempt), crate::functions::trace::traceparent_id(parent));
-        release(&root, &deployment.id, "pending", first.attempts, FIRST_BACKOFF_MS, true, &Attempt { status: Some(503), ..Default::default() }).unwrap();
+        release(&root, &first, FIRST_BACKOFF_MS, true, &Attempt { status: Some(503), ..Default::default() }).unwrap();
         app_connection(&root, &deployment.id).unwrap().execute("UPDATE __konae_calls SET next_attempt_at = 0 WHERE id = 'pending'", []).unwrap();
-        let retry = claim(&root, &deployment.id).unwrap().pop().unwrap();
+        let retry = claim(&root, &deployment.id).unwrap().unwrap();
         assert_eq!(retry.traceparent, first.traceparent);
         assert_eq!(retry.attempts, first.attempts + 1);
         let (address, request) = server(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}".to_vec(), Duration::ZERO).await;
@@ -2850,30 +2640,30 @@ mod tests {
         let (call_id, revision): (String, String) = connection(&root).unwrap().query_row(
             "SELECT id, release FROM __konae_calls", [], |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
+        let leased_until = now() + LEASE_MS;
         connection(&root).unwrap().execute(
             "UPDATE __konae_calls SET state='delivered', then_state='processing', leased_until=?1 WHERE id=?2",
-            rusqlite::params![now() + LEASE_MS, call_id],
+            rusqlite::params![leased_until, call_id],
         ).unwrap();
         let program: ActionProgram = serde_json::from_value(call_action("https://hooks.invalid/send")).unwrap();
         let then = Then { action: "hook.logged".into(), inputs: Vec::new() };
-        let (then_state, message) = run_then(
+        run_then(
             &state,
             &app,
             &program,
             &then,
             &json!({}),
             &Attempt::default(),
-            ThenAttempt { call_id: &call_id, release: &revision, number: attempts },
+            ThenAttempt { call_id: &call_id, release: &revision, number: attempts, leased_until },
         )
         .await
         .unwrap();
-        assert_eq!(then_state, "failed");
-        assert_eq!(message.as_deref(), Some("Module calls is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."));
         let saved: (String, Option<String>) = connection(&root).unwrap().query_row(
             "SELECT then_state, then_message FROM __konae_calls WHERE id=?1", [&call_id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
-        assert_eq!(saved, (then_state.to_owned(), message));
+        assert_eq!(saved.0, "failed");
+        assert_eq!(saved.1.as_deref(), Some("Module calls is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run."));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3033,25 +2823,38 @@ mod tests {
         let store: std::sync::Arc<dyn crate::file_store::FileStore> = std::sync::Arc::new(crate::file_store::LocalFolder::new(&root));
         let blobs = crate::file_store::BlockingFiles::new(store, &app_b.id);
         crate::package::snapshot(&source_data, &export.join("data"), &blobs, &app_b.modules).unwrap();
-        let target = crate::import::Target::live(&state, &app_b).unwrap();
-        let imported = crate::import::import_folder(&state, &app_b, &export, &target, None).await.unwrap();
+        let destination = publish_as(&state, "receiving_app", call_action("https://hooks.invalid/b"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
+        let secrets = crate::http::secrets_store(&root, &destination.id).unwrap();
+        secrets.execute("INSERT INTO secrets(name,value,updated_at,use) VALUES ('receiver_credential','destination-fixture-credential',0,'call')", []).unwrap();
+        drop(secrets);
+        let target = crate::import::Target::live(&state, &destination).unwrap();
+        let imported = crate::import::import_folder(&state, &destination, &export, &target, None).await.unwrap();
         assert!(matches!(imported, crate::import::Outcome::Imported { .. }));
-
-        assert_eq!(run_once(&state).await.unwrap(), 1);
+        assert_eq!(read_outbox(&root, &destination.id, i64::MAX).unwrap()["calls"][0]["callId"], call_id);
+        assert_eq!(run_app_once(&state, &destination.id).await.unwrap(), 1);
         let receiver_db = Connection::open(crate::layout::database(&root, &receiver.id)).unwrap();
         let message: String = receiver_db.query_row("SELECT message FROM received", [], |row| row.get(0)).unwrap();
         assert_eq!(message, "from A", "the post-import delivery used the body saved by release A");
-        let db = Connection::open(crate::layout::database(&root, &app_b.id)).unwrap();
+        let db = Connection::open(crate::layout::database(&root, &destination.id)).unwrap();
         let (status, method, url, release): (Option<i64>, String, String, String) = db.query_row("SELECT status, method, url, release FROM __konae_calls WHERE id=?1", [&call_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).unwrap();
         assert_eq!(status, Some(200), "the continuation accepted with release A ran after import under release B");
         assert_eq!(method, "POST");
         assert_eq!(url, format!("https://{}/receive", receiver.hostname));
         assert_eq!(release, app_a.artifact_version);
+        let completed = read_outbox(&root, &destination.id, i64::MAX).unwrap();
+        assert_eq!(completed["calls"][0]["then"]["state"], "done");
+        let rows: Vec<(i64, Option<String>)> = db
+            .prepare("SELECT status, error FROM log").unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(rows, vec![(200, None)]);
         let declaration: String = db.query_row("SELECT declaration FROM __konae_calls WHERE id=?1", [&call_id], |row| row.get(0)).unwrap();
         assert!(declaration.contains(&receiver.hostname));
         assert!(declaration.contains("receiver_credential"));
         assert!(!declaration.contains("credential-value-never-exported"));
         assert!(!declaration.contains("owner-secret"));
+        let original = read_outbox(&root, &app_b.id, i64::MAX).unwrap();
+        assert_eq!(original["calls"][0]["state"], "pending");
         let _ = std::fs::remove_dir_all(&root);
     }
 

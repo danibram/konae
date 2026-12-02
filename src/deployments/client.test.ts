@@ -98,7 +98,8 @@ describe("deployment transfer cleanup", () => {
         else {
           let value: unknown = {};
           if (name === "transfer_begin") value = { transferId: `publish-upload-${calls.filter((call) => call === "transfer_begin").length}`, size: args.size, sha256: args.sha256, chunkBytes: 65_536 };
-          if (name === "release_plan") value = { planId: "publish-plan", schema: noChange };
+          if (name === "release_plan") value = { planId: "publish-plan", projectId: starterProject.id, schema: noChange };
+          if (name === "release_read") value = { planId: args.planId, projectId: args.projectId, receipt: null, sourcesRevision: null };
           if (name === "transfer_cancel") cancelled.push(args.transferId);
           result = { structuredContent: { result: value }, content: [], isError: false };
         }

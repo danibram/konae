@@ -1,4 +1,4 @@
-use crate::worker::{ChildBridge, IsolateRegistration};
+use crate::worker::ChildBridge;
 use anyhow::{Result, anyhow};
 use deno_core::{
     JsRuntime, ModuleLoadOptions, ModuleLoadReferrer, ModuleLoadResponse, ModuleLoader,
@@ -149,14 +149,34 @@ impl ModuleLoader for RejectUserModules {
     }
 }
 
-pub struct Runtime {
-    // The registration stops and joins the watchdog before Rust drops the isolate.
-    _isolate_registration: IsolateRegistration,
+struct RegisteredIsolate {
     js: JsRuntime,
+    bridge: Arc<ChildBridge>,
+    capability: Capability,
+}
+
+impl RegisteredIsolate {
+    fn new(mut js: JsRuntime, bridge: Arc<ChildBridge>) -> Self {
+        let capability = bridge.register_isolate(js.v8_isolate().thread_safe_handle());
+        Self {
+            js,
+            bridge,
+            capability,
+        }
+    }
+}
+
+impl Drop for RegisteredIsolate {
+    fn drop(&mut self) {
+        self.bridge.unregister_isolate(&self.capability);
+    }
+}
+
+pub struct Runtime {
+    isolate: RegisteredIsolate,
     invoke: v8::Global<v8::Function>,
     cancel: v8::Global<v8::Function>,
     handler: v8::Global<v8::Value>,
-    bridge: Arc<ChildBridge>,
     response_bytes: usize,
 }
 impl Runtime {
@@ -182,20 +202,23 @@ impl Runtime {
         let specifier =
             deno_core::ModuleSpecifier::parse(&format!("file:///function/{function}.mjs"))?;
         let rejected_import = Arc::new(AtomicBool::new(false));
-        let mut js = JsRuntime::new(RuntimeOptions {
-            startup_snapshot: Some(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/startup_snapshot.bin"
-            ))),
-            create_params: Some(v8::CreateParams::default().heap_limits(0, limits.heap_bytes)),
-            module_loader: Some(Rc::new(RejectUserModules {
-                denied: rejected_import.clone(),
-                entry: specifier.clone(),
-            })),
-            extensions,
-            ..Default::default()
-        });
-        let isolate_registration = bridge.register_isolate(js.v8_isolate().thread_safe_handle());
+        let mut isolate = RegisteredIsolate::new(
+            JsRuntime::new(RuntimeOptions {
+                startup_snapshot: Some(include_bytes!(concat!(
+                    env!("OUT_DIR"),
+                    "/startup_snapshot.bin"
+                ))),
+                create_params: Some(v8::CreateParams::default().heap_limits(0, limits.heap_bytes)),
+                module_loader: Some(Rc::new(RejectUserModules {
+                    denied: rejected_import.clone(),
+                    entry: specifier.clone(),
+                })),
+                extensions,
+                ..Default::default()
+            }),
+            bridge,
+        );
+        let js = &mut isolate.js;
         js.op_state()
             .borrow_mut()
             .put(deno_permissions::PermissionsContainer::new(
@@ -204,7 +227,7 @@ impl Runtime {
                 )),
                 deno_permissions::Permissions::none_without_prompt(),
             ));
-        js.op_state().borrow_mut().put(bridge.clone());
+        js.op_state().borrow_mut().put(isolate.bridge.clone());
         let bootstrap = js.execute_script(
             "worker:bootstrap-result",
             "(() => { const value = globalThis.__functions_bootstrap; delete globalThis.__functions_bootstrap; delete globalThis.Deno; delete globalThis.__bootstrap; delete globalThis.WebAssembly; return value; })()",
@@ -235,7 +258,7 @@ impl Runtime {
         let evaluation = js.mod_evaluate(id);
         js.run_event_loop(Default::default()).await?;
         evaluation.await?;
-        if bridge.error().as_deref() == Some("unsupported_runtime_api") {
+        if isolate.bridge.error().as_deref() == Some("unsupported_runtime_api") {
             return Err(WorkerError::new("unsupported_runtime_api").into());
         }
         let namespace = js.get_module_namespace(id)?;
@@ -252,18 +275,16 @@ impl Runtime {
             v8::Global::new(scope, handler)
         };
         Ok(Self {
-            _isolate_registration: isolate_registration,
-            js,
+            isolate,
             invoke,
             cancel,
             handler,
-            bridge,
             response_bytes: limits.response_bytes,
         })
     }
     pub async fn invoke(&mut self, input: Input, capability: Capability) -> Result<Output> {
         let args = {
-            deno_core::scope!(scope, self.js);
+            deno_core::scope!(scope, self.isolate.js);
             let input = deno_core::serde_v8::to_v8(scope, input)?;
             let input = v8::Global::new(scope, input);
             let capability = deno_core::serde_v8::to_v8(scope, capability)?;
@@ -280,17 +301,18 @@ impl Runtime {
         let invoke = self.invoke.clone();
         let result = self.run(&invoke, args).await;
         let pending = self
+            .isolate
             .js
             .runtime_activity_stats_factory()
             .capture(&deno_core::stats::RuntimeActivityStatsFilter::all())
             .dump();
         if !pending.active.is_empty() {
-            self.bridge.record_error("pending_work");
+            self.isolate.bridge.record_error("pending_work");
             return Err(anyhow!("pending_work"));
         }
         let text = match result {
             Ok(text) => text,
-            Err(error) if self.bridge.error().is_none() => {
+            Err(error) if self.isolate.bridge.error().is_none() => {
                 return Err(
                     WorkerError::with_detail("handler_error", Some(format!("{error:#}"))).into(),
                 );
@@ -303,6 +325,7 @@ impl Runtime {
     }
     pub async fn spin(&mut self, _capability: Capability) -> Result<Output> {
         let result = self
+            .isolate
             .js
             .execute_script("worker:loop", "while (true) {}".to_owned());
         result?;
@@ -313,29 +336,30 @@ impl Runtime {
         callback: &v8::Global<v8::Function>,
         args: Vec<v8::Global<v8::Value>>,
     ) -> Result<String> {
-        let pending = self.js.call_with_args(callback, &args);
+        let pending = self.isolate.js.call_with_args(callback, &args);
         tokio::pin!(pending);
         let mut aborted = false;
         let value = loop {
             let step = tokio::select! {
-                result = self.js.with_event_loop_future(&mut pending, Default::default()) => Some(result),
+                result = self.isolate.js.with_event_loop_future(&mut pending, Default::default()) => Some(result),
                 _ = tokio::time::sleep(Duration::from_millis(2)) => None,
             };
             if let Some(result) = step {
                 break result?;
             }
-            if !aborted && self.bridge.cancelled() {
+            if !aborted && self.isolate.bridge.cancelled() {
                 aborted = true;
-                let abort = self.js.call_with_args(&self.cancel, &[]);
-                self.js
+                let abort = self.isolate.js.call_with_args(&self.cancel, &[]);
+                self.isolate
+                    .js
                     .with_event_loop_future(abort, Default::default())
                     .await?;
             }
         };
-        if let Some(error) = self.bridge.error() {
+        if let Some(error) = self.isolate.bridge.error() {
             return Err(anyhow!(error));
         }
-        deno_core::scope!(scope, self.js);
+        deno_core::scope!(scope, self.isolate.js);
         let value = v8::Local::new(scope, value);
         deno_core::serde_v8::from_v8(scope, value).map_err(Into::into)
     }

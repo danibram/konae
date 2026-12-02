@@ -3,8 +3,6 @@ use serde_json::Value;
 
 use crate::{ActionDefinition, now_ms};
 
-/// Binds an action's parameters. `actor_id` is the caller's ID: a person's
-/// or an API key's.
 pub fn resolve_bindings(
     action: &ActionDefinition,
     input: &Value,

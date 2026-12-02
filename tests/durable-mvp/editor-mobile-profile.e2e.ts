@@ -794,14 +794,14 @@ test("switching owners clears only that owner's cached workspace and execution i
   await expect(page.getByRole("heading",{name:"Projects",exact:true})).toBeVisible();
   const user = encodeURIComponent(active.ownerId);
   const keys = [`konae:owner:${user}:workspace-fixture`, `konae:durable-recovery:${user}:project-fixture`, `konae:durable-executor:${user}:project-fixture`];
-  const unrelated = ["konae:owner:unrelated-fixture:workspace-fixture", "unrelated-application-storage"];
+  const unrelated = [`konae:agent-key:owner:${user}:fixture`, "konae:owner:unrelated-fixture:workspace-fixture", "unrelated-application-storage"];
   await page.evaluate(({keys,unrelated})=> [...keys,...unrelated].forEach(key=>localStorage.setItem(key,"fixture-value")),{keys,unrelated});
   const newOwner = await signupOwner(page,"203.0.113.99",`alternate-${crypto.randomUUID()}@example.test`);
   expect(newOwner.ok).toBe(true);
   await page.reload();
   await expect(page.getByRole("heading",{name:"Projects",exact:true})).toBeVisible();
   expect(await page.evaluate(keys=>keys.map(key=>localStorage.getItem(key)),keys)).toEqual([null,null,null]);
-  expect(await page.evaluate(keys=>keys.map(key=>localStorage.getItem(key)),unrelated)).toEqual(["fixture-value","fixture-value"]);
+  expect(await page.evaluate(keys=>keys.map(key=>localStorage.getItem(key)),unrelated)).toEqual(unrelated.map(() => "fixture-value"));
 });
 
 test("a queued autosave leaves the saved files of a newly opened project intact", async ({ page, browser, baseURL }) => {
@@ -891,6 +891,23 @@ test("a standby that loses admission retains its unsent text, without making a p
     await expect(standbyPage.getByText(/live execution lease/i).first()).toBeVisible({timeout:16000});
     expect(countStandbyProvider).toBe(0);
     await expect(standbyPage.getByRole("textbox",{name:"Message to agent"})).toHaveValue(draft,{timeout:3000});
+    const leasePath = `${address}/${before[0].id}/lease`;
+    let releaseLeaseRead!: () => void;
+    const heldLeaseRead = new Promise<void>((resolve) => { releaseLeaseRead = resolve; });
+    const leaseRead = standbyPage.waitForRequest((request) => new URL(request.url()).pathname === leasePath, { timeout: 15_000 });
+    await standbyPage.route(`**${leasePath}`, async (route) => {
+      await heldLeaseRead;
+      await route.fulfill({ status: 503, json: { error: "The admission fixture is unavailable." } });
+    }, { times: 1 });
+    const revised = "Keep the text typed during the second admission check.";
+    try {
+      await askFixture(standbyPage, "Start a second admission check.");
+      await leaseRead;
+      await standbyPage.getByRole("textbox", { name: "Message to agent" }).fill(revised);
+    } finally { releaseLeaseRead(); }
+    await expect(standbyPage.getByText("Could not inspect project execution lease (503).", { exact: true })).toBeVisible({ timeout: 16_000 });
+    await expect(standbyPage.getByRole("textbox", { name: "Message to agent" })).toHaveValue(revised);
+    expect(countStandbyProvider).toBe(0);
     const after=(await (await page.request.get(address)).json()).items;
     expect(after).toHaveLength(1);
     const active=after.find((item:{id:string})=>item.id===before[0].id);
@@ -902,6 +919,72 @@ test("a standby that loses admission retains its unsent text, without making a p
     releaseProvider();
     await standby.close();
   }
+});
+
+test("Describe preserves typing while an earlier prompt is being admitted", async ({ page }) => {
+  const projectPath = await createProject(page, "Describe admission");
+  const admittedAnswer = "The original prompt was admitted.";
+  await page.route("https://api.anthropic.com/**", async (route) => {
+    const request = route.request();
+    const headers = { "access-control-allow-origin": request.headers().origin ?? "*", "access-control-allow-headers": "*", "access-control-allow-methods": "POST,OPTIONS" };
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    await route.fulfill({ status: 200, contentType: "text/event-stream", headers, body: providerReply(undefined, admittedAnswer) });
+  });
+  await page.goto(projectPath + "?agent=durable-recovery");
+  await connectProposalFixture(page, "admission-fixture-key");
+  let releaseClaim!: () => void;
+  const heldClaim = new Promise<void>((resolve) => { releaseClaim = resolve; });
+  const claimPath = /^\/_konae\/projects\/[^/]+\/conversations\/[^/]+\/claim$/;
+  await page.route((url) => claimPath.test(url.pathname), async (route) => {
+    await heldClaim;
+    await route.continue();
+  }, { times: 1 });
+  const claimRequest = page.waitForRequest((request) => request.method() === "POST" && claimPath.test(new URL(request.url()).pathname), { timeout: 15_000 });
+  const original = "Send the first proposal request.";
+  const revised = "Keep this next proposal in the composer.";
+  const composer = page.getByRole("textbox", { name: "Message to agent" });
+  try {
+    await askFixture(page, original);
+    await claimRequest;
+    await composer.fill(revised);
+  } finally { releaseClaim(); }
+  await expect(page.getByText(admittedAnswer, { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(composer).toHaveValue(revised);
+  const projectId = projectPath.split("/").at(-1);
+  const session = await (await page.request.get("/_konae/owner/session")).json();
+  const draftKey = `konae:owner:${encodeURIComponent(session.ownerId)}:describe-draft:${projectId}`;
+  expect(await page.evaluate((key) => localStorage.getItem(key), draftKey)).toBe(revised);
+});
+
+test("Stop during Durable admission keeps the unsent Describe draft", async ({ page }) => {
+  const projectPath = await createProject(page, "Stop before admission");
+  await page.goto(projectPath + "?agent=durable-recovery");
+  await connectProposalFixture(page);
+  let providerCalls = 0;
+  await page.route("https://api.anthropic.com/**", async (route) => {
+    providerCalls++;
+    await route.abort();
+  });
+  let releaseRenewal!: () => void;
+  const heldRenewal = new Promise<void>((resolve) => { releaseRenewal = resolve; });
+  const renewalPath = /^\/_konae\/projects\/[^/]+\/conversations\/[^/]+\/renew$/;
+  await page.route((url) => renewalPath.test(url.pathname), async (route) => {
+    await heldRenewal;
+    await route.continue();
+  }, { times: 1 });
+  const renewal = page.waitForRequest((request) => request.method() === "POST" && renewalPath.test(new URL(request.url()).pathname), { timeout: 15_000 });
+  const prompt = "Keep this draft when I stop.";
+  await askFixture(page, prompt);
+  let leaseUrl: string;
+  try {
+    leaseUrl = (await renewal).url().replace(/\/renew$/, "/lease");
+    const composer = page.getByRole("textbox", { name: "Message to agent" });
+    await expect(composer).toHaveValue("");
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(async () => (await (await page.request.get(leaseUrl)).json()).live).toBe(false);
+  } finally { releaseRenewal(); }
+  await expect(page.getByRole("textbox", { name: "Message to agent" })).toHaveValue(prompt);
+  expect(providerCalls).toBe(0);
 });
 
 test("provider error evidence redacts configured keys and sensitive URL parameters before persistence", async ({ page }) => {
@@ -1035,7 +1118,12 @@ test("legacy rollback retains an owner reader and starts a separate model contex
 });
 
 
-test("confirmed fixture publish advances the Durable baseline before the provider result is checkpointed", async ({ page }) => {
+for (const [failure, title] of [
+  ["none", "confirmed fixture publish advances the Durable baseline before the provider result is checkpointed"],
+  ["version", "a publication read-back rejects another artifact of the same Deployment"],
+  ["inspection", "an unavailable authorized inspection observes the existing release on reopen"],
+  ["baseline", "a missing source baseline retains the observed Deployment without offering another release"],
+] as const) test(title, async ({ page }) => {
   const app=await createProject(page,"Confirm a local fixture Deployment","tasks");
   const projectId=app.split("/").at(-1)!;
   await page.goto(app+"?agent=durable-recovery");
@@ -1049,14 +1137,34 @@ test("confirmed fixture publish advances the Durable baseline before the provide
   await page.getByRole("button",{name:"Apply",exact:true}).click();
   await expect(page.getByText(/Applied .* to the project/)).toBeVisible({timeout:25000});
   let releaseWrites=0;
-  let projectReadsAfterWrite=0;
+  let releaseReadsAfterWrite=0;
+  let blockedInspection = false;
   page.on("request",request=>{
     if(new URL(request.url()).pathname!=="/mcp") return;
     let payload;try{payload=request.postDataJSON();}catch{return;}
     const name=payload?.params?.name;
     if(name==="release_apply") releaseWrites++;
-    if(name==="project_inspect"&&releaseWrites>0) projectReadsAfterWrite++;
+    if(name==="release_read"&&releaseWrites>0) releaseReadsAfterWrite++;
   });
+  if (failure !== "none") {
+    await page.route("**/mcp", async (route) => {
+      const request = route.request();
+      const name = request.postDataJSON()?.params?.name;
+      const executionCall = request.headers()["x-konae-execution-call"] ?? "";
+      const releaseReadback = name === "release_read" && request.headers()["x-konae-execution-observes"];
+      if (failure === "inspection" && releaseReadback && !blockedInspection) {
+        blockedInspection = true;
+        await route.fulfill({ status: 503, json: { error: "Deployment read-back fixture unavailable." } });
+      } else if (failure === "version" && releaseReadback) {
+        const response = await route.fetch();
+        const envelope = await response.json();
+        envelope.result.structuredContent.result.receipt.artifactVersion = "another-artifact";
+        await route.fulfill({ response, json: envelope });
+      } else if (failure === "baseline" && name === "project_sources_read" && executionCall.endsWith("-released-sources-readback")) {
+        await route.fulfill({ status: 503, json: { error: "Source read-back fixture unavailable." } });
+      } else await route.continue();
+    });
+  }
   await page.unroute("https://api.anthropic.com/**");
   let step=0;
   await page.route("https://api.anthropic.com/**",async route=>{
@@ -1073,12 +1181,49 @@ test("confirmed fixture publish advances the Durable baseline before the provide
   const visibility=dialog.getByRole("radiogroup",{name:"Deployment visibility"});
   if(await visibility.count()) await visibility.getByText("Public",{exact:true}).click();
   await dialog.getByRole("button",{name:/^Deploy (public|changes)$/}).click();
+  if (failure === "version" || failure === "inspection") {
+    const unobserved = page.getByRole("dialog", { name: /^Deploy / });
+    const refusal = failure === "version" ? /Published deployment did not match the release receipt/ : /Deployment read-back fixture unavailable/;
+    await expect(unobserved.getByText(refusal)).toBeVisible();
+    await expect(unobserved.getByRole("button", { name: /^Deploy (public|changes)$/ })).toHaveCount(0);
+    await expect(page.locator("a.published-url")).toHaveCount(0);
+    const conversations = await (await page.request.get(`/_konae/projects/${projectId}/conversations`)).json();
+    const effectsUrl = `/_konae/projects/${projectId}/conversations/${conversations.items[0].id}/effects`;
+    const releaseEffectState = async () => {
+      const history = await (await page.request.get(effectsUrl)).json();
+      return history.items.find((effect: { tool: string }) => effect.tool === "release_apply")?.state;
+    };
+    expect(await releaseEffectState()).toBe(failure === "inspection" ? "unknown" : "observed");
+    await unobserved.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("banner").getByRole("button", { name: /^Deploy( changes)?$/ }).click();
+    await expect(page.locator("a.published-url")).toBeVisible();
+    expect(await releaseEffectState()).toBe("observed");
+    expect(releaseReadsAfterWrite).toBeGreaterThan(1);
+    expect(releaseWrites).toBe(1);
+    return;
+  }
   await expect(page.locator("a.published-url")).toBeVisible({timeout:35000});
+  if (failure === "baseline") {
+    const published = page.getByRole("dialog", { name: /is published/ });
+    await expect(published.getByText(/The project source baseline still needs reconciliation/)).toBeVisible();
+    const url = await page.locator("a.published-url").getAttribute("href");
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    const readBack = page.waitForRequest((request) => new URL(request.url()).pathname === "/mcp"
+      && request.postDataJSON()?.params?.name === "project_sources_read"
+      && request.postDataJSON()?.params?.arguments?.projectId === projectId);
+    await page.getByRole("banner").getByRole("button", { name: "Deploy changes", exact: true }).click();
+    await readBack;
+    await expect(published.locator("a.published-url")).toHaveAttribute("href", url!);
+    await expect(published.getByText(/The project source baseline still needs reconciliation/)).toHaveCount(0);
+    await expect(published.getByRole("button", { name: "Done", exact: true })).toBeEnabled();
+    expect(releaseWrites).toBe(1);
+    return;
+  }
   await expect(page.getByText("Konae observed the confirmed fixture Deployment.",{exact:true})).toBeVisible({timeout:30000});
   await expect(page.getByRole("button",{name:"Done",exact:true})).toBeEnabled();
   await page.getByRole("button",{name:"Done",exact:true}).click();
   expect(releaseWrites).toBe(1);
-  expect(projectReadsAfterWrite).toBeGreaterThan(0);
+  expect(releaseReadsAfterWrite).toBeGreaterThan(0);
   const cookie=(await page.context().cookies()).map(({name,value})=>name+"="+value).join("; ");
   const mcp=new McpClient(new URL("/mcp",page.url()).href,{fetch:(url,init)=>fetch(url,{...init,headers:{...Object.fromEntries(new Headers(init?.headers)),cookie}})});
   const saved=await mcp.call<{revision:number;transfer:Transfer}>("project_sources_read",{projectId,requestId:crypto.randomUUID()});
@@ -1234,7 +1379,7 @@ test("one staged browser can advance and the expired browser's late provider mes
 
     const root = process.env.KONAE_E2E_DATA_DIR;
     expect(root).toContain("konae-e2e-");
-    const metadata = new DatabaseSync(path.join(root!, "mcp.sqlite"));
+    const metadata = new DatabaseSync(path.join(root!, "konae.sqlite"));
     try {
       expect(metadata.prepare("UPDATE conversation_execution_leases SET expires_at=0 WHERE project=?").run(projectId).changes).toBe(1);
     } finally { metadata.close(); }
@@ -1318,7 +1463,7 @@ test("Durable staged editor reconciles interrupted Apply before claiming the exp
   const sourceEffect = beforeEffects.find((item: { tool: string; state: string }) => item.tool==="project_sources_save" && item.state==="unknown");
   expect(sourceEffect).toBeTruthy();
   loseReplies = false;
-  const metadata = new DatabaseSync(path.join(process.env.KONAE_E2E_DATA_DIR!, "mcp.sqlite"));
+  const metadata = new DatabaseSync(path.join(process.env.KONAE_E2E_DATA_DIR!, "konae.sqlite"));
   try {
     expect(metadata.prepare("UPDATE conversation_execution_leases SET expires_at=0 WHERE project=?").run(projectId).changes).toBe(1);
   } finally { metadata.close(); }
@@ -1838,15 +1983,20 @@ test("production history offers an explicit receipt read-back without provider, 
   const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
   const mcp = new McpClient(new URL("/mcp", page.url()).href, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
   const inspected = await mcp.call<{ sourcesRevision: number }>("project_inspect", { projectId });
-  await publishProject(mcp, { id: projectId, name, slug: projectId, manifest: { version: 1, visibility: "private" } }, async () => ({
-    project: { id: projectId, name, slug: projectId, manifest: { version: 1, visibility: "private" }, files: {
-      "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL);",
-      "actions.json": JSON.stringify({ version: 1, actions: {} }),
-    } },
-    visibility: "private",
-    artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Read-back browser fixture</main>" } },
-    initialModules: { auth: { on: true }, actions: { on: true } },
-  }), async () => true, () => {}, undefined, inspected.sourcesRevision);
+  await publishProject(mcp, {
+    project: { id: projectId, name, slug: projectId, manifest: { version: 1, visibility: "private" } },
+    prepare: () => ({
+      sources: { files: {
+        "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, title TEXT NOT NULL);",
+        "actions.json": JSON.stringify({ version: 1, actions: {} }),
+      } },
+      visibility: "private",
+      artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Read-back browser fixture</main>" } },
+      initialModules: { auth: { on: true }, actions: { on: true } },
+      observedSourcesRevision: inspected.sourcesRevision,
+    }),
+    confirm: async () => true,
+  });
 
   const conversationId = crypto.randomUUID();
   const base = `/_konae/projects/${projectId}/conversations`;

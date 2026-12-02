@@ -8,16 +8,12 @@ use std::{
 use axum::http::HeaderMap;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// Anonymous `actions_invoke` calls allowed per client address and Deployment.
 pub const ANONYMOUS_ACTIONS: u32 = 30;
 pub const ANONYMOUS_ACTIONS_PERIOD: Duration = Duration::from_secs(10);
-/// `actions_invoke` calls allowed per signed-in app user.
 pub const SIGNED_IN_ACTIONS: u32 = 120;
 pub const SIGNED_IN_ACTIONS_PERIOD: Duration = Duration::from_secs(10);
-/// Action statements one Deployment may have running at once.
 pub const STATEMENTS_PER_DEPLOYMENT: usize = 4;
 pub const STATEMENTS_PER_INSTALLATION: usize = 64;
-/// How long a call waits for one of them before it is refused.
 pub const STATEMENT_WAIT: Duration = Duration::from_secs(2);
 const MAX_TRACKED_DEPLOYMENTS: usize = 10_000;
 
@@ -31,35 +27,18 @@ impl std::fmt::Display for Busy {
 }
 
 impl std::error::Error for Busy {}
-/// OAuth client registrations allowed per client address.
 pub const REGISTRATIONS: u32 = 10;
 pub const REGISTRATIONS_PERIOD: Duration = Duration::from_secs(60 * 60);
-/// Login and signup attempts allowed per client address, for each app and
-/// for owner sign-in. Each attempt runs a 600,000-iteration password hash.
 pub const AUTH_CLIENT_ATTEMPTS: u32 = 10;
-/// Login and signup attempts allowed per email address from one client
-/// address, for each app and for owner sign-in.
 pub const AUTH_EMAIL_ATTEMPTS: u32 = 5;
 pub const AUTH_ATTEMPTS_PERIOD: Duration = Duration::from_secs(60);
-/// Failed logins allowed per email address across all clients. Only wrong
-/// passwords count, so a correct login never uses this up, but once failures
-/// exhaust it every login for that email waits, including correct ones.
 pub const AUTH_EMAIL_FAILURES: u32 = 100;
-/// Failed logins one client address may add to an email's shared count, so
-/// exhausting it takes failures from at least five addresses.
 pub const AUTH_CLIENT_EMAIL_FAILURES: u32 = 20;
 pub const AUTH_FAILURES_PERIOD: Duration = Duration::from_secs(60 * 60);
-/// Unknown or revoked API keys one client address may present to a
-/// Deployment per minute. Each runs a lookup in the Deployment's identity
-/// store; once they are used up the Kernel refuses keys from that address
-/// without looking, a valid one included, until the bucket refills.
 pub const API_KEY_FAILURES: u32 = 10;
 pub const API_KEY_FAILURES_PERIOD: Duration = Duration::from_secs(60);
 const MAX_TRACKED_CLIENTS: usize = 10_000;
 
-/// A token bucket per key. Memory stays bounded. Once the map reaches its
-/// size limit, buckets that have refilled are dropped, since a fresh bucket
-/// behaves the same. If every bucket is still draining, the oldest quarter goes.
 pub struct RateLimiter {
     capacity: f64,
     per_second: f64,
@@ -82,35 +61,15 @@ impl RateLimiter {
         }
     }
 
-    /// Takes one token for `key`. On refusal returns how long until one is free.
     pub fn check(&self, key: &str) -> Result<(), Duration> {
         self.check_at(key, Instant::now())
     }
 
     fn check_at(&self, key: &str, now: Instant) -> Result<(), Duration> {
-        self.take_at(key, now, true)
-    }
-
-    fn peek_at(&self, key: &str, now: Instant) -> Result<(), Duration> {
-        self.take_at(key, now, false)
-    }
-
-    fn take_at(&self, key: &str, now: Instant, take: bool) -> Result<(), Duration> {
         let mut buckets = self
             .buckets
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !take {
-            let Some(bucket) = buckets.get(key) else {
-                return Ok(());
-            };
-            let tokens = self.refilled(bucket, now);
-            return if tokens >= 1.0 {
-                Ok(())
-            } else {
-                Err(Duration::from_secs_f64((1.0 - tokens) / self.per_second))
-            };
-        }
         if !buckets.contains_key(key) && buckets.len() >= self.max_keys {
             self.evict(&mut buckets, now);
         }
@@ -120,13 +79,22 @@ impl RateLimiter {
         });
         bucket.tokens = self.refilled(bucket, now);
         bucket.updated = now;
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0;
+        self.require_token(bucket.tokens)?;
+        bucket.tokens -= 1.0;
+        Ok(())
+    }
+
+    fn peek_at(&self, key: &str, now: Instant) -> Result<(), Duration> {
+        let buckets = self.buckets.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(bucket) = buckets.get(key) else { return Ok(()) };
+        self.require_token(self.refilled(bucket, now))
+    }
+
+    fn require_token(&self, tokens: f64) -> Result<(), Duration> {
+        if tokens >= 1.0 {
             Ok(())
         } else {
-            Err(Duration::from_secs_f64(
-                (1.0 - bucket.tokens) / self.per_second,
-            ))
+            Err(Duration::from_secs_f64((1.0 - tokens) / self.per_second))
         }
     }
 
@@ -172,7 +140,6 @@ pub struct Guards {
     installation_statements: Arc<Semaphore>,
 }
 
-/// Counts one SQL operation against both its app and the whole Kernel.
 #[derive(Debug)]
 pub struct StatementPermit {
     _deployment: OwnedSemaphorePermit,
@@ -230,15 +197,11 @@ impl Guards {
         }
     }
 
-    /// The same guards with another wait for a statement slot, for tests.
     pub fn with_statement_wait(mut self, wait: Duration) -> Self {
         self.statement_wait = wait;
         self
     }
 
-    /// One of the Deployment's statement slots, or how long to tell the
-    /// caller to wait when none frees within the wait. The permit holds the
-    /// slot until it is dropped, so move it into the work it guards.
     pub async fn statement_permit(&self, deployment: &str) -> Result<StatementPermit, Duration> {
         let slots = self.statement_slots(deployment);
         let deadline = tokio::time::Instant::now() + self.statement_wait;
@@ -281,13 +244,6 @@ impl Guards {
         self.statements.lock().unwrap().len()
     }
 
-    /// Takes one login or signup attempt for a client address and an email
-    /// within `scope`, which is a Deployment ID or "owner". On refusal returns
-    /// how long until the next attempt may run.
-    ///
-    /// Attempts count per client address and per email from that address, so
-    /// one client cannot lock others out of an account. The email's shared
-    /// failure count is only read here: `auth_failed` adds to it.
     pub fn auth_attempt(&self, scope: &str, client: IpAddr, email: &str) -> Result<(), Duration> {
         self.auth_attempt_at(scope, client, email, Instant::now())
     }
@@ -309,8 +265,6 @@ impl Guards {
             .peek_at(&format!("{scope}|{email}"), now)
     }
 
-    /// Records a wrong password for `email`. It counts toward the email's
-    /// shared failure limit only while this client has not used up its share.
     pub fn auth_failed(&self, scope: &str, client: IpAddr, email: &str) {
         self.auth_failed_at(scope, client, email, Instant::now());
     }
@@ -329,25 +283,17 @@ impl Guards {
         }
     }
 
-    /// Whether a client may present an API key to the Deployment `scope`.
-    /// Only failures use the bucket up, as wrong passwords do: `key_failed`
-    /// takes from it, so a client presenting a valid key never waits here.
     pub fn key_attempt(&self, scope: &str, client: IpAddr) -> Result<(), Duration> {
         self.api_key_failures
             .peek_at(&format!("{scope}|{}", client_key(client)), Instant::now())
     }
 
-    /// Records an unknown or revoked key from this client.
     pub fn key_failed(&self, scope: &str, client: IpAddr) {
         let _ = self
             .api_key_failures
             .check(&format!("{scope}|{}", client_key(client)));
     }
 
-    /// The address a rate limit should count. X-Forwarded-For is read only
-    /// when the socket peer is a configured proxy; then the rightmost entry
-    /// that is not itself a configured proxy wins, since entries to its left
-    /// come from the client and can be forged.
     pub fn client_ip(&self, peer: Option<SocketAddr>, headers: &HeaderMap) -> IpAddr {
         let peer = peer
             .map(|address| address.ip().to_canonical())
@@ -388,8 +334,6 @@ fn email_key(email: &str) -> String {
     email[..end].to_owned()
 }
 
-/// The bucket key for an address. IPv6 clients usually control a whole /64,
-/// so they share one bucket per /64.
 pub fn client_key(address: IpAddr) -> String {
     match address {
         IpAddr::V4(v4) => v4.to_string(),
@@ -400,9 +344,6 @@ pub fn client_key(address: IpAddr) -> String {
     }
 }
 
-/// The bucket key for OAuth client registration. Registration is cheaper to
-/// repeat than an action call, and many providers hand one customer a whole
-/// /48, so IPv6 clients share one bucket per /48 here.
 pub fn registration_key(address: IpAddr) -> String {
     match address {
         IpAddr::V4(v4) => v4.to_string(),
@@ -413,7 +354,6 @@ pub fn registration_key(address: IpAddr) -> String {
     }
 }
 
-/// Parses KONAE_TRUSTED_PROXIES, a comma-separated list of IP addresses.
 pub fn trusted_proxies(value: &str) -> anyhow::Result<Vec<IpAddr>> {
     value
         .split(',')

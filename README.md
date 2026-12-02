@@ -33,7 +33,7 @@ flowchart TB
   APP -->|"export"| ELSE["Another machine<br/>the kernel binary alone, or another Konae"]
 ```
 
-[The architecture](./docs/architecture.md) describes both crates, the app folder and which store each part owns. [Concepts](./docs/concepts.md) defines the words.
+For work on Konae itself, start with the [domain map](./docs/architecture.md#domain-map). It points from each product job to the code that owns it and the tests that exercise it.
 
 ## Prerequisites
 
@@ -59,6 +59,8 @@ bun run dev:local
 
 Local data stays under `data/kernel-local`, and `KONAE_DATA_DIR` moves it. Nothing sends real email locally. Account links and invitations land in `data/kernel-local/mailbox.jsonl`, and an app invitation also hands its link to the owner who sent it.
 
+The [Rust workspace](./kernel-rs/Cargo.toml) disables debug information in development and test builds. This reduces the disk space used by debug artifacts on macOS.
+
 `scripts/dev-compose.sh up --build` builds both function runners and the Wasm preparer, then starts the stack with a gateway and S3 store at [http://app.localhost:8080](http://app.localhost:8080). [Operate an installation](./docs/operate.md) covers the stack, environment variables, copies, restores, and email.
 
 ## Run it in Docker
@@ -79,14 +81,16 @@ Press **New project**, name it and pick a starting point. Press **Connect a mode
 
 ## Make a first app from a folder
 
-`konae init` and `konae dev` need no credential or installation. Build the CLI with `bun run scripts/build-konae-binary.ts`, then put `out/konae-<version>-<os>-<arch>` on PATH. The compiled macOS arm64 CLI was verified without repository reads, Bun or Rust in PATH. The published v0.8.0 release has Kernel downloads and checksums, but no compiled CLI download.
+`konae init` and `konae dev` need no credential or installation. Build the CLI with `bun run scripts/build-konae-binary.ts`, then put `out/konae-<version>-<os>-<arch>` on PATH.
 
 ```sh
 bun run konae -- init --dir /tmp/my-list --name "My list" --template tasks
 bun run konae -- dev --dir /tmp/my-list
 ```
 
-`init` writes `konae.json`, sources in `app/`, `compose.yaml`, `.env.example`, `.gitignore`, `AGENTS.md`, `action-contract.md`, `actions.d.ts`, `package.json`, `tsconfig.json` and the build scripts under `scripts/`. The shared local builder runs `npm run build` when `package.json` defines a build script and `node_modules/` exists; otherwise it uses its built-in builder. Install imported npm packages before building. `build` creates `dist/`, and local development creates or uses `data/`. The Kernel's own app folder contains `konae.json`, `app/`, `dist/`, `data/` and `.konae/`; it does not contain the generated developer files unless they were included in the app export. `dev` builds `dist/` and runs the matching `kernel` binary on the folder with its own `data/`, then restarts it when a file in `app/` changes. From a repository checkout it uses that checkout's Kernel and builds it with Cargo if absent; the compiled CLI downloads the matching Kernel and verifies its SHA-256.
+`init` writes the app settings, template sources, and developer files. `build` uses the app folder's build script when its dependencies are installed. Otherwise, it builds the pages with Konae's compiler. Both paths write `dist/`. Apps with Functions also get private bundles in `server/`. Install the packages the app imports before building. A custom build declared in `app/build.json` or a legacy root package script uses the local npm build. [Build recipes](./docs/cli.md#build)
+
+`dev` builds the app and runs it on the matching `kernel` binary with the app's local `data/`. Edits to watched app sources trigger a rebuild and restart. From a repository checkout it builds the Kernel with Cargo if the binary is absent. The compiled CLI downloads the matching Kernel and verifies its SHA-256.
 
 The `tasks` template is a public list that anyone with the link can use. The default template, `notes`, is private and takes accounts by invitation only. `dev` creates a test invitation for `test@example.com` when the app has no account and prints its link.
 

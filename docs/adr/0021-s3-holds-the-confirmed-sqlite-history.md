@@ -69,6 +69,8 @@ Saved drafts and published sources have separate immutable objects and reference
 
 An app publication binds its schema, applied rules, permissions and published sources to the app's confirmed state. Module settings, addresses and other published configuration use that same path. A data import prepares its target separately and records a durable per-app operation before replacing the affected stores. Startup resumes unfinished replacements before allowing traffic. An ambiguous journal write keeps the app paused because the installation head may already name the import. Deletion removes the catalog entries and source references so a surviving local folder cannot revive an app.
 
+When resuming a publication or import, the Kernel reads the referenced source objects before it confirms the catalog. Draft files must match the authenticated app cut. Published files must match the digest in the Installed record. The source objects carry empty directories that the cut may omit.
+
 Publishing builds and copies files. `dist/` and `server/` are generated output and are omitted from new recovery packages. Their absence does not prevent recovering accounts, rows or sources. The app remains unavailable until its published build is reconstructed.
 
 `rebuild --sources-out` extracts the published sources to a separate folder. After a normal build, `rebuild --folder` validates and installs the artifacts without applying schema changes, overwriting rows or activating the saved draft. Rebuilt bundles may differ from the original bundles because editor and CLI package resolution differ. They receive a new artifact version and hashes while retaining the published source contract. Startup can reuse a local build only after checking that contract and its static and Function hashes. Rebuilding does not require publishing another S3 app cut.
@@ -78,6 +80,8 @@ Run `rebuild` with the serving process stopped so the command can take the exclu
 ### Historical copies and interrupted operations
 
 The same bucket holds current state and scheduled historical copies under separate internal prefixes. Recovering the latest head handles disk loss. Restoring a historical copy handles an operator's decision to return to an earlier state.
+
+If the selected installation database names a configuration snapshot, the restore verifies and keeps that reference. A copy can omit the root configuration files while retaining the confirmed configuration in S3.
 
 Historical restore uploads its prepared target, then records the operation in the current `konae.sqlite`. It publishes new versions to the existing heads for the app stores and finally the installation database. The replacement installation image carries the same operation record until every replacement is confirmed. Recovery can therefore resume after losing the local staging directory or after replacing the installation database itself. The process stays offline throughout the operation; this does not add a global transaction to ordinary writes.
 

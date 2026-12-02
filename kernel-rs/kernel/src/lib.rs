@@ -63,7 +63,7 @@ pub use app_data::{connection as app_db, schema_change, schema_transform};
 pub use actions::{
     ActionBinding, ActionDefinition, ActionLock, ActionProgram, Ran, ResultBudget, SqlTok,
     SqlTokKind, action_lock, aggregate_select_list, bounded_row, bounded_rows, is_sql_word_cont,
-    is_sql_word_start, json_sql, limit_index, resolve_bindings, run_action, run_action_in_slot, run_action_in_slot_with_notify,
+    is_sql_word_start, json_sql, limit_index, resolve_bindings,
     run_mutation, run_mutation_on_connection, run_query, run_query_on_connection,
     sql_json, sql_tokens, unbounded_query_reason, validate_action, validate_declarations,
 };
@@ -120,8 +120,6 @@ pub use app_data::{admin_database, inspect_database, table_columns, table_exists
 pub use app_data::{AppLock, database_path, LockMap, Held, NamedLockGuard, named_lock, database_lock};
 pub use server::operator::operator_command;
 
-/// The client and bucket of copies and the revocation record, or `None`
-/// when no S3 endpoint is set.
 pub fn copy_bucket_from_env() -> Result<Option<(S3Client, String)>> {
     let settings = match app_recovery::StorageConfig::from_env()? {
         Some(config) => Some(config.s3),
@@ -130,8 +128,6 @@ pub fn copy_bucket_from_env() -> Result<Option<(S3Client, String)>> {
     Ok(settings.map(|settings| (file_store::s3_client(&settings), settings.bucket)))
 }
 
-/// Writes a sibling temp file and renames it over `path`, so readers never see
-/// a truncated file.
 pub async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -219,7 +215,6 @@ pub use konae_backup::list_s3_keys;
 
 pub const DEFAULT_SETUP_KEY: &str = "local-development-key";
 
-/// True for localhost, *.localhost and loopback IP addresses.
 pub fn is_local_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();
     host == "localhost"
@@ -253,8 +248,6 @@ pub fn base64url(value: &str) -> Result<Vec<u8>> {
 }
 
 
-/// The name this process was started as, `kernel` or `konae`, for the
-/// commands an answer tells the operator to run.
 pub fn program() -> String {
     std::env::args()
         .next()
@@ -275,10 +268,8 @@ pub fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error": message}))).into_response()
 }
 
-/// A refused Capsule: `error` stays the sentence clients read, and `code` and
-/// `hint` sit beside it (ADR-0004).
 pub fn refusal_error(refused: &refusal::Refusal) -> Response {
-    (StatusCode::BAD_REQUEST, Json(json!({"error": refused.message, "code": refused.code, "hint": refused.hint()}))).into_response()
+    (StatusCode::BAD_REQUEST, axum::Extension(refused.clone()), Json(refused.http_body())).into_response()
 }
 
 #[cfg(any(test, feature = "testing"))]

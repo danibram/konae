@@ -1,7 +1,8 @@
 
-use super::mcp::{admin_tools, Owner};
+use super::mcp::{Owner, OwnerToolAccess};
 use super::runtime::runtime_tools;
 use anyhow::{bail, Result};
+use kernel::modules::{ConfigurationAccess, configuration_access};
 use serde_json::{json, Value};
 
 pub(super) const TOPICS: [&str; 10] = [
@@ -17,6 +18,7 @@ pub(super) const TOPICS: [&str; 10] = [
     "refusals",
 ];
 
+#[cfg(test)]
 const SCOPES: [&str; 5] = ["read", "write", "publish", "manage_users", "export_data"];
 
 pub(super) const READ_BACK: &[(&str, &str)] = &[
@@ -31,7 +33,7 @@ pub(super) const READ_BACK: &[(&str, &str)] = &[
     ("ftps_device_create", "ftps_credentials_list"),
     ("ftps_device_rotate", "ftps_credentials_list"),
     ("ftps_credential_revoke", "ftps_credentials_list"),
-    ("release_apply", "project_inspect"),
+    ("release_apply", "release_read"),
     ("app_invitations_create", "app_invitations_list"),
     ("app_invitation_resend", "app_invitations_list"),
     ("app_invitation_revoke", "app_invitations_list"),
@@ -67,10 +69,12 @@ pub(super) const READ_BACK: &[(&str, &str)] = &[
 
 const SDK_LOADER: &str = r#"<script>(function(){var m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);document.write('<script src="'+(m?'/p/'+m[1]:'')+'/runtime.js"><\/script>')})();</script>"#;
 
+const RELEASE_PLAN_RESULT: &str = "Ordinary planning leaves the live Deployment unchanged and can create a new plan ID each time. If the project already applied the same initial package, a valid release upload can return applied: true, its existing planId and receipt, even with the original source revision. Use the receipt when applied is true. Otherwise inspect the plan and pass its planId to release_apply.";
+
 pub(super) const READ_BACK_IN_ANSWER: &[(&str, &str)] = &[
     ("function_candidate_check", "Its accepted response names scratchRevision and buildFingerprint, binding the check to the current candidate and exact uploaded bytes. It changes no app state."),
     ("transfer_write", "Its nextOffset is where the next block starts. Write the next block there; call transfer_status only to resume after an interrupted call, and transfer_complete checks the whole upload."),
-    ("release_plan", "It changes nothing live. Its planId, expectedRevision and schema are the plan; pass that planId to release_apply. Calling release_plan again makes another plan with a new planId."),
+    ("release_plan", RELEASE_PLAN_RESULT),
 ];
 
 pub(super) const READ_BACK_EXPECT: &[(&str, &str)] = &[
@@ -106,7 +110,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 "inAnswer": Value::Object(READ_BACK_IN_ANSWER.iter().map(|(write, read)| ((*write).to_owned(), json!(*read))).collect()),
                 "expect": Value::Object(READ_BACK_EXPECT.iter().map(|(write, answer)| ((*write).to_owned(), json!(*answer))).collect()),
                 "gaps": Value::Object(READ_BACK_GAPS.iter().map(|(write, close)| ((*write).to_owned(), json!(*close))).collect()),
-                "staging": "Bytes in an open transfer are not a Deployment. An upload is transfer_begin, one transfer_write per block of chunkBytes, then transfer_complete, whose read-back is transfer_status. project_inspect is the read-back of a release that consumed them."
+                "staging": "Bytes in an open transfer are not a Deployment. An upload is transfer_begin, one transfer_write per block of chunkBytes, then transfer_complete, whose read-back is transfer_status. release_read reads the receipt for the release that consumed them."
             },
             "capabilities": "session_inspect answers can for the scopes this credential holds, and createTokens when it is the owner's browser session. Decide from can, not from memory of which flag login took.",
             "divergences": [
@@ -198,7 +202,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
             "oauth": "An MCP client with OAuth reads /.well-known/oauth-authorization-server, registers at /oauth/register, and sends the owner to /oauth/authorize with PKCE S256, resource <origin>/mcp and a scope of read, write, publish and manage_users. A client that redirects to http://127.0.0.1, localhost or [::1] gets a 24-hour token and may also ask for export_data; any other client gets a one-hour token without export_data. Under Clerk every token lasts one hour. There is no refresh token.",
             "permissions": {
                 "none": "platform_describe, platform_guide, session_inspect and mail_status",
-                "read": "projects_list, project_inspect (including deployment.signupPolicy), project_sources_read, modules_read, domain_read, path_read, maintenance_read, contact_email_read, secrets_list, api_keys_list, usage_summary, signals_read, usage_overview, calls_read, notices_read and database_execute reads",
+                "read": "projects_list, project_inspect (including deployment.signupPolicy), project_sources_read, release_read, modules_read, domain_read, path_read, maintenance_read, contact_email_read, secrets_list, api_keys_list, usage_summary, signals_read, usage_overview, calls_read, notices_read and database_execute reads",
                 "write": "project_create, project_sources_save, project_delete and database_execute changes",
                 "publish": "release_plan, release_apply, secret_set, secret_delete, api_keys_create, api_keys_revoke, hostname_set, domain_set, domain_clear, path_set, path_clear, maintenance_set, contact_email_set, module_set for modules with publish permission, project_import, and initialSignupPolicy on a first release",
                 "module_set": "Changes a module whose registry permission is held by the credential",
@@ -207,7 +211,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 "export_data": "project_export and reading its downloads",
                 "ownerSession": "tokens_list, token_create, token_revoke and app_user_enter"
             },
-            "refusals": "A tool this credential may not call answers 'Unknown tool or insufficient permission.' and names the permission it needs. A delegated token cannot create tokens or add permissions to itself, so run login again with the flag. session_inspect lists scopes and can for what the current credential holds. An expired token answers 401 with its expiry time and offers the recovery steps for that credential; use konae login for a new CLI credential, reconnect the MCP client, or sign in as the owner."
+            "refusals": "A tool outside this credential's list answers 'Unknown tool or insufficient permission.' and includes a remedy when available. Run konae login --browser --url <installation URL> --dir <folder> with any scope flags the operation needs. KONAE_MCP_TOKEN takes precedence over the saved CLI credential. Use session_inspect.can and projectIds from the client that will make the call. An expired token answers 401 with its expiry time and offers recovery steps for that credential."
         }),
         "development" => json!({
             "commands": [
@@ -250,9 +254,10 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 "Set every secret an action's http signature names with secret_set { projectId, name, value }. A release that signs with an unset secret is refused and names each one.",
                 "Write the release JSON that payload describes, with the SDK that sdk describes, and the sources JSON that payload.sources describes.",
                 "Upload each as its own upload: transfer_begin { size, sha256, projectId } with the byte size and SHA-256 of the UTF-8 JSON answers transferId and chunkBytes. Call transfer_write { transferId, offset, data } with base64 blocks of at most chunkBytes, each at the nextOffset the previous write answered, then transfer_complete { transferId }. A JSON smaller than chunkBytes is one write. Call transfer_status only to resume an interrupted upload. Never name a component; that is for the parts of an export.",
-                "Call release_plan { transferId, sourcesTransferId, observedSourcesRevision } once. Existing apps need the source revision project_inspect or project_sources_read returned to this caller. Inspect planId, expectedRevision, expectedSourcesRevision and schema, then call release_apply { planId }. release_apply refuses if the source revision changed after planning. A second release_plan makes another plan with a new planId; it is not a read-back.",
+                "Call release_plan { transferId, sourcesTransferId, observedSourcesRevision }. New plans for existing apps need the source revision project_inspect or project_sources_read returned to this caller. Before applying a new plan, inspect expectedRevision, expectedSourcesRevision and schema. release_apply refuses if the source revision changed after planning.",
+                RELEASE_PLAN_RESULT,
                 "schema is the change the Kernel derived from schema.sql to the live database, with statements, losses and confirmation. A new table, column or index applies. When losses is not empty (a dropped table, a dropped column, a changed column type), show the owner each loss's sentence and pass confirmation as confirmSchema only after the owner agrees. Without it release_apply refuses with schema.confirmation-required and changes nothing.",
-                "A successful release_apply consumes the release, sources and referenced initial-package uploads after its receipt commits. Failed or unconfirmed plans keep their uploads for retry. A caller's final transfer_cancel is safe and idempotent; transfer_status then answers \"Transfer not found or expired.\" Read the live Deployment with project_inspect."
+                "After confirming its receipt, release_apply tries to remove the release, sources and referenced initial-package uploads. If an upload remains, repeating release_apply returns the same receipt and tries cleanup again. Failed or unconfirmed plans keep their uploads for retry. A caller's final transfer_cancel is safe and idempotent; transfer_status then answers \"Transfer not found or expired.\" Read the exact receipt with release_read { projectId, planId }. Use project_inspect to see the current Deployment."
             ],
             "payload": {
                 "shape": {"project": {"id": "<projectId>", "name": "<name>", "slug": "<slug>", "manifest": {"version": 1, "visibility": "private"}}, "visibility": "private", "artifact": {"version": 1, "entrypoint": "index.html", "files": {"index.html": "<!doctype html>...", "runtime.js": "<the SDK>", "logo.png": "<base64>"}, "encodings": {"logo.png": "base64"}}, "initialSignupPolicy": {"mode": "invitation", "allowlist": []}},
@@ -357,40 +362,43 @@ fn login_flag(scope: &str) -> Option<&'static str> {
     }
 }
 
-/// Why `owner` may not call `name`, for a tool the administrative endpoint
-/// would list with other permissions. None for a name no credential reaches.
-pub(super) fn missing_permission(name: &str, owner: &Owner) -> Option<String> {
-    let lists = |probe: &Owner| admin_tools(probe).iter().any(|tool| tool["name"] == name);
-    for scope in SCOPES {
-        let mut probe = owner.clone();
-        probe.session = false;
-        probe.scopes = vec![scope.to_owned()];
-        if lists(&probe) {
-            let how = match login_flag(scope) {
-                Some(flag) => format!("Run konae login with {flag}, or use a token from token_create that includes it."),
-                None => "Run konae login, or use a token from token_create that includes it.".to_owned(),
-            };
-            return Some(format!("{name} needs a credential with {scope}. {how}"));
+pub(super) fn unlisted_tool_hint(name: &str, access: Option<OwnerToolAccess>, module: Option<&str>) -> Option<String> {
+    match access {
+        Some(OwnerToolAccess::Scope(scope)) => Some(credential_hint(name, scope)),
+        Some(OwnerToolAccess::ModuleConfiguration) => {
+            let module = module?;
+            Some(match configuration_access(module)? {
+                ConfigurationAccess::Scope(scope) => credential_hint(name, scope),
+                ConfigurationAccess::Fixed => format!("Module {module} cannot be changed through module_set."),
+            })
         }
+        Some(OwnerToolAccess::BrowserSession) => Some(format!("{name} needs the owner's browser session. Call it at /mcp with that session to manage delegated tokens.")),
+        Some(OwnerToolAccess::BrowserSessionWithScope(scope)) => Some(format!("{name} needs the owner's browser session with {scope}. Open the app's Users view in the editor.")),
+        None if runtime_tools().iter().any(|tool| tool["name"] == name) => Some(format!("Call {name} at /_konae/mcp under the app's URL. Keep any /p/<name> prefix. Use an app session if the app or tool requires one.")),
+        _ => None,
     }
-    let mut session = owner.clone();
-    session.session = true;
-    session.scopes = SCOPES.iter().map(|scope| (*scope).to_owned()).collect();
-    if lists(&session) {
-        return Some(format!("{name} needs the owner's browser session. A delegated token cannot create or list tokens."));
-    }
-    if runtime_tools().iter().any(|tool| tool["name"] == name) {
-        return Some(format!("{name} runs on an app's runtime endpoint, /_konae/mcp on the app's host, with an app session."));
-    }
-    None
+}
+
+fn credential_hint(name: &str, scope: &str) -> String {
+    let flag = login_flag(scope).map_or(String::new(), |flag| format!(" {flag}"));
+    format!("{name} needs a credential with {scope}. Run konae login --browser{flag} --url <installation URL> --dir <folder>, or use a token from token_create that includes it.")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::{admin_tools, owner_tool};
 
     fn owner(scopes: &[&str]) -> Owner {
         Owner { id: "o".into(), display: None, scopes: scopes.iter().map(|s| (*s).to_owned()).collect(), projects: vec![], session: false }
+    }
+
+    fn missing_permission(name: &str, owner: &Owner) -> Option<String> {
+        let tool = owner_tool(name);
+        if tool.is_some_and(|(access, _)| access.is_listed_for(owner)) {
+            return None;
+        }
+        unlisted_tool_hint(name, tool.map(|(access, _)| access), None)
     }
 
     #[test]
@@ -398,25 +406,45 @@ mod tests {
         let publisher = owner(&["read", "write", "publish"]);
         assert_eq!(
             missing_permission("app_invitations_create", &publisher).unwrap(),
-            "app_invitations_create needs a credential with manage_users. Run konae login with --manage-users, or use a token from token_create that includes it."
+            "app_invitations_create needs a credential with manage_users. Run konae login --browser --manage-users --url <installation URL> --dir <folder>, or use a token from token_create that includes it."
         );
         assert_eq!(
             missing_permission("project_export", &publisher).unwrap(),
-            "project_export needs a credential with export_data. Run konae login with --export-data, or use a token from token_create that includes it."
+            "project_export needs a credential with export_data. Run konae login --browser --export-data --url <installation URL> --dir <folder>, or use a token from token_create that includes it."
         );
         assert_eq!(
             missing_permission("release_plan", &owner(&["read"])).unwrap(),
-            "release_plan needs a credential with publish. Run konae login, or use a token from token_create that includes it."
+            "release_plan needs a credential with publish. Run konae login --browser --url <installation URL> --dir <folder>, or use a token from token_create that includes it."
         );
         assert_eq!(
             missing_permission("token_create", &publisher).unwrap(),
-            "token_create needs the owner's browser session. A delegated token cannot create or list tokens."
+            "token_create needs the owner's browser session. Call it at /mcp with that session to manage delegated tokens."
         );
         assert_eq!(
             missing_permission("actions_invoke", &publisher).unwrap(),
-            "actions_invoke runs on an app's runtime endpoint, /_konae/mcp on the app's host, with an app session."
+            "Call actions_invoke at /_konae/mcp under the app's URL. Keep any /p/<name> prefix. Use an app session if the app or tool requires one."
         );
         assert_eq!(missing_permission("no_such_tool", &publisher), None);
+        assert_eq!(missing_permission("release_plan", &publisher), None);
+        assert_eq!(
+            missing_permission("app_user_enter", &owner(&["manage_users"])).as_deref(),
+            Some("app_user_enter needs the owner's browser session with manage_users. Open the app's Users view in the editor.")
+        );
+        let access = owner_tool("module_set").map(|(access, _)| access);
+        assert_eq!(
+            unlisted_tool_hint("module_set", access, Some("auth")).as_deref(),
+            Some("module_set needs a credential with manage_users. Run konae login --browser --manage-users --url <installation URL> --dir <folder>, or use a token from token_create that includes it.")
+        );
+        assert_eq!(
+            unlisted_tool_hint("module_set", access, Some("files")).as_deref(),
+            Some("module_set needs a credential with publish. Run konae login --browser --url <installation URL> --dir <folder>, or use a token from token_create that includes it.")
+        );
+        assert_eq!(
+            unlisted_tool_hint("module_set", access, Some("page")).as_deref(),
+            Some("Module page cannot be changed through module_set.")
+        );
+        assert_eq!(unlisted_tool_hint("module_set", access, Some("unknown")), None);
+        assert_eq!(unlisted_tool_hint("module_set", access, None), None);
     }
 
     /// Every tool name a topic mentions is one the Kernel serves, so the
@@ -513,7 +541,7 @@ mod tests {
         let actions_rules = actions["rules"].as_str().unwrap();
         assert!(!actions_rules.contains("id'}}"), "{actions_rules}");
         assert_eq!(actions_rules.matches("to answer on that path").count(), 1);
-        assert_eq!(rules["readBack"]["map"]["release_apply"], "project_inspect");
+        assert_eq!(rules["readBack"]["map"]["release_apply"], "release_read");
         // A block's answer carries nextOffset and a plan's answer is the plan,
         // so neither sends the agent to a second call.
         for write in ["transfer_write", "release_plan"] {

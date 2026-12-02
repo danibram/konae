@@ -7,7 +7,7 @@ import type { BuildArtifact } from "../runtime/artifact";
 import { defaultModuleStates } from "../lib/app-folder";
 import { sourcesUseAuth } from "../lib/module-use";
 import { McpError, platformMcp, type McpClient, type Transfer } from "../mcp/client";
-import { publishProject, type ConfirmSchema } from "./release";
+import { publishProject, type ConfirmSchema, type PublishedRelease } from "./release";
 
 export type DeploymentReceipt = DeploymentRecord;
 
@@ -22,7 +22,7 @@ export function isModuleChanged(error: unknown): boolean {
 export type ModuleRead = {
   projectId: string;
   modules: Record<string, {
-    state: Record<string, unknown>;
+    state: NonNullable<MiniAppProject["modules"]>[string];
     switch: boolean;
     message: string | null;
     summary: string;
@@ -35,20 +35,28 @@ export function readModules(projectId: string) {
   return platformMcp.call<ModuleRead>("modules_read", { projectId });
 }
 
+export async function readModuleStates(projectId: string): Promise<NonNullable<MiniAppProject["modules"]>> {
+  const { modules } = await readModules(projectId);
+  return Object.fromEntries(Object.entries(modules).map(([name, module]) => [name, module.state]));
+}
+
 export async function setModule(projectId: string, name: string, state: Record<string, unknown>, on?: boolean, options?: Record<string, unknown>) {
   await platformMcp.call("module_set", { projectId, module: name, ...(on === undefined ? {} : { on }), ...(options ? { options } : {}), expected: state });
   return readModules(projectId);
 }
 
 
-export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp): Promise<{ receipt: DeploymentReceipt; sourcesRevision: number }> {
+export async function deployProject(project: MiniAppProject, visibility: DeploymentVisibility, artifact: BuildArtifact, confirmSchema: ConfirmSchema, initialSignupPolicy?: Pick<SignupPolicy, "mode" | "allowlist">, observedSourcesRevision?: number, initialModules?: MiniAppProject["modules"], client: Pick<McpClient, "call" | "upload" | "cancel"> = platformMcp): Promise<PublishedRelease<DeploymentReceipt>> {
   const moduleStates = initialModules ? defaultModuleStates(initialModules) : undefined;
   if (moduleStates?.auth) {
     moduleStates.auth.signupPolicy = initialSignupPolicy ?? { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
     if (visibility === "private" || initialSignupPolicy || sourcesUseAuth(Object.values(project.files ?? {}))) moduleStates.auth.on = true;
   }
-  const { plan, receipt } = await publishProject<DeploymentReceipt>(client, project, () => ({ project, visibility, artifact, initialSignupPolicy, ...(moduleStates ? { initialModules: moduleStates } : {}) }), confirmSchema, () => {}, undefined, observedSourcesRevision);
-  return { receipt, sourcesRevision: plan.expectedSourcesRevision + 1 };
+  return publishProject<DeploymentReceipt>(client, {
+    project,
+    prepare: () => ({ sources: project, visibility, artifact, initialSignupPolicy, initialModules: moduleStates, observedSourcesRevision }),
+    confirm: confirmSchema,
+  });
 }
 
 

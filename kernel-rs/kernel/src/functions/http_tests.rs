@@ -41,6 +41,32 @@ export async function handle(request, context) {
   return Response.json({version:'A',calls,rows,cookie:request.headers.has('cookie'),authorization:request.headers.has('authorization')});
 }
 "#;
+
+#[tokio::test]
+async fn waiting_for_the_action_lock_does_not_consume_a_sql_slot() {
+    use std::{future::{Future, poll_fn}, task::Poll};
+
+    let root = std::env::temp_dir().join(format!("konae-fn-admission-order-{}", uuid::Uuid::new_v4()));
+    let state = AppState::for_test(&root);
+    let app = "orders";
+    let held = crate::action_lock(&state, app, "mutation").await;
+    let budget = Budget::new(Duration::from_secs(5));
+    let trace = TraceBuffer::new(TraceContext::new(), Instant::now(), "deno");
+    let admission = ActionResources::acquire(&state, app, "POST", &budget, &trace);
+    tokio::pin!(admission);
+    poll_fn(|cx| {
+        assert!(admission.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }).await;
+    let mut permits = Vec::new();
+    for _ in 0..crate::limits::STATEMENTS_PER_DEPLOYMENT {
+        permits.push(state.guards.statement_permit(app).await.unwrap());
+    }
+    drop(permits);
+    drop(held);
+    assert!(admission.await.is_ok());
+}
+
 const STREAM_HANDLER: &str = r#"
 export async function handle(request) {
   const path=new URL(request.url).pathname;
@@ -338,6 +364,7 @@ async fn receipt_prelookup_refuses_matching_v2_and_v3_without_returning_old_bodi
     for key in ["v2", "v3"] {
         let result = prelookup_receipt(
             &database,
+            None,
             Some("alice"),
             "orders",
             key,
@@ -378,6 +405,7 @@ async fn receipt_prelookup_refuses_matching_v2_and_v3_without_returning_old_bodi
 
     let continued = prelookup_receipt(
         &database,
+        None,
         Some("alice"),
         "orders",
         "missing",
@@ -400,6 +428,7 @@ async fn receipt_prelookup_refuses_matching_v2_and_v3_without_returning_old_bodi
 
     let changed = match prelookup_receipt(
         &database,
+        None,
         Some("alice"),
         "orders",
         "v3",
@@ -689,8 +718,7 @@ async fn a_join_failure_reports_unknown_if_a_mutation_may_have_committed() {
         let worker_budget = budget.clone();
         let join = tokio::task::spawn_blocking(move || {
             if committed {
-                worker_budget.begin_commit().unwrap();
-                worker_budget.committed();
+                worker_budget.commit(|| Ok::<_, konae_functions_executor::BudgetError>(())).unwrap();
             }
             panic!("fixture worker panic");
         })

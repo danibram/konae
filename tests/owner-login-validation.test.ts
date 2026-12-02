@@ -53,12 +53,12 @@ test("same-tab verification keeps signup state but validates the new password", 
   };
 
   runInNewContext([
-    section("function readLink(){", "window.addEventListener('hashchange',readLink);"),
+    section("function openAccountLinkFromFragment(){", "window.addEventListener('hashchange',openAccountLinkFromFragment);"),
     section("function validate(", "$('#mode').onclick="),
     section("$('#answer').onsubmit=", "$('#new-link').onclick="),
   ].join("\n"), context);
 
-  expect(runInNewContext("readLink()", context)).toBe(true);
+  expect(runInNewContext("openAccountLinkFromFragment()", context)).toBe(true);
   expect(context.signup).toBe(true);
   expect(currentView).toBe("#answer");
   const signupAuthForm = {
@@ -88,4 +88,64 @@ test("optional-verification signup still requires a password", () => {
 
   expect(runInNewContext("validate(signupForm, false, false)", { ...context, signupForm })).toBe(false);
   expect(messages).toEqual(["Use at least 8 characters."]);
+});
+
+test("owner sign-in uses the validated editor URL and new owners start at the project list", () => {
+  const location = { origin: "https://editor.example.test" };
+  const context = { URL, location, consent: false, returnTo: "/app/notes?tab=files#file", editor: true };
+  runInNewContext([
+    section("function editorReturnUrl(", "let shownWhat="),
+    "const editorReturn=editorReturnUrl(returnTo);",
+    section("function signInDestination(", "async function signedIn("),
+  ].join("\n"), context);
+  expect(runInNewContext("signInDestination('login')", context)).toBe("https://editor.example.test/app/notes?tab=files#file");
+  expect(runInNewContext("signInDestination('signup')", context)).toBe("/");
+  expect(runInNewContext("signInDestination('verified')", context)).toBe("/");
+  expect(runInNewContext("editorReturnUrl('/_konae/owner/login')", context)).toBeNull();
+});
+
+test("the token summary keeps the submitted permissions and shows the server's expiry", async () => {
+  const scopeChoice = { value: "read" };
+  const duration = { value: "604800" };
+  const serverExpiry = 3_600_000;
+  const fields = new Map<string, { textContent: string }>();
+  const field = (selector: string) => {
+    if (!fields.has(selector)) fields.set(selector, { textContent: "" });
+    return fields.get(selector);
+  };
+  const context = {
+    $: (selector: string) => {
+      switch (selector) {
+        case "input[name=reach]:checked": return { value: "all" };
+        case "input[name=scopes]:checked": return scopeChoice;
+        case "#ttl": return duration;
+        case "#token": return { classList: { remove() {} }, dataset: {} };
+        case "#copy": return { dataset: {}, focus() {} };
+        case "#copy-command": return { dataset: {} };
+        case "#token-result": return { scrollIntoView() {} };
+        default: return field(selector);
+      }
+    },
+    lastToken: "",
+    tokenId: "",
+    copied: true,
+    shownWhat: "",
+    busy() {},
+    fail(_selector: string, error: unknown) { throw error; },
+    async tool(name: string, request: unknown) {
+      expect(name).toBe("token_create");
+      expect(request).toEqual({ scopes: ["read"], projectIds: [], ttlSeconds: 604800 });
+      scopeChoice.value = "read,write,publish";
+      duration.value = "2592000";
+      return { token: "fixture-token", tokenId: "fixture-id", expiresAt: serverExpiry };
+    },
+    describe(scopes: string[], projects: string[], expiresAt: number) {
+      return [scopes.join(","), projects.length, expiresAt].join(" ");
+    },
+    claudeLine() { return "fixture command"; },
+    async refreshTokens() {},
+  };
+  runInNewContext(section("async function create(){", "$('#token').onclick="), context);
+  await runInNewContext("create()", context);
+  expect(fields.get("#token-summary")?.textContent).toBe(`read 0 ${serverExpiry}`);
 });

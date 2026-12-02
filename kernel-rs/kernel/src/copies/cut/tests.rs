@@ -472,6 +472,23 @@ async fn common_cut_minio_reuses_an_id_with_and_without_bucket_versions() {
             fs::read(layout::files(&stage, "app").join(format!("{}.blob", f.file))).unwrap(),
             b"old"
         );
+        cache.keep(&next_stage, files).unwrap();
+        let repeat_stage = f.root.join("repeat");
+        fs::create_dir_all(layout::apps(&repeat_stage)).unwrap();
+        let (_, repeated) = super::stage(&f.state, &repeat_stage, &HashMap::new(), &mut cache)
+            .await
+            .unwrap();
+        assert_eq!(repeated.len(), 1);
+        let repeated_path = layout::files(&repeat_stage, "app").join(format!("{}.blob", f.file));
+        assert_eq!(fs::read(&repeated_path).unwrap(), b"new");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let previous_path = layout::files(&next_stage, "app").join(format!("{}.blob", f.file));
+            let reused = fs::metadata(previous_path).unwrap().ino()
+                == fs::metadata(repeated_path).unwrap().ino();
+            assert_eq!(reused, versioned);
+        }
         f.released();
     }
 }

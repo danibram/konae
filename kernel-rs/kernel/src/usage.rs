@@ -1,17 +1,31 @@
-use super::refusal::{Refusal, refuse};
-use super::{ActionDefinition, Deployment};
-use crate::app_db::read_optional;
+use crate::ActionDefinition;
 use anyhow::Result;
+#[cfg(test)]
 use rusqlite::{Connection, params};
-use serde_json::{Map, Value, json};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
-use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard};
+use std::sync::OnceLock;
 use std::time::Duration;
 
+mod declaration;
 mod function_latency;
+mod query;
+mod store;
+
+pub use declaration::{Signal, check_signal_action, declaration};
+pub use query::{admin_call, compact_overview, read_signals, read_summary, read_usage, storage, validate_range};
+pub use store::{Run, record_run, schedule_baseline, schedule_slots};
+pub(crate) use store::{claim_cron, prepare_schedule_slot, record_cron, record_manual_schedule_run, replace, reset_restored_schedule_baseline, snapshot_for_export};
+use store::{BatchWrite, write};
+#[cfg(test)]
+use store::{metric, open, prune, read_only};
+#[cfg(test)]
+use query::{read_accounts, retained_states};
 pub use function_latency::{FunctionOutcome, FunctionTiming};
 
 #[derive(Clone, Debug)]
@@ -28,24 +42,17 @@ pub struct FunctionActionTiming {
 }
 
 pub const USAGE_DATABASE: &str = "usage.sqlite";
-/// The largest Usage store a package may carry. The row bounds below keep a
-/// store well under it.
 pub const MAX_USAGE_DATABASE_BYTES: u64 = 128 * 1024 * 1024;
-/// Days of totals kept. Older days are dropped as new ones arrive.
 pub const USAGE_DAYS: i64 = 400;
-/// Rows of totals kept, oldest days dropped first.
 pub const MAX_USAGE_ROWS: i64 = 100_000;
-/// Signals kept, oldest dropped first.
 pub const MAX_SIGNALS: i64 = 50_000;
 const MAX_METRIC_ROWS: i64 = 100_000;
 const MAX_ACCOUNT_ROWS: i64 = 100_000;
 const ACCOUNTS_PAGE: i64 = 20;
-/// Scheduled runs kept, oldest dropped first. A job every 5 minutes makes 288 a day.
 pub const MAX_SCHEDULED_RUNS: i64 = 10_000;
 const SCHEDULED_PAGE: i64 = 500;
 pub const MAX_SIGNAL_PROPERTIES: usize = 8;
 const SIGNAL_ACTOR: &str = "actor";
-/// A string property keeps at most this many bytes, cut at a character boundary.
 pub const MAX_PROPERTY_BYTES: usize = 128;
 const SIGNALS_PAGE: i64 = 100;
 const QUEUE: usize = 16_384;
@@ -55,7 +62,6 @@ const DAY_MS: u64 = 86_400_000;
 const MAX_FUNCTION_TRACE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FUNCTION_TRACE_READS: usize = 100;
 
-/// An operation of the runtime endpoint that the Kernel authorized.
 pub enum Operation {
     Session,
     Action(String),
@@ -140,15 +146,11 @@ enum Message {
 static QUEUE_SENDER: OnceLock<SyncSender<Message>> = OnceLock::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static WRITE_ERRORS: AtomicU64 = AtomicU64::new(0);
-static OPEN_LOCK: Mutex<()> = Mutex::new(());
-static REPLACEMENT: RwLock<()> = RwLock::new(());
 
 tokio::task_local! {
     static SIGNAL_COMMITS: std::cell::RefCell<Vec<tokio::sync::oneshot::Receiver<bool>>>;
 }
 
-/// Wait only for Signals enqueued by this operation. Counts from other apps
-/// can fail independently in the same writer thread.
 pub(crate) async fn confirmed_signals<T>(work: impl Future<Output = T>) -> Result<T> {
     SIGNAL_COMMITS
         .scope(Default::default(), async {
@@ -190,7 +192,6 @@ fn folder(data_root: &Path, deployment_id: &str) -> PathBuf {
     crate::layout::data(data_root, deployment_id)
 }
 
-/// Counts one authorized operation. Call it only after the operation succeeded.
 pub fn count(data_root: &Path, deployment_id: &str, operation: Operation) {
     let (kind, name) = operation.parts();
     enqueue(Message::Count {
@@ -201,9 +202,6 @@ pub fn count(data_root: &Path, deployment_id: &str, operation: Operation) {
     });
 }
 
-/// Records the action's Signal, if it declares one, from the input it ran
-/// with and the caller's ID for an `actor` property. Call it only after the
-/// action succeeded and, for a mutation, changed a row.
 pub fn signal(
     data_root: &Path,
     deployment_id: &str,
@@ -264,10 +262,6 @@ impl AccountKind {
     }
 }
 
-/// Counts one operation of a signed-in app account, by the account's ID.
-/// The Kernel keeps no key for a visitor without an account (ADR-0010).
-/// Call it only after the operation succeeded, and not for a session an
-/// owner entered as this account.
 pub fn count_account(data_root: &Path, deployment_id: &str, account: &str, kind: AccountKind) {
     if account.is_empty() || account == "anonymous" {
         return;
@@ -280,7 +274,6 @@ pub fn count_account(data_root: &Path, deployment_id: &str, account: &str, kind:
     });
 }
 
-/// Records one completed execution without retaining its inputs or error text.
 pub fn execution(data_root: &Path, deployment_id: &str, name: &str, origin: &str, outcome: &str) {
     enqueue(Message::Execution { folder: folder(data_root, deployment_id), at: super::now_ms(),
         name: name.into(), origin: origin.into(), outcome: outcome.into() });
@@ -390,17 +383,6 @@ pub fn read_function_traces(
     Ok(traces)
 }
 
-pub fn scrub_legacy_function_details(path: &Path) -> Result<()> {
-    if !path.is_file() {
-        return Ok(());
-    }
-    let mut db = crate::app_recovery::open_read_write(path)?;
-    let transaction = db.transaction()?;
-    function_latency::clear_legacy_details(&transaction)?;
-    transaction.commit()?;
-    Ok(())
-}
-
 fn truncate(text: &str, bytes: usize) -> &str {
     if text.len() <= bytes {
         return text;
@@ -412,8 +394,6 @@ fn truncate(text: &str, bytes: usize) -> &str {
     &text[..end]
 }
 
-/// Asks the writer to finish queued writes. Each wait has a five-second limit:
-/// one to enqueue the flush request and one to receive confirmation.
 pub fn flush() {
     let _ = flush_status();
 }
@@ -632,14 +612,7 @@ fn writer(receiver: Receiver<Message>) {
         }
         pending_traces = still_pending;
         for (folder, batch) in batches {
-            let result = write(&folder, &batch, super::now_ms());
-            for receipt in batch.commits {
-                let _ = receipt.send(result.is_ok());
-            }
-            if let Err(error) = result {
-                WRITE_ERRORS.fetch_add(1, Ordering::Relaxed);
-                eprintln!("Usage write failed for {}: {error}", folder.display());
-            }
+            write_batch(&folder, batch, super::now_ms());
         }
         let dropped = DROPPED.load(Ordering::Relaxed);
         if dropped > reported_drops && (reported_drops == 0 || dropped - reported_drops >= 1_000) {
@@ -649,6 +622,24 @@ fn writer(receiver: Receiver<Message>) {
         if let Some(done) = flush {
             let _ = done.try_send(());
         }
+    }
+}
+
+fn write_batch(folder: &Path, batch: Batch, now: u64) {
+    let result = write(folder, &batch, now);
+    let committed = matches!(result, Ok(BatchWrite::Committed));
+    for receipt in batch.commits {
+        let _ = receipt.send(committed);
+    }
+    if let Err(error) = result {
+        WRITE_ERRORS.fetch_add(1, Ordering::Relaxed);
+        eprintln!("Usage write failed for {}: {error}", folder.display());
+    }
+    if committed && !batch.function_traces.is_empty()
+        && let Err(error) = write_function_traces(folder, &batch.function_traces, now)
+    {
+        WRITE_ERRORS.fetch_add(1, Ordering::Relaxed);
+        eprintln!("Local Function trace write failed for {}: {error}", folder.display());
     }
 }
 
@@ -668,271 +659,6 @@ fn record_completed_trace(
     if local {
         batch.function_traces.push((at, trace.local_json(at)));
     }
-}
-
-struct UsageConnection {
-    connection: crate::app_recovery::ProtectedConnection,
-    _file: RwLockReadGuard<'static, ()>,
-}
-
-impl std::ops::Deref for UsageConnection {
-    type Target = Connection;
-
-    fn deref(&self) -> &Connection {
-        &self.connection
-    }
-}
-
-impl std::ops::DerefMut for UsageConnection {
-    fn deref_mut(&mut self) -> &mut Connection {
-        &mut self.connection
-    }
-}
-
-fn read_only(path: &Path) -> Result<Option<UsageConnection>> {
-    let file = REPLACEMENT
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Ok(read_optional(path)?.map(|connection| UsageConnection {
-        connection,
-        _file: file,
-    }))
-}
-
-/// Replaces the store after every running Usage operation closes its connection.
-pub(crate) fn replace(path: &Path, staged: Option<&Path>) -> Result<()> {
-    let _file = REPLACEMENT
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(staged) = staged {
-        super::replace_database_file(staged, path)?;
-    } else {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut file = path.as_os_str().to_owned();
-            file.push(suffix);
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
-        }
-    }
-    Ok(())
-}
-
-fn open(path: &Path) -> Result<UsageConnection> {
-    let file = REPLACEMENT
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _opening = OPEN_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let connection = crate::app_recovery::open_read_write(path)?;
-    connection.busy_timeout(Duration::from_secs(5))?;
-    super::use_wal(&connection);
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS usage_daily(
-           day TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, count INTEGER NOT NULL,
-           PRIMARY KEY(day, kind, name));
-         CREATE TABLE IF NOT EXISTS signals(
-           id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, at INTEGER NOT NULL, properties TEXT NOT NULL);
-         CREATE INDEX IF NOT EXISTS signals_by_name ON signals(name, id);
-         CREATE TABLE IF NOT EXISTS scheduled_runs(
-           id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, at INTEGER NOT NULL,
-           outcome TEXT NOT NULL, changes INTEGER NOT NULL, error TEXT);
-         CREATE INDEX IF NOT EXISTS scheduled_runs_by_time ON scheduled_runs(at);
-         CREATE TABLE IF NOT EXISTS schedule_state(
-           action TEXT PRIMARY KEY, schedule TEXT NOT NULL, slot INTEGER NOT NULL);",
-    )?;
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS metric_daily(
-           day TEXT NOT NULL, feature TEXT NOT NULL, name TEXT NOT NULL, origin TEXT NOT NULL,
-           outcome TEXT NOT NULL, count INTEGER NOT NULL, last_at INTEGER NOT NULL,
-           PRIMARY KEY(day, feature, name, origin, outcome));
-         CREATE TABLE IF NOT EXISTS metric_meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
-         CREATE TABLE IF NOT EXISTS account_daily(
-           day TEXT NOT NULL, account TEXT NOT NULL, kind TEXT NOT NULL, count INTEGER NOT NULL, last_at INTEGER NOT NULL,
-           PRIMARY KEY(day, account, kind));",
-    )?;
-    connection.execute(
-        "INSERT OR IGNORE INTO metric_meta VALUES('started_at', ?1)",
-        [super::now_ms() as i64],
-    )?;
-    connection.execute(
-        "INSERT OR IGNORE INTO metric_meta VALUES('accounts_started_at', ?1)",
-        [super::now_ms() as i64],
-    )?;
-    Ok(UsageConnection {
-        connection,
-        _file: file,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Scheduled runs, written by `schedule.rs`.
-
-/// One finished scheduled run.
-pub struct Run<'a> {
-    pub action: &'a str,
-    /// The schedule as `schedule::Schedule::key` writes it.
-    pub schedule: &'a str,
-    /// The slot the run was for. A run that succeeded marks it done.
-    pub slot: i64,
-    pub at: u64,
-    /// The rows the statement changed, or None when it failed.
-    pub changes: Option<u64>,
-    pub error: Option<String>,
-}
-
-/// The slot each scheduled action last ran for, with the schedule it ran
-/// under, by action name. An action the store has not seen is absent.
-pub fn schedule_slots(folder: &Path) -> Result<HashMap<String, (String, i64)>> {
-    let db = open(&folder.join(USAGE_DATABASE))?;
-    let mut query = db.prepare("SELECT action, schedule, slot FROM schedule_state")?;
-    let rows = query.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            (row.get::<_, String>(1)?, row.get::<_, i64>(2)?),
-        ))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
-}
-
-/// Marks a slot as passed without a run: the first time the timer sees an
-/// action, or after its schedule changed, so the first run is the next
-/// occurrence and never the moment of publishing.
-pub fn schedule_baseline(folder: &Path, action: &str, schedule: &str, slot: i64) -> Result<()> {
-    let db = open(&folder.join(USAGE_DATABASE))?;
-    db.execute(
-        "INSERT INTO schedule_state(action, schedule, slot) VALUES(?1, ?2, ?3)
-         ON CONFLICT(action) DO UPDATE SET schedule = excluded.schedule, slot = excluded.slot",
-        params![action, schedule, slot],
-    )?;
-    Ok(())
-}
-
-/// Records a run, counts it under `scheduled` and, when it succeeded, marks
-/// its slot done, in one transaction. A failed run leaves the slot open, so
-/// the next tick tries again.
-pub fn record_run(folder: &Path, run: &Run) -> Result<()> {
-    record_scheduled_run(folder, run, false)
-}
-
-pub(crate) fn claim_cron(folder: &Path, name: &str, slot: i64) -> Result<bool> {
-    let db = open(&folder.join(USAGE_DATABASE))?;
-    Ok(db.execute(
-        "INSERT INTO schedule_state(action, schedule, slot) VALUES(?1, 'cron', ?2)
-         ON CONFLICT(action) DO UPDATE SET slot = excluded.slot
-         WHERE schedule_state.slot < excluded.slot",
-        params![name, slot],
-    )? == 1)
-}
-
-pub(crate) fn record_cron(folder: &Path, run: &Run) -> Result<()> {
-    record_scheduled_run(folder, run, true)
-}
-
-fn record_scheduled_run(folder: &Path, run: &Run, is_cron: bool) -> Result<()> {
-    let mut db = open(&folder.join(USAGE_DATABASE))?;
-    let transaction = db.transaction()?;
-    let outcome = if run.changes.is_some() {
-        "ok"
-    } else {
-        "failed"
-    };
-    transaction.execute(
-        "INSERT INTO scheduled_runs(action, at, outcome, changes, error) VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![run.action, run.at as i64, outcome, run.changes.unwrap_or(0) as i64, run.error.as_deref().map(|text| truncate(text, 500))],
-    )?;
-    transaction.execute(
-        "INSERT INTO usage_daily(day, kind, name, count) VALUES(?1, 'scheduled', ?2, 1)
-         ON CONFLICT(day, kind, name) DO UPDATE SET count = count + 1",
-        params![day(run.at), run.action],
-    )?;
-    metric(
-        &transaction,
-        run.at,
-        "execution",
-        run.action,
-        "schedule",
-        if !is_cron && run.changes == Some(0) {
-            "unchanged"
-        } else {
-            outcome
-        },
-        1,
-    )?;
-    if !is_cron && run.changes.is_some() {
-        transaction.execute(
-            "INSERT INTO schedule_state(action, schedule, slot) VALUES(?1, ?2, ?3)
-             ON CONFLICT(action) DO UPDATE SET schedule = excluded.schedule, slot = excluded.slot",
-            params![run.action, run.schedule, run.slot],
-        )?;
-    }
-    prune(&transaction, run.at)?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn write(folder: &Path, batch: &Batch, now: u64) -> Result<()> {
-    if !folder.is_dir() {
-        return Ok(());
-    }
-    let mut connection = open(&folder.join(USAGE_DATABASE))?;
-    let transaction = connection.transaction()?;
-    function_latency::clear_legacy_details(&transaction)?;
-    for ((utc_day, kind, name), count) in &batch.counts {
-        transaction
-            .prepare_cached(
-                "INSERT INTO usage_daily(day, kind, name, count) VALUES(?1, ?2, ?3, ?4)
-             ON CONFLICT(day, kind, name) DO UPDATE SET count = count + excluded.count",
-            )?
-            .execute(params![day(utc_day * DAY_MS), kind, name, count])?;
-    }
-    for (key, (count, last_at)) in &batch.executions {
-        metric(
-            &transaction,
-            *last_at,
-            "execution",
-            &key.name,
-            &key.origin,
-            &key.outcome,
-            *count,
-        )?;
-    }
-    if !batch.function_timings.is_empty() {
-        function_latency::initialize(&transaction)?;
-        for (at, timing) in &batch.function_timings {
-            function_latency::write(&transaction, *at, timing)?;
-        }
-    }
-    if !batch.function_action_timings.is_empty() {
-        function_latency::initialize_actions(&transaction)?;
-        for (at, timing) in &batch.function_action_timings {
-            function_latency::write_action(&transaction, *at, timing)?;
-        }
-    }
-    for ((day, account, kind), (count, at)) in &batch.accounts {
-        transaction.execute(
-            "INSERT INTO account_daily(day, account, kind, count, last_at) VALUES(?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(day, account, kind) DO UPDATE SET count = count + excluded.count, last_at = max(last_at, excluded.last_at)",
-            params![day, account, kind.name(), count, *at as i64],
-        )?;
-    }
-    for (at, name, properties) in &batch.signals {
-        metric(&transaction, *at, "signal", name, "kernel", "recorded", 1)?;
-        transaction.execute(
-            "INSERT INTO signals(name, at, properties) VALUES(?1, ?2, ?3)",
-            params![name, *at as i64, properties],
-        )?;
-    }
-    prune(&transaction, now)?;
-    transaction.commit()?;
-    if !batch.function_traces.is_empty() {
-        write_function_traces(folder, &batch.function_traces, now)?;
-    }
-    Ok(())
 }
 
 fn write_function_traces(data_folder: &Path, traces: &[(u64, Value)], now: u64) -> Result<()> {
@@ -979,71 +705,6 @@ fn write_function_traces(data_folder: &Path, traces: &[(u64, Value)], now: u64) 
     Ok(())
 }
 
-fn metric(
-    db: &Connection,
-    at: u64,
-    feature: &str,
-    name: &str,
-    origin: &str,
-    outcome: &str,
-    count: i64,
-) -> Result<()> {
-    db.prepare_cached(
-        "INSERT INTO metric_daily VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(day, feature, name, origin, outcome) DO UPDATE SET
-           count = count + excluded.count, last_at = max(last_at, excluded.last_at)",
-    )?
-    .execute(params![
-        day(at),
-        feature,
-        name,
-        origin,
-        outcome,
-        count,
-        at as i64
-    ])?;
-    Ok(())
-}
-
-fn prune(db: &Connection, now: u64) -> Result<()> {
-    function_latency::prune(db, now)?;
-    function_latency::prune_actions(db, now)?;
-    let cutoff = day(now.saturating_sub((USAGE_DAYS as u64 - 1) * 86_400_000));
-    prune_daily(db, "usage_daily", MAX_USAGE_ROWS, &cutoff)?;
-    prune_daily(db, "metric_daily", MAX_METRIC_ROWS, &cutoff)?;
-    prune_daily(db, "account_daily", MAX_ACCOUNT_ROWS, &cutoff)?;
-    db.execute(
-        "DELETE FROM signals WHERE id <= (SELECT MAX(id) FROM signals) - ?1",
-        [MAX_SIGNALS],
-    )?;
-    db.execute(
-        "DELETE FROM scheduled_runs WHERE id <= (SELECT MAX(id) FROM scheduled_runs) - ?1",
-        [MAX_SCHEDULED_RUNS],
-    )?;
-    Ok(())
-}
-
-fn prune_daily(db: &Connection, table: &str, limit: i64, cutoff: &str) -> Result<()> {
-    let predicate = format!(
-        "day < ?1 OR rowid IN (SELECT rowid FROM {table} ORDER BY day LIMIT max(0, (SELECT COUNT(*) FROM {table}) - ?2))"
-    );
-    let latest: Option<String> = db.query_row(
-        &format!("SELECT MAX(day) FROM {table} WHERE {predicate}"),
-        params![cutoff, limit],
-        |r| r.get(0),
-    )?;
-    if let Some(latest) = latest {
-        db.execute("INSERT INTO metric_meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)",
-            params![format!("{table}_pruned_through"), parse_day(&latest).unwrap_or(0) * 86_400_000])?;
-        db.execute(
-            &format!("DELETE FROM {table} WHERE {predicate}"),
-            params![cutoff, limit],
-        )?;
-    }
-    Ok(())
-}
-
-/// The UTC calendar day of a time in milliseconds, written `YYYY-MM-DD`.
 pub fn day(ms: u64) -> String {
     let (year, month, date) = civil((ms / DAY_MS) as i64);
     format!("{year:04}-{month:02}-{date:02}")
@@ -1082,561 +743,6 @@ fn parse_day(text: &str) -> Option<i64> {
     (civil(days) == (year, month as u32, date as u32)).then_some(days)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Signal {
-    pub name: String,
-    pub properties: Vec<String>,
-}
-
-/// Checks the parts of an action that a `"kind": "signal"` action changes, and
-/// its `signal` key. `validate_action` calls it after kind and access and
-/// before the SQL checks, which a signal action skips.
-pub fn check_signal_action(name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
-    if action.kind == "signal" && !action.statement.trim().is_empty() {
-        return Err(refuse(
-            "signal.statement",
-            format!(
-                "Action {name} is a signal action, so it runs no SQL and cannot declare a statement."
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// Parses and checks one action's `signal` key. `Ok(None)` when it has none.
-pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Signal>, Refusal> {
-    let Some(value) = action.signal.as_ref() else {
-        if action.kind == "signal" {
-            return Err(refuse(
-                "signal.missing",
-                format!("Action {name} is a signal action, so it must declare a signal."),
-            ));
-        }
-        return Ok(None);
-    };
-    if action.kind == "query" {
-        return Err(refuse(
-            "signal.on-query",
-            format!(
-                r#"Action {name} is a query, so it cannot declare a signal. Declare it on a mutation or on a "kind": "signal" action."#
-            ),
-        ));
-    }
-    let invalid = || {
-        refuse(
-            "signal.invalid",
-            format!("Action {name} has an invalid signal declaration."),
-        )
-    };
-    let record = value.as_object().ok_or_else(invalid)?;
-    if record
-        .keys()
-        .any(|key| key != "name" && key != "properties")
-    {
-        return Err(invalid());
-    }
-    let signal_name = record
-        .get("name")
-        .and_then(Value::as_str)
-        .ok_or_else(invalid)?;
-    if !valid_name(signal_name) {
-        return Err(refuse(
-            "signal.name-invalid",
-            format!(
-                r#"Action {name} names an invalid signal. Use dot-separated lowercase words, such as "order.placed", up to 64 characters."#
-            ),
-        ));
-    }
-    let properties = match record.get("properties") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| item.as_str().map(str::to_owned).ok_or_else(invalid))
-            .collect::<Result<Vec<_>, _>>()?,
-        Some(_) => return Err(invalid()),
-    };
-    if properties.len() > MAX_SIGNAL_PROPERTIES {
-        return Err(refuse(
-            "signal.properties-too-many",
-            format!("Action {name} names more than 8 signal properties."),
-        ));
-    }
-    let inputs: Vec<&str> = action
-        .bindings
-        .iter()
-        .filter(|binding| binding.source == "input")
-        .filter_map(|binding| binding.key.as_deref())
-        .collect();
-    let mut seen = std::collections::HashSet::new();
-    for key in &properties {
-        if !seen.insert(key.as_str()) {
-            return Err(refuse(
-                "signal.property-twice",
-                format!("Action {name} names signal property {key} twice."),
-            ));
-        }
-        if key == SIGNAL_ACTOR && inputs.contains(&SIGNAL_ACTOR) {
-            return Err(refuse(
-                "signal.property-actor-input",
-                format!(
-                    "Action {name} names signal property actor, which records the caller's ID, and also has an input named actor. Rename the input."
-                ),
-            ));
-        }
-        if key != SIGNAL_ACTOR && !inputs.contains(&key.as_str()) {
-            return Err(refuse(
-                "signal.property-unbound",
-                format!(
-                    "Action {name} names signal property {key}, which is not one of its input bindings."
-                ),
-            ));
-        }
-    }
-    Ok(Some(Signal {
-        name: signal_name.to_owned(),
-        properties,
-    }))
-}
-
-fn valid_name(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('.').collect();
-    name.len() <= 64
-        && parts.len() >= 2
-        && parts.iter().all(|part| {
-            let mut bytes = part.bytes();
-            bytes.next().is_some_and(|c| c.is_ascii_lowercase())
-                && bytes.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        })
-}
-
-/// Answers `usage_summary` and `signals_read` for a Deployment the caller may read.
-pub async fn admin_call(
-    data_root: &Path,
-    deployment: &Deployment,
-    name: &str,
-    a: &Value,
-) -> Result<Value> {
-    let arguments = a.clone();
-    let deployment = deployment.clone();
-    let data_root = data_root.to_path_buf();
-    let name = name.to_owned();
-    tokio::task::spawn_blocking(move || {
-        let flushed = flush_status();
-        match name.as_str() {
-            "usage_summary" => read_summary(
-                &data_root,
-                &deployment,
-                arguments["from"].as_str().unwrap_or(""),
-                arguments["to"].as_str().unwrap_or(""),
-                flushed,
-            ),
-            _ => read_signals(
-                &crate::layout::usage(&data_root, &deployment.id),
-                arguments["name"].as_str(),
-                arguments["cursor"].as_str(),
-            ),
-        }
-    })
-    .await?
-}
-
-pub fn validate_range(from: &str, to: &str) -> Result<(i64, i64)> {
-    let (Some(start), Some(end)) = (parse_day(from), parse_day(to)) else {
-        anyhow::bail!("from and to must be dates written YYYY-MM-DD.");
-    };
-    anyhow::ensure!(start <= end, "from must not be after to.");
-    anyhow::ensure!(
-        end - start < USAGE_DAYS,
-        "Usage covers at most 400 days at a time."
-    );
-    Ok((start, end))
-}
-
-pub fn read_usage(path: &Path, from: &str, to: &str) -> Result<Value> {
-    let (start, end) = validate_range(from, to)?;
-    let mut days = Vec::new();
-    let mut totals: Vec<Value> = Vec::new();
-    let mut scheduled: Vec<Value> = Vec::new();
-    if let Some(db) = read_only(path)? {
-        let has_runs: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_runs')", [], |row| row.get(0))?;
-        if has_runs {
-            let mut query = db.prepare(
-                "SELECT action, at, outcome, changes, error FROM scheduled_runs WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3",
-            )?;
-            let rows = query.query_map(params![start * 86_400_000, (end + 1) * 86_400_000, SCHEDULED_PAGE], |row| {
-                let error: Option<String> = row.get(4)?;
-                let action: String = row.get(0)?;
-                let mut run = json!({"action": action, "at": row.get::<_, i64>(1)?, "outcome": row.get::<_, String>(2)?});
-                if !action.starts_with("cron:") {
-                    run["changes"] = json!(row.get::<_, i64>(3)?);
-                }
-                if let Some(error) = error {
-                    run["error"] = Value::String(error);
-                }
-                Ok(run)
-            })?;
-            scheduled = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        }
-        let mut query = db.prepare(
-            "SELECT day, kind, name, count FROM usage_daily WHERE day BETWEEN ?1 AND ?2 ORDER BY day, kind, name",
-        )?;
-        let rows = query.query_map(params![from, to], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })?;
-        let mut sums: Vec<((String, String), i64)> = Vec::new();
-        for row in rows {
-            let (day, kind, name, count) = row?;
-            match sums.iter_mut().find(|((k, n), _)| *k == kind && *n == name) {
-                Some((_, total)) => *total += count,
-                None => sums.push(((kind.clone(), name.clone()), count)),
-            }
-            days.push(json!({"day": day, "kind": kind, "name": name, "count": count}));
-        }
-        sums.sort();
-        totals = sums
-            .into_iter()
-            .map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count}))
-            .collect();
-    }
-    Ok(json!({"from": from, "to": to, "days": days, "totals": totals, "scheduled": scheduled}))
-}
-
-/// Reads only Kernel aggregates and published declarations, never application rows.
-pub fn read_summary(
-    data_root: &Path,
-    deployment: &Deployment,
-    from: &str,
-    to: &str,
-    flushed: bool,
-) -> Result<Value> {
-    let path = crate::layout::usage(data_root, &deployment.id);
-    let usage = read_usage(&path, from, to)?;
-    let mut metrics = Vec::new();
-    let mut started_at: Option<i64> = None;
-    let mut earliest_day: Option<String> = None;
-    let mut pruned_through: Option<i64> = None;
-    if let Some(db) = read_only(&path)? {
-        let exists: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'metric_daily')",
-            [],
-            |r| r.get(0),
-        )?;
-        if exists {
-            started_at = db
-                .query_row(
-                    "SELECT value FROM metric_meta WHERE key = 'started_at'",
-                    [],
-                    |r| r.get(0),
-                )
-                .ok();
-            pruned_through = db.query_row("SELECT MAX(value) FROM metric_meta WHERE key IN ('usage_daily_pruned_through', 'metric_daily_pruned_through', 'account_daily_pruned_through')", [], |r| r.get(0))?;
-            earliest_day = db.query_row("SELECT MIN(day) FROM metric_daily", [], |r| r.get(0))?;
-            let mut q = db.prepare("SELECT day, feature, name, origin, outcome, count, last_at FROM metric_daily WHERE day BETWEEN ?1 AND ?2 ORDER BY day, feature, name, origin, outcome")?;
-            metrics = q.query_map(params![from, to], |r| Ok(json!({"day": r.get::<_, String>(0)?, "feature": r.get::<_, String>(1)?,
-                "name": r.get::<_, String>(2)?, "origin": r.get::<_, String>(3)?, "outcome": r.get::<_, String>(4)?,
-                "count": r.get::<_, i64>(5)?, "lastAt": r.get::<_, i64>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        }
-    }
-    let program: super::ActionProgram = serde_json::from_str(&deployment.actions)?;
-    let mut actions: Vec<Value> = program
-        .actions
-        .iter()
-        .map(|(name, a)| {
-            json!({"name": name, "kind": a.kind,
-        "http": a.http, "signal": a.signal, "schedule": a.schedule, "notify": a.notify})
-        })
-        .collect();
-    actions.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    let start = parse_day(from).unwrap() * 86_400_000;
-    let end = (parse_day(to).unwrap() + 1) * 86_400_000;
-    Ok(
-        json!({"deploymentId": deployment.id, "projectId": deployment.project_id, "projectName": deployment.project_name, "url": deployment.url,
-        "usage": usage, "metrics": metrics, "actions": actions,
-        "functionLatency": function_latency::read(&path, start, end)?,
-        "functionActionLatency": function_latency::read_actions(&path, start, end)?,
-        "accounts": read_accounts(&path, &crate::layout::identity(data_root, &deployment.id), from, to)?,
-        "storage": storage(data_root, &deployment.id),
-        "calls": retained_states(&crate::layout::database(data_root, &deployment.id), "__konae_calls", "deployment", &deployment.id, start, end)?,
-        "mail": retained_states(&data_root.join(crate::installation::database::FILE), "jobs", "scope", &format!("deployment:{}", deployment.id), start, end)?,
-        "coverage": {"startedAt": started_at, "earliestMetricDay": earliest_day, "prunedThrough": pruned_through, "retentionDays": USAGE_DAYS,
-            "approximate": true, "previewIncluded": false, "queueFlushed": flushed,
-            "installationDroppedSinceRestart": DROPPED.load(Ordering::Relaxed),
-            "installationWriteErrorsSinceRestart": WRITE_ERRORS.load(Ordering::Relaxed)}, "updatedAt": super::now_ms()}),
-    )
-}
-
-fn read_accounts(usage: &Path, identity: &Path, from: &str, to: &str) -> Result<Value> {
-    let empty = json!({"active": 0, "opens": 0, "actions": 0, "days": [], "top": [], "limit": ACCOUNTS_PAGE, "startedAt": null});
-    let Some(db) = read_only(usage)? else {
-        return Ok(empty);
-    };
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'account_daily')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !exists {
-        return Ok(empty);
-    }
-    let started_at: Option<i64> = db
-        .query_row(
-            "SELECT value FROM metric_meta WHERE key = 'accounts_started_at'",
-            [],
-            |r| r.get(0),
-        )
-        .ok();
-    let (active, opens, actions): (i64, i64, i64) = db.query_row(
-        "SELECT COUNT(DISTINCT account), COALESCE(SUM(CASE kind WHEN 'open' THEN count END), 0), COALESCE(SUM(CASE kind WHEN 'action' THEN count END), 0)
-         FROM account_daily WHERE day BETWEEN ?1 AND ?2",
-        params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let mut q = db.prepare("SELECT day, COUNT(DISTINCT account) FROM account_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day ORDER BY day")?;
-    let days = q
-        .query_map(params![from, to], |r| {
-            Ok(json!({"day": r.get::<_, String>(0)?, "active": r.get::<_, i64>(1)?}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut q = db.prepare(
-        "SELECT account, COALESCE(SUM(CASE kind WHEN 'open' THEN count END), 0) AS opens,
-                COALESCE(SUM(CASE kind WHEN 'action' THEN count END), 0) AS actions,
-                COUNT(DISTINCT day), MAX(last_at)
-         FROM account_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY account
-         ORDER BY actions + opens DESC, MAX(last_at) DESC, account LIMIT ?3",
-    )?;
-    let rows = q
-        .query_map(params![from, to, ACCOUNTS_PAGE], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let identity = read_optional(identity)?;
-    let email = |account: &str| -> Option<String> {
-        identity
-            .as_ref()?
-            .query_row(
-                "SELECT email FROM app_users WHERE id = ?1",
-                [account],
-                |r| r.get(0),
-            )
-            .ok()
-    };
-    let top: Vec<Value> = rows.into_iter().map(|(account, opens, actions, days, last_at)| json!({
-        "account": account, "email": email(&account), "opens": opens, "actions": actions, "activeDays": days, "lastAt": last_at,
-    })).collect();
-    Ok(
-        json!({"active": active, "opens": opens, "actions": actions, "days": days, "top": top, "limit": ACCOUNTS_PAGE, "startedAt": started_at}),
-    )
-}
-
-fn bytes_on_disk(path: &Path) -> u64 {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if meta.is_file() {
-        return meta.len();
-    }
-    if !meta.is_dir() {
-        return 0;
-    }
-    std::fs::read_dir(path)
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|entry| bytes_on_disk(&entry.path()))
-                .sum()
-        })
-        .unwrap_or(0)
-}
-
-fn sqlite_bytes(path: &Path) -> u64 {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    ["", "-wal", "-shm"]
-        .iter()
-        .map(|suffix| bytes_on_disk(&path.with_file_name(format!("{name}{suffix}"))))
-        .sum()
-}
-
-/// What the app takes on this installation now, by part. The uploaded files
-/// count what their index records, so the figure is the same whether the
-/// bytes sit beside the index or in an S3 bucket. Backups stay on this
-/// installation and an export never carries them, so they are listed apart.
-pub fn storage(data_root: &Path, id: &str) -> Value {
-    use crate::layout;
-    let index = layout::files(data_root, id).join("index.json");
-    let files: Vec<Value> = std::fs::read(&index)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    let file_bytes: u64 = crate::file_store::file_index_references_in(&layout::files(data_root, id))
-        .map(|references| references.iter().map(|(_, size)| *size).sum::<u64>())
-        .unwrap_or_else(|_| files.iter().filter_map(|file| file["size"].as_u64()).sum::<u64>())
-        + bytes_on_disk(&index);
-    let limits = crate::file_store::FileLimits::from_env().unwrap_or_default();
-    let database_exists = layout::database(data_root, id).is_file();
-    let parts = [
-        (
-            "database",
-            sqlite_bytes(&layout::database(data_root, id)),
-            Some(super::MAX_APP_DATABASE_BYTES),
-            database_exists,
-        ),
-        ("files", file_bytes, Some(limits.quota_bytes), true),
-        (
-            "accounts",
-            sqlite_bytes(&layout::identity(data_root, id)),
-            Some(super::auth::MAX_IDENTITY_DATABASE_BYTES),
-            true,
-        ),
-        (
-            "usage",
-            sqlite_bytes(&layout::usage(data_root, id)),
-            Some(MAX_USAGE_DATABASE_BYTES),
-            true,
-        ),
-        (
-            "published",
-            bytes_on_disk(&layout::dist(data_root, id)),
-            None,
-            true,
-        ),
-        (
-            "sources",
-            bytes_on_disk(&layout::sources(data_root, id)),
-            None,
-            true,
-        ),
-        (
-            "backups",
-            bytes_on_disk(&layout::backups(data_root, id)),
-            None,
-            false,
-        ),
-    ];
-    let total: u64 = parts.iter().filter(|part| part.3).map(|part| part.1).sum();
-    json!({
-        "total": total,
-        "files": files.len(),
-        "parts": parts.iter().map(|(name, bytes, limit, exported)| json!({"part": name, "bytes": bytes, "limit": limit, "exported": exported})).collect::<Vec<_>>(),
-    })
-}
-
-/// Keeps account responses bounded by operation and outcome categories, not event volume.
-pub fn compact_overview(mut summary: Value) -> Value {
-    if let Some(object) = summary.as_object_mut() {
-        object.remove("functionLatency");
-        object.remove("functionActionLatency");
-    }
-    let latest = summary["usage"]["days"]
-        .as_array()
-        .and_then(|days| days.last())
-        .cloned();
-    summary["usage"]["days"] = json!(latest.into_iter().collect::<Vec<_>>());
-    summary["usage"]["scheduled"] = json!([]);
-    summary["accounts"]["days"] = json!([]);
-    summary["accounts"]["top"] = json!([]);
-    let mut totals: std::collections::BTreeMap<(String, String), i64> =
-        std::collections::BTreeMap::new();
-    for row in summary["usage"]["totals"].as_array().into_iter().flatten() {
-        let kind = row["kind"].as_str().unwrap_or("").to_owned();
-        let name = match (
-            kind.as_str(),
-            row["name"].as_str().and_then(|name| name.rsplit_once(": ")),
-        ) {
-            ("notify", Some((_, reason))) => format!("*: {reason}"),
-            _ => String::new(),
-        };
-        *totals.entry((kind, name)).or_default() += row["count"].as_i64().unwrap_or(0);
-    }
-    summary["usage"]["totals"] = json!(
-        totals
-            .into_iter()
-            .map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count}))
-            .collect::<Vec<_>>()
-    );
-    let mut outcomes: std::collections::BTreeMap<(String, String, String), (i64, i64)> =
-        std::collections::BTreeMap::new();
-    for row in summary["metrics"].as_array().into_iter().flatten() {
-        let key = (
-            row["feature"].as_str().unwrap_or("").to_owned(),
-            row["origin"].as_str().unwrap_or("").to_owned(),
-            row["outcome"].as_str().unwrap_or("").to_owned(),
-        );
-        let entry = outcomes.entry(key).or_default();
-        entry.0 += row["count"].as_i64().unwrap_or(0);
-        entry.1 = entry.1.max(row["lastAt"].as_i64().unwrap_or(0));
-    }
-    summary["metrics"] = json!(outcomes.into_iter().map(|((feature, origin, outcome), (count, at))|
-        json!({"feature": feature, "name": "", "origin": origin, "outcome": outcome, "count": count, "lastAt": at, "day": day(at as u64)})).collect::<Vec<_>>());
-    summary
-}
-
-fn retained_states(path: &Path, table: &str, column: &str, scope: &str, from: i64, to: i64) -> Result<Value> {
-    let Some(db) = read_only(path)? else { return Ok(json!({"states": [], "retainedOnly": true})); };
-    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)", [table], |r| r.get(0))?;
-    if !exists { return Ok(json!({"states": [], "retainedOnly": true})); }
-    let sql = format!("SELECT state, COUNT(*) FROM {table} WHERE {column} = ?1 AND created_at >= ?2 AND created_at < ?3{} GROUP BY state ORDER BY state", if table == "jobs" { " AND purpose = 'notify'" } else { "" });
-    let mut q = db.prepare(&sql)?;
-    let states = q
-        .query_map(params![scope, from, to], |r| {
-            Ok(json!({"state": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(json!({"states": states, "retainedOnly": true}))
-}
-
-pub fn read_signals(path: &Path, name: Option<&str>, cursor: Option<&str>) -> Result<Value> {
-    let before = match cursor {
-        None => i64::MAX,
-        Some(text) => text
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or_else(|| {
-                anyhow::anyhow!("Invalid cursor. Pass back the nextCursor of an earlier page.")
-            })?,
-    };
-    let Some(db) = read_only(path)? else {
-        return Ok(json!({"signals": [], "nextCursor": null}));
-    };
-    let mut query = db.prepare(
-        "SELECT id, name, at, properties FROM signals WHERE id < ?1 AND (?2 IS NULL OR name = ?2) ORDER BY id DESC LIMIT ?3",
-    )?;
-    let rows = query
-        .query_map(params![before, name, SIGNALS_PAGE + 1], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let more = rows.len() as i64 > SIGNALS_PAGE;
-    let page: Vec<_> = rows.into_iter().take(SIGNALS_PAGE as usize).collect();
-    let next = if more {
-        page.last().map(|(id, ..)| id.to_string())
-    } else {
-        None
-    };
-    let signals: Vec<Value> = page
-        .into_iter()
-        .map(|(_, name, at, properties)| {
-            json!({"name": name, "at": at, "properties": serde_json::from_str::<Value>(&properties).unwrap_or(json!({}))})
-        })
-        .collect();
-    Ok(json!({"signals": signals, "nextCursor": next}))
-}
-
 #[cfg(test)]
 fn signal_count(path: &Path) -> i64 {
     read_only(path)
@@ -1652,6 +758,78 @@ fn signal_count(path: &Path) -> i64 {
 mod tests {
     use super::*;
     use crate::ActionProgram;
+
+    #[test]
+    fn a_confirmed_signal_depends_on_sqlite_even_if_the_local_trace_write_fails() -> Result<()> {
+        let root = scratch("confirm-signal-trace");
+        let folder = root.join("app/data");
+        std::fs::create_dir_all(&folder)?;
+        std::fs::write(root.join("app/.konae"), "blocked trace directory")?;
+        let now = crate::now_ms();
+        let (receipt, mut confirmation) = tokio::sync::oneshot::channel();
+        write_batch(&folder, Batch {
+            signals: vec![(now, "orders.placed".into(), "{}".into())],
+            commits: vec![receipt],
+            function_traces: vec![(now, json!({"at":now}))],
+            ..Batch::default()
+        }, now);
+        assert!(confirmation.try_recv()?);
+        assert_eq!(signal_count(&folder.join(USAGE_DATABASE)), 1);
+
+        std::fs::remove_dir_all(&root)?;
+        let (receipt, mut confirmation) = tokio::sync::oneshot::channel();
+        write_batch(&folder, Batch {
+            signals: vec![(now, "orders.placed".into(), "{}".into())],
+            commits: vec![receipt],
+            ..Batch::default()
+        }, now);
+        assert!(!confirmation.try_recv()?);
+        assert!(!folder.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_usage_snapshot_keeps_its_totals_when_the_writer_commits_another_batch() -> Result<()> {
+        let root = scratch("read-snapshot");
+        let path = root.join(USAGE_DATABASE);
+        let now = crate::now_ms();
+        let mut batch = Batch::default();
+        batch.count(now, "action", "orders.place".into());
+        write(&root, &batch, now)?;
+        store::read_snapshot(&path, |db| {
+            let db = db.unwrap();
+            let count = || db.query_row("SELECT count FROM usage_daily", [], |row| row.get::<_, i64>(0));
+            assert_eq!(count()?, 1);
+            Connection::open(&path)?.execute("UPDATE usage_daily SET count=2", [])?;
+            assert_eq!(count()?, 1);
+            Ok(())
+        })?;
+        assert_eq!(read_usage(&path, &day(now), &day(now))?["totals"][0]["count"], 2);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_image_reads_like_an_app_without_usage() -> Result<()> {
+        let root = scratch("empty-image");
+        let path = root.join(USAGE_DATABASE);
+        let range = "2026-01-01";
+        let empty_usage = read_usage(&path, range, range)?;
+        let empty_signals = read_signals(&path, None, None)?;
+
+        let db = Connection::open(&path)?;
+        db.execute_batch("VACUUM")?;
+        assert_eq!(read_usage(&path, range, range)?, empty_usage);
+        assert_eq!(read_signals(&path, None, None)?, empty_signals);
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| row.get::<_, i64>(0))?, 0);
+
+        db.execute_batch("CREATE TABLE usage_daily(wrong TEXT); CREATE TABLE signals(wrong TEXT);")?;
+        assert!(read_usage(&path, range, range).is_err());
+        assert!(read_signals(&path, None, None).is_err());
+        drop(db);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn local_function_trace_ring_keeps_only_100_recent_records() {

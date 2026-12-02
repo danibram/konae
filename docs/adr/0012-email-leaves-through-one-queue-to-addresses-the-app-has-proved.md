@@ -16,8 +16,8 @@ Every email leaves through one queue in `mail.sqlite`, at the root of the data d
 - HKDF-SHA256 derives the sealing key from `KONAE_MAIL_SECRET`, or from `KONAE_SETUP_KEY` when that is unset. The Kernel refuses to send through a real provider with the public development key. The `kernel` binary writes a random key on its first start, readable by its owner alone.
 - One worker task drains the queue, so no request waits for a provider. A pass leases due jobs for two minutes. Retries wait 30 seconds, doubling up to an hour, for at most nine attempts.
 - `KONAE_MAIL_TRANSPORT` chooses Resend over HTTPS, SMTP, or the development mailbox, a file. Without one, signup and recovery answer 503.
-- At startup, every 10 minutes while refused, and on demand through `mail_status`, the Kernel checks the sender. Resend needs a verified domain, and SMTP needs a TLS connection and a login. While the check refuses, signup and recovery answer 503 and queue nothing.
-- Resend's events reach `/_konae/mail/resend-events`, signed with Svix. The Kernel records each event once and moves a job only forward.
+- At startup, every 10 minutes while refused, and on demand through `mail_status`, the Kernel checks the sender. Resend needs a verified domain. SMTP checks the connection and configured credentials. The SMTP server decides whether those credentials may send from the declared address when it receives a message. While the check refuses, signup and recovery answer 503 and queue nothing.
+- Resend's events reach `/_konae/mail/resend-events`. Svix signs `{id}.{timestamp}.{body}` with HMAC-SHA256 using the raw request body. The Kernel checks the signature and a five-minute timestamp window, records each event once and moves a job only forward.
 - While an app is in maintenance, the worker holds its email.
 
 ### Limits come before anything is stored
@@ -57,7 +57,7 @@ A mutation may declare `"notify": { "to": ..., "subject": "<template>", "body": 
 ## Consequences
 
 - Signups and recoveries across every app take the queue file's write lock for the length of one identity transaction. That is where this design stops scaling.
-- SMTP has no idempotency key, so a Kernel stopped between the server's answer and the queue's record sends that email twice.
+- SMTP has no idempotency key. A restart can repeat an account email that the server accepted before the Kernel recorded the answer. An unacknowledged notice becomes uncertain and requires a review before sending again.
 - Rotating `KONAE_MAIL_SECRET`, or the key it falls back to, fails pending jobs, and people ask for a new link.
 - A restore ends pending jobs, and an imported app sends none of its origin's email.
 - There is no per-recipient unsubscribe yet. Verification proves an address belongs to an account of the app, not consent to every notice, and the per-recipient budget bounds the harm.

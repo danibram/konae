@@ -4,10 +4,10 @@ use serde_json::{Value, json};
 
 use crate::{
     AppState, Deployment, Ran, action_lock, calls, copies, enter, guard, http, is_private, modules,
-    notify, now_ms, resolve_bindings, run_action_in_slot, usage,
+    notify, now_ms, resolve_bindings, usage,
 };
 
-use super::{ActionFailure, group_commit::BatchAdmission};
+use super::{ActionFailure, SqlExecution, group_commit::BatchAdmission};
 
 type ActionResult = Result<Value, ActionFailure>;
 
@@ -42,13 +42,9 @@ impl Invocation<'_> {
 }
 
 fn pinned_mcp_query(action: &crate::actions::ActionDefinition) -> bool {
-    action.kind == "query"
-        && action.access == "authenticated"
-        && action.extra.get("mcp").is_some_and(|value| {
-            value["description"]
-                .as_str()
-                .is_some_and(|description| !description.trim().is_empty())
-        })
+    action.extra.get("mcp").is_some_and(|mcp| {
+        super::mcp_query_description(&action.kind, &action.access, mcp).is_some()
+    })
 }
 
 async fn invoke(
@@ -87,7 +83,9 @@ async fn invoke(
     {
         return Err(ActionFailure::Unavailable(failure.to_string()));
     }
-    if invocation.app_mcp && !pinned_mcp_query(action) {
+    if invocation.app_mcp
+        && (!modules::is_on(&deployment.modules, "mcp") || !pinned_mcp_query(action))
+    {
         return Err(ActionFailure::Forbidden(
             "Action is not a published authenticated MCP query.".to_owned(),
         ));
@@ -97,21 +95,17 @@ async fn invoke(
             "Action {name} runs only inside a scheduled Function."
         )));
     }
-    // An action whose route does not answer anyone answers only there.
-    if let Some(route) = http::route_only(&name, action, is_private(&deployment)) {
+    let private = is_private(deployment);
+    if let Some(route) = http::route_only(&name, action, private) {
         return Err(ActionFailure::Forbidden(format!(
             "Action {name} answers only on its HTTP route, {route}."
         )));
     }
-    // A call's then mutation records what the call's answer said, so no one
-    // else may write it.
-    if let Some(call) = calls::then_of(&program.program, &name) {
+    if let Some(call) = program.continuation_owner(&name) {
         return Err(ActionFailure::Forbidden(format!(
             "Action {name} runs only after the call {call} answers."
         )));
     }
-    // A scheduled mutation with no route belongs to the Kernel's timer
-
     if action.schedule.is_some() && action.http.is_none() {
         return Err(ActionFailure::Forbidden(format!(
             "Action {name} runs only on its schedule."
@@ -145,7 +139,7 @@ async fn invoke(
         }
     };
 
-    if (action.access != "anonymous" || is_private(&deployment)) && actor.is_none() {
+    if private && actor.is_none() {
         return Err(ActionFailure::Unauthorized(
             "authentication-required".to_owned(),
         ));
@@ -177,8 +171,6 @@ async fn invoke(
         }
         return response;
     }
-    let db_path = crate::layout::database(&state.data_root, &deployment.id);
-
     let result = copies::operation::confirm_action(state, &deployment.id, &name, action, async {
         let result = if action.kind == "signal" {
             Ok(Ran {
@@ -196,36 +188,29 @@ async fn invoke(
                 Err(failure) => return Err(failure),
             }
         } else {
-            let _guard = action_lock(state, &deployment.id, &action.kind).await;
-            match state.guards.statement_permit(&deployment.id).await {
-                Ok(permit) if verify_read_response => {
-                    super::execution::run_query_for_response(db_path, action, params, permit).await
-                }
-                Ok(permit) if action.notify.is_some() || action.issue.is_some() => {
-                    crate::run_action_in_slot_with_notify(
-                        db_path,
-                        action,
-                        params,
-                        permit,
-                        notify::MutationContext {
-                            app: deployment.id.clone(),
-                            release: deployment.artifact_version.clone(),
-                            action: name.clone(),
-                            input: input.clone(),
-                            account: authorized.account_id().map(str::to_owned),
-                            actor_id: authorized.binding_id().map(str::to_owned),
-                            at: now_ms(),
-                            documents_rule: action.issue.as_ref().and_then(|issue| {
-                                serde_json::to_string(program.raw["actions"].get(&issue.download)?)
-                                    .ok()
-                            }),
-                        },
-                    )
-                    .await
-                }
-                Ok(permit) => run_action_in_slot(db_path, action, params, permit).await,
-                Err(wait) => return Err(ActionFailure::Busy(wait)),
-            }
+            let lock = action_lock(state, &deployment.id, &action.kind).await;
+            let permit = state.guards.statement_permit(&deployment.id)
+                .await
+                .map_err(ActionFailure::Busy)?;
+            let execution = if verify_read_response {
+                SqlExecution::QueryForResponse
+            } else if action.notify.is_some() || action.issue.is_some() {
+                SqlExecution::MutationWithEffects(notify::MutationContext {
+                    app: deployment.id.clone(),
+                    release: deployment.artifact_version.clone(),
+                    action: name.clone(),
+                    input: input.clone(),
+                    account: authorized.account_id().map(str::to_owned),
+                    actor_id: authorized.binding_id().map(str::to_owned),
+                    at: now_ms(),
+                    documents_rule: action.issue.as_ref().and_then(|issue| {
+                        serde_json::to_string(program.raw["actions"].get(&issue.download)?).ok()
+                    }),
+                })
+            } else {
+                SqlExecution::Standard
+            };
+            lock.run_sql(action, params, permit, execution).await
         };
         let actor_id = authorized.binding_id();
 
@@ -277,8 +262,8 @@ async fn invoke(
                                 actor_id,
                             );
                         }
-                        if let Some(id) = ran.notify_intent.as_deref() {
-                            notify::record_intent(state, deployment, id).await;
+                        if ran.notify_intent.is_some() {
+                            notify::wake_for_commit(state, &deployment.id);
                         }
                         if action.issue.is_some()
                             && ran.answer["changes"].as_u64().unwrap_or_default() > 0

@@ -279,7 +279,7 @@ function HistoryEntry({ item, expanded, onExpand, effects, projectId, conversati
       {message.stopReason && <small>Turn ended: {safeText(message.stopReason)}</small>}
     </article>)}
     {linked.map((effect) => <div className="durable-effect" key={effect.callId}><strong>{safeText(effect.tool)}</strong> · {safeText(effect.state)} · generation {effect.generation} · started {whenAvailable(effect.createdAt)} · updated {whenAvailable(effect.updatedAt)}{effect.observationCallId ? ` · observation ${effect.observationCallId}` : ""}
-      {effect.intent != null && <p><strong>Declared intent</strong>: {safeText(effect.intent.text)}{effect.intent.sourceEntryId ? ` · source entry ${safeText(effect.intent.sourceEntryId)}` : ""}{effect.intent.declaredAt ? ` · ${whenAvailable(effect.intent.declaredAt)}` : ""}</p>}
+      {effect.intent?.text != null && <p><strong>Declared intent</strong>: {safeText(effect.intent.text)}{effect.intent.sourceEntryId ? ` · source entry ${safeText(effect.intent.sourceEntryId)}` : ""}{effect.intent.declaredAt ? ` · ${whenAvailable(effect.intent.declaredAt)}` : ""}</p>}
       {effect.refusal && <p>Refusal: {safeText(effect.refusal)}</p>}
     </div>)}
     {item.id !== null && <details onToggle={(event) => { if (event.currentTarget.open && !expanded) onExpand(); }}><summary>Expand stored arguments, result and trace</summary>

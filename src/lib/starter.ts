@@ -96,8 +96,6 @@ input.addEventListener('keydown', (event) => {
 fileInput.addEventListener('change', async () => {
   const file = fileInput.files[0];
   if (!file) return;
-  // Preview sign-in stays on this page, so keep the selected File until it finishes.
-  // A published app navigates to sign-in and requires selecting the file again.
   if ((await miniapp.auth.session()).role === 'anonymous') {
     await miniapp.auth.signIn();
     const session = await miniapp.auth.session();
@@ -121,7 +119,6 @@ list.addEventListener('click', async (event) => {
 
 const session = await miniapp.auth.session();
 identity.textContent = session.role === 'anonymous' ? 'Guest' : session.name;
-// Tasks are declared anonymous. A file list shows this user's private files and any public files.
 await loadTasks();
 await loadFiles().catch(() => {});
 `,
@@ -240,7 +237,6 @@ async function loadTasks() {
   ).join('') : '<p class="ui-list-empty">Nothing here yet.</p>';
 }
 
-// A private app signs every visitor in before the page loads; the editor's preview asks here instead.
 async function start() {
   const session = await miniapp.auth.session();
   const signedIn = session.role !== 'anonymous';

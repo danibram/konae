@@ -8,7 +8,8 @@ use wasmtime::{
     Engine, Instance, InstancePre, Linker, Module, Store, StoreLimitsBuilder, Trap, UpdateDeadline,
 };
 
-pub const COMPILED_ENGINE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/quickjs.cwasm"));
+pub(super) const EMBEDDED_QUICKJS_ENGINE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/quickjs.cwasm"));
 const BOOTSTRAP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bootstrap.qbc"));
 
 pub struct Compiler {
@@ -19,8 +20,7 @@ pub struct Compiler {
 impl Compiler {
     pub fn new() -> Result<Self> {
         let engine = Engine::new(&crate::engine_config::config())?;
-        // build.rs compiles the pinned engine for this binary. The app supplies only JavaScript.
-        let module = unsafe { Module::deserialize(&engine, COMPILED_ENGINE)? };
+        let module = unsafe { Module::deserialize(&engine, EMBEDDED_QUICKJS_ENGINE)? };
         let mut linker = Linker::new(&engine);
         bridge::link(&mut linker)?;
         let instance = linker.instantiate_pre(&module)?;

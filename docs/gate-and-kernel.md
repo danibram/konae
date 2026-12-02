@@ -1,6 +1,6 @@
 # The Gate and the Kernel
 
-Konae checks an app's files twice, with the same rules. The Validation Gate checks a change in the editor before you apply it. The Kernel checks the app again at every publish, and when the `kernel` binary starts an app folder on another machine.
+The Validation Gate checks a change in the editor before you apply it. The Kernel checks the candidate when it plans or applies a release. The standalone `kernel` binary checks a new app folder or a changed artifact when it opens the folder.
 
 ```mermaid
 flowchart TB
@@ -9,20 +9,20 @@ flowchart TB
   subgraph editor["In the editor"]
     GATE{{"Validation Gate<br/>before Apply"}}
   end
-  subgraph anykernel["On any Kernel"]
-    PLAN{{"release_plan<br/>at every publish"}}
-    START{{"kernel binary<br/>starting an app folder"}}
+  subgraph anykernel["In the Kernel"]
+    PLAN{{"Release validation<br/>when planning and applying"}}
+    START{{"Standalone startup<br/>new folder or changed artifact"}}
   end
   CAP --> GATE & PLAN & START
   CASES -.->|"tested on both sides"| GATE & PLAN
-  GATE & PLAN & START -->|"a rule is broken"| REF["Refusal<br/>code, message and hint,<br/>the same at every door"]
+  GATE & PLAN & START -->|"a shared rule is broken"| REF["Refusal<br/>code, message and hint"]
 ```
 
-The same Capsule meets a door in three places: the Gate in the editor, `release_plan` on the Kernel that publishes it, and the `kernel` binary that starts the folder elsewhere. Each refuses a broken declaration with the same code and sentence.
+The shared rules must refuse a broken declaration with the same code and sentence. Each check also has inputs of its own. The Gate can inspect preview rows, and release validation checks the Build Artifact and the destination schema. [Shared rules and coverage gaps](./architecture.md#two-doors-one-set-of-refusals)
 
 ## Why two doors
 
-The app has to leave with its rules unchanged. If the editor accepted a statement that a Kernel on another machine refused, the app could not move. So both doors refuse with the same words, and each rule has one case file that both test suites run. [How the two doors stay the same](#how-the-two-doors-stay-the-same) shows where they live.
+The app has to leave with its rules unchanged. If the editor accepted a statement that a Kernel on another machine refused, the app could not move. Both test suites run shared case files to check that the refusals match. [How the two doors stay the same](#how-the-two-doors-stay-the-same) shows where they live.
 
 ## What the Gate checks
 
@@ -88,7 +88,7 @@ The `refusals` topic of `platform_guide` lists every code with its fix.
 
 The Gate checks the schema and the declarations in `actions.json`, `functions.json` and `crons.json`. It also refuses a Capsule that uses `miniapp.files` while the `files` module is off.
 
-Of the pages, it checks only that one runs the entrypoint. When every page is a whole document that loads no script, the Gate and the build refuse with the same sentence, which names the page and the entrypoint. The Kernel's release check reads `actions.json` and `schema.sql`, never the pages, so it has no such check.
+When the app needs the browser SDK, the Gate and the standard build check whether its entry can run. Both refuse when the Capsule has an entry and an `index.html` source, and every served page outside `public/` is a whole document without an app script. The Kernel checks artifact paths, sizes and module use at release.
 
 A page that names a missing file passes `validate_capsule` and fails at build or release. The Gate does not judge a Build Artifact either. The builders refuse a bad reference. See [Named divergences](./divergences.md).
 
@@ -101,7 +101,7 @@ This part is for people who change Konae itself.
 | Door | Code | When it runs |
 | --- | --- | --- |
 | Validation Gate | `src/agent/gate.ts`, with the parser in `src/kernel/actions.ts` | Before a change is applied to the project |
-| Kernel | `kernel-rs/kernel/src/actions/` | At `release_plan`, and when the `kernel` binary starts an app folder |
+| Kernel | `kernel-rs/kernel/src/deployments/validation.rs`, `kernel-rs/kernel/src/actions/` and `kernel-rs/kernel/src/app_folders/folder.rs` | When planning or applying a release and when validating a new or rebuilt app folder |
 
 The schema change lives in `kernel-rs/kernel/src/app_data/schema_change.rs`. The query bound is `src/lib/query-bound.ts` on one side, where `unboundedQueryReason` writes the refusal's reason, and its port in `kernel-rs/kernel/src/actions/sql.rs` on the other (ADR-0004).
 

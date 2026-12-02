@@ -136,7 +136,6 @@ impl ProtectedConnection {
         })
     }
 
-    /// Attaches a database while holding its independent durable writer guard.
     pub fn attach_protected(&mut self, path: &Path, name: &str) -> Result<()> {
         ensure!(
             name != "main"
@@ -223,7 +222,6 @@ impl ProtectedConnection {
         Ok(())
     }
 
-    /// Call before returning a result whose validity depends on the durable reader.
     pub fn verify_read(&self) -> Result<()> {
         let mut apps = Vec::new();
         if let Some(guard) = self.guard.as_ref() {
@@ -297,9 +295,47 @@ impl Drop for ProtectedConnection {
     }
 }
 
+enum ReadVerification {
+    Connection,
+    Response,
+}
+
+impl ReadVerification {
+    async fn check(&self, database: &Database) -> Result<()> {
+        match self {
+            Self::Connection => database.verify_reader().await,
+            Self::Response => database.verify_read_response().await,
+        }
+    }
+}
+
 impl ProtectedApp {
     fn is_ready(&self) -> bool {
         !self.unavailable.load(Ordering::Acquire) && self.database.is_ready_for_read()
+    }
+
+    async fn prepare_next_cut(
+        &self,
+        root: &Path,
+        files: &dyn crate::file_store::FileStore,
+        change: repository::BlobChange<'_>,
+    ) -> Result<konae_backup::database_log::PreparedAppCut> {
+        let reference = self
+            .database
+            .app_cut_ref()
+            .await?
+            .context("Protected app has no confirmed cut.")?;
+        let previous = self.repository.app_cut_reuse(&reference).await?;
+        repository::prepare_with_blob_change(
+            &self.repository, root, &self.id, files, Some(previous), change,
+        ).await
+    }
+
+    async fn verify_after_write_error<T>(&self, result: Result<T>) -> Result<T> {
+        if result.is_err() && self.database.verify_reader().await.is_err() {
+            self.unavailable.store(true, Ordering::Release);
+        }
+        result
     }
 }
 
@@ -371,7 +407,7 @@ impl AppRecovery {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(app_id)
-            .is_some_and(|ids| ids.len() == 3);
+            .is_some_and(|ids| ids.len() == auxiliary::KINDS.len());
         cut_change_result(app_id, !complete, operation)
     }
 
@@ -407,32 +443,24 @@ impl AppRecovery {
         cut_change_result(app_id, self.protects(app_id), operation)
     }
 
-    /// The caller holds the app's exclusive database lock through this CAS.
+    fn cut_writer(&self, app_id: &str) -> Result<Option<Arc<ProtectedApp>>> {
+        self.ensure_available(app_id)?;
+        Ok(self.protected
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(app_id)
+            .cloned())
+    }
+
     pub async fn publish_app_cut(
         &self,
         root: &Path,
         app_id: &str,
         files: &dyn crate::file_store::FileStore,
     ) -> Result<()> {
-        self.ensure_available(app_id)?;
-        let app = self
-            .protected
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(app_id)
-            .cloned();
-        let Some(app) = app else { return Ok(()) };
+        let Some(app) = self.cut_writer(app_id)? else { return Ok(()) };
         ensure!(app.is_ready(), "App {app_id} has no valid S3 writer lease.");
-        let prepared = async {
-            let reference = app
-                .database
-                .app_cut_ref()
-                .await?
-                .context("Protected app has no confirmed cut.")?;
-            let previous = app.repository.app_cut_reuse(&reference).await?;
-            repository::prepare(&app.repository, root, app_id, files, Some(previous)).await
-        }
-        .await;
+        let prepared = app.prepare_next_cut(root, files, repository::BlobChange::default()).await;
         let cut = match prepared {
             Ok(cut) => cut,
             Err(failure) => {
@@ -450,8 +478,6 @@ impl AppRecovery {
         Ok(())
     }
 
-    /// The caller holds the app lock and has closed its SQLite connections.
-    /// Local settings and sources must already describe the staged image's release.
     pub async fn replace_app_cut(
         &self,
         root: &Path,
@@ -459,32 +485,12 @@ impl AppRecovery {
         files: &dyn crate::file_store::FileStore,
         image: &Path,
     ) -> Result<()> {
-        self.ensure_available(app_id)?;
-        let app = self
-            .protected
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(app_id)
-            .cloned()
-            .context("App has no S3 recovery writer.")?;
-        let reference = app
-            .database
-            .app_cut_ref()
-            .await?
-            .context("Protected app has no confirmed cut.")?;
-        let previous = app.repository.app_cut_reuse(&reference).await?;
-        let cut = repository::prepare(&app.repository, root, app_id, files, Some(previous)).await?;
-        let result = app
-            .database
-            .replace_with_app_cut(image.to_owned(), cut)
-            .await;
-        if result.is_err() && app.database.verify_reader().await.is_err() {
-            app.unavailable.store(true, Ordering::Release);
-        }
-        result
+        let app = self.cut_writer(app_id)?.context("App has no S3 recovery writer.")?;
+        let cut = app.prepare_next_cut(root, files, repository::BlobChange::default()).await?;
+        let result = app.database.replace_with_app_cut(image.to_owned(), cut).await;
+        app.verify_after_write_error(result).await
     }
 
-    /// The caller holds the app's database lock from preparation through publication.
     pub(crate) async fn commit_blob_change<T: Send + 'static>(
         &self,
         root: &Path,
@@ -493,45 +499,21 @@ impl AppRecovery {
         change: repository::BlobChange<'_>,
         work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        self.ensure_available(app_id)?;
-        let app = self
-            .protected
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(app_id)
-            .cloned()
-            .context("App has no S3 recovery writer.")?;
-        let reference = app
-            .database
-            .app_cut_ref()
-            .await?
-            .context("Protected app has no confirmed cut.")?;
-        let previous = app.repository.app_cut_reuse(&reference).await?;
-        let cut = repository::prepare_with_blob_change(
-            &app.repository,
-            root,
-            app_id,
-            files,
-            Some(previous),
-            change,
-        )
-        .await?;
+        let app = self.cut_writer(app_id)?.context("App has no S3 recovery writer.")?;
+        let cut = app.prepare_next_cut(root, files, change).await?;
         let result = app.database.write_with_app_cut(cut, work).await;
-        if result.is_err() && app.database.verify_reader().await.is_err() {
-            app.unavailable.store(true, Ordering::Release);
-        }
-        result
+        app.verify_after_write_error(result).await
     }
 
     pub async fn verify_available(&self, app_id: &str) -> Result<()> {
-        self.verify(app_id, false).await
+        self.verify(app_id, ReadVerification::Connection).await
     }
 
     pub(crate) async fn verify_read_response(&self, app_id: &str) -> Result<()> {
-        self.verify(app_id, true).await
+        self.verify(app_id, ReadVerification::Response).await
     }
 
-    async fn verify(&self, app_id: &str, read_response: bool) -> Result<()> {
+    async fn verify(&self, app_id: &str, verification: ReadVerification) -> Result<()> {
         self.ensure_available(app_id)?;
         let mut identities = vec![app_id.to_owned()];
         identities.extend(
@@ -546,12 +528,7 @@ impl AppRecovery {
             let Some(database) = self.database(&identity) else {
                 continue;
             };
-            let verified = if read_response {
-                database.verify_read_response().await
-            } else {
-                database.verify_reader().await
-            };
-            if let Err(failure) = verified {
+            if let Err(failure) = verification.check(&database).await {
                 self.mark_unavailable(&identity);
                 return Err(failure)
                     .with_context(|| format!("App {app_id} cannot verify database {identity}."));
@@ -576,7 +553,6 @@ impl AppRecovery {
         self.install_database(app_id, path, repository, database)
     }
 
-    /// Registers one independently confirmed SQLite store.
     pub fn install_database(
         &self,
         identity: String,
@@ -723,12 +699,11 @@ mod tests {
 }
 
 pub fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedConnection> {
-    open_database_with_fence(path, flags, false)
+    open_database_with_fence(path, flags, ReadVerification::Connection)
 }
 
-/// The HTTP caller verifies the response after it has built the body.
 pub(crate) fn open_read_for_response(path: &Path) -> Result<ProtectedConnection> {
-    open_database_with_fence(path, OpenFlags::SQLITE_OPEN_READ_ONLY, true)
+    open_database_with_fence(path, OpenFlags::SQLITE_OPEN_READ_ONLY, ReadVerification::Response)
 }
 
 fn normalized_path(path: &Path) -> Result<PathBuf> {
@@ -744,7 +719,7 @@ fn normalized_path(path: &Path) -> Result<PathBuf> {
 fn open_database_with_fence(
     path: &Path,
     flags: OpenFlags,
-    verify_response: bool,
+    verification: ReadVerification,
 ) -> Result<ProtectedConnection> {
     if path == Path::new(":memory:") {
         return Ok(ProtectedConnection {
@@ -766,7 +741,10 @@ fn open_database_with_fence(
         flags
     };
     let mut local_read = None;
-    let read_fence = if verify_response { None } else { app.clone() };
+    let read_fence = match verification {
+        ReadVerification::Connection => app.clone(),
+        ReadVerification::Response => None,
+    };
     let mut guard = if let Some(app) = app.as_ref() {
         ensure!(
             app.is_ready(),
@@ -798,7 +776,7 @@ fn open_database_with_fence(
                 "App {} has no valid S3 writer lease.",
                 app.id
             );
-            if !verify_response {
+            if matches!(verification, ReadVerification::Connection) {
                 blocking_runtime(app.runtime.clone(), {
                     let database = app.database.clone();
                     async move { database.verify_reader().await }

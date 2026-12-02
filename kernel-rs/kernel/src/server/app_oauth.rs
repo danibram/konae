@@ -234,14 +234,20 @@ fn open_store(path: &Path) -> anyhow::Result<crate::installation::database::Prot
 }
 
 fn client(state: &AppState, app_id: &str, client_id: &str) -> Option<ClientRegistration> {
-    let bytes = std::fs::read(state.data_root.join(CLIENTS)).ok()?;
-    let parsed: ClientFile = serde_json::from_slice(&bytes).ok()?;
-    if parsed.version != 1 {
-        return None;
-    }
-    parsed.clients.into_iter().find(|entry| {
-        entry.app_id == app_id && entry.client_id == client_id && valid_client(&entry)
-    })
+    read_client(state, app_id, client_id).ok().flatten()
+}
+
+fn read_client(state: &AppState, app_id: &str, client_id: &str) -> anyhow::Result<Option<ClientRegistration>> {
+    let bytes = match std::fs::read(state.data_root.join(CLIENTS)) {
+        Ok(bytes) => bytes,
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(failure) => return Err(failure.into()),
+    };
+    let parsed: ClientFile = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(parsed.version == 1, "Unsupported app OAuth client registry version.");
+    let registration = parsed.clients.into_iter().find(|entry| entry.app_id == app_id && entry.client_id == client_id);
+    anyhow::ensure!(registration.as_ref().is_none_or(valid_client), "Invalid app OAuth client registration.");
+    Ok(registration)
 }
 
 fn valid_client(entry: &ClientRegistration) -> bool {
@@ -516,7 +522,7 @@ async fn token(
     if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
-    let _release = crate::named_lock(&state, &format!("publish:{}", deployment.id), false).await;
+    let release = crate::named_lock(&state, &format!("publish:{}", deployment.id), false).await;
     let Some(deployment) = crate::deployment_by_id(&state, &deployment.id).await else {
         return oauth_error(
             StatusCode::BAD_REQUEST,
@@ -531,12 +537,14 @@ async fn token(
             "This app accepts authorization_code grants while MCP is enabled.",
         );
     }
-    let Some(registration) = client(&state, &deployment.id, &form.client_id) else {
-        return oauth_error(
+    let registration = match read_client(&state, &deployment.id, &form.client_id) {
+        Ok(Some(registration)) => registration,
+        Ok(None) => return oauth_error(
             StatusCode::BAD_REQUEST,
             "invalid_client",
             "Unknown app OAuth client.",
-        );
+        ),
+        Err(failure) => return oauth_store_failure("token exchange client lookup", &failure),
     };
     if !registration.redirect_uris.contains(&form.redirect_uri)
         || form.resource != resource_url(&state, &headers)
@@ -553,7 +561,7 @@ async fn token(
         Ok(value) => value,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let _identity = crate::named_lock(&state, &format!("identity:{}", deployment.id), false).await;
+    let identity = crate::named_lock(&state, &format!("identity:{}", deployment.id), false).await;
     let store_guard = crate::named_lock(&state, "app-oauth-store", true).await;
     let path = store_path(&state);
     let identity_path = crate::layout::identity(&state.data_root, &deployment.id);
@@ -570,6 +578,8 @@ async fn token(
     );
     let access_hash = hash(&access);
     let verification = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(String, String)>> {
+        let _release = release;
+        let _identity = identity;
         let _store_guard = store_guard;
         let mut db = open_store(&path)?;
         let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -586,13 +596,15 @@ async fn token(
     }).await;
     let (_user_id, scope) = match verification {
         Ok(Ok(Some(value))) => value,
-        _ => {
+        Ok(Ok(None)) => {
             return oauth_error(
                 StatusCode::BAD_REQUEST,
                 "invalid_grant",
                 "The authorization code is invalid, expired or already used.",
             );
         }
+        Ok(Err(failure)) => return oauth_store_failure("token exchange", &failure),
+        Err(failure) => return oauth_store_failure("token exchange", &failure),
     };
     Json(json!({"access_token":access,"token_type":"Bearer","expires_in":TOKEN_TTL,"scope":scope}))
         .into_response()
@@ -603,25 +615,44 @@ async fn revoke(
     headers: HeaderMap,
     Form(form): Form<RevokeForm>,
 ) -> Response {
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
+    let Some((deployment, release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::OK.into_response();
     };
     if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
-    if client(&state, &deployment.id, &form.client_id).is_none() {
-        return StatusCode::OK.into_response();
+    match read_client(&state, &deployment.id, &form.client_id) {
+        Ok(Some(_)) => {},
+        Ok(None) => return StatusCode::OK.into_response(),
+        Err(failure) => return oauth_store_failure("revocation client lookup", &failure),
     }
     let guard = crate::named_lock(&state, "app-oauth-store", true).await;
-    let path = store_path(&state);
     let token_hash = hash(&form.token);
     let app_id = deployment.id;
     let client_id = form.client_id;
-    let _ = tokio::task::spawn_blocking(move || {
+    let written = tokio::spawn(async move {
+        let _release = release;
         let _guard = guard;
-        if let Ok(db) = open_store(&path) { let _ = db.execute("UPDATE app_oauth_tokens SET revoked_at=?1 WHERE token_hash=?2 AND app_id=?3 AND client_id=?4 AND revoked_at IS NULL", params![now(),token_hash,app_id,client_id]); }
+        crate::installation::database::transaction(&state, move |transaction| {
+            if crate::table_exists(transaction, "app_oauth_tokens")? {
+                transaction.execute(
+                    "UPDATE app_oauth_tokens SET revoked_at=?1 WHERE token_hash=?2 AND app_id=?3 AND client_id=?4 AND revoked_at IS NULL",
+                    params![now(), token_hash, app_id, client_id],
+                )?;
+            }
+            Ok(())
+        }).await
     }).await;
-    StatusCode::OK.into_response()
+    match written {
+        Ok(Ok(())) => StatusCode::OK.into_response(),
+        Ok(Err(failure)) => oauth_store_failure("revocation", &failure),
+        Err(failure) => oauth_store_failure("revocation", &failure),
+    }
+}
+
+fn oauth_store_failure(operation: &str, failure: &dyn std::fmt::Display) -> Response {
+    eprintln!("App OAuth {operation} could not confirm installation storage: {failure}");
+    oauth_error(StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable", "App OAuth is temporarily unavailable.")
 }
 
 pub async fn authenticate(
@@ -853,110 +884,4 @@ fn store_signout(path: &Path) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registration_requires_exact_safe_redirect_uris() {
-        let valid = ClientRegistration {
-            client_id: "notes-client".into(),
-            app_id: "notes".into(),
-            name: "Notes client".into(),
-            redirect_uris: vec!["http://127.0.0.1:8765/callback".into()],
-        };
-        assert!(valid_client(&valid));
-        for redirect in [
-            "http://example.com/callback",
-            "javascript:alert(1)",
-            "http://127.0.0.1/cb#fragment",
-        ] {
-            let mut invalid = valid.clone();
-            invalid.redirect_uris = vec![redirect.into()];
-            assert!(!valid_client(&invalid));
-        }
-    }
-
-    #[test]
-    fn resource_metadata_uses_the_request_host_and_path_mount() {
-        let root =
-            std::env::temp_dir().join(format!("app-oauth-resource-{}", uuid::Uuid::new_v4()));
-        let mut state = AppState::for_test(&root);
-        state.public_origin = "https://apps.example.com".into();
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, "notes.example.net".parse().unwrap());
-        headers.insert(crate::path::PREFIX_HEADER, "/p/notes".parse().unwrap());
-        assert_eq!(
-            resource_url(&state, &headers),
-            "https://notes.example.net/p/notes/_konae/mcp"
-        );
-        assert_eq!(
-            protected_resource_url(&state, &headers),
-            "https://notes.example.net/p/notes/.well-known/oauth-protected-resource/_konae/mcp"
-        );
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn app_oauth_store_keeps_only_hashed_codes_and_tokens_and_can_revoke_them() {
-        let root = std::env::temp_dir().join(format!("app-oauth-store-{}", uuid::Uuid::new_v4()));
-        let path = root.join(STORE);
-        let code = "kmc_secret-code";
-        let token = "kma_secret-token";
-        let db = open_store(&path).unwrap();
-        db.execute("INSERT INTO app_oauth_codes(code_hash,app_id,client_id,user_id,redirect_uri,challenge,resource,scope,expires_at) VALUES(?1,'app','client','user','http://127.0.0.1/cb','challenge','http://app/_konae/mcp','notes.mine',?2)", params![hash(code),now()+600]).unwrap();
-        db.execute("INSERT INTO app_oauth_tokens(token_hash,app_id,client_id,user_id,resource,scope,expires_at) VALUES(?1,'app','client','user','http://app/_konae/mcp','notes.mine',?2)", params![hash(token),now()+600]).unwrap();
-        db.execute("INSERT INTO app_oauth_tokens(token_hash,app_id,client_id,user_id,resource,scope,expires_at) VALUES(?1,'app','client','other-user','http://app/_konae/mcp','notes.mine',?2)", params![hash("kma_other-user"),now()+600]).unwrap();
-        let other_app_lookup: Option<String> = db
-            .query_row(
-                "SELECT user_id FROM app_oauth_tokens WHERE token_hash=?1 AND app_id='other-app'",
-                [hash(token)],
-                |row| row.get(0),
-            )
-            .optional()
-            .unwrap();
-        assert_eq!(other_app_lookup, None);
-        drop(db);
-        let bytes = std::fs::read(&path).unwrap();
-        assert!(
-            !bytes
-                .windows(code.len())
-                .any(|window| window == code.as_bytes())
-        );
-        assert!(
-            !bytes
-                .windows(token.len())
-                .any(|window| window == token.as_bytes())
-        );
-        revoke_user_tokens_at(&root, "app", "user").unwrap();
-        let db = open_store(&path).unwrap();
-        let revoked_at: Option<i64> = db
-            .query_row(
-                "SELECT revoked_at FROM app_oauth_tokens WHERE token_hash=?1",
-                [hash(token)],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(revoked_at.is_some());
-        drop(db);
-        revoke_app_tokens_at(&root, "app").unwrap();
-        let db = open_store(&path).unwrap();
-        let app_revoked_at: Option<i64> = db
-            .query_row(
-                "SELECT revoked_at FROM app_oauth_tokens WHERE token_hash=?1",
-                [hash("kma_other-user")],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert!(app_revoked_at.is_some());
-        drop(db);
-        store_signout(&path).unwrap();
-        let db = open_store(&path).unwrap();
-        let count: i64 = db
-            .query_row("SELECT count(*) FROM app_oauth_tokens", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(count, 0);
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
+mod tests;

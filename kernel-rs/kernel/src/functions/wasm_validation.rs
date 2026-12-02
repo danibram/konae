@@ -262,11 +262,10 @@ fn host_interface_matches(types: TypesRef<'_>) -> bool {
 }
 
 fn crypto_interface_matches(types: TypesRef<'_>) -> bool {
-    // Components prepared before the host crypto adapter have no crypto interface.
-    let Some(ComponentEntityType::Instance(instance)) =
-        types.component_entity_type_of_import(CRYPTO_INTERFACE)
-    else {
-        return true;
+    let instance = match types.component_entity_type_of_import(CRYPTO_INTERFACE) {
+        None => return true,
+        Some(ComponentEntityType::Instance(instance)) => instance,
+        Some(_) => return false,
     };
     let exports = &types[instance].exports;
     let signature = [

@@ -4,12 +4,9 @@ use accounts::app_store;
 use auth::{AuthSession, IssuedChallenge, NewPassword, Purpose};
 use rusqlite::params;
 
-/// The most recipients one `app_invitations_create` call accepts.
 pub const MAX_BATCH: usize = 50;
-/// The most rows one page of `app_users_list` or `app_invitations_list` returns.
 pub const MAX_PAGE: usize = 100;
 const IDEMPOTENCY_SECONDS: i64 = 7 * 24 * 60 * 60;
-/// Beside an invitation's link when the development transport kept its email.
 pub const LOCAL_MAILBOX_INVITATION: &str = "No email left this server. The development mail transport writes the invitation to mailbox.jsonl in the Kernel's data directory instead of sending it. Send acceptUrl to the person yourself; it works once.";
 pub const TEST_MAILBOX_INVITATION: &str = "Local test email stays in mail-testbox.jsonl in the app's data directory. Send acceptUrl to the person yourself; it works once.";
 
@@ -18,18 +15,6 @@ pub fn routes() -> Router<AppState> {
         .route("/_konae/invitation", get(invitation_page))
         .route("/_konae/auth/invitation", post(inspect_route))
         .route("/_konae/auth/accept", post(accept_route))
-}
-
-/// Whether a valid invitation may activate an account for this email under
-/// the policy. Open, Invitation only and Closed admit it: Closed stops people
-/// from signing themselves up, and the owner chose the invited person. An
-/// Allowlist still has to list the email, because the list is the owner's
-/// own rule about addresses. ADR-0003.
-pub fn admits_invitation(policy: &SignupPolicy, email: &str) -> bool {
-    match policy.mode {
-        SignupMode::Open | SignupMode::Invitation | SignupMode::Closed => true,
-        SignupMode::Allowlist => policy.allows(email),
-    }
 }
 
 fn install(connection: &Connection) -> rusqlite::Result<()> {
@@ -63,10 +48,6 @@ fn install(connection: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Clears what a copy of an identity database must not carry: the token
-/// hashes, whose challenges the caller deletes, and the answers stored for
-/// idempotency keys. Pending invitations stay as recipients that need a
-/// resend. Runs on the sanitized copy of an export and on an import.
 pub fn forget_tokens(connection: &Connection) -> rusqlite::Result<()> {
     install(connection)?;
     connection.execute_batch(
@@ -75,7 +56,6 @@ pub fn forget_tokens(connection: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Opens the Deployment's account store with the invitation tables installed.
 pub fn store(state: &AppState, deployment: &Deployment) -> Result<AuthService, AuthError> {
     let auth = app_store(state, deployment)?;
     auth.read(|connection| install(connection).map_err(AuthError::Storage))?;
@@ -87,8 +67,6 @@ fn storage(error_value: rusqlite::Error) -> AuthError {
 }
 
 
-/// What the invitation page shows before the person chooses a password: the
-/// invited email, the app and whether accepting can work. Changes nothing.
 pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> Result<Value, AuthError> {
     state.app_recovery.allow_store_change(&deployment.id, "read app invitation challenges")
         .map_err(|_| AuthError::InvalidChallenge)?;
@@ -118,15 +96,12 @@ pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> 
     let status = match account.as_str() {
         "active" => "existing-account",
         "suspended" => return Err(AuthError::AccountSuspended),
-        _ if !admits_invitation(&deployment.signup_policy, &email) => "signup-closed",
+        _ if !deployment.signup_policy.allows_invitation(&email) => "signup-closed",
         _ => "new-account",
     };
     Ok(json!({"email": email, "app": deployment.project_name, "status": status}))
 }
 
-/// Accepts an invitation with the password the person chooses now. The
-/// Deployment's current policy and the account's state are read inside the
-/// transaction that consumes the token.
 pub async fn accept(
     state: &AppState,
     deployment: &Deployment,
@@ -147,7 +122,7 @@ pub async fn accept(
             .blocking_read()
             .values()
             .find(|current| current.id == id)
-            .is_some_and(|current| admits_invitation(&current.signup_policy, email))
+            .is_some_and(|current| current.signup_policy.allows_invitation(email))
     }))
     .await?;
     crate::usage::count(&state.data_root, &deployment.id, crate::usage::Operation::Signup);
@@ -163,8 +138,6 @@ fn accept_in(
     auth.complete_challenge_with(Purpose::Invitation, token, chosen, admits, mark_accepted)
 }
 
-/// Marks the pending invitation of a consumed challenge accepted, inside the
-/// transaction that consumed it. Used by the password and the Google answer.
 pub fn mark_accepted(transaction: &Connection, user_id: &str, token_hash: &str) -> Result<(), AuthError> {
     let marked = transaction
         .execute(
@@ -230,7 +203,7 @@ async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> R
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     };
-    let page = if google::offered(&state, &deployment) {
+    let page = if google::offered_here(&state, &deployment, &headers) {
         INVITATION_PAGE.replacen(
             "<button>Accept and enter</button></form>",
             r#"<button>Accept and enter</button><button id="google" type="button">Accept with Google</button></form>"#,
@@ -239,7 +212,6 @@ async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> R
     } else {
         INVITATION_PAGE.to_owned()
     };
-    let page = crate::own_page::style(&page);
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -251,7 +223,9 @@ async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> R
         .into_response()
 }
 
-const INVITATION_PAGE: &str = r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Your invitation</title><style>/*KERNEL_PAGE_CSS*/</style><link rel="icon" href="data:,">
+const INVITATION_PAGE: &str = crate::own_page::inline_stylesheet!(
+    r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Your invitation</title>"#,
+    r#"<link rel="icon" href="data:,">
 <main><h1 id="title">Your invitation</h1><p id="note">Checking your invitation.</p>
 <form id="accept" hidden><label>Email <input id="email" type="email" readonly></label><label>Choose a password <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button>Accept and enter</button></form>
 <p id="error" role="alert"></p><p><a id="signin" href="/_konae/login">Sign in instead</a></p></main>
@@ -261,11 +235,10 @@ async function post(path,body){const r=await fetch(path,{method:'POST',headers:{
 if(!token){$('#note').textContent='This page needs the link from your invitation email.';}else{history.replaceState(null,'',location.pathname);post(prefix+'/_konae/auth/invitation',{token}).then(r=>{$('#title').textContent='Join '+r.app;$('#email').value=r.email;if(r.status==='existing-account'){$('#note').textContent='This email already has an account here. Sign in with its password.';return}if(r.status==='signup-closed'){$('#note').textContent='This app is not accepting new accounts right now. Ask whoever invited you.';return}$('#note').textContent='Choose the password for your account. Accepting activates it and signs you in.';$('#accept').hidden=false;},x=>{$('#note').textContent='';$('#error').textContent=x.message});}
 $('#google')?.addEventListener('click',async()=>{try{const r=await post(prefix+'/_konae/auth/google/start',{invitation:token});location.assign(r.location);}catch(x){$('#error').textContent=x.message}});
 $('#accept').addEventListener('submit',async e=>{e.preventDefault();try{await post(prefix+'/_konae/auth/accept',{token,password:new FormData(e.currentTarget).get('password')});location.replace(prefix+'/');}catch(x){$('#error').textContent=x.message}});
-</script></html>"#;
+</script></html>"#
+);
 
 
-/// Who sends an invitation: the ID its idempotency keys and rows record, and
-/// the email the message names, when there is one.
 pub struct Inviter {
     pub id: String,
     pub email: Option<String>,
@@ -288,7 +261,6 @@ impl From<rusqlite::Error> for Refusal {
     }
 }
 
-/// Runs `work` in the store's write transaction. A refusal rolls back
 fn write<T>(auth: &AuthService, work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T, Refusal>) -> Result<T> {
     let mut refused = None;
     let result = auth.transaction(|tx| match work(tx) {
@@ -296,7 +268,6 @@ fn write<T>(auth: &AuthService, work: impl FnOnce(&rusqlite::Transaction<'_>) ->
         Err(Refusal::Auth(error_value)) => Err(error_value),
         Err(Refusal::Said(message)) => {
             refused = Some(message);
-            // Any error rolls the transaction back; the message replaces it.
             Err(AuthError::InvalidChallenge)
         }
     });
@@ -306,15 +277,12 @@ fn write<T>(auth: &AuthService, work: impl FnOnce(&rusqlite::Transaction<'_>) ->
     }
 }
 
-/// Runs blocking store work off the async runtime.
 async fn off<T: Send + 'static>(work: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|_| anyhow::anyhow!("The request did not complete."))?
 }
 
-/// Runs one of the app user and invitation tools on a Deployment the caller
-/// already authorized.
 pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, name: &str, a: &Value) -> Result<Value> {
     crate::modules::require_on(&deployment.modules, "auth")?;
     if !matches!(name, "app_users_list" | "app_invitations_list") {
@@ -350,8 +318,6 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             off(move || write(&auth, |tx| revoke(tx, &invitation))).await
         }
         "app_invitations_create" | "app_invitation_resend" => {
-            // Without a transport nothing is created, so no invitation waits
-            // for a message that cannot leave.
             accounts::mail_ready(state)?;
             let key = text("idempotencyKey");
             let prepared = if name == "app_invitations_create" {
@@ -368,13 +334,8 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
             if issued.is_empty() {
                 return Ok(response);
             }
-            // The rows that record the invitations are committed before any
-            // message leaves, so a retry with the same key finds them. Each
-            // message then goes through the account mail outbox and its budgets.
             let page = format!("{}/_konae/invitation", crate::domain::app_url(state, deployment));
             let invited_by = sender.email.clone();
-            // With the development transport the message only reaches the
-            // server's mailbox file, so the caller, who holds manage_users,
             let local_mailbox = state.accounts.queue.as_ref().is_some_and(|queue| queue.local_mailbox().is_some());
             let mut outcomes: HashMap<String, &'static str> = HashMap::new();
             let mut links: HashMap<String, String> = HashMap::new();
@@ -404,9 +365,6 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                 Some(results) => results.iter_mut().for_each(mark),
                 None => mark(&mut response),
             }
-            // The stored answer replays a retry with the same key. It keeps
-            // `queued` and no link, so the live token stays out of the
-            // identity database and its exports.
             let stored = response.clone();
             let link = |entry: &mut Value| {
                 if let Some(url) = entry["invitationId"].as_str().and_then(|id| links.get(id)) {
@@ -438,17 +396,12 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
     }
 }
 
-/// The answer to a create or resend, the links to send once the rows that
-/// record them are committed, and the request its idempotency key names. A
-/// replayed key has no links.
 struct Prepared {
     response: Value,
     issued: Vec<(String, IssuedChallenge)>,
     request: String,
 }
 
-/// Returns the answer stored for this key, or None for a new key. A key used
-/// for a different request is refused.
 fn replay(tx: &Connection, inviter: &str, key: &str, request: &str) -> Result<Option<Value>, Refusal> {
     tx.execute(
         "DELETE FROM app_invitation_requests WHERE created_at < ?1",
@@ -477,8 +430,6 @@ fn remember(tx: &Connection, inviter: &str, key: &str, request: &str, response: 
     Ok(())
 }
 
-/// The account an invitation would activate: an existing pending one, or a
-/// new pending one. Returns None for an active or suspended account.
 fn pending_account(tx: &Connection, email: &str) -> Result<Result<(String, bool), &'static str>, Refusal> {
     let account: Option<(String, String)> = tx
         .query_row(
@@ -526,7 +477,7 @@ fn create(
         if !seen.insert(email.clone()) {
             continue;
         }
-        let acceptable = admits_invitation(&deployment.signup_policy, &email);
+        let acceptable = deployment.signup_policy.allows_invitation(&email);
         let pending: Option<String> = tx
             .query_row("SELECT id FROM app_invitations WHERE email = ?1 AND state = 'pending'", [&email], |row| row.get(0))
             .optional()?;
@@ -624,8 +575,6 @@ fn revoke(tx: &rusqlite::Transaction<'_>, invitation: &str) -> Result<Value, Ref
         "UPDATE app_invitations SET state = 'revoked', revoked_at = ?1, token_hash = NULL WHERE id = ?2",
         params![auth::now_seconds(), invitation],
     )?;
-    // An account the invitation created, and nobody used, goes with it,
-    // unless a signup link is also open for it.
     if let (Some(user_id), true) = (user_id, created_user) {
         tx.execute(
             "DELETE FROM app_users WHERE id = ?1 AND state = 'pending' AND verified_at IS NULL
@@ -692,9 +641,6 @@ fn list_users(db: &Connection, state: Option<&str>, cursor: Option<&str>, limit:
     Ok(json!({"users": users, "nextCursor": next.flatten()}))
 }
 
-/// Lists invitations newest first. A pending row whose challenge is gone was
-/// carried by a copy or ended by a suspension, and needs a resend; one whose
-/// address has an active account needs nothing.
 fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
     let (before_at, before_id) = cursor
         .and_then(|value| value.split_once(':'))
@@ -720,8 +666,6 @@ fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Resu
             let challenge_expires: Option<i64> = row.get(11)?;
             let member: Option<bool> = row.get(12)?;
             let status = match state.as_str() {
-                // The address became an active account another way, such as
-                // signing up and verifying while the app was Open.
                 "pending" if member == Some(true) => "already-member",
                 "pending" if !live => "needs-resend",
                 "pending" if challenge_expires.unwrap_or(expires_at) <= now => "expired",

@@ -313,28 +313,38 @@ fn timer_string_callbacks_are_refused() {
 
 #[test]
 fn v8_watchdog_reuses_a_synchronized_worker_after_a_loop() {
-    let bundle = bundle(
-        "export function handle(request) { if (new URL(request.url).pathname === '/spin') { while (true) {} } return Response.json({ alive: true }); }",
-    );
+    let bundle = Bundle::from([
+        (
+            "orders".into(),
+            "export function handle(request) { if (new URL(request.url).pathname === '/spin') { while (true) {} } return Response.json({ alive: true }); }".into(),
+        ),
+        (
+            "initializing".into(),
+            "while (true) {} export function handle() {}".into(),
+        ),
+    ]);
     let mut worker = worker(&bundle, Duration::from_secs(2));
     let pid = worker.pid().unwrap();
-    let error = invoke(
-        &mut worker,
-        input("/spin", "alice"),
-        Duration::from_millis(100),
-    )
-    .unwrap_err();
-    assert_eq!(
-        konae_functions_executor::error_code(&error),
-        "deadline_exceeded"
-    );
-    assert_eq!(worker.pid(), Some(pid));
-    let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(&output.body).unwrap(),
-        json!({"alive": true})
-    );
-    assert_eq!(worker.pid(), Some(pid));
+    for (function, path) in [("orders", "/spin"), ("initializing", "/")] {
+        let error = invoke_function(
+            &mut worker,
+            function,
+            input(path, "alice"),
+            Duration::from_millis(100),
+        )
+        .unwrap_err();
+        assert_eq!(
+            konae_functions_executor::error_code(&error),
+            "deadline_exceeded"
+        );
+        assert_eq!(worker.pid(), Some(pid));
+        let output = invoke(&mut worker, input("/ok", "bob"), Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output.body).unwrap(),
+            json!({"alive": true})
+        );
+        assert_eq!(worker.pid(), Some(pid));
+    }
 }
 
 #[test]

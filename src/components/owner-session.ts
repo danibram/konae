@@ -5,22 +5,22 @@ export type OwnerSession =
   | { state: "checking" }
   | { state: "signed-out" }
   | { state: "signed-in"; ownerId: string; email: string | null }
-  /** The platform could not be reached, which is not the same as being signed out. */
   | { state: "unavailable"; message: string };
 
-const emailKey = "konae:owner-email";
 const cacheOwnerKey = "konae:active-owner-cache";
 
-/** Remove only one owner's cached workspace and durable route identities. Provider keys are credentials, not caches. */
-export function clearOwnerCaches(ownerId: string, storage: Storage = localStorage) {
+export function clearOwnerCaches(ownerId: string, storage?: Pick<Storage, "length" | "key" | "removeItem">): void {
   const owner = encodeURIComponent(ownerId);
   const prefixes = [`konae:owner:${owner}:`, `konae:durable-recovery:${owner}:`, `konae:durable-executor:${owner}:`];
   try {
-    for (let index = storage.length - 1; index >= 0; index--) {
-      const key = storage.key(index);
-      if (key && prefixes.some((prefix) => key.startsWith(prefix))) storage.removeItem(key);
+    const cache = storage === undefined ? localStorage : storage;
+    for (let index = cache.length - 1; index >= 0; index--) {
+      const key = cache.key(index);
+      if (key && prefixes.some((prefix) => key.startsWith(prefix))) cache.removeItem(key);
     }
-  } catch { /* Private-mode storage denial must not interrupt sign-out. */ }
+  } catch {
+    return;
+  }
 }
 
 function syncOwnerCaches(ownerId: string | null) {
@@ -29,16 +29,7 @@ function syncOwnerCaches(ownerId: string | null) {
     if (previous && previous !== ownerId) clearOwnerCaches(previous);
     if (ownerId) localStorage.setItem(cacheOwnerKey, ownerId);
     else localStorage.removeItem(cacheOwnerKey);
-  } catch { /* Owner cache cleanup is best-effort when storage is unavailable. */ }
-}
-
-export function rememberOwnerEmail(email: string | null) {
-  try {
-    if (email) localStorage.setItem(emailKey, email);
-    else localStorage.removeItem(emailKey);
-  } catch {
-    /* the account chip falls back to a generic label */
-  }
+  } catch { return; }
 }
 
 export function isSignedOutError(error: unknown): boolean {

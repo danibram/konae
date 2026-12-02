@@ -53,7 +53,7 @@ Put the app's rule in a mutation's `WHERE`, add a `guard` sentence, and the call
 
 - Call the action twice through the door the page uses, once with input the rule accepts and once with input it refuses. The first answers `{ changes, lastInsertId }`. The second answers your sentence. `actions_invoke` is its own read-back.
 - Read Usage with `usage_summary` and find the call under `refused`.
-- After `release_apply`, read the Deployment back with `project_inspect`.
+- After `release_apply`, read its receipt with `release_read` using the same `planId` and the `projectId`.
 
 The editor preview refuses with the guard the same way a Deployment does, so you can try it there. It has no Usage store, so read `usage_summary` on `konae dev` or a Deployment.
 

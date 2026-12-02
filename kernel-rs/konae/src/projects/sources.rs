@@ -2,6 +2,7 @@ use anyhow::Result;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+use crate::database::store;
 use crate::mcp::{self, Owner};
 use crate::state::Konae;
 use crate::transfers;
@@ -155,7 +156,7 @@ pub(crate) async fn read(
     if let Some(request_id) = cancel_request_id {
         let _guard = database_lock(state, &format!("project:{id}")).await;
         let existing: Option<(String, Option<String>)> = {
-            let db = mcp::store(state)?;
+            let db = store(state)?;
             db.execute(
                 "DELETE FROM source_read_requests WHERE expires<=?1",
                 [now_ms()],
@@ -184,7 +185,7 @@ pub(crate) async fn read(
                 .await;
             }
         }
-        mcp::store(state)?.execute(
+        store(state)?.execute(
                     "INSERT INTO source_read_requests(owner,request_id,project,transfer,cancelled,expires) VALUES(?1,?2,?3,NULL,1,?4) ON CONFLICT(owner,request_id) DO UPDATE SET cancelled=1,expires=excluded.expires",
                     params![owner.id, request_id, id, now_ms().saturating_add(300_000)],
                 )?;
@@ -195,7 +196,7 @@ pub(crate) async fn read(
     let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
     materialize(state, id).await?;
     let revision: u64 = {
-        let db = mcp::store(state)?;
+        let db = store(state)?;
         db.execute(
             "DELETE FROM source_read_requests WHERE expires<=?1",
             [now_ms()],
@@ -211,7 +212,7 @@ pub(crate) async fn read(
         };
     }
     if let Some(request_id) = request_id {
-        let existing: Option<(String, bool)> = mcp::store(state)?
+        let existing: Option<(String, bool)> = store(state)?
                     .query_row(
                         "SELECT project,cancelled FROM source_read_requests WHERE owner=?1 AND request_id=?2",
                         params![owner.id, request_id],
@@ -235,7 +236,7 @@ pub(crate) async fn read(
                 transfers::download(state, principal, &serde_json::to_vec(&source)?, Some(id))
                     .await?;
             if let Some(request_id) = request_id {
-                mcp::store(state)?.execute(
+                store(state)?.execute(
                             "INSERT INTO source_read_requests(owner,request_id,project,transfer,cancelled,expires) VALUES(?1,?2,?3,?4,0,?5)",
                             params![owner.id, request_id, id, transfer["transferId"].as_str(), now_ms().saturating_add(300_000)],
                         )?;
@@ -245,6 +246,23 @@ pub(crate) async fn read(
             )
         }
         None => Ok(json!({"revision":0,"transfer":null})),
+    }
+}
+
+pub(crate) fn retained_read_project(state: &Konae, owner: &Owner, transfer_id: &str) -> Result<Option<String>> {
+    Ok(store(state)?.query_row(
+        "SELECT project FROM source_read_requests WHERE owner=?1 AND transfer=?2 AND expires>?3",
+        params![owner.id, transfer_id, now_ms()],
+        |row| row.get(0),
+    ).optional()?)
+}
+
+pub(crate) fn forget_cancelled_read(state: &Konae, owner: &Owner, project: &str, transfer_id: &str) {
+    if let Ok(db) = store(state) {
+        let _ = db.execute(
+            "DELETE FROM source_read_requests WHERE owner=?1 AND project=?2 AND transfer=?3",
+            params![owner.id, project, transfer_id],
+        );
     }
 }
 
@@ -268,7 +286,7 @@ pub(crate) async fn save(
     let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
     mcp::owned_project(state, owner, id, "write")?;
     let current: u64 =
-        mcp::store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [id], |r| {
+        store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [id], |r| {
             r.get(0)
         })?;
     anyhow::ensure!(
@@ -293,28 +311,18 @@ pub(crate) async fn save(
     let revision = current
         .checked_add(1)
         .ok_or_else(|| anyhow::anyhow!("Source revision exhausted."))?;
-    let pending = crate::sources::stage_write(&state.data_root, id, &source).await?;
-    let update_result = async {
+    crate::sources::write_with_confirmation(&state.data_root, id, &source, async {
         let reference = source_objects::capture(&state.data_root, id).await?;
-        let mut db = mcp::store(state)?;
+        let mut db = store(state)?;
         let tx = db.transaction()?;
         let changed = tx.execute(
             "UPDATE projects SET sources=?2 WHERE id=?1 AND sources=?3",
             params![id, revision, current],
         )?;
         anyhow::ensure!(changed == 1, "Source revision conflict. Reload the saved project before writing.");
-        source_objects::set_reference(&tx, id, "draft", reference.as_deref())?;
+        source_objects::record_draft(&tx, reference.as_ref())?;
         tx.commit()?;
         Ok::<_, anyhow::Error>(())
-    }.await;
-    if let Err(error) = update_result {
-        if let Err(restore) = pending.rollback().await {
-            anyhow::bail!(
-                "Saving sources failed: {error}. Restoring the saved sources failed: {restore:#}"
-            );
-        }
-        return Err(error.into());
-    }
-    pending.commit().await?;
+    }).await?;
     Ok(json!({"revision":revision}))
 }

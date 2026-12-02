@@ -84,22 +84,6 @@ struct ActiveInvocation {
     watchdog: Watchdog,
 }
 
-pub(crate) struct IsolateRegistration {
-    bridge: Arc<ChildBridge>,
-    request: u64,
-}
-
-impl Drop for IsolateRegistration {
-    fn drop(&mut self) {
-        let mut active = self.bridge.active.lock().unwrap();
-        if let Some(invocation) = active.as_mut()
-            && invocation.capability.request == self.request
-        {
-            invocation.watchdog.disarm();
-        }
-    }
-}
-
 pub struct ChildBridge {
     active: Mutex<Option<ActiveInvocation>>,
     sequence: AtomicU64,
@@ -133,10 +117,7 @@ impl ChildBridge {
         }
     }
 
-    pub(crate) fn register_isolate(
-        self: &Arc<Self>,
-        isolate: v8::IsolateHandle,
-    ) -> IsolateRegistration {
+    pub(crate) fn register_isolate(&self, isolate: v8::IsolateHandle) -> Capability {
         let mut active = self.active.lock().unwrap();
         let invocation = active
             .as_mut()
@@ -146,9 +127,16 @@ impl ChildBridge {
         if self.cancelled() {
             invocation.watchdog.arm();
         }
-        IsolateRegistration {
-            bridge: self.clone(),
-            request: invocation.capability.request,
+        invocation.capability.clone()
+    }
+
+    pub(crate) fn unregister_isolate(&self, capability: &Capability) {
+        let mut active = self.active.lock().unwrap();
+        if let Some(invocation) = active
+            .as_mut()
+            .filter(|invocation| &invocation.capability == capability)
+        {
+            invocation.watchdog.disarm();
         }
     }
 

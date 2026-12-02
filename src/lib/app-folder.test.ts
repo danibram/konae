@@ -33,16 +33,29 @@ test("the app folder's AGENTS.md tells a person or agent to escape text written 
   const guide = files.find((file) => file.path === "AGENTS.md")?.contents as string;
   expect(guide).toContain("`textContent` or the template's `escapeHtml`, in attributes too");
   expect(guide).toContain("StarlingMonkey is the default production runner.");
+  expect(guide).toContain("Set `KONAE_MAIL_TRANSPORT` to `resend`, `smtp` or `development`.");
+  expect(guide).toContain("`KONAE_MAIL_SECRET` to at least 32 characters.");
 });
 
 test("the folder's .env.example names the image of the Kernel version its konae.json carries", () => {
   const entries = (kernel: string) => generated({ settings: { ...settings, kernel }, actionsSource: `{"version":1,"actions":{}}`, schemaSource: "", runtime: "", staticArtifact: "", localBuilder: "" });
   const env = (kernel: string) => entries(kernel).find((file) => file.path === ".env.example")?.contents as string;
-  expect(env("0.6.0")).toContain("\nKONAE_KERNEL_IMAGE=ghcr.io/danibram/konae-kernel:0.6.0\n");
-  expect(env("0.7.1")).toContain("\nKONAE_KERNEL_IMAGE=ghcr.io/danibram/konae-kernel:0.7.1\n");
-  expect(env("0.6.0")).toContain("A release publishes this tag for linux/amd64 and linux/arm64. A local image can replace it.");
+  expect(env("0.6.0").split("\n")[0]).toBe("KONAE_KERNEL_IMAGE=ghcr.io/danibram/konae-kernel:0.6.0");
+  expect(env("0.7.1").split("\n")[0]).toBe("KONAE_KERNEL_IMAGE=ghcr.io/danibram/konae-kernel:0.7.1");
+  expect(entries("0.6.0").find((file) => file.path === "AGENTS.md")?.contents).toContain("Releases publish that tag for linux/amd64 and linux/arm64.");
   const compose = entries("0.6.0").find((file) => file.path === "compose.yaml")?.contents as string;
   expect(compose).toContain("${KONAE_KERNEL_IMAGE:?");
+});
+
+test("the folder guide names the required call secrets once", () => {
+  const call = { kind: "call", access: "authenticated", method: "POST", url: "https://inbox.example.org/events", bindings: [] };
+  const actionsSource = JSON.stringify({ version: 1, actions: {
+    "inbox.first": { ...call, auth: { key: "inbox_key" } },
+    "inbox.second": { ...call, auth: { key: "inbox_key" } },
+  } });
+  const files = generated({ settings, actionsSource, schemaSource: "", runtime: "", staticArtifact: "", localBuilder: "" });
+  const guide = files.find((file) => file.path === "AGENTS.md")?.contents;
+  expect(guide).toContain("The app's routes and calls require the secret inbox_key.");
 });
 
 test("the generated compose stays unchanged when the published app has no functions", () => {

@@ -84,21 +84,16 @@ These are not bugs to paper over. Say them when they matter.
 - The editor preview has no Google sign-in. `miniapp.auth.signInWithGoogle()` refuses there; try it on a published Deployment once its owner has set the app's Google client and turned Google on.
 - The editor preview writes no canonical, card, `robots.txt` or sitemap. `konae dev` writes them using the local host as the address.
 - The editor's build reads npm packages from esm.sh; `konae build` and an app folder's `npm run build` read them from `node_modules`. Both use the exact versions in `package.json`, but the bundles are not byte-identical.
-- When actions is on, the Validation Gate checks schema and `actions.json`. When files is on, it checks file access declarations. Both doors refuse a Capsule whose used module is off. The builder refuses a Capsule whose pages are all whole documents that load no script only when a module with a browser call is on. A page that names a missing file fails at build or release, not at `validate_capsule`.
+- When actions is on, the Validation Gate checks schema and `actions.json`. When files is on, it checks file access declarations. Both doors refuse a Capsule whose used module is off. When the app needs the SDK, the Gate and the standard builder check that its entry can run. [Gate and Kernel](docs/gate-and-kernel.md#what-the-gate-does-not-check) gives the conditions for that refusal. A page that names a missing file fails at build or release, not at `validate_capsule`.
 - The editor preview re-runs `schema.sql` on its own test rows and never changes a table it already has. A Kernel derives the schema change at publish. When preview lacks a declared table or column, the Gate reports `PREVIEW_BEHIND`, names the difference and says to try `konae dev` or a Deployment; its summary marks row checks skipped.
 - `konae dev` sends no email. Account email and notices land in `.konae/kernel/mail-testbox.jsonl`, and `konae events` lists them.
 
 ## Where the work lives
 
-- `src/App.tsx` routes the editor. `src/components/ProjectDashboard.tsx` shows the project list, `src/components/AgentPanel.tsx` shows the conversation, and `src/EditorApp.tsx` opens the file editor.
-- `src/agent/system-prompt.ts` is what the build agent is told. `src/agent/gate.ts` is the Validation Gate. `src/lib/query-bound.ts` is the row limit both doors share.
-- Backend ownership and paths live in [Konae architecture](docs/architecture.md#modules-of-kernel). Start with the module that owns the rule. The Kernel's `app_folders/layout.rs` names the paths in an app folder, and `server/operator.rs` holds the `kernel` commands.
-- `kernel-rs/konae` links the Kernel and owns the Owner's MCP and Projects. `guide.rs` defines the `platform_guide` topics, including `rules` and `pieces`.
-- `src/kernel/actions.ts` parses `actions.json` in the editor, and `kernel-rs/kernel/src/actions/shape.rs` parses it in the Kernel. Shared case files live in `kernel-rs/kernel/src/`.
-- `scripts/konae.ts` is the `konae` CLI. Its remote commands are calls to the owner's MCP, and `src/deployments/release.ts` holds the publish sequence the editor runs too. `src/lib/app-folder.ts` writes the files every app folder carries, its own `AGENTS.md` among them.
-- `CONTEXT.md` holds the language. `docs/adr/` holds the decisions. `docs/architecture.md` is the shape. `examples/product-fit/` is the set of apps used to see what the Kernel can publish.
-- `docs/` is the documentation, in markdown, and its only source. `docs/site.json` is the navigation of the docs site. `bun run docs:site` writes the pages into `examples/site`, the app that renders them under `/docs/`, and `scripts/docs-site.test.ts` checks every link.
-- `examples/site` is the home, the docs and `llms.txt` in one app, answering konae.es as its custom domain. `bun run ui:render` writes its `styles.css` from the design system.
+- Find the owner and the tests for a product change in the [domain map](docs/architecture.md#domain-map). Use [CONTEXT.md](CONTEXT.md) for names and [the ADRs](docs/adr/README.md) for accepted decisions.
+- For app checks, read [Gate and Kernel](docs/gate-and-kernel.md#how-the-two-doors-stay-the-same) and extend the shared cases when both doors enforce the rule.
+- For publish or import, trace the confirmation from Projects to Deployments and App Folders. For copy or recovery, start with [the stores and their owners](docs/architecture.md#who-owns-which-store).
+- For tests, benchmarks, examples and site generation, use the [repository guide](docs/architecture.md#tests-examples-and-experiments).
 
 ## Critic
 

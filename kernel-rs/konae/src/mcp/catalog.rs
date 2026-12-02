@@ -1,9 +1,12 @@
 use super::Konae;
 use anyhow::Result;
-use rusqlite::{OptionalExtension, Transaction, params};
-use serde_json::Value;
-use std::collections::HashSet;
+#[cfg(test)]
+use rusqlite::Connection;
+use rusqlite::{OptionalExtension, Transaction};
 use std::path::Path;
+
+use crate::database::table_columns;
+use crate::projects::catalog::{confirm_import, confirm_release};
 
 pub fn installation() -> super::installation::Installation {
     use super::installation::{AccountDatabase, RevocationStore};
@@ -45,32 +48,6 @@ pub fn installation() -> super::installation::Installation {
     installation.confirm_import = confirm_import;
     installation.retire_work = retire_work;
     installation
-}
-
-fn confirm_release(
-    tx: &Transaction<'_>,
-    project: &str,
-    release: &kernel::deployments::ProjectRelease,
-    receipt: &Value,
-) -> Result<()> {
-    anyhow::ensure!(tx.execute(
-        "UPDATE projects SET revision=revision+1,sources=sources+1,body=?1
-         WHERE id=?2 AND owner=?3 AND revision=?4 AND sources=?5",
-        params![release.metadata.to_string(), project, release.owner, release.revision, release.sources_revision],
-    )? == 1, "The project changed before the release receipt could be recorded.");
-    anyhow::ensure!(tx.execute(
-        "UPDATE plans SET receipt=?1 WHERE id=?2 AND project=?3 AND owner=?4 AND receipt IS NULL",
-        params![receipt.to_string(), release.plan, project, release.owner],
-    )? == 1, "The release plan changed before its receipt could be recorded.");
-    Ok(())
-}
-
-fn confirm_import(tx: &Transaction<'_>, project: &str, owner: &str, revision: u64, metadata: &Value) -> Result<()> {
-    anyhow::ensure!(tx.execute(
-        "UPDATE projects SET revision=revision+1,sources=sources+1,body=?1 WHERE id=?2 AND owner=?3 AND revision=?4",
-        params![metadata.to_string(), project, owner, revision],
-    )? == 1, "The project changed before the import could complete.");
-    Ok(())
 }
 
 fn retire_work(tx: &Transaction<'_>) -> Result<()> {
@@ -171,16 +148,13 @@ fn project_owner(root: &Path, project_id: &str) -> Option<String> {
         .flatten()
 }
 
-pub fn store(state: &Konae) -> Result<kernel::installation::database::ProtectedConnection> {
-    Ok(kernel::installation::database::open(&state.data_root)?)
-}
-
 pub fn initialize_store(root: &Path) -> Result<()> {
     let db = kernel::installation::database::open(root)?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, owner TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, sources INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS credentials(hash TEXT PRIMARY KEY, owner TEXT NOT NULL, scopes TEXT NOT NULL, projects TEXT NOT NULL, expires INTEGER NOT NULL, audience TEXT);
-        CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT NOT NULL, revision INTEGER NOT NULL, transfer TEXT NOT NULL, expires INTEGER NOT NULL, receipt TEXT, source_revision INTEGER NOT NULL DEFAULT 0, cleanup_uploads TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT NOT NULL, revision INTEGER NOT NULL, transfer TEXT NOT NULL, expires INTEGER NOT NULL, receipt TEXT, source_revision INTEGER NOT NULL DEFAULT 0, cleanup_uploads TEXT NOT NULL DEFAULT '[]', package_id TEXT);
+        CREATE TABLE IF NOT EXISTS package_imports(package_id TEXT NOT NULL, project TEXT NOT NULL, plan TEXT NOT NULL, PRIMARY KEY(package_id, project));
         CREATE TABLE IF NOT EXISTS source_read_requests(owner TEXT NOT NULL, request_id TEXT NOT NULL, project TEXT NOT NULL, transfer TEXT, cancelled INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL, PRIMARY KEY(owner, request_id));
         CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, tool TEXT NOT NULL, target TEXT, ok INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS audit_actor ON audit(actor, id);")?;
@@ -199,12 +173,12 @@ pub fn initialize_store(root: &Path) -> Result<()> {
             ("sources", "TEXT"),
             ("source_revision", "INTEGER NOT NULL DEFAULT 0"),
             ("cleanup_uploads", "TEXT NOT NULL DEFAULT '[]'"),
+            ("package_id", "TEXT"),
         ],
     )?;
 
     db.execute("CREATE INDEX IF NOT EXISTS audit_at ON audit(at)", [])?;
     super::owners::oauth::install(&db)?;
-    super::projects::release::install_imports(&db)?;
     db.verify_read()
 }
 
@@ -227,21 +201,9 @@ fn ensure_columns(
     Ok(())
 }
 
-fn table_columns(
-    db: &kernel::installation::database::ProtectedConnection,
-    table: &str,
-) -> Result<HashSet<String>> {
-    let mut statement = db.prepare(&format!("PRAGMA table_info({table})"))?;
-    let columns = statement
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<HashSet<_>>>()?;
-    Ok(columns)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rusqlite::Connection;
     use uuid::Uuid;
 
     #[test]
@@ -270,6 +232,7 @@ mod tests {
             ("plans", "sources"),
             ("plans", "source_revision"),
             ("plans", "cleanup_uploads"),
+            ("plans", "package_id"),
         ] {
             assert!(
                 table_columns(&db, table).unwrap().contains(expected),

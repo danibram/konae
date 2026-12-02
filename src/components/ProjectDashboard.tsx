@@ -23,7 +23,7 @@ type Props = {
   onDeleteMissing: (project: ProjectMetadata, name: string) => Promise<void>;
   onDeleteProject?: (project: ProjectMetadata, name: string) => Promise<void>;
   onOpenProject: (projectId: string, entry?: "preview" | "agent" | "code") => void;
-  onCreateProject: (name: string, template: TemplateId | "scratch", description?: string) => void;
+  onCreateProject: (name: string, template: TemplateId | "scratch", description?: string) => Promise<void>;
   modelConnected?: boolean;
   returnFocusTo?: string;
 };
@@ -38,6 +38,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
   const groups = useMemo(() => groupProjects(entries, query, sort), [entries, query, sort]);
   const [deleting, setDeleting] = useState<ProjectEntry | null>(null);
   const [creating, setCreating] = useState<{ template: TemplateId | null } | null>(null);
+  const [savingProject, setSavingProject] = useState(false);
   const [exporting, setExporting] = useState("");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toast = (message: string, tone: ToastItem["tone"] = "success") => {
@@ -105,8 +106,9 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
         <section className="account-content project-list">
           <header className="project-list-head">
             <h1 tabIndex={-1}>Projects</h1>
-            <Button variant="primary" onClick={() => setCreating({ template: null })}><Plus size={15} aria-hidden="true" /> New project</Button>
+            <Button variant="primary" disabled={savingProject} onClick={() => setCreating({ template: null })}><Plus size={15} aria-hidden="true" /> New project</Button>
           </header>
+          {savingProject && <p role="status">Saving project…</p>}
           {notice && <Alert className="project-list-notice" tone="info">{notice}</Alert>}
 
           {entries.length === 0
@@ -116,9 +118,9 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
               title="No projects yet"
               description="Say what you need in plain words, and Konae makes an app that runs."
               action={<div className="project-list-empty-actions">
-                <Button variant="primary" onClick={() => setCreating({ template: null })}><Plus size={15} aria-hidden="true" /> Describe your first app</Button>
+                <Button variant="primary" disabled={savingProject} onClick={() => setCreating({ template: null })}><Plus size={15} aria-hidden="true" /> Describe your first app</Button>
                 <p>Or start from a template</p>
-                <div>{templateChoices.filter((choice) => choice.id !== defaultTemplate).slice(0, 3).map((choice) => <Button key={choice.id} size="sm" onClick={() => setCreating({ template: choice.id })}>{choice.name}</Button>)}</div>
+                <div>{templateChoices.filter((choice) => choice.id !== defaultTemplate).slice(0, 3).map((choice) => <Button key={choice.id} size="sm" disabled={savingProject} onClick={() => setCreating({ template: choice.id })}>{choice.name}</Button>)}</div>
               </div>}
             />
             : <>
@@ -169,7 +171,11 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
         modelConnected={modelConnected}
         takenNames={entries.map((entry) => entry.name)}
         onClose={() => setCreating(null)}
-        onCreate={(name, template, description) => { setCreating(null); onCreateProject(name, template, description); }}
+        onCreate={(name, template, description) => {
+          setCreating(null);
+          setSavingProject(true);
+          void onCreateProject(name, template, description).finally(() => setSavingProject(false));
+        }}
       />}
       <ToastRegion toasts={toasts} onDismiss={(id) => setToasts((current) => current.filter((item) => item.id !== id))} />
     </div>

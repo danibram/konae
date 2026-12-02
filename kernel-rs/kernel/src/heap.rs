@@ -1,18 +1,13 @@
+use anyhow::{Result, bail, ensure};
+use rusqlite::ffi;
 
-use anyhow::{Result, bail};
+const UNKNOWN_MEMORY_HEAP_BYTES: u64 = 256 * 1024 * 1024;
+const HEAP_ENV: &str = "KONAE_SQLITE_HEAP_BYTES";
 
-const FALLBACK_BYTES: u64 = 256 * 1024 * 1024;
-
-unsafe extern "C" {
-    fn sqlite3_hard_heap_limit64(n: i64) -> i64;
-}
-
-/// Half of the available memory, including a container's limit on Linux.
-/// Use 256 MiB only when the operating system reports no size.
-pub fn default_bytes(available_bytes: Option<u64>) -> u64 {
-    available_bytes
+pub fn default_bytes(memory_ceiling: Option<u64>) -> u64 {
+    memory_ceiling
         .map(|bytes| (bytes / 2).max(1))
-        .unwrap_or(FALLBACK_BYTES)
+        .unwrap_or(UNKNOWN_MEMORY_HEAP_BYTES)
 }
 
 #[cfg(unix)]
@@ -108,7 +103,7 @@ fn cgroup_memory_limit(
     limit
 }
 
-fn available_memory() -> Option<u64> {
+fn detected_memory_ceiling() -> Option<u64> {
     let physical = physical_memory();
     #[cfg(target_os = "linux")]
     {
@@ -129,27 +124,37 @@ fn available_memory() -> Option<u64> {
     physical
 }
 
-/// The ceiling `KONAE_SQLITE_HEAP_BYTES` names, or the default when it is
-/// unset or empty.
 pub fn bytes_from(setting: Option<&str>, available_bytes: Option<u64>) -> Result<u64> {
+    configured_bytes(setting, || available_bytes)
+}
+
+fn configured_bytes(
+    setting: Option<&str>,
+    detect_memory: impl FnOnce() -> Option<u64>,
+) -> Result<u64> {
     match setting.map(str::trim).filter(|value| !value.is_empty()) {
-        None => Ok(default_bytes(available_bytes)),
+        None => Ok(default_bytes(detect_memory())),
         Some(value) => match value.parse::<u64>() {
             Ok(bytes) if bytes > 0 && bytes <= i64::MAX as u64 => Ok(bytes),
-            _ => bail!(
-                "KONAE_SQLITE_HEAP_BYTES must be a whole number of bytes above 0, not {value:?}."
-            ),
+            _ => bail!("{HEAP_ENV} must be a whole number of bytes above 0, not {value:?}."),
         },
     }
 }
 
-/// Sets the ceiling for this process. Call it before any connection opens.
 pub fn limit_from_env() -> Result<u64> {
-    let bytes = bytes_from(
-        std::env::var("KONAE_SQLITE_HEAP_BYTES").ok().as_deref(),
-        available_memory(),
-    )?;
-    unsafe { sqlite3_hard_heap_limit64(bytes as i64) };
+    let setting = match std::env::var(HEAP_ENV) {
+        Ok(value) => Some(value),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(value)) => {
+            bail!("{HEAP_ENV} must be a whole number of bytes above 0, not {value:?}.")
+        }
+    };
+    let bytes = configured_bytes(setting.as_deref(), detected_memory_ceiling)?;
+    let previous = unsafe { ffi::sqlite3_hard_heap_limit64(bytes as i64) };
+    ensure!(
+        previous >= 0,
+        "SQLite could not initialize its process heap limit."
+    );
     Ok(bytes)
 }
 
@@ -164,14 +169,17 @@ mod tests {
             32 * 1024 * 1024 * 1024
         );
         assert_eq!(default_bytes(Some(300 * 1024 * 1024)), 150 * 1024 * 1024);
-        assert_eq!(default_bytes(None), FALLBACK_BYTES);
+        assert_eq!(default_bytes(None), UNKNOWN_MEMORY_HEAP_BYTES);
         assert_eq!(default_bytes(Some(128 * 1024 * 1024)), 64 * 1024 * 1024);
     }
 
     #[test]
     fn the_setting_overrides_the_default_and_refuses_nonsense() {
         assert_eq!(bytes_from(None, Some(8 << 30)).unwrap(), 4 << 30);
-        assert_eq!(bytes_from(Some("  "), None).unwrap(), FALLBACK_BYTES);
+        assert_eq!(
+            bytes_from(Some("  "), None).unwrap(),
+            UNKNOWN_MEMORY_HEAP_BYTES
+        );
         assert_eq!(bytes_from(Some("1048576"), Some(8 << 30)).unwrap(), 1 << 20);
         for bad in ["0", "-1", "lots", "1.5", "99999999999999999999"] {
             let message = bytes_from(Some(bad), None).unwrap_err().to_string();
@@ -180,6 +188,23 @@ mod tests {
                 "{bad}: {message}"
             );
         }
+        let maximum = i64::MAX as u64;
+        assert_eq!(
+            bytes_from(Some(&maximum.to_string()), None).unwrap(),
+            maximum
+        );
+        assert!(bytes_from(Some(&(maximum + 1).to_string()), None).is_err());
+    }
+
+    #[test]
+    fn only_automatic_configuration_probes_memory() {
+        let unexpected_probe = || panic!("An explicit heap setting must not probe memory");
+        assert_eq!(
+            configured_bytes(Some(" 64 "), unexpected_probe).unwrap(),
+            64
+        );
+        assert!(configured_bytes(Some("0"), unexpected_probe).is_err());
+        assert_eq!(configured_bytes(None, || Some(1024)).unwrap(), 512);
     }
 
     #[test]
@@ -189,6 +214,7 @@ mod tests {
             ("/cg/memory.max", "1073741824"),
             ("/cg/team/memory.max", "268435456"),
             ("/cg/team/app/memory.max", "max"),
+            ("/cg/frozen/memory.max", "0"),
             ("/v1/memory.limit_in_bytes", "9223372036854771712"),
             ("/v1/app/memory.limit_in_bytes", "134217728"),
         ]);
@@ -200,6 +226,10 @@ mod tests {
             Some(256 << 20)
         );
         assert_eq!(cgroup_memory_limit("0::/", unified, read), Some(1 << 30));
+        assert_eq!(
+            cgroup_memory_limit("0::/frozen", unified, read),
+            Some(1 << 30)
+        );
         let namespaced = "29 23 0:26 /docker/id /cg rw - cgroup2 cgroup rw";
         assert_eq!(cgroup_memory_limit("0::/", namespaced, read), Some(1 << 30));
         let v1 = "29 23 0:26 / /v1 rw - cgroup cgroup rw,memory";
@@ -230,12 +260,17 @@ mod tests {
             return;
         }
         assert_eq!(limit_from_env().unwrap(), 64 * 1024 * 1024);
+        assert_eq!(
+            unsafe { ffi::sqlite3_hard_heap_limit64(-1) },
+            64 * 1024 * 1024
+        );
         let db = rusqlite::Connection::open_in_memory().unwrap();
         let error = db
             .query_row("SELECT length(randomblob(33554432) || randomblob(33554432) || randomblob(33554432))", [], |row| row.get::<_, i64>(0))
             .unwrap_err();
-        assert!(
-            error.to_string().to_lowercase().contains("out of memory"),
+        assert_eq!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::OutOfMemory),
             "{error}"
         );
         let small: i64 = db

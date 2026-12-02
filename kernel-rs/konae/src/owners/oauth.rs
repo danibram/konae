@@ -75,7 +75,7 @@ pub(crate) async fn valid_owner_host(state: &Konae, headers: &HeaderMap) -> bool
     }
     let Some(host) = requested.host_str() else { return false; };
     let public = url::Url::parse(&state.public_origin).ok();
-    let configured = state.mcp_origin.as_deref().and_then(|value| url::Url::parse(value).ok());
+    let configured = kernel::runtime::configured_request_origin(state).and_then(|value| url::Url::parse(value).ok());
     let exact = public.as_ref().is_some_and(|origin| origin.host_str() == Some(host))
         || configured.as_ref().is_some_and(|origin| origin.host_str() == Some(host));
     let local = public.as_ref().and_then(|origin| origin.host_str()).is_some_and(is_local_host)
@@ -204,11 +204,16 @@ fn expire_clients(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+struct RegisteredAuthorization {
+    client_name: String,
+    redirect: url::Url,
+}
+
 async fn authorization(
     state: &Konae,
     headers: &HeaderMap,
     a: &HashMap<String, String>,
-) -> Result<Value> {
+) -> Result<RegisteredAuthorization> {
     let get = |key: &str| a.get(key).map(String::as_str).unwrap_or("");
     anyhow::ensure!(
         get("response_type") == "code" && get("code_challenge_method") == "S256",
@@ -233,9 +238,7 @@ async fn authorization(
     anyhow::ensure!(
         client["redirect_uris"]
             .as_array()
-            .unwrap()
-            .iter()
-            .any(|v| v.as_str() == Some(get("redirect_uri"))),
+            .is_some_and(|uris| uris.iter().any(|v| v.as_str() == Some(get("redirect_uri")))),
         "Redirect URI does not match client registration."
     );
     anyhow::ensure!(
@@ -253,7 +256,9 @@ async fn authorization(
         "Invalid scope. Request one or more of read, write, publish and manage_users, separated by spaces. Only a client that redirects to this machine, such as konae login --browser --export-data, may ask for export_data."
     );
     anyhow::ensure!(get("state").len() <= 2048, "State is too large.");
-    Ok(client)
+    let client_name = client["client_name"].as_str().context("Client registration has no name.")?.to_owned();
+    let redirect = url::Url::parse(get("redirect_uri")).context("Invalid redirect URI.")?;
+    Ok(RegisteredAuthorization { client_name, redirect })
 }
 
 pub(crate) fn owner_login_path() -> &'static str {
@@ -268,10 +273,8 @@ async fn authorize_page(
     if !valid_owner_host(&state, &headers).await {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let client = match authorization(&state, &headers, &a).await {
-        Ok(c) => c,
-        // A browser gets the same words on a page with a way back; an agent
-        // or script keeps the JSON answer.
+    let authorization = match authorization(&state, &headers, &a).await {
+        Ok(authorization) => authorization,
         Err(e) if wants_html(&headers) => return refusal_page(&host_of(&origin(&state, &headers)), &e.to_string()),
         Err(e) => return oauth_error("invalid_request", &e.to_string()),
     };
@@ -293,45 +296,22 @@ async fn authorize_page(
                 .into_response();
         }
     };
-    let csrf = crate::digest(format!("{}:{}", state.setup_key, owner.id).as_bytes());
-    let fields = a
-        .iter()
-        .map(|(key, value)| {
-            format!(
-                "<input type=hidden name=\"{}\" value=\"{}\">",
-                escape(key),
-                escape(value)
-            )
-        })
-        .collect::<String>();
-    // authorization() already matched redirect_uri against the registration.
-    let destination = url::Url::parse(a.get("redirect_uri").map(String::as_str).unwrap_or(""))
-        .ok()
-        .and_then(|url| {
-            url.host_str().map(|host| match url.port() {
-                Some(port) => format!("{host}:{port}"),
-                None => host.to_owned(),
-            })
-        })
-        .unwrap_or_default();
-    // Chromium applies form-action to the whole redirect chain after Allow.
-    // Cursor's registered callback returns a 308 to another origin, which an
+    let csrf = consent_token(&state.setup_key, &owner.id);
     let pub_origin = origin(&state, &headers);
-    let lifetime = match token_lifetime_ms(a.get("redirect_uri").map(String::as_str).unwrap_or("")) {
-        Ok(86_400_000) => "24 hours",
-        Ok(_) => "One hour",
+    let ttl_ms = match token_lifetime_ms(authorization.redirect.as_str()) {
+        Ok(ttl_ms) => ttl_ms,
         Err(e) => return oauth_error("server_error", &e.to_string()),
     };
     let body = consent_page(&Consent {
-        client: client["client_name"].as_str().unwrap(),
-        destination: &destination,
+        client: &authorization.client_name,
+        destination: &host_port(&authorization.redirect),
         scopes: a.get("scope").unwrap(),
         owner: owner.display.as_deref(),
         installation: &host_of(&pub_origin),
         authorize: &format!("{pub_origin}/oauth/authorize"),
-        fields: &fields,
+        parameters: &a,
         csrf: &csrf,
-        lifetime,
+        ttl_ms,
     });
     let csp = owner_page_policy();
     (
@@ -355,8 +335,16 @@ fn wants_html(headers: &HeaderMap) -> bool {
 fn host_of(origin: &str) -> String {
     url::Url::parse(origin)
         .ok()
-        .and_then(|u| u.host_str().map(|h| match u.port() { Some(p) => format!("{h}:{p}"), None => h.to_owned() }))
+        .map(|url| host_port(&url))
         .unwrap_or_default()
+}
+
+fn host_port(url: &url::Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
 }
 
 fn owner_page_policy() -> String {
@@ -394,11 +382,9 @@ struct Consent<'a> {
     owner: Option<&'a str>,
     installation: &'a str,
     authorize: &'a str,
-    /// Hidden inputs, already escaped.
-    fields: &'a str,
+    parameters: &'a HashMap<String, String>,
     csrf: &'a str,
-    /// How long the token lasts, as the page says it.
-    lifetime: &'a str,
+    ttl_ms: u64,
 }
 
 fn scope_meaning(scope: &str) -> (&'static str, &'static str) {
@@ -413,6 +399,10 @@ fn scope_meaning(scope: &str) -> (&'static str, &'static str) {
 }
 
 fn consent_page(c: &Consent) -> String {
+    let fields = c.parameters.iter().map(|(name, value)| {
+        format!("<input type=hidden name=\"{}\" value=\"{}\">", escape(name), escape(value))
+    }).collect::<String>();
+    let lifetime = if c.ttl_ms == 86_400_000 { "24 hours" } else { "One hour" };
     let scopes = c
         .scopes
         .split_whitespace()
@@ -445,11 +435,13 @@ fn consent_page(c: &Consent) -> String {
         destination = escape(c.destination),
         client = escape(c.client),
         authorize = escape(c.authorize),
-        fields = c.fields,
         csrf = c.csrf,
         installation = escape(c.installation),
-        lifetime = c.lifetime,
     )
+}
+
+fn consent_token(setup_key: &str, owner: &str) -> String {
+    crate::digest(format!("{setup_key}:{owner}").as_bytes())
 }
 
 async fn authorize(
@@ -464,14 +456,11 @@ async fn authorize(
         return StatusCode::FORBIDDEN.into_response();
     }
     let result: Result<String> = async {
-        authorization(&state, &headers, &a).await?;
+        let RegisteredAuthorization { mut redirect, .. } = authorization(&state, &headers, &a).await?;
         let owner = mcp::authenticate_owner(&state, &headers)?
             .ok_or_else(|| anyhow::anyhow!("Sign in first."))?;
         anyhow::ensure!(
-            a.get("csrf")
-                == Some(&crate::digest(
-                    format!("{}:{}", state.setup_key, owner.id).as_bytes()
-                )),
+            a.get("csrf") == Some(&consent_token(&state.setup_key, &owner.id)),
             "Invalid consent token."
         );
         let code = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -482,7 +471,6 @@ async fn authorize(
             issue_code(transaction, &client_id, &code, &body)?;
             Ok(code)
         }).await?;
-        let mut redirect = url::Url::parse(a.get("redirect_uri").unwrap())?;
         redirect
             .query_pairs_mut()
             .append_pair("code", &code)
@@ -656,7 +644,7 @@ mod tests {
         let cookie = cookie_of(&signup).unwrap();
         let callback = "https://www.cursor.com/agents/mcp/oauth/callback";
         let client = json!({"client_name":"Cursor", "redirect_uris":[callback]});
-        mcp::store(&state).unwrap().execute(
+        crate::database::store(&state).unwrap().execute(
             "INSERT INTO oauth_clients(id,body,created) VALUES (?1,?2,?3)",
             params!["cursor", client.to_string(), now_ms()],
         ).unwrap();
@@ -722,7 +710,7 @@ mod tests {
         let loopback = "http://127.0.0.1:49152/callback";
         let remote = "https://client.example/callback";
         for (id, redirect) in [("cli", loopback), ("remote", remote)] {
-            mcp::store(&state).unwrap().execute(
+            crate::database::store(&state).unwrap().execute(
                 "INSERT INTO oauth_clients(id,body,created) VALUES (?1,?2,?3)",
                 params![id, json!({"client_name":id, "redirect_uris":[redirect]}).to_string(), now_ms()],
             ).unwrap();
@@ -776,7 +764,7 @@ mod tests {
         let token: Value = serde_json::from_slice(&axum::body::to_bytes(token.into_body(), usize::MAX).await.unwrap()).unwrap();
         assert_eq!(token["expires_in"], 86_400);
         assert_eq!(token["scope"], "read publish export_data");
-        let expires: u64 = mcp::store(&state).unwrap()
+        let expires: u64 = crate::database::store(&state).unwrap()
             .query_row("SELECT expires FROM credentials WHERE client='cli'", [], |r| r.get(0)).unwrap();
         assert!(expires > now_ms() + 86_000_000);
     }

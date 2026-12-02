@@ -397,6 +397,16 @@
    "sentence": "dist/ holds 16.1 MiB. A Build Artifact holds at most 16 MiB. The largest files are big.bin (16.0 MiB), index.html (40.2 KiB) and runtime.js (29.3 KiB)."
   },
   {
+   "case": "tied artifact sizes order paths by UTF-8 bytes",
+   "limit": "artifact",
+   "files": {
+    "𐀀.bin": 8388608,
+    ".bin": 8388608,
+    "index.html": 1
+   },
+   "sentence": "dist/ holds 16.1 MiB. A Build Artifact holds at most 16 MiB. The largest files are .bin (8.0 MiB), 𐀀.bin (8.0 MiB) and index.html (1 byte)."
+  },
+  {
    "case": "a release one byte over",
    "limit": "release",
    "bytes": 26000001,

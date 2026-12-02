@@ -621,7 +621,6 @@ fn pss_salt<T: HasPublic>(
 
 fn sign_hmac(bytes: &[u8], digest: MessageDigest, data: &[u8]) -> CryptoResult<Vec<u8>> {
     let key = map_operation(PKey::hmac(bytes))?;
-    // OpenSSL's HMAC provider uses the streaming EVP calls.
     let mut signer = map_operation(Signer::new(digest, &key))?;
     map_operation(signer.update(data))?;
     map_operation(signer.sign_to_vec())

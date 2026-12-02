@@ -50,8 +50,6 @@ impl ExternalState {
     }
 }
 
-/// Owns access to one recovered database. Borrowing the writer serializes
-/// local reads, mutations, snapshot publication and lease renewal.
 pub struct Writer {
     repository: Repository,
     lease: Lease,
@@ -224,8 +222,6 @@ impl Writer {
         Ok(())
     }
 
-    /// Runs one trusted Kernel transaction. Its result becomes visible after
-    /// the committed frames are reachable through the fenced S3 head.
     pub async fn write<T>(
         &mut self,
         work: impl FnOnce(&Transaction<'_>) -> Result<T>,
@@ -375,7 +371,6 @@ impl Writer {
         Ok(sequence)
     }
 
-    /// The owner's loop calls this between transactions and while idle.
     pub async fn maintain(&mut self) -> Result<()> {
         self.maintain_lease().await?;
         if !self.external.active.load(Ordering::Acquire) && self.snapshot_due()? {
@@ -441,7 +436,6 @@ impl Writer {
         Ok(())
     }
 
-    /// Replaces the local SQLite image and its app cut while admission is closed.
     pub async fn replace_with_app_cut(
         &mut self,
         image: &Path,

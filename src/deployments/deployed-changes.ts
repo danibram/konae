@@ -8,12 +8,15 @@ export function releasedAt(deployment: Released): number {
   return deployment.releasedAt ?? deployment.createdAt;
 }
 
-export function ownerStorage(ownerId: string, storage: Storage = localStorage) {
+export function ownerStorage(ownerId: string, storage?: Storage) {
   const key = (name: string) => `konae:owner:${encodeURIComponent(ownerId)}:${name}`;
+  const store = () => storage === undefined ? localStorage : storage;
   return {
-    getItem: (name: string) => storage.getItem(key(name)),
-    setItem: (name: string, value: string) => storage.setItem(key(name), value),
-    removeItem: (name: string) => storage.removeItem(key(name)),
+    getItem(name: string) {
+      try { return store().getItem(key(name)); } catch { return null; }
+    },
+    setItem: (name: string, value: string) => store().setItem(key(name), value),
+    removeItem: (name: string) => store().removeItem(key(name)),
   };
 }
 

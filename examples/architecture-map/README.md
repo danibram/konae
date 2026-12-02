@@ -1,6 +1,6 @@
 # The architecture map
 
-A static Konae app showing the complete running architecture and proposed additions. The first Mermaid diagram in `docs/architecture.md` is the source for `kernel-architecture.svg`. Regenerate that image when the diagram changes. Blue boxes mark implemented shared services. Orange boxes mark proposed capabilities.
+This static Konae app shows the running architecture. Its `kernel-architecture.svg` comes from [Complete architecture](../../docs/architecture.md#complete-architecture). Regenerate it when that Mermaid diagram changes. Blue boxes mark shared Kernel services.
 
 Publish it from the repository root, with an owner account on the installation:
 

@@ -121,10 +121,9 @@ def exercise(args, report):
                 and endpoint.netloc == f"127.0.0.1:{endpoint.port}" and endpoint.path in {"", "/"}
                 and not endpoint.query and not endpoint.fragment, "need-dedicated-loopback-endpoint")
         port = endpoint.port
-        # The AWS client initializes its TLS roots even for a loopback relay.
-        certs = Path("/etc/ssl/cert.pem").resolve(strict=True)
-        reads = [certs]
-        credentials = {"SSL_CERT_FILE": str(certs), "KONAE_S3_BUCKET": location.netloc, "KONAE_S3_ENDPOINT": args.endpoint,
+        aws_tls_roots = Path("/etc/ssl/cert.pem").resolve(strict=True)
+        reads = [aws_tls_roots]
+        credentials = {"SSL_CERT_FILE": str(aws_tls_roots), "KONAE_S3_BUCKET": location.netloc, "KONAE_S3_ENDPOINT": args.endpoint,
                        "KONAE_S3_REGION": args.region, "KONAE_S3_PATH_STYLE": "1"}
         for key in ["KONAE_S3_ACCESS_KEY", "KONAE_S3_SECRET_KEY"]:
             credentials[key] = os.environ.get(key, "")
@@ -174,9 +173,12 @@ def exercise(args, report):
         loaded = restricted(binary, root, ["drill-check"], env)
         require(loaded.returncode == 0, "isolated-health-check-failed")
         check = json.loads(loaded.stdout)
-        require(check["loadedDeployments"] == report["deployments"], "deployment-count-mismatch")
-        require(re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?", check["version"]), "unknown-version")
-        report.update(version=check["version"], workerlessHealth=True)
+        require(isinstance(check, dict), "invalid-health-check")
+        deployments = check.get("loadedDeployments")
+        require(type(deployments) is int and deployments == report["deployments"], "deployment-count-mismatch")
+        version = check.get("version")
+        require(isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?", version), "unknown-version")
+        report.update(version=version, workerlessHealth=True)
 
 
 def main():
@@ -205,7 +207,6 @@ def main():
     except DrillFailure as error:
         report.update(result="failed", reason=str(error))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, KeyboardInterrupt) as error:
-        # Paths and child output can identify applications or credentials.
         report.update(result="failed", reason=type(error).__name__)
     report["durationSeconds"] = round(time.monotonic() - start, 3)
     print(json.dumps(report, sort_keys=True))

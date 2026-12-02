@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const fixtureEnvironment = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"].flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
+export const fixtureEnvironment = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "RUST_MIN_STACK"].flatMap((name) => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
 export async function testInstallation(binary, settings = {}) {
   const root = settings.root ?? await mkdtemp(join(tmpdir(), "konae-gate27-"));
   const portAllocator = Bun.serve({ port: settings.port ?? 0, hostname: "127.0.0.1", fetch: () => new Response() });

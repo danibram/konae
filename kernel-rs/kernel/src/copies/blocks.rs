@@ -17,8 +17,7 @@ pub(crate) fn source_identity(source: &Source) -> Option<&str> {
     }
 }
 
-/// Resolve existing ancestors before checking where a new repository will live.
-pub(super) fn effective(path: &Path) -> Result<std::path::PathBuf> {
+pub(super) fn resolve_existing_ancestors(path: &Path) -> Result<std::path::PathBuf> {
     let path = std::path::absolute(path)?;
     let mut resolved = std::path::PathBuf::new();
     for component in path.components() {
@@ -48,8 +47,8 @@ pub(super) fn targets(data: &Path, s3: bool, keyed: bool) -> Result<Vec<Target>>
             Some(id) != remote.as_deref(),
             "Give each v3 repository its own ID."
         );
-        let data = effective(data)?;
-        let actual = effective(&path)?;
+        let data = resolve_existing_ancestors(data)?;
+        let actual = resolve_existing_ancestors(&path)?;
         for component in actual.components() {
             if let Some(name) = component.as_os_str().to_str() {
                 ensure!(

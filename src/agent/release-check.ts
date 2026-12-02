@@ -47,7 +47,7 @@ export function releaseRefusal(program: ServerActionProgram, facts: ReleaseFacts
         return refused("call.http-off-installation", `Action ${name} calls http://${host}, which is not an app of this installation. Use https.`);
       }
     }
-    const secret = call.auth ? ("secret" in call.auth ? call.auth.secret : call.auth.key) : null;
+    const secret = call.auth?.secretName;
     if (known && secret && !known.has(secret)) {
       return refused("call.secret-unset", `Action ${name} calls with the secret ${secret}, which is not set for this project. Set it with secret_set before publishing.`);
     }

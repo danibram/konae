@@ -344,31 +344,23 @@ function checkActions(db: Database, program: ServerActionProgram, stage: "action
   const errors: ValidationError[] = [];
 
   for (const action of Object.values(program.actions)) {
-    if (action.kind === "signal" || action.kind === "call") {
-      if (stage !== "actions") continue;
+    const usesSql = action.kind !== "signal" && action.kind !== "call";
+    if (usesSql) {
       try {
-        resolveServerAction(program, action.name, syntheticInput(action), { actorId: "validation_actor", now: 0 });
+        const statement = db.prepare(action.statement);
+        statement.free();
       } catch (error) {
-        errors.push({ stage, message: `The bindings of server action ${action.name} cannot be resolved.`, detail: describe(error) });
+        errors.push({
+          stage,
+          message: `Server action ${action.name} does not prepare against ${target}.`,
+          detail: describe(error),
+        });
+        continue;
       }
-      continue;
+      for (const refused of [notifyColumnsRefusal(db, action), documentsSnapshotRefusal(db, action)]) {
+        if (refused) errors.push({ stage, message: refused.message, detail: refused.message, code: refused.code, hint: hintOf(refused.code) });
+      }
     }
-    try {
-      const statement = db.prepare(action.statement);
-      statement.free();
-    } catch (error) {
-      errors.push({
-        stage,
-        message: `Server action ${action.name} does not prepare against ${target}.`,
-        detail: describe(error),
-      });
-      continue;
-    }
-
-    const refused = notifyColumnsRefusal(db, action);
-    if (refused) errors.push({ stage, message: refused.message, detail: refused.message, code: refused.code, hint: hintOf(refused.code) });
-    const documentRefused = documentsSnapshotRefusal(db, action);
-    if (documentRefused) errors.push({ stage, message: documentRefused.message, detail: documentRefused.message, code: documentRefused.code, hint: hintOf(documentRefused.code) });
 
     if (stage !== "actions") continue;
 
@@ -383,39 +375,32 @@ function checkActions(db: Database, program: ServerActionProgram, stage: "action
       continue;
     }
 
-    const mismatch = placeholderMismatch(db, action);
+    const mismatch = usesSql ? placeholderMismatch(db, action) : null;
     if (mismatch) errors.push({ stage, message: `Server action ${action.name} ${mismatch}`, detail: action.statement });
   }
 
   return errors;
 }
 
-export function notifyColumnsRefusal(db: Database, action: ServerActionDefinition) {
+function notifyColumnsRefusal(db: Database, action: ServerActionDefinition) {
   const columns = action.kind === "mutation" ? notifyReturning(action.notify) : [];
-  if (!columns.length) return undefined;
-  try {
-    const statement = db.prepare(notifyReturningStatement(action.statement, columns));
-    const returned = statement.getColumnNames().length;
-    statement.free();
-    if (returned === columns.length) return undefined;
-  } catch {
-    // Falls through to the refusal.
-  }
-  return notifyColumnRefusal(action.name);
+  if (!returnsColumns(db, action.statement, columns)) return notifyColumnRefusal(action.name);
 }
 
-export function documentsSnapshotRefusal(db: Database, action: ServerActionDefinition) {
+function documentsSnapshotRefusal(db: Database, action: ServerActionDefinition) {
   const columns = action.issue?.snapshot ?? [];
-  if (!columns.length) return undefined;
+  if (!returnsColumns(db, action.statement, columns)) return { code: "documents.snapshot-column-unknown" as const, message: `Action ${action.name} names a Documents snapshot column its statement cannot return. Name columns returned by the mutation.` };
+}
+
+function returnsColumns(db: Database, sql: string, columns: readonly string[]): boolean {
+  if (columns.length === 0) return true;
   try {
-    const statement = db.prepare(notifyReturningStatement(action.statement, columns));
-    const returned = statement.getColumnNames().length;
-    statement.free();
-    if (returned === columns.length) return undefined;
+    const statement = db.prepare(notifyReturningStatement(sql, columns));
+    try { return statement.getColumnNames().length === columns.length; }
+    finally { statement.free(); }
   } catch {
-    // The shared refusal tells the author which declaration to correct.
+    return false;
   }
-  return { code: "documents.snapshot-column-unknown" as const, message: `Action ${action.name} names a Documents snapshot column its statement cannot return. Name columns returned by the mutation.` };
 }
 
 function divergence(fresh: Database, clone: Database): string[] {

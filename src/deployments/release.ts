@@ -1,5 +1,5 @@
 import { parseFunctionSources, validateServerArtifact, type ServerArtifact } from "../kernel/functions";
-import type { McpClient, Transfer } from "../mcp/client";
+import { McpError, type McpClient, type Transfer } from "../mcp/client";
 import { checkArtifact, checkRelease, checkSourceUpload } from "../lib/size";
 import { checkSourceFiles } from "../lib/source-rules";
 import type { SourceFiles } from "../lib/source-files";
@@ -36,24 +36,8 @@ export class SchemaChangeDeclined extends Error {
   }
 }
 
-export type ReleaseUploads = { transferId: string; sourcesTransferId?: string; observedSourcesRevision?: number };
-
 export function sourceRevisionConflict(observed: number) {
   return refusal("sources.revision-conflict", `Sources changed since revision ${observed}. Run konae pull --dir <folder>, then publish again.`);
-}
-
-export async function release<Receipt>(client: Pick<McpClient, "call">, uploads: ReleaseUploads, confirm: ConfirmSchema, onPlan?: (plan: ReleasePlan) => void): Promise<{ plan: ReleasePlan; receipt: Receipt }> {
-  const plan = await planRelease(client, uploads, onPlan);
-  const confirmation = plan.schema?.confirmation;
-  if (plan.schema && confirmation && !await confirm(plan.schema)) throw new SchemaChangeDeclined(plan.schema);
-  const receipt = await client.call<Receipt>("release_apply", { planId: plan.planId, ...(confirmation ? { confirmSchema: confirmation } : {}) });
-  return { plan, receipt };
-}
-
-export async function planRelease(client: Pick<McpClient, "call">, uploads: ReleaseUploads, onPlan?: (plan: ReleasePlan) => void): Promise<ReleasePlan> {
-  const plan = await client.call<ReleasePlan>("release_plan", uploads);
-  onPlan?.(plan);
-  return plan;
 }
 
 export type ProjectIdentity = { id: string; name: string; slug: string; manifest: Record<string, unknown> };
@@ -61,59 +45,116 @@ export type ProjectIdentity = { id: string; name: string; slug: string; manifest
 type CarriedFiles = { files: Record<string, string>; encodings?: Record<string, string> };
 
 export type ReleaseContents = {
-  project: ProjectIdentity & SourceFiles & { directories?: string[] };
+  sources: SourceFiles & { directories?: string[] };
   visibility: unknown;
   artifact: CarriedFiles & { serverArtifact?: ServerArtifact };
   serverArtifact?: ServerArtifact;
   initialSignupPolicy?: { mode: string; allowlist: string[] };
   initialModules?: Record<string, unknown>;
   contactEmail?: string;
+  observedSourcesRevision?: number;
 };
 
-export function publishProject<Receipt>(client: Pick<McpClient, "call" | "upload" | "cancel">, project: ProjectIdentity, contents: () => ReleaseContents | Promise<ReleaseContents>, confirm: ConfirmSchema, cancelFailed?: (error: unknown) => void, onPlan?: (plan: ReleasePlan) => void, observedSourcesRevision?: number | (() => number | undefined)): Promise<{ plan: ReleasePlan; receipt: Receipt }>;
-export function publishProject(client: Pick<McpClient, "call" | "upload" | "cancel">, project: ProjectIdentity, contents: () => ReleaseContents | Promise<ReleaseContents>, confirm: ConfirmSchema, cancelFailed: (error: unknown) => void, onPlan: ((plan: ReleasePlan) => void) | undefined, observedSourcesRevision: number | (() => number | undefined) | undefined, apply: false, registerProject: false): Promise<{ plan: ReleasePlan }>;
-export function publishProject<Receipt>(client: Pick<McpClient, "call" | "upload" | "cancel">, project: ProjectIdentity, contents: () => ReleaseContents | Promise<ReleaseContents>, confirm: ConfirmSchema, cancelFailed: (error: unknown) => void, onPlan: ((plan: ReleasePlan) => void) | undefined, observedSourcesRevision: number | (() => number | undefined) | undefined, apply: boolean, registerProject?: boolean): Promise<{ plan: ReleasePlan; receipt?: Receipt }>;
-export async function publishProject<Receipt>(
-  client: Pick<McpClient, "call" | "upload" | "cancel">,
-  project: ProjectIdentity,
-  contents: () => ReleaseContents | Promise<ReleaseContents>,
-  confirm: ConfirmSchema,
-  cancelFailed: (error: unknown) => void = () => {},
-  onPlan?: (plan: ReleasePlan) => void,
-  observedSourcesRevision?: number | (() => number | undefined),
-  apply = true,
-  registerProject = true,
-): Promise<{ plan: ReleasePlan; receipt?: Receipt }> {
-  if (registerProject) await client.call("project_create", { projectId: project.id, name: project.name, slug: project.slug, manifest: project.manifest });
-  const { project: sent, visibility, artifact: built, serverArtifact: suppliedServer, initialSignupPolicy, initialModules, contactEmail } = await contents();
+type ReleaseClient = Pick<McpClient, "call" | "upload" | "cancel">;
+type ReleaseRequest = {
+  project: ProjectIdentity;
+  prepare: () => ReleaseContents | Promise<ReleaseContents>;
+  onPlan?: (plan: ReleasePlan) => void;
+  onApplying?: (plan: ReleasePlan) => void | Promise<void>;
+  onCancelFailed?: (error: unknown) => void;
+};
+
+export type ReleaseReceipt<Receipt> = {
+  planId: string;
+  projectId: string;
+  receipt: Receipt | null;
+  sourcesRevision: number | null;
+};
+
+export async function readRelease<Receipt>(
+  client: Pick<ReleaseClient, "call">,
+  plan: Pick<ReleasePlan, "planId" | "projectId">,
+) {
+  const result = await client.call<ReleaseReceipt<Receipt>>("release_read", { projectId: plan.projectId, planId: plan.planId });
+  if (result?.planId !== plan.planId || result.projectId !== plan.projectId) throw new Error("Release read-back returned a different plan.");
+  if (result.receipt === null) return null;
+  if (!result.receipt || result.sourcesRevision === null || !Number.isSafeInteger(result.sourcesRevision)) throw new Error("Release read-back returned an incomplete receipt.");
+  return { receipt: result.receipt, sourcesRevision: result.sourcesRevision };
+}
+
+export class ReleaseOutcomeUnknown extends Error {
+  constructor(readonly plan: ReleasePlan, cause: unknown) {
+    super(`Release plan ${plan.planId} has no observed outcome. Check it with release_read before publishing again. ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = "ReleaseOutcomeUnknown";
+  }
+}
+
+export type PublishedRelease<Receipt> = { plan: ReleasePlan; receipt: Receipt; sourcesRevision: number | null };
+
+export async function publishProject<Receipt>(client: ReleaseClient, request: ReleaseRequest & { confirm: ConfirmSchema }): Promise<PublishedRelease<Receipt>> {
+  const { id, name, slug, manifest } = request.project;
+  await client.call("project_create", { projectId: id, name, slug, manifest });
+  const contents = await request.prepare();
+  return withReleasePlan(client, contents, request, async (plan) => {
+    const confirmation = plan.schema?.confirmation;
+    if (plan.schema && confirmation && !await request.confirm(plan.schema)) throw new SchemaChangeDeclined(plan.schema);
+    await request.onApplying?.(plan);
+    try {
+      const receipt = await client.call<Receipt>("release_apply", { planId: plan.planId, ...(confirmation ? { confirmSchema: confirmation } : {}) });
+      return { plan, receipt, sourcesRevision: null };
+    } catch (error) {
+      let observed;
+      try {
+        observed = await readRelease<Receipt>(client, plan);
+      } catch (observation) {
+        throw new ReleaseOutcomeUnknown(plan, observation);
+      }
+      if (observed) return { plan, ...observed };
+      if (error instanceof McpError && error.toolFailure) throw error;
+      throw new ReleaseOutcomeUnknown(plan, error);
+    }
+  });
+}
+
+export async function planProject(client: ReleaseClient, request: ReleaseRequest) {
+  const contents = await request.prepare();
+  return withReleasePlan(client, contents, request, (plan) => ({ plan, observedSourcesRevision: contents.observedSourcesRevision }));
+}
+
+async function withReleasePlan<T>(client: ReleaseClient, contents: ReleaseContents, request: ReleaseRequest, usePlan: (plan: ReleasePlan) => T | Promise<T>): Promise<T> {
+  const { project } = request;
+  const { sources: source, visibility, artifact: built, serverArtifact: suppliedServer, initialSignupPolicy, initialModules, contactEmail, observedSourcesRevision } = contents;
   const { serverArtifact: builtServer, ...artifact } = built;
   const serverArtifact = suppliedServer ?? builtServer;
-  validateServerArtifact(parseFunctionSources(sent.files["functions.json"], sent.files["crons.json"]), serverArtifact);
+  validateServerArtifact(parseFunctionSources(source.files["functions.json"], source.files["crons.json"]), serverArtifact);
   const sources: SourceFiles & { directories: string[] } = {
-    files: sent.files,
-    ...(sent.encodings && Object.keys(sent.encodings).length ? { encodings: sent.encodings } : {}),
-    directories: sent.directories ?? [],
+    files: source.files,
+    ...(source.encodings && Object.keys(source.encodings).length ? { encodings: source.encodings } : {}),
+    directories: source.directories ?? [],
   };
   checkSourceFiles(sources);
-  buildProjectEntries(sent);
+  buildProjectEntries(source);
   checkArtifact(artifact);
-  const identity = { id: sent.id, name: sent.name, slug: sent.slug, manifest: sent.manifest };
+  const identity = { id: project.id, name: project.name, slug: project.slug, manifest: project.manifest };
   const payload = new TextEncoder().encode(JSON.stringify({ project: identity, visibility, artifact, ...(serverArtifact ? { serverArtifact } : {}), ...(initialSignupPolicy ? { initialSignupPolicy } : {}), ...(initialModules ? { initialModules } : {}), ...(contactEmail ? { contactEmail } : {}) }));
   checkRelease(payload);
   const sourceBytes = new TextEncoder().encode(JSON.stringify(sources));
   checkSourceUpload(sourceBytes.length);
   const transfers: Transfer[] = [];
+  let preserve = false;
   try {
     const sourcesTransfer = await client.upload(sourceBytes, project.id);
     transfers.push(sourcesTransfer);
     const releaseTransfer = await client.upload(payload, project.id);
     transfers.push(releaseTransfer);
-    const observed = typeof observedSourcesRevision === "function" ? observedSourcesRevision() : observedSourcesRevision;
-    const uploads = { transferId: releaseTransfer.transferId, sourcesTransferId: sourcesTransfer.transferId, observedSourcesRevision: observed };
-    if (!apply) return { plan: await planRelease(client, uploads, onPlan) };
-    return await release<Receipt>(client, uploads, confirm, onPlan);
+    const plan = await client.call<ReleasePlan>("release_plan", { transferId: releaseTransfer.transferId, sourcesTransferId: sourcesTransfer.transferId, observedSourcesRevision });
+    request.onPlan?.(plan);
+    return await usePlan(plan);
+  } catch (error) {
+    preserve = error instanceof ReleaseOutcomeUnknown;
+    throw error;
   } finally {
-    for (const transfer of transfers) await client.cancel(transfer.transferId).catch(cancelFailed);
+    if (!preserve) for (const transfer of transfers) await client.cancel(transfer.transferId).catch((error: unknown) => request.onCancelFailed?.(error));
   }
 }
 

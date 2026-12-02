@@ -58,7 +58,7 @@ pub async fn accept_ftps_staged(
             let directory = crate::layout::files(&state.data_root, &deployment.id);
             let mut index = read_file_index(&directory).await
                 .map_err(|_| anyhow::anyhow!("File index is invalid."))?;
-            check_upload_room(&state, &deployment.id, &index, size).await?;
+            check_file_room(&state, &deployment.id, &index, size).await?;
             authorize()?;
             state.files.store.put(&deployment.id, &id, &staged_bytes).await?;
             let row_id = id.clone();
@@ -104,7 +104,7 @@ pub async fn accept_ftps_staged(
         authorize()?;
         let directory = crate::layout::files(&state.data_root, &deployment.id);
         let mut files = read_file_index(&directory).await.map_err(|_| anyhow::anyhow!("File index is invalid."))?;
-        check_upload_room(state, &deployment.id, &files, size).await?;
+        check_file_room(state, &deployment.id, &files, size).await?;
         let mut connection = journal_create(state, deployment)?;
         connection.execute_batch("PRAGMA synchronous=FULL;")?;
         {
@@ -114,9 +114,7 @@ pub async fn accept_ftps_staged(
         }
         drop(connection);
         files.insert(0, metadata);
-        tokio::fs::create_dir_all(&directory).await?;
-        write_index_durable(&directory.join("index.json"), &serde_json::to_vec_pretty(&files)?).await?;
-        super::invalidate_file_index(&directory);
+        write_durable_index(&directory, &files).await?;
         let indexed = journal_create(state, deployment)?.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [upload_id])?;
         anyhow::ensure!(indexed == 1, "FTPS receipt disappeared before indexing.");
         state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
@@ -138,29 +136,13 @@ pub async fn accept_ftps_staged(
     }
 }
 
-async fn check_upload_room(state: &AppState, app: &str, files: &[Value], size: u64) -> anyhow::Result<()> {
-    if let Some(refused) = file_room(state, app, files, size).await {
-        let body = axum::body::to_bytes(refused.into_body(), 4096).await.unwrap_or_default();
-        let message = serde_json::from_slice::<Value>(&body).ok()
-            .and_then(|body| body["error"].as_str().map(ToOwned::to_owned))
-            .unwrap_or_else(|| "Files quota or count limit reached.".to_owned());
-        anyhow::bail!("{message}");
-    }
-    Ok(())
-}
-
 async fn install_confirmed_index(
     state: &AppState,
     app: &str,
     directory: &Path,
     index: &[Value],
 ) -> anyhow::Result<()> {
-    let result = async {
-        tokio::fs::create_dir_all(directory).await?;
-        write_index_durable(&directory.join("index.json"), &serde_json::to_vec_pretty(index)?).await?;
-        super::invalidate_file_index(directory);
-        Ok(())
-    }.await;
+    let result = write_durable_index(directory, index).await;
     if result.is_err() {
         state.app_recovery.mark_unavailable(app);
     }
@@ -264,13 +246,7 @@ pub async fn reconcile_ftps_uploads(
         return install_confirmed_index(state, &deployment.id, &directory, &files).await;
     }
     if changed {
-        tokio::fs::create_dir_all(&directory).await?;
-        write_index_durable(
-            &directory.join("index.json"),
-            &serde_json::to_vec_pretty(&files)?,
-        )
-        .await?;
-        super::invalidate_file_index(&directory);
+        write_durable_index(&directory, &files).await?;
     }
     let db = crate::app_recovery::open_read_write(&db_path)?;
     db.execute_batch("PRAGMA synchronous=FULL;")?;
@@ -343,21 +319,20 @@ fn blob_is_journaled(
     )?)
 }
 
-async fn write_index_durable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+async fn write_durable_index(directory: &Path, files: &[Value]) -> anyhow::Result<()> {
     use tokio::io::AsyncWriteExt;
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("File index has no parent directory."))?;
-    tokio::fs::create_dir_all(parent).await?;
-    let temp = path.with_file_name(format!(".index.json.tmp-{}", Uuid::new_v4()));
+    tokio::fs::create_dir_all(directory).await?;
+    let bytes = serde_json::to_vec_pretty(files)?;
+    let temp = directory.join(format!(".index.json.tmp-{}", Uuid::new_v4()));
     let mut file = tokio::fs::File::create(&temp).await?;
-    file.write_all(bytes).await?;
+    file.write_all(&bytes).await?;
     file.sync_all().await?;
     drop(file);
-    tokio::fs::rename(&temp, path).await?;
-    let parent = parent.to_owned();
+    tokio::fs::rename(&temp, directory.join("index.json")).await?;
+    let parent = directory.to_owned();
     tokio::task::spawn_blocking(move || std::fs::File::open(parent)?.sync_all())
         .await
         .map_err(std::io::Error::other)??;
+    super::invalidate_file_index(directory);
     Ok(())
 }

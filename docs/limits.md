@@ -36,7 +36,7 @@ The Validation Gate and the Kernel both enforce the declaration limits. The Kern
 | Statement time | 2 seconds, checked between SQLite steps |
 | `LIKE` or `GLOB` pattern | 500 bytes |
 | One value | 2 MiB |
-| SQLite memory, all apps together | Half of available memory, including Linux cgroup limits. 256 MiB when unknown, or `KONAE_SQLITE_HEAP_BYTES`. A statement past it fails with SQLite's out-of-memory error. See [SQLite memory](#sqlite-memory) |
+| SQLite memory, all apps together | Half the detected memory capacity at startup. Uses 256 MiB when capacity is unknown. Override with `KONAE_SQLITE_HEAP_BYTES`. A statement past it fails with SQLite's out-of-memory error. See [SQLite memory](#sqlite-memory) |
 | App database | 256 MiB |
 | Accounts database, `identity.sqlite` | 64 MiB |
 | Usage store, `usage.sqlite` | 128 MiB |
@@ -44,7 +44,7 @@ The Validation Gate and the Kernel both enforce the declaration limits. The Kern
 
 ### SQLite memory
 
-The SQLite memory figure is one for the whole process. While one statement holds SQLite at the ceiling, other apps' statements can fail with out-of-memory too. The process stays up. The installation's own stores, owner sign-in and the mail queue, share the figure.
+SQLite shares one ceiling across the process, including app databases, the installation's stores, owner sign-in and the mail queue. When SQLite reaches that ceiling, a statement can fail with an out-of-memory error and the process can keep serving. The automatic setting uses half the lowest value it detects among physical RAM and the Linux cgroup limits visible at startup. The process also uses memory outside SQLite.
 
 ## Requests and rates
 
