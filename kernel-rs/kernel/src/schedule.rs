@@ -650,7 +650,11 @@ mod tests {
         assert_eq!(rig.released(), 1);
         let second = run_manually(&rig.state, &deployment, "holds.release").await.unwrap();
         assert_eq!(second["changes"], 0);
-        assert_eq!(rig.runs().len(), 2);
+        let first_day = usage::day(answer["at"].as_u64().unwrap());
+        let last_day = usage::day(second["at"].as_u64().unwrap());
+        let path = crate::layout::usage(&rig.root, &rig.id);
+        let usage = usage::read_usage(&path, &first_day, &last_day).unwrap();
+        assert_eq!(usage["scheduled"].as_array().unwrap().len(), 2);
         let live = AppState { execution_mode: crate::execution::ExecutionMode::Live, ..rig.state.clone() };
         assert_eq!(run_manually(&live, &deployment, "holds.release").await.unwrap_err().to_string(), "Manual schedule runs are available only in local test mode.");
     }

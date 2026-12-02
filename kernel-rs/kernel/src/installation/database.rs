@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags, Transaction};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 pub use crate::app_recovery::ProtectedConnection;
 
@@ -34,13 +34,12 @@ pub async fn read<T: Send + 'static>(
     state: &crate::AppState,
     work: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let id = crate::app_recovery::storage::INSTALLATION_ID;
-    state.app_recovery.ensure_available(id)?;
-    if let Some(database) = state.app_recovery.database(id) {
+    let path = path(&state.data_root);
+    if let Some(database) = state.app_recovery.database_for_path(&path)? {
+        let _local_read = database.begin_local_read().await;
         return database.read(work).await;
     }
 
-    let path = path(&state.data_root);
     tokio::task::spawn_blocking(move || {
         let connection = open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let result = work(&connection)?;
@@ -53,20 +52,22 @@ pub async fn transaction<T: Send + 'static>(
     state: &crate::AppState,
     work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    let id = crate::app_recovery::storage::INSTALLATION_ID;
-    state.app_recovery.ensure_available(id)?;
-    if let Some(database) = state.app_recovery.database(id) {
+    let path = path(&state.data_root);
+    if let Some(database) = state.app_recovery.database_for_path(&path)? {
         return database.write(work).await;
     }
 
-    let path = path(&state.data_root);
     tokio::task::spawn_blocking(move || {
         let mut connection = open_path(path)?;
-        let transaction = connection.transaction()?;
+        let transaction = local_write_transaction(&mut connection)?;
         let result = work(&transaction)?;
         transaction.commit()?;
         Ok(result)
     }).await?
+}
+
+fn local_write_transaction(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    connection.transaction_with_behavior(TransactionBehavior::Immediate)
 }
 
 fn quoted(name: &str) -> String { format!("\"{}\"", name.replace('"', "\"\"")) }
@@ -203,6 +204,78 @@ mod tests {
         drop((db, owners, mcp));
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn local_write_transactions_acquire_the_writer_lock_before_running_work() {
+        let path = std::env::temp_dir().join(format!("konae-immediate-{}.sqlite", uuid::Uuid::new_v4()));
+        let mut first = Connection::open(&path).unwrap();
+        let mut second = Connection::open(&path).unwrap();
+        first.busy_timeout(std::time::Duration::from_millis(20)).unwrap();
+        second.busy_timeout(std::time::Duration::from_millis(20)).unwrap();
+        first.execute_batch("CREATE TABLE value (n INTEGER)").unwrap();
+        let transaction = local_write_transaction(&mut first).unwrap();
+        assert!(local_write_transaction(&mut second).is_err());
+        drop(transaction);
+        local_write_transaction(&mut second).unwrap().rollback().unwrap();
+        drop((first, second));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires isolated loopback S3 from tests/smoke/with-minio.py"]
+    async fn installation_database_routes_by_path_and_waits_for_the_writer() -> Result<()> {
+        use crate::app_recovery::storage::INSTALLATION_ID;
+        use crate::file_store::{S3Settings, s3_client};
+        use konae_backup::database_log::{Database, Repository};
+        use std::{sync::Arc, time::Duration};
+
+        let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
+        ensure!(url::Url::parse(&endpoint)?.host_str() == Some("127.0.0.1"), "Test requires loopback S3.");
+        let settings = S3Settings {
+            endpoint,
+            region: "us-east-1".into(),
+            bucket: std::env::var("KONAE_TEST_S3_BUCKET")?,
+            access_key: std::env::var("KONAE_TEST_S3_ACCESS_KEY")?,
+            secret_key: std::env::var("KONAE_TEST_S3_SECRET_KEY")?,
+            path_style: true,
+        };
+        let key = Arc::new(konae_backup::CopyKey::derive("installation database test fixture"));
+        let protect = async |state: &crate::AppState, destination: PathBuf| -> Result<Database> {
+            let seed = state.data_root.join("seed.sqlite");
+            Connection::open(&seed)?.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('protected');")?;
+            std::fs::create_dir_all(destination.parent().context("Database path needs a parent.")?)?;
+            let repository = Repository::new(
+                s3_client(&settings), settings.bucket.clone(),
+                &format!("test-installation-{}", uuid::Uuid::new_v4().simple()),
+                key.clone(), Duration::from_secs(15),
+            )?;
+            let database = Database::create(repository.clone(), seed, destination.clone()).await?;
+            state.app_recovery.install_database(INSTALLATION_ID.into(), destination, repository, database.clone())?;
+            Ok(database)
+        };
+
+        let legacy = crate::accounts::tests::fixture(crate::auth::Verification::Local, false);
+        let app = protect(&legacy.state, crate::layout::database(&legacy.root, INSTALLATION_ID)).await?;
+        transaction(&legacy.state, |tx| {
+            tx.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('installation');")?;
+            Ok(())
+        }).await?;
+        let value = |db: &Connection| -> Result<String> {
+            Ok(db.query_row("SELECT value FROM fixture", [], |row| row.get(0))?)
+        };
+        assert_eq!(read(&legacy.state, value).await?, "installation");
+        assert_eq!(app.read(value).await?, "protected");
+
+        let installed = crate::accounts::tests::fixture(crate::auth::Verification::Local, false);
+        let database = protect(&installed.state, path(&installed.root)).await?;
+        let writer = database.begin_external_commit().await?;
+        let owner_read = read(&installed.state, value);
+        tokio::pin!(owner_read);
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut owner_read).await.is_err());
+        writer.finish();
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), owner_read).await??, "protected");
+        Ok(())
+    }
 }
 
 /// Owns the recovery writer for one offline installation operation.
@@ -233,13 +306,13 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
 }
 
 /// Transfer payloads and in-flight grants cannot outlive recovery of their metadata.
-pub fn retire_recovered_work(root: &Path) -> Result<()> {
+pub fn retire_recovered_work(root: &Path, installation: &super::Installation) -> Result<()> {
     let mut db = open(root)?;
     let tx = db.transaction()?;
-    for table in ["transfers", "app_oauth_codes", "app_oauth_tokens", "plans", "source_read_requests", "package_imports",
-        "conversation_live_authority", "conversation_execution_leases", "conversation_stop_requests"] {
+    for table in ["transfers", "app_oauth_codes", "app_oauth_tokens"] {
         if crate::table_exists(&tx, table)? { tx.execute(&format!("DELETE FROM {table}"), [])?; }
     }
+    (installation.retire_work)(&tx)?;
     if crate::table_exists(&tx, "jobs")? {
         tx.execute("UPDATE jobs SET state='failed', error_kind='delivery-uncertain', link_nonce=NULL, link_sealed=NULL,
             leased_until=NULL WHERE state='pending' AND leased_until IS NOT NULL", [])?;

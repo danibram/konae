@@ -900,6 +900,8 @@ def publication_import(args, root):
     target = s3_env(live, os.environ['KONAE_TEST_S3_ENDPOINT'], True)
     app_id = 'import_publication'
     with server(args.konae, target) as (port, _):
+        reports = CUT['wait'](lambda: CUT['complete'](port), 'First copy after bootstrap did not finish', 60)
+        require(any(report['kind'] == 's3' for report in reports), 'Bootstrap did not write an S3 copy')
         cookie = APP['owner_cookie'](port)
         model = publish_app(port, cookie, app_id, save_draft=False)
         release = model['release']
@@ -960,6 +962,8 @@ def publication_import(args, root):
         with closing(sqlite3.connect(backup.as_uri() + '?mode=ro', uri=True)) as db:
             require(db.execute('SELECT body FROM entries').fetchall() == before_rows,
                     'The first copy did not include the database from before import')
+        live_backup = cold / 'apps' / app_id / '.konae' / 'backups' / backup_id
+        require(not live_backup.exists(), 'Copy preparation wrote a backup payload to the app folder')
         cookie = login(port)
         source, observed = read_sources(port, cookie, app_id)
         require(source['files']['index.html'] == release['project']['files']['index.html'] and observed == revision,
@@ -976,6 +980,58 @@ def publication_import(args, root):
     with start_recovered(args.konae, s3_env(erased, os.environ['KONAE_TEST_S3_ENDPOINT']), erased) as (port, _):
         require(not rpc(port, login(port), 'projects_list', {})['projects'], 'Recovery revived a deleted project')
         require(not (erased / 'apps' / app_id).exists(), 'Recovery revived a deleted app folder')
+
+
+def publication_recovery(args, root):
+    live = root / 'publication-live'
+    recovered = root / 'publication-recovered'
+    live.mkdir()
+    recovered.mkdir()
+    app_id = 'resume_publication'
+    with APP['S3Gate'](os.environ['KONAE_TEST_S3_ENDPOINT']) as gate:
+        with server(args.konae, s3_env(live, gate.endpoint, True)) as (port, proc):
+            cookie = APP['owner_cookie'](port)
+            model = publish_app(port, cookie, app_id, save_draft=False)
+            release = model['release']
+            release.pop('initialModules')
+            page = '<main>Publication without a response</main>'
+            release['project']['name'] = 'Recovered publication'
+            release['project']['files']['index.html'] = page
+            release['artifact']['files']['index.html'] = page
+            transfer = APP['upload'](port, 'localhost', cookie, json.dumps(release).encode(), app_id)
+            plan = rpc(port, cookie, 'release_plan', {'transferId': transfer,
+                'observedSourcesRevision': model['revision']})
+            app_head = f'/sqlite-wal/v1/{app_id}/head'
+            gate.arm(lambda path: urlsplit(path).path.endswith(app_head), 'after')
+            with ThreadPoolExecutor(1) as executor:
+                applying = executor.submit(rpc, port, cookie, 'release_apply', {'planId': plan['planId']})
+                try:
+                    require(gate.reached.wait(25), 'Publication did not confirm the app head')
+                    require(not applying.done(), 'Publication returned before the held S3 response')
+                    proc.kill()
+                    proc.wait(timeout=10)
+                finally:
+                    gate.abort()
+                try:
+                    applying.result(timeout=30)
+                except (AssertionError, HTTPError, OSError):
+                    pass
+                else:
+                    raise AssertionError('The interrupted publication returned a receipt')
+            gate.open()
+        shutil.rmtree(live)
+        with start_recovered(args.konae, s3_env(recovered, gate.endpoint), recovered) as (port, _):
+            cookie = login(port)
+            first = rpc(port, cookie, 'release_apply', {'planId': plan['planId']})
+            second = rpc(port, cookie, 'release_apply', {'planId': plan['planId']})
+            require(first == second and first['projectName'] == 'Recovered publication',
+                    'Recovery did not reconstruct and replay the receipt')
+            source, revision = read_sources(port, cookie, app_id)
+            require(source['files']['index.html'] == page and revision == model['revision'] + 1,
+                    'Recovery did not apply the published source revision exactly once')
+            installed = recovered / 'apps' / app_id / '.konae'
+            pending = json.loads((installed / 'rebuild-pending.json').read_text())
+            require(not pending.get('sourceVersionMismatch'), 'Recovered cut and catalogue disagree')
 
 
 def main():
@@ -1000,8 +1056,11 @@ def main():
     parser.add_argument('--history-later-app', action='store_true', help='Leave a newer app folder beside the historical restore and check it does not serve')
     parser.add_argument('--s3-conversion', action='store_true')
     parser.add_argument('--s3-publication-import', action='store_true')
+    parser.add_argument('--s3-publication-recovery', action='store_true')
     args = parser.parse_args()
-    if not (args.legacy_binary or args.s3 or args.apps or args.history or args.s3_app_profile or args.large_store or args.s3_history or args.s3_source_outage or args.s3_conversion or args.s3_publication_import):
+    s3_cases = (args.s3, args.s3_app_profile, args.s3_history, args.s3_source_outage,
+                args.s3_conversion, args.s3_publication_import, args.s3_publication_recovery)
+    if not (args.legacy_binary or args.apps or args.history or args.large_store or any(s3_cases)):
         parser.error('Select --legacy-binary, --s3, --apps, --history or --s3-app-profile')
     if args.only_s3 and not args.s3:
         parser.error('--only-s3 requires --s3')
@@ -1011,9 +1070,9 @@ def main():
         parser.error('--history-later-app requires --s3-history without --interrupt-history')
     if args.module_change and not (args.apps or args.s3_app_profile):
         parser.error('--module-change requires --apps or --s3-app-profile')
-    if sum(bool(flag) for flag in (args.s3, args.s3_app_profile, args.s3_history, args.s3_source_outage, args.s3_conversion, args.s3_publication_import)) > 1:
+    if sum(bool(flag) for flag in s3_cases) > 1:
         parser.error('Run installation and app S3 campaigns under separate with-minio.py invocations')
-    if args.s3 or args.s3_app_profile or args.s3_history or args.s3_source_outage or args.s3_conversion or args.s3_publication_import:
+    if any(s3_cases):
         for key in ('ENDPOINT', 'BUCKET', 'ACCESS_KEY', 'SECRET_KEY'):
             if not os.environ.get('KONAE_TEST_S3_' + key):
                 parser.error('S3 cases require the disposable environment from with-minio.py')
@@ -1068,6 +1127,8 @@ def main():
             report.run('s3/legacy_conversion_keeps_current_data_and_history', lambda: storage_conversion(args, root))
         if args.s3_publication_import:
             report.run('s3/publication_import_confirms_sources_and_preserves_rows', lambda: publication_import(args, root))
+        if args.s3_publication_recovery:
+            report.run('s3/publication_recovers_the_receipt_after_app_cut', lambda: publication_recovery(args, root))
         if not args.s3_app_profile:
             report.record('s3/two_apps_and_rebuild', 'not_run', '--s3-app-profile was not selected')
         if not args.history:

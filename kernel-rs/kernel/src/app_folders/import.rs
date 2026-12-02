@@ -1,8 +1,10 @@
 #[path = "import_durable.rs"]
 mod durable;
 pub use durable::{has_pending, materialize_backup, resume_pending};
-pub(crate) use durable::prepare_backups_for_copy;
-
+pub(crate) use durable::{
+    DurableBackup, backup_reference, backup_references_match, delete_app,
+    prepare_backups_for_copy,
+};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -240,7 +242,7 @@ pub async fn import_publication(
     let get = |name| uploads.iter().find(|(component, _)| component == name).map(|(_, path)| path.clone());
     let incoming = Incoming { database: get("database"), identity: get("identity"), files: get("files"), usage: get("usage") };
     let _hold = crate::notify::TransferHold::begin(&state.data_root, &deployment.id)?;
-    let _serve = database_lock(state, &format!("serve:{}", deployment.id)).await;
+    let _serve = crate::AppLock::Serving.acquire(state, &deployment.id, true).await;
     let _data = database_lock(state, &deployment.id).await;
     crate::files::reconcile_ftps_uploads(state, deployment).await?;
     crate::modules::prepare_transfer(state, &deployment.id)?;
@@ -363,7 +365,7 @@ async fn import_incoming(
         return Ok(Outcome::NeedsConfirmation(change));
     }
     let _serve = if state.app_recovery.protects(&deployment.id) {
-        Some(database_lock(state, &format!("serve:{}", deployment.id)).await)
+        Some(crate::AppLock::Serving.acquire(state, &deployment.id, true).await)
     } else {
         None
     };
@@ -420,7 +422,7 @@ async fn backup_held(
             let data = layout::data(&state.data_root, &deployment.id);
             let needed = package::folder_size(&data)? + SPACE_MARGIN;
             package::ensure_space(package::free_bytes(&state.data_root)?, needed, "back up this app")?;
-            let _identity = database_lock(state, &format!("identity:{}", deployment.id)).await;
+            let _identity = crate::AppLock::Identity.acquire(state, &deployment.id, true).await;
             let blobs = file_store::BlockingFiles::new(state.files.store.clone(), &deployment.id);
             let target = folder.clone();
             let modules = deployment.modules.clone();
@@ -598,7 +600,7 @@ async fn restore_source_release(
             .released
             .clone()
             .context("The backup has no published snapshot.")?;
-        persist_settings_and_record(state, &restored, settings, snapshot).await?;
+        persist_settings_and_record(&state.data_root, &restored, settings, snapshot).await?;
         Ok::<_, anyhow::Error>(())
     }
     .await;
@@ -693,7 +695,7 @@ async fn replace_held(
             tokio::task::spawn_blocking(usage::flush_status).await?,
             "Could not drain Usage before replacing it."
         );
-        let _identity = database_lock(state, &format!("identity:{}", deployment.id)).await;
+        let _identity = crate::AppLock::Identity.acquire(state, &deployment.id, true).await;
         if let Some(staged) = &identity {
             let path = live.join("identity.sqlite");
             crate::app_db::forget(&path);
@@ -1095,7 +1097,7 @@ mod tests {
         let lookup = || crate::authenticate_deployment(&state, &deployment, &headers);
         assert!(lookup().await.unwrap().is_some());
 
-        let held = database_lock(&state, &format!("identity:{}", deployment.id)).await;
+        let held = crate::AppLock::Identity.acquire(&state, &deployment.id, true).await;
         let mut lookup_in_flight = std::pin::pin!(lookup());
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), &mut lookup_in_flight)

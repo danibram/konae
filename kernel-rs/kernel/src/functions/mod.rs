@@ -10,7 +10,7 @@ pub(crate) mod trace;
 mod wasm_validation;
 
 pub use manifest_artifact::*;
-pub(crate) use preparation::ConfigurationError;
+pub(crate) use preparation::{ConfigurationError, prepare_artifact_for};
 pub use preparation::{PreparedPin, check_preparation, prepare_artifact};
 
 #[cfg(test)]

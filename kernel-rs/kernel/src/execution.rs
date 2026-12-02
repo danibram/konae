@@ -210,8 +210,26 @@ pub trait TransactionEffect {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Actor {
     Anonymous,
+    ApiKey(String),
+    SignedRequest,
     Human(String),
     Job { id: String, authority: JobAuthority },
+}
+
+impl Actor {
+    pub fn binding_id(&self) -> Option<&str> {
+        match self {
+            Self::Human(id) | Self::ApiKey(id) => Some(id),
+            Self::Anonymous | Self::SignedRequest | Self::Job { .. } => None,
+        }
+    }
+
+    pub fn account_id(&self) -> Option<&str> {
+        match self {
+            Self::Human(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -227,6 +245,21 @@ pub enum AuthorizationError {
     AuthenticationRequired,
     ActorNotAllowed,
     InvalidAccess,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AuthorizedAction<'a> {
+    actor: &'a Actor,
+}
+
+impl AuthorizedAction<'_> {
+    pub fn binding_id(&self) -> Option<&str> {
+        self.actor.binding_id()
+    }
+
+    pub fn account_id(&self) -> Option<&str> {
+        self.actor.account_id()
+    }
 }
 
 impl std::fmt::Display for AuthorizationError {
@@ -273,7 +306,7 @@ impl Context {
 
     /// Check the action's declared actor class after checking this context's
     /// operation allowlist. Module-specific access checks still run separately.
-    pub fn authorize_action(&self, name: &str, access: &str) -> Result<(), AuthorizationError> {
+    pub fn authorize_action(&self, name: &str, access: &str) -> Result<AuthorizedAction<'_>, AuthorizationError> {
         if !self.permits(name) {
             return Err(AuthorizationError::OperationNotAllowed);
         }
@@ -291,11 +324,13 @@ impl Context {
             (Actor::Anonymous, "authenticated") | (Actor::Anonymous, "scheduled") => {
                 Err(AuthorizationError::AuthenticationRequired)
             }
-            (Actor::Human(_), "scheduled") | (Actor::Job { .. }, "authenticated") => {
+            (Actor::Human(_), "scheduled") | (Actor::Job { .. }, "authenticated")
+            | (Actor::ApiKey(_) | Actor::SignedRequest, "authenticated" | "scheduled") => {
                 Err(AuthorizationError::ActorNotAllowed)
             }
             _ => Err(AuthorizationError::InvalidAccess),
-        }
+        }?;
+        Ok(AuthorizedAction { actor: &self.actor })
     }
 }
 
@@ -425,6 +460,24 @@ mod context_tests {
                 .authorize_action("daily.run", "authenticated")
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn http_proofs_do_not_supply_an_authenticated_account() {
+        let operation = "route.receive";
+        for (actor, expected_binding) in [
+            (Actor::ApiKey("key-1".into()), Some("key-1")),
+            (Actor::SignedRequest, None),
+        ] {
+            let context = Context::new("app", "r1", actor, [operation.into()]);
+            let action = context.authorize_action(operation, "anonymous").unwrap();
+            assert_eq!(action.binding_id(), expected_binding);
+            assert_eq!(action.account_id(), None);
+            assert_eq!(
+                context.authorize_action(operation, "authenticated"),
+                Err(AuthorizationError::ActorNotAllowed)
+            );
+        }
     }
 }
 

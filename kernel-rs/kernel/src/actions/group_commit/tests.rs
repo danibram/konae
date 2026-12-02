@@ -24,7 +24,6 @@ use serde_json::json;
 use tokio::{sync::Notify, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::server::Operation;
 
 use super::*;
 
@@ -115,9 +114,9 @@ fn deployment() -> Deployment {
     .unwrap()
 }
 
-async fn admit(state: &AppState) -> ActionRequest {
-    ActionRequest {
-        _operation: Operation(Arc::new(state.copies.operations.clone().read_owned().await)),
+async fn admit(state: &AppState) -> BatchAdmission {
+    BatchAdmission {
+        _operation: Arc::new(state.copies.operations.clone().read_owned().await),
         cancellation: CancellationToken::new(),
     }
 }
@@ -153,8 +152,7 @@ async fn queue_refuses_overflow_and_drops_cancelled_and_stale_jobs() {
         .await
         .err()
         .unwrap();
-    assert_eq!(busy.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(busy.headers().contains_key("retry-after"));
+    assert!(matches!(busy, ActionFailure::Busy(_)));
 
     drop(replies.pop());
     let cancelled = admit(&state).await;
@@ -165,12 +163,9 @@ async fn queue_refuses_overflow_and_drops_cancelled_and_stale_jobs() {
     drop(lock);
 
     for response in replies {
-        assert_eq!(response.await.err().unwrap().status(), StatusCode::CONFLICT);
+        assert!(matches!(response.await, Err(ActionFailure::Conflict(_))));
     }
-    assert_eq!(
-        response.await.err().unwrap().status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert!(matches!(response.await, Err(ActionFailure::Unavailable(_))));
     timeout(Duration::from_secs(2), async {
         while !state.guards.action_commits.lock().is_empty() {
             tokio::task::yield_now().await;
@@ -402,10 +397,7 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     assert!((&mut response).now_or_never().is_none());
     timeout(Duration::from_secs(5), publication.entered.notified()).await?;
     resume.send(false)?;
-    assert_eq!(
-        response.await.err().unwrap().status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    assert!(matches!(response.await, Err(ActionFailure::Unavailable(_))));
     assert!(state.app_recovery.ensure_available(&deployment.id).is_err());
     assert!(
         crate::app_recovery::open_read_only(&crate::layout::database(

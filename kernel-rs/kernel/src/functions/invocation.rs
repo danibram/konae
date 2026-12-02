@@ -212,7 +212,6 @@ pub struct Invocation {
     program: Arc<ActionProgram>,
     function_name: String,
     allowed: HashSet<String>,
-    actor: Option<String>,
     actor_scope: String,
     method: String,
     verify_read_response: bool,
@@ -334,7 +333,6 @@ pub(super) fn admit_with_response_check(
         program: config.program,
         function_name: config.function_name,
         allowed: config.function.actions.into_iter().collect(),
-        actor: config.actor,
         actor_scope,
         method: config.method,
         verify_read_response,
@@ -529,7 +527,7 @@ impl Invocation {
                 "GET functions cannot invoke mutations.",
             ));
         }
-        self.context
+        let authorized = self.context
             .authorize_action(name, &action.access)
             .map_err(|error| match error {
                 crate::execution::AuthorizationError::AuthenticationRequired => {
@@ -541,7 +539,7 @@ impl Invocation {
                     "The function actor cannot invoke this Server Action.",
                 ),
             })?;
-        let params = crate::resolve_bindings(&action, input, self.actor.as_deref())
+        let params = crate::resolve_bindings(&action, input, authorized.binding_id())
             .map_err(|message| Failure::new("function.input-invalid", 400, message))?;
         self.open_connection(trace)?;
         let conn = self.connection.as_ref().unwrap();

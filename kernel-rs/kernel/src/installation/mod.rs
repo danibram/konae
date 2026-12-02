@@ -10,4 +10,12 @@ pub mod recovery;
 
 mod stores;
 
-pub use stores::{AccountDatabase, Installation, RootDatabase};
+pub use stores::{AccountDatabase, Installation, RevocationStore, RootDatabase};
+
+pub fn delete_app_records(tx: &rusqlite::Transaction<'_>, app: &str) -> anyhow::Result<()> {
+    source_objects::delete_app(tx, app)?;
+    crate::app_recovery::storage::delete_app(tx, app)?;
+    crate::app_recovery::auxiliary::delete_app(tx, app)?;
+    crate::import::delete_app(tx, app)?;
+    crate::deployments::publication::delete_app(tx, app)
+}
