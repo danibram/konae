@@ -74,17 +74,29 @@
 const $=s=>document.querySelector(s);
 const returnTo=new URLSearchParams(location.search).get('returnTo');
 const consent=returnTo&&returnTo.startsWith('/oauth/authorize?');
-// An editor page, such as /app/<id>, that sent a signed-out owner here. Only a
-// path on this origin, never the owner pages themselves.
-const back=(()=>{if(!returnTo||consent||!returnTo.startsWith('/'))return null;try{const u=new URL(returnTo,location.origin);if(u.origin!==location.origin||u.pathname.startsWith('/_konae/')||u.pathname.startsWith('/oauth/')||u.pathname==='/platform-access')return null;return u.pathname+u.search+u.hash;}catch{return null;}})();
+const editorReturn=editorReturnUrl(returnTo);
+function editorReturnUrl(target){
+  if(!target||!target.startsWith('/'))return null;
+  try{
+    const url=new URL(target,location.origin);
+    if(url.origin!==location.origin||url.pathname.startsWith('/_konae/')||url.pathname.startsWith('/oauth/')||url.pathname==='/platform-access')return null;
+    return url;
+  }catch{return null;}
+}
 let shownWhat='',mailToFile=false,signup=false,admission='invitation',tokenId,editor=false,emailVerificationRequired=false,lastToken='',copied=false,recoverKind='reset',activeOwnerId=null;const projectNames={};
 const views=['#auth','#recover','#pending','#answer','#expired','#connected'];
 const lead=$('#lead').textContent;
 function show(view,title,text){for(const v of views)$(v).hidden=v!==view;$('.card').classList.toggle('card-wide',view==='#connected');$('#title').textContent=title;if(text!==undefined)$('#lead').textContent=text;$('#lead').hidden=!text;for(const e of document.querySelectorAll('.alert,.notice[role=status]'))e.textContent='';for(const e of document.querySelectorAll('[aria-invalid]'))clearInvalid(e);document.title=title+' · Konae';const first=$(view).querySelector('input:not([type=hidden]),button');if(first&&view!=='#connected')first.focus();}
 function fail(where,x){$(where).textContent=x&&x.message?x.message:String(x);}
 function busy(button,on,label){if(!button)return;if(on){button.dataset.label=button.textContent;button.textContent=label;button.disabled=true;}else{button.textContent=button.dataset.label||button.textContent;button.disabled=false;}}
-// Typing again clears the error that the last attempt left on its form.
-document.addEventListener('input',e=>{const form=e.target.closest('form,section');if(!form)return;clearInvalid(e.target);const alert=form.querySelector('.alert');if(alert)alert.textContent='';});
+function clearFormErrorOnInput(event){
+  const form=event.target.closest('form,section');
+  if(!form)return;
+  clearInvalid(event.target);
+  const alert=form.querySelector('.alert');
+  if(alert)alert.textContent='';
+}
+document.addEventListener('input',clearFormErrorOnInput);
 document.addEventListener('change',e=>{if(e.target.closest('#project-field'))clearInvalid($('#project-list input'));});
 $('#kicker').textContent=(consent?'Connect an agent · ':'Konae owner · ')+location.host;
 if(consent){let who='An agent';try{const to=new URL(new URLSearchParams(returnTo.split('?')[1]).get('redirect_uri'));who=['127.0.0.1','localhost','[::1]'].includes(to.hostname)?'An agent on this computer ('+to.host+')':'A server at '+to.host;}catch{}$('#agent-note').textContent=who+' asked for access to your projects on '+location.host+'. Sign in, then review exactly what it gets before you allow it.';$('#agent-note').hidden=false;}
@@ -94,29 +106,42 @@ const config=fetch('/_konae/owner/config').then(r=>r.json()).catch(()=>({}));
 config.then(c=>{clerk=c.mode==='clerk';editor=!!c.editor;mailToFile=!!c.mailToFile;emailVerificationRequired=!!c.emailVerificationRequired;where();if(!linkToken)setMode(signup);if(c.admission!=='setup-key')return;admission='setup-key';const input=$('#admission');input.name='setupKey';input.type='password';$('#admission-label').textContent='Installation setup key';$('#admission-help').textContent=c.defaultSetupKey?'Filled in for this computer, which runs with the local development key.':'Lets you create an owner account on this installation. The operator chose it as KONAE_SETUP_KEY when starting Konae.';if(c.defaultSetupKey&&!input.value)input.value=c.defaultSetupKey;$('#show-key-field').hidden=!signup;}).catch(()=>{});
 $('#show-key').onchange=e=>{$('#admission').type=e.target.checked?'text':'password';};
 let linkPurpose=null,linkToken=null;
-// Reads a #verification= or #recovery= link, on load or when one is pasted into an open tab.
-function readLink(){const link=new URLSearchParams(location.hash.slice(1));linkPurpose=link.has('verification')?'verification':link.has('recovery')?'recovery':null;linkToken=linkPurpose&&link.get(linkPurpose);if(!linkToken)return false;history.replaceState(null,'',location.pathname+location.search);const verify=linkPurpose==='verification';show('#answer',verify?'Confirm your email':'Choose a new password',verify?'Choose the password for your owner account. Saving it confirms the address.':'Choose a new password for your owner account. Saving it signs you in.');$('#new-password').closest('.field').firstChild.textContent=verify?'Password':'New password';return true;}
-window.addEventListener('hashchange',readLink);
-// Where a link goes: an inbox, or the mailbox file of an installation without mail.
-const inbox=()=>mailToFile?'This installation writes email to a file instead of sending it, so ask its operator for the link.':'It arrives within a minute.';
+function openAccountLinkFromFragment(){const link=new URLSearchParams(location.hash.slice(1));linkPurpose=link.has('verification')?'verification':link.has('recovery')?'recovery':null;linkToken=linkPurpose&&link.get(linkPurpose);if(!linkToken)return false;history.replaceState(null,'',location.pathname+location.search);const verify=linkPurpose==='verification';show('#answer',verify?'Confirm your email':'Choose a new password',verify?'Choose the password for your owner account. Saving it confirms the address.':'Choose a new password for your owner account. Saving it signs you in.');$('#new-password').closest('.field').firstChild.textContent=verify?'Password':'New password';return true;}
+window.addEventListener('hashchange',openAccountLinkFromFragment);
+const linkDeliveryHint=()=>mailToFile?'This installation writes email to a file instead of sending it, so ask its operator for the link.':'It arrives within a minute.';
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const b=await r.json().catch(()=>({}));if(!r.ok){const e=Error(b.error||'The server refused the request ('+r.status+').');e.status=r.status;throw e;}return {status:r.status,body:b};}
 async function tool(name,args={}){const r=await fetch('/mcp',{method:'POST',headers:{'content-type':'application/json','accept':'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:crypto.randomUUID(),method:'tools/call',params:{name,arguments:args}})});const b=await r.json();if(!r.ok||b.error||b.result?.isError)throw Error(b.error?.message||b.error||b.result?.content?.[0]?.text||'The server refused the request.');return b.result.structuredContent.result;}
 async function session(){const r=await fetch('/_konae/owner/session');const b=await r.json();if(!b.signedIn)throw Error('Signed out');return b;}
 const claudeLine=()=>'claude mcp add --transport http konae '+location.origin+'/mcp';
-async function signedIn(s,arrived){if(consent){location.replace(returnTo);return;}if(arrived==='verified'&&editor){location.replace('/');return;}// A new account owns no project yet, so a project path would only say it was not found.
-if(arrived&&back){location.replace(arrived==='signup'&&back.startsWith('/app/')?'/':back);return;}activeOwnerId=s&&s.ownerId||null;show('#connected','Owner account','');$('#account-email').textContent=s&&s.displayName||'Signed in';for(const e of document.querySelectorAll('.mcp-url'))e.textContent=location.origin+'/mcp';$('#claude-line').textContent=claudeLine();$('#cli-line').textContent='konae login --dir . --url '+location.origin;where();await loadProjects();await refreshTokens().catch(x=>fail('#token-error',x));}
-function where(){const w=$('#workspace');if(back){w.href=back;w.textContent=back.startsWith('/app/')?'Back to your project':'Back to your projects';}$('#workspace-actions').hidden=!(editor||back);if(editor||back)$('.brand').href=back||'/';}
+function signInDestination(arrival){
+  if(consent)return returnTo;
+  if(arrival==='verified'&&editor)return '/';
+  if(!arrival||!editorReturn)return null;
+  return arrival==='signup'&&editorReturn.pathname.startsWith('/app/')?'/':editorReturn.href;
+}
+async function signedIn(s,arrival){
+  const destination=signInDestination(arrival);
+  if(destination){location.replace(destination);return;}
+  activeOwnerId=s&&s.ownerId||null;show('#connected','Owner account','');$('#account-email').textContent=s&&s.displayName||'Signed in';for(const e of document.querySelectorAll('.mcp-url'))e.textContent=location.origin+'/mcp';$('#claude-line').textContent=claudeLine();$('#cli-line').textContent='konae login --dir . --url '+location.origin;where();await loadProjects();await refreshTokens().catch(x=>fail('#token-error',x));}
+function where(){
+  const workspace=$('#workspace');
+  if(editorReturn){
+    workspace.href=editorReturn.href;
+    workspace.textContent=editorReturn.pathname.startsWith('/app/')?'Back to your project':'Back to your projects';
+  }
+  $('#workspace-actions').hidden=!(editor||editorReturn);
+  if(editor||editorReturn) $('.brand').href=editorReturn?.href||'/';
+}
 async function loadProjects(){try{const r=await tool('projects_list');const list=$('#project-list');list.replaceChildren();for(const p of r.projects){const id=p.project.id||p.project.projectId;if(!id)continue;const label=document.createElement('label');label.className='check';const box=document.createElement('input');box.type='checkbox';box.value=id;const name=document.createElement('span');name.textContent=p.project.name||id;projectNames[id]=p.project.name||id;label.append(box,name);list.append(label);}$('#project-field').hidden=!list.children.length;}catch{$('#project-field').hidden=true;}}
 for(const r of document.querySelectorAll('input[name=scopes]'))r.onchange=()=>{$('#scopes-help').textContent=$('input[name=scopes]:checked').value==='read'?'See your projects, their files and their data.':'Also change project files and data, and publish and roll back your apps.';};
 for(const r of document.querySelectorAll('input[name=reach]'))r.onchange=()=>{const some=$('input[name=reach]:checked').value==='some';$('#project-list').hidden=!some;$('#project-help').textContent=some?'Only the checked projects. Projects you create later are not included.':'Includes projects you create later.';};
-// A field's own problem shows in its hint line, in place of the hint.
-function hint(input){const field=input.closest('.field');let small=field.querySelector(':scope > small');if(!small){small=document.createElement('small');small.hidden=true;field.append(small);}if(!small.id)small.id='hint-'+Math.random().toString(36).slice(2);return small;}
-function invalid(input,message){const small=hint(input);if(small.dataset.hint===undefined){small.dataset.hint=small.textContent;small.dataset.hidden=small.hidden?'1':'';}small.textContent=message;small.hidden=false;input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',small.id);input.focus();}
-function clearInvalid(input){if(!input||!input.hasAttribute('aria-invalid'))return;input.removeAttribute('aria-invalid');const small=hint(input);if(small.dataset.hint!==undefined){small.textContent=small.dataset.hint;small.hidden=!!small.dataset.hidden;delete small.dataset.hint;delete small.dataset.hidden;}}
+function fieldHint(input){const field=input.closest('.field');let small=field.querySelector(':scope > small');if(!small){small=document.createElement('small');small.hidden=true;field.append(small);}if(!small.id)small.id='hint-'+Math.random().toString(36).slice(2);return small;}
+function invalid(input,message){const small=fieldHint(input);if(small.dataset.hint===undefined){small.dataset.hint=small.textContent;small.dataset.hidden=small.hidden?'1':'';}small.textContent=message;small.hidden=false;input.setAttribute('aria-invalid','true');input.setAttribute('aria-describedby',small.id);input.focus();}
+function clearInvalid(input){if(!input||!input.hasAttribute('aria-invalid'))return;input.removeAttribute('aria-invalid');const small=fieldHint(input);if(small.dataset.hint!==undefined){small.textContent=small.dataset.hint;small.hidden=!!small.dataset.hidden;delete small.dataset.hint;delete small.dataset.hidden;}}
 function validate(form,needEmail,existing){const email=form.querySelector('input[name=email]'),pw=form.querySelector('input[name=password]');if(needEmail&&!email.value.trim()){invalid(email,existing?'Add the email of your owner account.':'Add the email for the new owner account.');return false;}if(needEmail&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())){invalid(email,'Enter a full email address, such as name@example.com.');return false;}if(pw&&existing&&!pw.value){invalid(pw,'Add your password.');return false;}const requiredSignupPassword=form.id==='auth'&&signup&&emailVerificationRequired;if(pw&&!existing&&!requiredSignupPassword&&pw.value.length<8){invalid(pw,'Use at least 8 characters.');return false;}return true;}
 $('#mode').onclick=()=>setMode(!signup);
 function recover(kind,title,text,email){recoverKind=kind;show('#recover',title,text);$('#recover input[name=email]').value=email||'';$('#recover input[name=email]').focus();}
-$('#forgot').onclick=()=>recover('reset','Reset your password','Enter the email of your owner account. If it has one, we send it a link to choose a new password. '+inbox(),$('#auth input[name=email]').value);
+$('#forgot').onclick=()=>recover('reset','Reset your password','Enter the email of your owner account. If it has one, we send it a link to choose a new password. '+linkDeliveryHint(),$('#auth input[name=email]').value);
 $('#recover-back').onclick=$('#expired-back').onclick=()=>setMode(false);
 $('#answer-back').onclick=()=>{history.replaceState(null,'',location.pathname+location.search);setMode(false);};
 $('#auth').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;if(!validate(form,true,!signup))return;if(signup&&!$('#admission').value.trim()){invalid($('#admission'),admission==='setup-key'?'Add the installation setup key.':'Add your invitation code.');return;}const f=Object.fromEntries(new FormData(form));const body=signup?{email:f.email,[admission==='setup-key'?'setupKey':'code']:f[admission==='setup-key'?'setupKey':'code'],...(emailVerificationRequired?{}:{password:f.password}),returnTo:returnTo||undefined}:{email:f.email,password:f.password};const button=$('#auth-submit');busy(button,true,signup?'Creating…':'Signing in…');$('#auth-notice').textContent='';try{const r=await post('/_konae/owner/'+(signup?'signup':'login'),body);if(r.status===202){busy(button,false);pending('signup',f.email);return;}await signedIn(await session().catch(()=>null),signup?'signup':true);}catch(x){if(signup&&/key|code|invitation/i.test(x.message)){invalid($('#admission'),x.message);$('#admission').select();}else{fail('#auth-error',x);const f=$('#auth input[name='+(signup?'email':'password')+']');f.focus();f.select();}}finally{busy(button,false);}};
@@ -129,11 +154,46 @@ $('#resend').onclick=async()=>{$('#resend').disabled=true;try{await post('/_kona
 $('#restart').onclick=()=>setMode(signup);
 $('#show-password').onchange=e=>{$('#new-password').type=e.target.checked?'text':'password';};
 $('#answer').onsubmit=async e=>{e.preventDefault();const form=e.currentTarget;if(!validate(form,false,false))return;busy($('#answer-submit'),true,'Saving…');try{await post(linkPurpose==='verification'?'/_konae/owner/verify':'/_konae/owner/reset',{token:linkToken,password:new FormData(form).get('password')});await signedIn(await session().catch(()=>null),linkPurpose==='verification'?'verified':true);}catch(x){if(x.status>=400&&x.status<500){$('#new-password').value='';show('#expired','This link no longer works',(linkPurpose==='verification'?'Your email is not confirmed yet. ':'Your password was not changed. ')+'Links work for 24 hours, and only the newest one works. Get a new link. '+(mailToFile?'This installation writes email to a file, so ask its operator for it.':'Open it from your inbox.'));}else fail('#answer-error',x);}finally{busy($('#answer-submit'),false);}};
-$('#new-link').onclick=()=>{history.replaceState(null,'',location.pathname+location.search);if(linkPurpose==='verification')recover('confirm','Get a new confirmation link','Enter the email you signed up with. We send it a new link to confirm it and choose your password. '+inbox());else recover('reset','Get a new reset link','Enter the email of your owner account. We send it a new link to choose a new password. '+inbox());};
-// Asks once more inline before a destructive or lossy action.
-function ask(button,question,yes,action){if(button.nextElementSibling&&button.nextElementSibling.classList.contains('confirm'))return;$('#token-notice').textContent='';const row=document.createElement('span');row.className='confirm';row.setAttribute('role','group');const text=document.createElement('span');text.textContent=question;const ok=document.createElement('button');ok.type='button';ok.className='button button-sm button-danger';ok.textContent=yes;const keep=document.createElement('button');keep.type='button';keep.className='button button-sm';keep.textContent='Keep';const close=()=>{row.remove();button.hidden=false;button.focus();};keep.onclick=close;row.onkeydown=e=>{if(e.key==='Escape')close();};ok.onclick=async()=>{busy(ok,true,'Working…');try{await action();row.remove();button.hidden=false;}catch(x){busy(ok,false);fail('#token-error',x);}};row.append(text,ok,keep);button.hidden=true;button.after(row);keep.focus();}
-async function create(){busy($('#token'),true,'Creating…');$('#token-error').textContent='';$('#token-notice').textContent='';try{const some=$('input[name=reach]:checked').value==='some'&&!$('#project-field').hidden;const projectIds=some?[...document.querySelectorAll('#project-list input:checked')].map(i=>i.value):[];if(some&&!projectIds.length){invalid($('#project-list input'),'Check at least one project, or choose All projects.');return;}const r=await tool('token_create',{scopes:$('input[name=scopes]:checked').value.split(','),projectIds,ttlSeconds:Number($('#ttl').value)});lastToken=r.token;tokenId=r.tokenId;copied=false;for(const b of [$('#copy'),$('#copy-command')])if(b.dataset.copy)b.textContent=b.dataset.copy;shownWhat=describe($('input[name=scopes]:checked').value.split(','),projectIds,r.expiresAt||Date.now()+Number($('#ttl').value)*1000,$('#ttl').selectedOptions[0].textContent);$('#token-summary').textContent=shownWhat;$('#result').value=r.token;$('#snippet').textContent=claudeLine()+' --header "Authorization: Bearer '+r.token+'"';$('#token-result').hidden=false;$('#token').classList.remove('button-primary');$('#token').dataset.label='Create another token';await refreshTokens();$('#token-result').scrollIntoView({block:'center'});$('#copy').focus();}catch(x){fail('#token-error',x);}finally{busy($('#token'),false);}}
-$('#token').onclick=()=>{if(lastToken&&!copied)ask($('#token'),'You have not copied the token below. Replacing it revokes it.','Replace',async()=>{await tool('token_revoke',{tokenId});await create();$('#token-notice').textContent='Replaced. The previous token stopped working.';});else create();};
+$('#new-link').onclick=()=>{history.replaceState(null,'',location.pathname+location.search);if(linkPurpose==='verification')recover('confirm','Get a new confirmation link','Enter the email you signed up with. We send it a new link to confirm it and choose your password. '+linkDeliveryHint());else recover('reset','Get a new reset link','Enter the email of your owner account. We send it a new link to choose a new password. '+linkDeliveryHint());};
+function confirmTokenChange(button,question,yes,action){if(button.nextElementSibling&&button.nextElementSibling.classList.contains('confirm'))return;$('#token-notice').textContent='';const row=document.createElement('span');row.className='confirm';row.setAttribute('role','group');const text=document.createElement('span');text.textContent=question;const ok=document.createElement('button');ok.type='button';ok.className='button button-sm button-danger';ok.textContent=yes;const keep=document.createElement('button');keep.type='button';keep.className='button button-sm';keep.textContent='Keep';const close=()=>{row.remove();button.hidden=false;button.focus();};keep.onclick=close;row.onkeydown=e=>{if(e.key==='Escape')close();};ok.onclick=async()=>{busy(ok,true,'Working…');try{await action();row.remove();button.hidden=false;}catch(x){busy(ok,false);fail('#token-error',x);}};row.append(text,ok,keep);button.hidden=true;button.after(row);keep.focus();}
+async function create(){
+  const button=$('#token');
+  busy(button,true,'Creating…');
+  $('#token-error').textContent='';
+  $('#token-notice').textContent='';
+  try{
+    const some=$('input[name=reach]:checked').value==='some'&&!$('#project-field').hidden;
+    const projectIds=some?[...document.querySelectorAll('#project-list input:checked')].map(input=>input.value):[];
+    if(some&&!projectIds.length){
+      invalid($('#project-list input'),'Check at least one project, or choose All projects.');
+      return;
+    }
+    const scopes=$('input[name=scopes]:checked').value.split(',');
+    const ttlSeconds=Number($('#ttl').value);
+    const result=await tool('token_create',{scopes,projectIds,ttlSeconds});
+    lastToken=result.token;
+    tokenId=result.tokenId;
+    copied=false;
+    for(const copyButton of [$('#copy'),$('#copy-command')]){
+      if(copyButton.dataset.copy)copyButton.textContent=copyButton.dataset.copy;
+    }
+    shownWhat=describe(scopes,projectIds,result.expiresAt);
+    $('#token-summary').textContent=shownWhat;
+    $('#result').value=result.token;
+    $('#snippet').textContent=claudeLine()+' --header "Authorization: Bearer '+result.token+'"';
+    $('#token-result').hidden=false;
+    button.classList.remove('button-primary');
+    button.dataset.label='Create another token';
+    await refreshTokens();
+    $('#token-result').scrollIntoView({block:'center'});
+    $('#copy').focus();
+  }catch(error){
+    fail('#token-error',error);
+  }finally{
+    busy(button,false);
+  }
+}
+$('#token').onclick=()=>{if(lastToken&&!copied)confirmTokenChange($('#token'),'You have not copied the token below. Replacing it revokes it.','Replace',async()=>{await tool('token_revoke',{tokenId});await create();$('#token-notice').textContent='Replaced. The previous token stopped working.';});else create();};
 async function copy(button,text,select){for(const other of document.querySelectorAll('[data-copy]'))if(other!==button)other.textContent=other.dataset.copy;const label=button.dataset.copy||(button.dataset.copy=button.textContent);try{await navigator.clipboard.writeText(text);button.textContent='Copied';}catch{if(select)select.select();button.textContent='Press ⌘C or Ctrl+C';}setTimeout(()=>{button.textContent=label;},2000);}
 $('#copy').onclick=()=>{copied=true;copy($('#copy'),$('#result').value,$('#result'));};
 $('#copy-command').onclick=()=>{copied=true;copy($('#copy-command'),claudeLine()+' --header "Authorization: Bearer '+lastToken+'"');};
@@ -141,17 +201,15 @@ $('#copy-claude').onclick=()=>copy($('#copy-claude'),claudeLine());
 $('#copy-url').onclick=()=>copy($('#copy-url'),location.origin+'/mcp');
 $('#copy-cli').onclick=()=>copy($('#copy-cli'),$('#cli-line').textContent);
 async function revoke(id,what){await tool('token_revoke',{tokenId:id});if(id===tokenId){$('#result').value='';lastToken='';$('#token-result').hidden=true;$('#token').classList.add('button-primary');$('#token').textContent='Create token';}$('#token-error').textContent='';$('#token-notice').textContent='Token revoked'+(what?' ('+what.split(' · until')[0]+')':'')+'. Any client using it has lost access.';await refreshTokens();$('#token-notice').focus();}
-$('#revoke').onclick=()=>ask($('#revoke'),'Revoke it? A client using it loses access now.','Revoke',()=>revoke(tokenId,shownWhat));
+$('#revoke').onclick=()=>confirmTokenChange($('#revoke'),'Revoke it? A client using it loses access now.','Revoke',()=>revoke(tokenId,shownWhat));
 const scopeNames={read:'Read',write:'Edit',publish:'Publish',manage_users:'Manage users',export_data:'Export data'};
-// The same words as the permission control above the list.
-function permission(scopes){const key=scopes.join(',');if(key==='read')return 'Read only';if(key==='read,write,publish')return 'Read, edit and publish';return scopes.map(s=>scopeNames[s]||s).join(', ');}
-function describe(scopes,reach,expires,length){return permission(scopes)+' · '+(reach.length?reach.map(id=>projectNames[id]||id).join(', '):'All projects')+(length?' · '+length:'')+(expires?' · until '+when.format(new Date(expires)):'');}
+const scopePresets=new Map([...document.querySelectorAll('input[name=scopes]')].map(choice=>[choice.value,choice.labels[0].textContent.trim()]));
+function permission(scopes){return scopePresets.get(scopes.join(','))??scopes.map(scope=>scopeNames[scope]||scope).join(', ');}
+function describe(scopes,reach,expires){return permission(scopes)+' · '+(reach.length?reach.map(id=>projectNames[id]||id).join(', '):'All projects')+(expires?' · until '+when.format(new Date(expires)):'');}
 const when=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
 function expiry(ms){const h=Math.round((ms-Date.now())/3600000);const left=h>=48?'in '+Math.round(h/24)+' days':h>=1?'in '+h+' h':'in under an hour';return 'Expires '+left+' · '+when.format(new Date(ms));}
-async function refreshTokens(){const result=await tool('tokens_list');const list=$('#credentials');list.replaceChildren();$('#no-credentials').hidden=result.credentials.length>0;for(const credential of result.credentials){const item=document.createElement('li');const label=document.createElement('div');const scopes=document.createElement('strong');const reach=JSON.parse(credential.projectIds||'[]');scopes.textContent=describe(JSON.parse(credential.scopes),reach);if(credential.tokenId===tokenId){const b=document.createElement('span');b.className='badge shown';b.textContent='Shown above';scopes.append(b);}const small=document.createElement('small');small.textContent=expiry(credential.expiresAt);label.append(scopes,small);const button=document.createElement('button');button.className='button button-sm';button.type='button';button.textContent='Revoke';const what=describe(JSON.parse(credential.scopes),reach,credential.expiresAt);button.onclick=()=>ask(button,'Revoke it? A client using it loses access now.','Revoke',()=>revoke(credential.tokenId,what));item.append(label,button);list.append(item);}}
+async function refreshTokens(){const result=await tool('tokens_list');const list=$('#credentials');list.replaceChildren();$('#no-credentials').hidden=result.credentials.length>0;for(const credential of result.credentials){const item=document.createElement('li');const label=document.createElement('div');const scopes=document.createElement('strong');const reach=JSON.parse(credential.projectIds||'[]');scopes.textContent=describe(JSON.parse(credential.scopes),reach);if(credential.tokenId===tokenId){const b=document.createElement('span');b.className='badge shown';b.textContent='Shown above';scopes.append(b);}const small=document.createElement('small');small.textContent=expiry(credential.expiresAt);label.append(scopes,small);const button=document.createElement('button');button.className='button button-sm';button.type='button';button.textContent='Revoke';const what=describe(JSON.parse(credential.scopes),reach,credential.expiresAt);button.onclick=()=>confirmTokenChange(button,'Revoke it? A client using it loses access now.','Revoke',()=>revoke(credential.tokenId,what));item.append(label,button);list.append(item);}}
 function clearOwnerCaches(ownerId){if(!ownerId)return;const encoded=encodeURIComponent(ownerId),prefixes=['konae:owner:'+encoded+':','konae:durable-recovery:'+encoded+':','konae:durable-executor:'+encoded+':'];for(let i=localStorage.length-1;i>=0;i--){const key=localStorage.key(i);if(key&&prefixes.some(prefix=>key.startsWith(prefix)))localStorage.removeItem(key);}if(localStorage.getItem('konae:active-owner-cache')===ownerId)localStorage.removeItem('konae:active-owner-cache');}
 $('#logout').onclick=async()=>{clearOwnerCaches(activeOwnerId);activeOwnerId=null;await fetch('/_konae/owner/logout',{method:'POST'});if(clerk){location.replace('/platform-access?signout=1');return;}setMode(false);$('#auth-notice').textContent='You signed out of this browser. Tokens you created keep working until they expire or you revoke them.';};
-// Signed out on an installation that signs owners in with Clerk, the editor's
-// /platform-access holds the Clerk widget. It sends a signed-in owner back here.
-if(!readLink()){setMode(false);Promise.all([config,session().catch(()=>null)]).then(([c,s])=>{if(s)signedIn(s);else if(c.mode==='clerk')location.replace('/platform-access'+location.search);});}
+if(!openAccountLinkFromFragment()){setMode(false);Promise.all([config,session().catch(()=>null)]).then(([c,s])=>{if(s)signedIn(s);else if(c.mode==='clerk')location.replace('/platform-access'+location.search);});}
 </script></html>

@@ -8,7 +8,7 @@ export function agentKeyName(provider: ProviderId) {
   return `${keyNamespace}${provider}`;
 }
 
-export function createAgentKeyStore(storage: KeyStorage = localStorage, ownerId?: string): AgentKeyStore {
+export function createAgentKeyStore(storage?: KeyStorage, ownerId?: string): AgentKeyStore {
   const keyName = (provider: ProviderId) => ownerId ? `${keyNamespace}owner:${encodeURIComponent(ownerId)}:${provider}` : agentKeyName(provider);
   return {
     getKey(provider) {
@@ -29,19 +29,20 @@ export function emptyAgentKeyStore(): AgentKeyStore {
   return { getKey: () => null, setKey: () => {}, clearKey: () => {} };
 }
 
-function read(storage: KeyStorage, name: string) {
+function read(storage: KeyStorage | undefined, name: string) {
   try {
-    return storage.getItem(name)?.trim() ?? null;
+    return (storage === undefined ? localStorage : storage).getItem(name)?.trim() ?? null;
   } catch {
     return null;
   }
 }
 
-function write(storage: KeyStorage, name: string, value: string | null) {
+function write(storage: KeyStorage | undefined, name: string, value: string | null) {
   try {
-    if (value === null) storage.removeItem(name);
-    else storage.setItem(name, value);
+    const store = storage === undefined ? localStorage : storage;
+    if (value === null) store.removeItem(name);
+    else store.setItem(name, value);
   } catch {
-    // Private-mode storage denials must not break an in-memory session.
+    return;
   }
 }

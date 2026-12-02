@@ -65,6 +65,8 @@ S3 reuse checks the length and stored SHA-256 of the deterministic ciphertext wi
 
 Directory publication syncs a temporary file and hard-links it under its final name. The writer compares stored block bytes and publishes the manifest last. A retry of the same point verifies an existing manifest. A conflicting manifest or block fails the attempt.
 
+Remote readers and writers register under `users/` before checking `collectors/`. Collectors register before checking both groups. The object store must make a completed reservation write visible to the next LIST.
+
 ## Keys and rotation
 
 The installation derives the format secret from the UTF-8 string `v3/<ledger key fingerprint>/<data secret>`. The fingerprint is the existing lowercase hex v1 key check. The standalone crate takes its format secret directly.

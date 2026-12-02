@@ -54,6 +54,12 @@ fn the_s3_settings_name_one_bucket() {
     assert_eq!((copies.bucket.as_str(), copies.endpoint.as_str(), copies.access_key.as_str()), ("copies", "https://copy.example", "copy-a"));
     let partial = [("KONAE_COPY_S3_ENDPOINT", "https://copy.example")];
     assert_eq!(S3Settings::copies(&table(&partial)).unwrap_err().to_string(), "KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.");
+    let mut partial_style = full.to_vec();
+    partial_style.push(("KONAE_COPY_S3_PATH_STYLE", "0"));
+    assert_eq!(
+        S3Settings::copies(&table(&partial_style)).unwrap_err().to_string(),
+        "KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.",
+    );
     let missing_credentials = [
         ("KONAE_COPY_S3_BUCKET", "copies"), ("KONAE_COPY_S3_ENDPOINT", "https://copy.example"),
     ];
@@ -81,6 +87,9 @@ fn limits_default_to_todays_numbers_and_refuse_nonsense() {
 /// The contract every store keeps. `files.rs` runs the upload, read and
 /// delete handlers over each store as well.
 pub async fn store_contract(store: &dyn FileStore, scratch: &Path) {
+    use axum::body::Body;
+    use sha2::Digest;
+
     let deployment = uuid::Uuid::new_v4().to_string();
     let (a, b) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(scratch).unwrap();
@@ -91,6 +100,17 @@ pub async fn store_contract(store: &dyn FileStore, scratch: &Path) {
     store.put(&deployment, &a, &source).await.unwrap();
     std::fs::write(&source, vec![9u8; 200_000]).unwrap();
     store.put(&deployment, &b, &source).await.unwrap();
+    let stage = scratch.join("stream");
+    let checksum = hex::encode(sha2::Sha256::digest(b"0123456789"));
+    let valid = UploadStream { body: Body::from("0123456789"), size: 10, sha256: &checksum };
+    store.put_stream(&deployment, &a, &stage, valid).await.unwrap();
+    let wrong = UploadStream { body: Body::from("9876543210"), size: 10, sha256: &checksum };
+    let refused = store.put_stream(&deployment, &a, &stage, wrong).await.unwrap_err();
+    let UploadStreamError::Receive(reason) = refused else { panic!("{refused:?}") };
+    assert_eq!(reason.to_string(), "Upload size or SHA-256 mismatch.");
+    if stage.exists() {
+        assert!(std::fs::read_dir(stage).unwrap().next().is_none());
+    }
     assert_eq!(read_all(store, &deployment, &a).await.unwrap().unwrap(), b"0123456789");
     assert_eq!(read_all(store, &deployment, &b).await.unwrap().unwrap(), vec![9u8; 200_000]);
     let mut part = store.get(&deployment, &a, Some(2..5)).await.unwrap().unwrap();
@@ -479,6 +499,12 @@ async fn files_migrate_moves_every_indexed_file_and_switches_the_record() {
     assert!(missing.contains("is in the index but not in local. Nothing was switched."), "{missing}");
     assert_eq!(read_marker(&root).await.unwrap().unwrap(), describe(None));
     assert_eq!(local.list(&deployment).await.unwrap().len(), 2);
+    index(&root, &deployment, &[(&a, 6), (&b, 150_000)]);
+    let mismatch = migrate(&root, &local, &s3, &bucket).await.unwrap_err().to_string();
+    assert!(mismatch.contains("holds 5 bytes, but its index says 6. Nothing was switched."), "{mismatch}");
+    assert_eq!(read_marker(&root).await.unwrap().unwrap(), describe(None));
+    assert_eq!(read_all(&local, &deployment, &a).await.unwrap().unwrap(), b"alpha");
+    assert!(std::fs::read_dir(root.join("transfers")).unwrap().next().is_none());
     let _ = std::fs::remove_dir_all(root);
     clean_test_s3(&s3).await;
 }
@@ -500,6 +526,92 @@ async fn files_migrate_and_reconcile_stop_when_a_live_app_has_no_index() {
     assert_eq!(local.list(&deployment).await.unwrap(), vec![id]);
     let _ = std::fs::remove_dir_all(root);
     clean_test_s3(&s3).await;
+}
+
+#[tokio::test]
+async fn reconcile_reads_every_index_before_deleting_an_orphan() {
+    let root = std::env::temp_dir().join(format!("konae-reconcile-preflight-{}", uuid::Uuid::new_v4()));
+    let store = LocalFolder::new(&root);
+    let orphan = uuid::Uuid::new_v4().to_string();
+    let indexed = uuid::Uuid::new_v4().to_string();
+    put_bytes(&store, &root, "alpha", &orphan, b"orphan").await;
+    index(&root, "alpha", &[]);
+    put_bytes(&store, &root, "zulu", &indexed, b"indexed").await;
+    assert_eq!(store.deployments().await.unwrap(), ["alpha", "zulu"]);
+
+    let refused = reconcile(&root, &store, u64::MAX, false).await.unwrap_err();
+    assert!(refused.to_string().contains("Deployment zulu has no readable Files index"));
+    assert_eq!(read_all(&store, "alpha", &orphan).await.unwrap().unwrap(), b"orphan");
+    index(&root, "zulu", &[(&indexed, 7)]);
+    assert_eq!(reconcile(&root, &store, u64::MAX, false).await.unwrap().removed, 1);
+    assert!(read_all(&store, "alpha", &orphan).await.unwrap().is_none());
+    assert_eq!(read_all(&store, "zulu", &indexed).await.unwrap().unwrap(), b"indexed");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reconcile_keeps_blobs_when_the_receipt_database_is_unavailable() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("konae-reconcile-receipts-{}", uuid::Uuid::new_v4()));
+    let store = LocalFolder::new(&root);
+    let orphan = uuid::Uuid::new_v4().to_string();
+    let pending = uuid::Uuid::new_v4().to_string();
+    put_bytes(&store, &root, "alpha", &orphan, b"orphan").await;
+    index(&root, "alpha", &[]);
+    put_bytes(&store, &root, "zulu", &pending, b"pending").await;
+    index(&root, "zulu", &[]);
+
+    let receipts = root.join("receipts.sqlite");
+    let database = crate::layout::database(&root, "zulu");
+    let connection = rusqlite::Connection::open(&receipts)?;
+    connection.execute_batch("CREATE TABLE __konae_ftps_uploads (file_id TEXT, metadata_json TEXT, state TEXT)")?;
+    connection.execute(
+        "INSERT INTO __konae_ftps_uploads VALUES (?1, '{\"size\":7}', 'pending')",
+        [&pending],
+    )?;
+    drop(connection);
+    std::os::unix::fs::symlink(&receipts, &database)?;
+    assert_eq!(reconcile(&root, &store, u64::MAX, true).await?.removed, 1);
+
+    let offline = root.join("offline.sqlite");
+    std::fs::rename(&receipts, &offline)?;
+    let refused = reconcile(&root, &store, u64::MAX, false).await.unwrap_err();
+    assert!(refused.to_string().contains("database.sqlite"), "{refused:#}");
+    assert_eq!(read_all(&store, "alpha", &orphan).await?.unwrap(), b"orphan");
+    assert_eq!(read_all(&store, "zulu", &pending).await?.unwrap(), b"pending");
+
+    std::fs::rename(&offline, &receipts)?;
+    assert_eq!(reconcile(&root, &store, u64::MAX, false).await?.removed, 1);
+    assert!(read_all(&store, "alpha", &orphan).await?.is_none());
+    assert_eq!(read_all(&store, "zulu", &pending).await?.unwrap(), b"pending");
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelling_a_stream_removes_its_staged_file() {
+    let root = std::env::temp_dir().join(format!("konae-cancel-blob-{}", uuid::Uuid::new_v4()));
+    let directory = crate::layout::files(&root, "app");
+    let (started, receiving) = tokio::sync::oneshot::channel();
+    let id = uuid::Uuid::new_v4().to_string();
+    let task = tokio::spawn({
+        let root = root.clone();
+        let id = id.clone();
+        async move {
+            let stream = futures_util::stream::once(async move {
+                started.send(()).unwrap();
+                std::future::pending::<std::io::Result<axum::body::Bytes>>().await
+            });
+            let body = axum::body::Body::from_stream(stream);
+            LocalFolder::new(&root).receive_upload("app", &id, body, 1, "").await
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), receiving).await.unwrap().unwrap();
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert!(std::fs::read_dir(directory).unwrap().next().is_none());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 /// `files-reconcile` removes what no index names once it is an hour old,

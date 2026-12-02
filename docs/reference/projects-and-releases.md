@@ -10,7 +10,8 @@ A project holds an app's sources. A release publishes them as the Deployment, an
 | `project_sources_save` | `write` | `project_sources_read` | [Projects](#projects) |
 | `project_delete` | `write` | `projects_list` | [Projects](#projects) |
 | `release_plan` | `publish` | Its answer is the plan | [Build and publish](#build-and-publish) |
-| `release_apply` | `publish` | `project_inspect` | [Build and publish](#build-and-publish) |
+| `release_apply` | `publish` | `release_read` | [Build and publish](#build-and-publish) |
+| `release_read` | `read` | Its answer is the stored receipt | [Build and publish](#build-and-publish) |
 | `contact_email_set` | `publish` | `contact_email_read` | [Contact email](#contact-email) |
 | `maintenance_set` | `publish` | `maintenance_read` | [Maintenance](#maintenance) |
 | `transfer_begin`, `transfer_write`, `transfer_complete` | `write` or `publish` | `transfer_status` | [Transfers](#transfers) |
@@ -109,11 +110,13 @@ sequenceDiagram
   C->>M: release_apply with the planId, and confirmSchema when asked
   M->>K: Apply the schema change and replace dist/
   Note over M,K: The Deployment keeps its hostname and its data.
-  C->>M: project_inspect
+  C->>M: release_read with the projectId and planId
   M-->>C: The Deployment and its URL
 ```
 
 `publish` sends the Build Artifact and the sources in separate uploads. [The CLI](../cli.md#publish) has the flags, and the `publishing` topic of `platform_guide` the same steps as tool calls.
+
+Use `release_read { projectId, planId }` with a current `read` grant for that project. The tool returns the stored receipt and the source revision the plan confirmed. An unconfirmed plan returns `receipt: null`. Reading either result changes nothing and uses no transfers.
 
 The CLI and editor send the source revision they observed. `release_plan` and `release_apply` both refuse if the sources changed, including a save made after planning. A stale refusal names `sources.revision-conflict`. Pull before publishing again.
 

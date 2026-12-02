@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::Settings;
@@ -12,210 +11,100 @@ pub(crate) fn registry() -> &'static Value {
     REGISTRY.get_or_init(|| serde_json::from_str(include_str!("../modules.json")).expect("modules.json is generated JSON"))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModuleData {
-    version: u64,
-    components: Vec<String>,
-    #[serde(default)]
-    reserved: Vec<String>,
-    #[serde(default)]
-    migrations: Vec<String>,
-    #[serde(default)]
-    objects: Option<BlobInventoryProvider>,
+pub fn configuration_permission(module: &str) -> Option<&'static str> {
+    registry()["modules"][module]["permission"].as_str()
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-enum BlobInventoryProvider {
-    FileIndex,
-    IntakeVersions,
-    Documents,
+pub enum ConfigurationAccess {
+    Fixed,
+    Scope(&'static str),
 }
 
-impl BlobInventoryProvider {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::FileIndex => "file-index",
-            Self::IntakeVersions => "intake-versions",
-            Self::Documents => "documents",
-        }
+fn read_configuration_access(description: &'static Value) -> Option<ConfigurationAccess> {
+    match description["switch"].as_bool()? {
+        false => Some(ConfigurationAccess::Fixed),
+        true => description["permission"].as_str().map(ConfigurationAccess::Scope),
     }
 }
 
-fn parse_data_registry(registry: &Value) -> Result<BTreeMap<String, ModuleData>> {
-    let modules = registry["modules"].as_object().context("Module registry has no modules object.")?;
-    modules.iter().filter_map(|(name, description)| {
-        description.get("data").map(|data| {
-            serde_json::from_value(data.clone())
-                .with_context(|| format!("Module {name} has invalid data metadata."))
-                .map(|data| (name.clone(), data))
+pub fn configuration_access(module: &str) -> Option<ConfigurationAccess> {
+    read_configuration_access(&registry()["modules"][module])
+}
+
+pub fn switchable_permissions() -> impl Iterator<Item = &'static str> {
+    registry()["modules"].as_object().into_iter().flat_map(Map::values)
+        .filter_map(|module| match read_configuration_access(module) {
+            Some(ConfigurationAccess::Scope(scope)) => Some(scope),
+            _ => None,
         })
-    }).collect()
 }
 
-fn data_registry() -> &'static BTreeMap<String, ModuleData> {
-    static DATA: OnceLock<BTreeMap<String, ModuleData>> = OnceLock::new();
-    DATA.get_or_init(|| parse_data_registry(registry()).expect("modules.json data metadata is valid"))
-}
+mod data;
 
-/// Reserved SQLite names and the state format each owning module reads.
-pub fn reserved_names() -> Vec<String> {
-    data_registry().values().flat_map(|data| data.reserved.iter().cloned()).collect()
-}
-
-pub fn is_reserved_name(name: &str) -> bool {
-    data_registry().values().any(|data| data.reserved.iter().any(|reserved| reserved.eq_ignore_ascii_case(name)))
-}
-
-/// Exportable package components declared by their owning modules.
-pub fn export_components() -> Vec<String> {
-    data_registry().values().flat_map(|data| data.components.iter().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
-}
-
-/// A module's persisted format version, independent of its enabled switch.
-pub fn data_version(module: &str) -> Option<u64> {
-    data_registry().get(module).map(|data| data.version)
-}
-
-pub fn object_inventory(module: &str) -> Option<&'static str> {
-    data_registry().get(module)?.objects.map(BlobInventoryProvider::as_str)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlobReference {
-    pub module: String,
-    pub id: String,
-    pub size: u64,
-}
-
-/// Reads every registered module's blob references, regardless of its on/off setting.
-pub fn blob_references(root: &std::path::Path, app: &str) -> Result<Vec<BlobReference>> {
-    blob_references_in_data_dir(&crate::layout::data(root, app))
-}
-
-fn collect_blob_references<'a, P>(
-    inventories: impl IntoIterator<Item = (&'a str, P)>,
-    mut read: impl FnMut(P) -> Result<Vec<(String, u64)>>,
-) -> Result<Vec<BlobReference>> {
-    let mut references = BTreeMap::<String, BlobReference>::new();
-    for (module, provider) in inventories {
-        for (id, size) in read(provider)? {
-            if let Some(existing) = references.get(&id) {
-                ensure!(existing.size == size, "Modules {} and {module} disagree about blob {id}'s size.", existing.module);
-            } else {
-                references.insert(id.clone(), BlobReference { module: module.to_owned(), id, size });
-            }
-        }
-    }
-    Ok(references.into_values().collect())
-}
-
-/// The provider parameter keeps inventory consumers testable with a private provider.
+pub use data::{
+    BlobReference, blob_references, blob_references_in_data_dir, blob_references_in_files_dir,
+    check_data_versions, data_version, data_versions, data_versions_for_components, export_components,
+    has_migration, is_reserved_name, object_inventory, reserved_names,
+};
 #[cfg(test)]
-pub(crate) fn blob_references_with(
-    root: &std::path::Path,
-    app: &str,
-    inventories: &BTreeMap<String, String>,
-    mut read: impl FnMut(&str, &std::path::Path, &str) -> Result<Vec<(String, u64)>>,
-) -> Result<Vec<BlobReference>> {
-    collect_blob_references(
-        inventories.iter().map(|(module, provider)| (module.as_str(), provider.as_str())),
-        |provider| read(provider, root, app),
-    )
-}
-
-pub fn blob_references_in_data_dir(directory: &std::path::Path) -> Result<Vec<BlobReference>> {
-    collect_blob_references(
-        data_registry().iter().filter_map(|(module, data)| data.objects.map(|provider| (module.as_str(), provider))),
-        |provider| match provider {
-            BlobInventoryProvider::FileIndex => crate::file_store::file_index_references_in(&directory.join("files")),
-            BlobInventoryProvider::IntakeVersions => crate::file_intake::blob_references(&directory.join("database.sqlite")),
-            BlobInventoryProvider::Documents => crate::documents::blob_references_in(directory),
-        },
-    )
-}
-
-/// Reads the Files index when the caller has only an extracted Files directory.
-pub fn blob_references_in_files_dir(directory: &std::path::Path) -> Result<Vec<BlobReference>> {
-    collect_blob_references(
-        [("files", directory)],
-        crate::file_store::file_index_references_in,
-    )
-}
-
-pub fn data_versions() -> BTreeMap<String, u64> {
-    data_registry().iter().map(|(module, data)| (module.clone(), data.version)).collect()
-}
-
-pub fn data_versions_for_components<'a>(components: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, u64> {
-    let components = components.into_iter().collect::<std::collections::HashSet<_>>();
-    data_registry().iter()
-        .filter(|(_, data)| data.components.iter().any(|component| components.contains(component.as_str())))
-        .map(|(module, data)| (module.clone(), data.version))
-        .collect()
-}
-
-/// Validates portable module data versions before import changes live data.
-pub fn check_data_versions(versions: &BTreeMap<String, u64>) -> Result<()> {
-    for (module, version) in versions {
-        let expected = data_version(module).with_context(|| format!("The package names unknown module data {module}."))?;
-        let legacy_files = module == "files" && *version == 1 && expected == 2;
-        ensure!(*version == expected || legacy_files, "Module {module} data version {version} is not supported. This Kernel reads version {expected}.");
-    }
-    Ok(())
-}
+pub(crate) use data::blob_references_with;
 
 type CheckPending = fn(&rusqlite::Connection) -> Result<()>;
 type PrepareDatabase = fn(&std::path::Path) -> Result<()>;
+type ResumeImport = fn(&std::path::Path, &str) -> Result<()>;
 type PrepareTransfer = fn(&crate::AppState, &str) -> Result<()>;
 
 struct DurableWork {
     resource: crate::execution::WorkResource,
+    limits: crate::execution::WorkLimits,
     start: fn(crate::AppState),
     check_pending: Option<CheckPending>,
     prepare_transfer: PrepareTransfer,
     pause_export: Option<PrepareDatabase>,
-    resume_import: Option<PrepareDatabase>,
+    resume_import: ResumeImport,
 }
 
 const DURABLE_WORK: &[DurableWork] = &[
     DurableWork {
         resource: crate::execution::WorkResource::Calls,
+        limits: crate::execution::WorkLimits::SERIAL,
         start: crate::calls::spawn_worker,
         check_pending: Some(crate::calls::check_pending_continuations_on_connection),
         prepare_transfer: crate::calls::prepare_transfer,
         pause_export: None,
-        resume_import: None,
+        resume_import: crate::calls::resume_import,
     },
     DurableWork {
         resource: crate::execution::WorkResource::Notices,
+        limits: crate::execution::WorkLimits::SERIAL,
         start: crate::notify::spawn_worker,
         check_pending: None,
         prepare_transfer: crate::notify::prepare_transfer,
         pause_export: Some(crate::notify::pause_exported_intents),
-        resume_import: Some(crate::notify::resume_imported_intents),
+        resume_import: crate::notify::resume_imported_intents,
     },
     DurableWork {
         resource: crate::execution::WorkResource::FileIntake,
+        limits: crate::execution::WorkLimits::SERIAL,
         start: crate::file_intake::spawn_worker,
         check_pending: Some(crate::file_intake::check_pending),
         prepare_transfer: crate::file_intake::prepare_transfer,
         pause_export: Some(crate::file_intake::pause_export),
-        resume_import: Some(crate::file_intake::resume_import),
+        resume_import: |database, _| crate::file_intake::resume_import(database),
     },
     DurableWork {
         resource: crate::execution::WorkResource::Documents,
+        limits: crate::execution::WorkLimits::new(std::num::NonZeroUsize::new(2).unwrap(), std::num::NonZeroUsize::MIN),
         start: crate::documents::spawn_worker,
         check_pending: Some(crate::documents::check_pending_on_connection),
         prepare_transfer: crate::documents::prepare_transfer,
         pause_export: Some(crate::documents::pause_export),
-        resume_import: Some(crate::documents::resume_import),
+        resume_import: |database, _| crate::documents::resume_import(database),
     },
 ];
 
-pub(crate) fn work_resources() -> impl Iterator<Item = crate::execution::WorkResource> {
-    DURABLE_WORK.iter().map(|module| module.resource)
+pub(crate) fn work_resources() -> impl Iterator<Item = (crate::execution::WorkResource, crate::execution::WorkLimits)> {
+    DURABLE_WORK.iter().map(|module| (module.resource, module.limits))
 }
 
 pub(crate) fn start_durable_work(state: &crate::AppState) {
@@ -224,9 +113,9 @@ pub(crate) fn start_durable_work(state: &crate::AppState) {
     }
 }
 
-pub(crate) async fn wake_durable_work(state: &crate::AppState, app: &str) {
-    for resource in work_resources() {
-        state.dispatcher.wake(resource, app).await;
+pub(crate) fn wake_durable_work(state: &crate::AppState, app: &str) {
+    for (resource, _) in work_resources() {
+        state.dispatcher.wake(resource, app);
     }
 }
 
@@ -244,9 +133,9 @@ pub(crate) fn pause_exported_work(database: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn resume_imported_work(database: &std::path::Path) -> Result<()> {
-    for resume in DURABLE_WORK.iter().filter_map(|module| module.resume_import) {
-        resume(database)?;
+pub(crate) fn resume_imported_work(database: &std::path::Path, app: &str) -> Result<()> {
+    for module in DURABLE_WORK {
+        (module.resume_import)(database, app)?;
     }
     Ok(())
 }
@@ -256,10 +145,6 @@ pub fn check_pending_work(connection: &rusqlite::Connection) -> Result<()> {
         check(connection)?;
     }
     Ok(())
-}
-
-pub fn has_migration(module: &str, migration: &str) -> bool {
-    data_registry().get(module).is_some_and(|data| data.migrations.iter().any(|registered| registered == migration))
 }
 
 pub(crate) fn reserved_sql_names() -> String {
@@ -388,17 +273,26 @@ pub fn uses_auth(root: &std::path::Path, id: &str) -> bool {
             if settings["manifest"]["fileAccess"] == "app-users" || settings["released"]["manifest"]["fileAccess"] == "app-users" { return true; }
         } else { return true; }
     } else { return true; }
-    let identity = crate::layout::data(root, id).join("identity.sqlite");
-    if identity.exists() {
-        if let Ok(connection) = rusqlite::Connection::open_with_flags(identity, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
-            let has_table = |name: &str| connection.query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1", [name], |_| Ok(())).is_ok();
-            if has_table("app_users") && connection.query_row("SELECT COUNT(*) FROM app_users", [], |row| row.get::<_, i64>(0)).unwrap_or(1) > 0 { return true; }
-            if has_table("app_invitations") && connection.query_row("SELECT COUNT(*) FROM app_invitations", [], |row| row.get::<_, i64>(0)).unwrap_or(1) > 0 { return true; }
-        } else { return true; }
-    }
-    if uses_files(root, id, &json!({})) { return true; }
-    walk(&crate::layout::sources(root, id), &|bytes| sources_use_auth([bytes]))
+    identity_has_accounts(root, id).unwrap_or(true)
+        || uses_files(root, id, &json!({}))
+        || walk(&crate::layout::sources(root, id), &|bytes| sources_use_auth([bytes]))
         || walk(&crate::layout::dist(root, id), &|bytes| artifact_uses_auth([bytes]))
+}
+
+fn identity_has_accounts(root: &std::path::Path, id: &str) -> Result<bool> {
+    let path = crate::layout::identity(root, id);
+    let Some(connection) = crate::app_db::read_optional(&path)? else { return Ok(false); };
+    for (table, sql) in [
+        ("app_users", "SELECT EXISTS(SELECT 1 FROM app_users)"),
+        ("app_invitations", "SELECT EXISTS(SELECT 1 FROM app_invitations)"),
+    ] {
+        if crate::table_exists(&connection, table)? && connection.query_row(sql, [], |row| row.get(0))? {
+            connection.verify_read()?;
+            return Ok(true);
+        }
+    }
+    connection.verify_read()?;
+    Ok(false)
 }
 
 fn file_index_has_files(root: &std::path::Path, id: &str) -> bool {
@@ -631,7 +525,8 @@ fn collect_pages(root: &std::path::Path, dir: &std::path::Path, excluded: &mut V
     }
 }
 
-pub async fn set(
+#[cfg(test)]
+pub(crate) async fn set(
     root: &std::path::Path,
     id: &str,
     module: &str,
@@ -639,11 +534,12 @@ pub async fn set(
     options: Option<&Value>,
     expected: Option<&Value>,
 ) -> Result<Value> {
-    anyhow::ensure!(crate::app_recovery::StorageConfig::from_env()?.is_none(), "Change stored app modules through the running installation.");
-    set_inner(root, id, module, on, options, expected).await
+    let settings = Settings::read(root, id)?;
+    let settings = prepare_change(root, settings, None, module, on, options, expected)?;
+    settings.write(root).await?;
+    Ok(change_response(&settings, module))
 }
 
-/// The caller holds the project's write lock and its publication lock.
 pub async fn set_for_app(
     state: &crate::AppState,
     id: &str,
@@ -652,42 +548,74 @@ pub async fn set_for_app(
     options: Option<&Value>,
     expected: Option<&Value>,
 ) -> Result<Value> {
+    let _project = crate::AppLock::Project.acquire(state, id, true).await;
+    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
     state.app_recovery.ensure_available(id)?;
     let deployment = {
         let deployments = state.deployments.read().await;
         crate::find_project_deployment(&deployments, id)
     };
-    anyhow::ensure!(deployment.is_some() || !crate::layout::record(&state.data_root, id).exists(), "Rebuild the published app before changing its modules.");
-    let previous = crate::deployments::Recorded::read(&state.data_root, id).await;
-    let result = async {
-        let response = set_inner(&state.data_root, id, module, on, options, expected).await?;
-        let settings = Settings::read(&state.data_root, id)?;
-        if let Some(mut deployment) = deployment {
-            deployment.modules = settings.modules.clone();
-            deployment.signup_policy = settings.signup_policy;
-            deployment.sign_in_methods = settings.sign_in_methods;
-            crate::persist_deployment(state, &deployment).await?;
-            state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
-        } else {
-            let references = crate::installation::source_objects::capture_configuration(&state.data_root, id).await?;
-            crate::installation::source_objects::confirm_configuration(&state.data_root, id, references.as_ref())?;
-        }
-        Ok(response)
-    }.await;
-    if result.is_err() { previous.put_back().await; }
-    result
+    let root = &state.data_root;
+    ensure!(deployment.is_some() || !crate::layout::record(root, id).try_exists()?, "Rebuild the published app before changing its modules.");
+    let settings = Settings::read(root, id)?;
+    ensure!(settings.id == id, "The app configuration names another project.");
+    let settings = prepare_change(root, settings, deployment.as_ref(), module, on, options, expected)?;
+    let response = change_response(&settings, module);
+    if module == "mcp" && on == Some(false) {
+        crate::server::app_oauth::revoke_app_tokens_at(root, id)?;
+    }
+    if let Some(mut deployment) = deployment {
+        deployment.modules = settings.modules;
+        deployment.signup_policy = settings.signup_policy;
+        deployment.sign_in_methods = settings.sign_in_methods;
+        crate::persist_deployment(state, &deployment).await?;
+        state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
+    } else {
+        persist_draft_configuration(root, &settings).await?;
+    }
+    Ok(response)
 }
 
-async fn set_inner(
+fn change_response(settings: &Settings, module: &str) -> Value {
+    json!({"projectId":settings.id,"module":module,"state":settings.modules[module]})
+}
+
+async fn persist_draft_configuration(root: &std::path::Path, settings: &Settings) -> Result<()> {
+    let id = &settings.id;
+    let path = crate::layout::settings(root, id);
+    let previous = tokio::fs::read(&path).await?;
+    settings.write(root).await?;
+    let result = async {
+        let references = crate::installation::source_objects::capture_configuration(root, id).await?;
+        crate::installation::source_objects::confirm_configuration(root, id, references.as_ref())
+    }.await;
+    if let Err(failure) = result {
+        crate::write_atomic(&path, &previous).await.with_context(|| {
+            format!("Could not restore the app configuration after its confirmation failed: {failure:#}")
+        })?;
+        return Err(failure);
+    }
+    Ok(())
+}
+
+fn prepare_change(
     root: &std::path::Path,
-    id: &str,
+    mut settings: Settings,
+    deployment: Option<&crate::Deployment>,
     module: &str,
     on: Option<bool>,
     options: Option<&Value>,
     expected: Option<&Value>,
-) -> Result<Value> {
-    let mut settings = Settings::read(root, id)?;
-    let description = registry()["modules"][module].clone();
+) -> Result<Settings> {
+    if let Some(deployment) = deployment {
+        settings.modules.clone_from(&deployment.modules);
+        complete(&mut settings.modules);
+        settings.signup_policy.clone_from(&deployment.signup_policy);
+        settings.sign_in_methods.clone_from(&deployment.sign_in_methods);
+        settings.sync_auth_options();
+    }
+    let id = settings.id.as_str();
+    let description = &registry()["modules"][module];
     check_known(module, !description.is_null())?;
     check_switch(module, description["switch"] == true)?;
     let mut current = settings
@@ -715,7 +643,7 @@ async fn set_inner(
                     check_dependent_requires(module, dependent, true)?;
                 }
             }
-            let used = published_app_uses_module(root, id, module, &current, settings.released.as_ref().map(|released| &released.manifest));
+            let used = published_app_uses_module(root, &settings, deployment, module, &current);
             if module == "http" && used {
                 let action = released_action_name(root, id, |action| action["http"].is_object()).unwrap_or_else(|| "a published action".to_owned());
                 check_in_use_action(module, &action)?;
@@ -733,54 +661,74 @@ async fn set_inner(
             .as_object()
             .ok_or_else(|| anyhow!("Module options must be an object."))?;
         for (key, value) in incoming {
-            check_option(module, &description, key, value)?;
-            let value = if module == "auth" && key == "signupPolicy" && !value.is_null() {
+            if module == "auth" && key == "signInMethods" {
+                settings.sign_in_methods = crate::google::requested_sign_in_methods(root, id, value)?;
+                continue;
+            }
+            check_option(module, description, key, value)?;
+            if module == "auth" && key == "signupPolicy" {
+                if value.is_null() { continue; }
                 let policy: crate::SignupPolicy = serde_json::from_value(value.clone())?;
-                serde_json::to_value(crate::SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?)?
-            } else { value.clone() };
-            current[key] = value;
+                settings.signup_policy = crate::SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
+                continue;
+            }
+            current[key] = value.clone();
         }
     }
-    if module == "auth" {
-        if let Some(policy) = current.get("signupPolicy").filter(|value| !value.is_null()) {
-            settings.signup_policy = serde_json::from_value(policy.clone())?;
-        }
-        if let Some(methods) = current.get("signInMethods") {
-            settings.sign_in_methods = serde_json::from_value(methods.clone())?;
-        }
-    }
-    if module == "mcp" && on == Some(false) {
-        crate::server::app_oauth::revoke_app_tokens_at(root, id)?;
-    }
-    settings.modules.insert(module.to_owned(), current.clone());
-    settings.write(root).await?;
-    Ok(json!({"projectId":id,"module":module,"state":current}))
+    settings.modules.insert(module.to_owned(), current);
+    settings.sync_auth_options();
+    Ok(settings)
 }
 
-fn published_app_uses_module(root: &std::path::Path, id: &str, module: &str, state: &Value, released_manifest: Option<&Value>) -> bool {
+fn published_app_uses_module(root: &std::path::Path, settings: &Settings, deployment: Option<&crate::Deployment>, module: &str, state: &Value) -> bool {
+    let id = &settings.id;
+    let released_manifest = deployment.map(|app| &app.manifest).or_else(|| settings.released.as_ref().map(|release| &release.manifest));
     if crate::functions::published_use(root, id, module) { return true; }
     match module {
         "files" => uses_files(root, id, state) || released_manifest.is_some_and(crate::ftps_declaration::manifest_uses_member),
-        "auth" => uses_auth(root, id) || released_manifest.is_some_and(crate::ftps_declaration::manifest_uses_member),
+        "auth" => {
+            let Some(deployment) = deployment else { return uses_auth(root, id)
+                || released_manifest.is_some_and(crate::ftps_declaration::manifest_uses_member); };
+            crate::is_private(deployment)
+                || deployment.manifest["fileAccess"] == "app-users"
+                || crate::ftps_declaration::manifest_uses_member(&deployment.manifest)
+                || action_source_uses(deployment.actions.as_bytes(), |action| {
+                    action["access"] == "authenticated"
+                        || action["bindings"].as_array().into_iter().flatten().any(|binding| binding["source"] == "actor")
+                })
+                || identity_has_accounts(root, id).unwrap_or(true)
+                || file_index_has_files(root, id)
+                || walk(&crate::layout::dist(root, id), &|bytes| artifact_uses_auth([bytes]))
+        }
         "actions" => uses_actions(root, id),
         "http" => uses_http(root, id),
         "calls" => uses_calls(root, id),
         "mcp" => released_action_use(root, id, |action| action["mcp"].is_object()),
         "documents" => uses_documents(root, id),
+        "file-intake" => released_manifest.is_some_and(|manifest| manifest.get("fileIntake").is_some()),
         _ => false,
     }
 }
 
 fn released_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
-    if let Ok(bytes) = std::fs::read(crate::layout::record(root, id)) {
-        if let Ok(installed) = serde_json::from_slice::<Value>(&bytes) {
-            let actions = installed.get("actions").and_then(Value::as_str).unwrap_or("");
-            return serde_json::from_str::<Value>(actions).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(&predicate))).unwrap_or(true);
-        }
-        return true;
+    released_action_use_with_missing_source(root, id, predicate, true)
+}
+
+fn action_source_uses(source: &[u8], predicate: impl Fn(&Value) -> bool) -> bool {
+    serde_json::from_slice::<Value>(source).ok()
+        .and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(predicate)))
+        .unwrap_or(true)
+}
+
+fn released_action_use_with_missing_source(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool) -> bool {
+    match std::fs::read(crate::layout::record(root, id)) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok()
+            .and_then(|installed| installed["actions"].as_str().map(|actions| action_source_uses(actions.as_bytes(), predicate)))
+            .unwrap_or(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+            source_action_use(root, id, predicate, missing_source),
+        Err(_) => true,
     }
-    let actions = std::fs::read(crate::layout::sources(root, id).join("actions.json")).unwrap_or_default();
-    serde_json::from_slice::<Value>(&actions).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(predicate))).unwrap_or(true)
 }
 
 pub fn uses_http(root: &std::path::Path, id: &str) -> bool {
@@ -818,25 +766,20 @@ pub fn folder_uses_calls(root: &std::path::Path, id: &str) -> bool {
 }
 
 fn folder_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
+    source_action_use(root, id, predicate, false)
+}
+
+fn source_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool) -> bool {
     let path = crate::layout::sources(root, id).join("actions.json");
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
-        Err(_) => return true,
-    };
-    serde_json::from_slice::<Value>(&bytes).ok()
-        .and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(&predicate)))
-        .unwrap_or(true)
+    match std::fs::read(path) {
+        Ok(bytes) => action_source_uses(&bytes, predicate),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing_source,
+        Err(_) => true,
+    }
 }
 
 fn released_action_use_or_false_when_source_is_missing(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
-    let record = crate::layout::record(root, id);
-    if record.exists() { return released_action_use(root, id, predicate); }
-    match std::fs::read(crate::layout::sources(root, id).join("actions.json")) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(&predicate))).unwrap_or(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
-    }
+    released_action_use_with_missing_source(root, id, predicate, false)
 }
 
 fn released_action_name(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> Option<String> {
@@ -894,6 +837,96 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn module_configuration_checks_google_credentials_before_writing() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-module-auth-{}", uuid::Uuid::new_v4()));
+        let state = crate::AppState::for_test(&root);
+        let app = "app_module_auth";
+        let options = json!({"signInMethods":["google","password","google"]});
+        Settings::new(app, "Auth", "auth", &json!({"version":1,"visibility":"private"}))
+            .write(&root)
+            .await?;
+        let changed = set_for_app(&state, app, "auth", None, Some(&options), Some(&json!({"on":false}))).await.unwrap_err();
+        assert_eq!(crate::refusal::of(&changed).unwrap().code, "module.changed");
+        let error = set_for_app(&state, app, "auth", None, Some(&options), None).await.unwrap_err();
+        let refused = crate::refusal::of(&error).unwrap();
+        assert_eq!(refused.code, "signin.google-client-unset");
+        assert_eq!(refused.message, crate::google::NEEDS_CLIENT);
+        assert_eq!(Settings::read(&root, app)?.sign_in_methods, vec![crate::SignInMethod::Password]);
+        let secrets = crate::http::secrets_store(&root, app)?;
+        for (name, value) in [
+            (crate::google::CLIENT_ID, "fixture.apps.googleusercontent.com"),
+            (crate::google::CLIENT_SECRET, "fixture-google-client-secret"),
+        ] {
+            crate::http::secrets_call(&secrets, app, None, "secret_set", &json!({"name":name,"value":value,"use":"google"}))?;
+        }
+        drop(secrets);
+        let input: crate::DeployInput = serde_json::from_value(json!({
+            "project":{"id":app,"name":"Auth","slug":"auth","manifest":{"version":1,"routing":"pages"},
+                "files":{"index.html":"<p>Auth</p>"}},
+            "visibility":"private",
+            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>Auth</p>"}}
+        }))?;
+        crate::runtime::response_value(crate::deploy_input(&state, input).await).await?;
+        let canonical = json!(["password", "google"]);
+        let changed = set_for_app(&state, app, "auth", None, Some(&options), None).await?;
+        assert_eq!(changed["state"]["signInMethods"], canonical);
+        let saved: Value = serde_json::from_slice(&std::fs::read(crate::layout::settings(&root, app))?)?;
+        assert_eq!(saved["signInMethods"], canonical);
+        let deployment = crate::find_project_deployment(&*state.deployments.read().await, app).unwrap();
+        let auth = read(&state, &deployment)["modules"]["auth"]["state"].clone();
+        assert_eq!(auth["signInMethods"], canonical);
+        let retained = set_for_app(&state, app, "auth", None, Some(&json!({"signupPolicy":null})), Some(&auth)).await?;
+        let active = crate::find_project_deployment(&*state.deployments.read().await, app).unwrap();
+        assert_eq!(retained["state"], auth);
+        assert_eq!(read(&state, &active)["modules"]["auth"]["state"], auth);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_draft_cannot_hide_published_auth_or_file_intake_use() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-module-use-{}", uuid::Uuid::new_v4()));
+        let state = crate::AppState::for_test(&root);
+        let id = "app_module_use";
+        let mut release = json!({
+            "project":{"id":id,"name":"Modules","slug":"module-use","manifest":{"version":1,"routing":"pages"},
+                "files":{"index.html":"<p>Modules</p>",
+                    "actions.json":json!({"version":1,"actions":{"notes.list":{
+                        "kind":"query","access":"authenticated","statement":"SELECT 1 LIMIT 1","bindings":[]
+                    }}}).to_string(),
+                    "file-intake.json":json!({"version":1,"sources":[{"id":"camera","version":1}],"consumers":[]}).to_string()
+                }
+            },
+            "initialModules":{"auth":{"on":true},"actions":{"on":true},"file-intake":{"on":true}},
+            "visibility":"public",
+            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>Modules</p>"}}
+        });
+        crate::runtime::response_value(crate::deploy_input(&state, serde_json::from_value(release.clone())?).await).await?;
+        let mut draft = crate::sources::read(&root, id).await?.unwrap();
+        draft["files"].as_object_mut().unwrap().remove("actions.json");
+        draft["files"].as_object_mut().unwrap().remove("file-intake.json");
+        crate::sources::write(&root, id, &draft).await?;
+        for module in ["auth", "file-intake"] {
+            let failure = set_for_app(&state, id, module, Some(false), None, None).await.unwrap_err();
+            assert_eq!(crate::refusal::of(&failure).unwrap().code, "module.in-use", "{failure:#}");
+        }
+
+        release.as_object_mut().unwrap().remove("initialModules");
+        release["project"]["files"] = draft["files"].clone();
+        crate::runtime::response_value(crate::deploy_input(&state, serde_json::from_value(release)?).await).await?;
+        let mut draft = crate::sources::read(&root, id).await?.unwrap();
+        draft["files"]["draft.js"] = json!("miniapp.auth.session()");
+        crate::sources::write(&root, id, &draft).await?;
+        for module in ["auth", "file-intake"] {
+            let changed = set_for_app(&state, id, module, Some(false), None, None).await?;
+            assert_eq!(changed["state"]["on"], false);
+        }
+        assert_eq!(crate::sources::read(&root, id).await?.unwrap(), draft);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn module_configuration_preserves_the_saved_draft_and_rejects_stale_options() -> Result<()> {
         let root = std::env::temp_dir().join(format!("konae-module-config-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root)?;
@@ -926,67 +959,6 @@ mod tests {
         assert_eq!(crate::sources::read(&root, id).await?.unwrap(), draft);
         tokio::fs::remove_dir_all(root).await?;
         Ok(())
-    }
-
-    #[test]
-    fn module_data_metadata_rejects_malformed_entries_instead_of_omitting_them() {
-        let malformed = [
-            json!({"version": 1}),
-            json!({"components": ["database"]}),
-            json!({"version": "1", "components": ["database"]}),
-            json!({"version": 1, "components": "database"}),
-            json!({"version": 1, "components": ["database"], "reserved": "__konae_hidden"}),
-            json!({"version": 1, "components": ["database"], "objects": "future-provider"}),
-            json!({"version": 1, "components": ["database"], "futureField": true}),
-        ];
-        for data in malformed {
-            let registry = json!({"modules": {
-                "valid": {"data": {"version": 1, "components": ["database"]}},
-                "invalid": {"data": data}
-            }});
-            assert!(parse_data_registry(&registry).is_err(), "accepted malformed metadata: {data}");
-        }
-
-        let registry = json!({"modules": {"without-data": {"summary": "metadata-free module"}}});
-        assert!(parse_data_registry(&registry).unwrap().is_empty());
-    }
-
-    #[test]
-    fn private_blob_provider_joins_shared_inventory_when_files_is_off() {
-        let root = std::env::temp_dir().join(format!("konae-inventory-{}", uuid::Uuid::new_v4()));
-        let app = "fixture";
-        let inventories = BTreeMap::from([
-            ("files".to_owned(), "file-index".to_owned()),
-            ("private-test".to_owned(), "private-test".to_owned()),
-        ]);
-        let references = blob_references_with(&root, app, &inventories, |provider, _, _| match provider {
-            "file-index" => Ok(vec![("00000000-0000-4000-8000-000000000001".into(), 4)]),
-            "private-test" => Ok(vec![("00000000-0000-4000-8000-000000000002".into(), 9)]),
-            _ => unreachable!(),
-        }).unwrap();
-        assert!(!is_on(&defaults(), "files"));
-        assert_eq!(references.iter().map(|reference| reference.id.as_str()).collect::<Vec<_>>(), [
-            "00000000-0000-4000-8000-000000000001",
-            "00000000-0000-4000-8000-000000000002",
-        ]);
-        assert_eq!(references[1].module, "private-test");
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn data_versions_are_portable_and_reject_unknown_or_incompatible_state() {
-        assert!(is_reserved_name("__konae_ftps_uploads"));
-        let current = data_versions();
-        assert!(check_data_versions(&current).is_ok());
-        let mut legacy = current.clone();
-        legacy.insert("files".into(), 1);
-        assert!(check_data_versions(&legacy).is_ok());
-        let mut unknown = current.clone();
-        unknown.insert("future-private".into(), 1);
-        assert!(check_data_versions(&unknown).unwrap_err().to_string().contains("unknown module data future-private"));
-        let mut incompatible = current;
-        incompatible.insert("files".into(), 99);
-        assert!(check_data_versions(&incompatible).unwrap_err().to_string().contains("Module files data version 99 is not supported"));
     }
 
     #[test]

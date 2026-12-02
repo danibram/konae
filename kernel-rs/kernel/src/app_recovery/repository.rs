@@ -15,7 +15,6 @@ use crate::{
     Installed, ReleasedSettings, Settings, copies, file_store::FileStore, layout, modules,
 };
 
-/// One verified Files object staged beside the app's index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoredBlob {
     pub id: String,
@@ -41,14 +40,12 @@ impl Drop for Scratch {
     }
 }
 
-/// Projects blob references and the Files index for one pending SQLite transaction.
 #[derive(Default)]
 pub(crate) struct BlobChange<'a> {
     pub new_blob: Option<modules::BlobReference>,
     pub files_index: Option<&'a [Value]>,
 }
 
-/// Captures one published app's non-WAL files and prepares their immutable S3 objects.
 pub async fn prepare(
     repository: &Repository,
     root: &Path,
@@ -141,7 +138,6 @@ pub(crate) async fn prepare_with_blob_change(
         .await
 }
 
-/// Checks a materialized cut against the app records, published code, permissions and WAL image.
 pub fn validate_restored(
     staging_root: &Path,
     app_id: &str,
@@ -231,7 +227,6 @@ pub fn validate_restored(
     Ok(())
 }
 
-/// Installs a validated app folder by one same-volume rename.
 pub fn install(stage_app_folder: &Path, app_folder: &Path) -> Result<()> {
     ensure!(
         stage_app_folder.is_dir(),
@@ -254,7 +249,6 @@ pub fn install(stage_app_folder: &Path, app_folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Lists Files blobs after checking their IDs, lengths and digests against the cut.
 pub fn verified_file_blobs(
     root: &Path,
     app_id: &str,
@@ -312,7 +306,6 @@ pub fn verified_file_blobs(
     Ok(blobs)
 }
 
-/// Writes staged blobs to the destination FileStore and reads each object back for verification.
 pub async fn publish_verified_file_blobs(
     root: &Path,
     app_id: &str,
@@ -649,10 +642,9 @@ async fn capture_files(
         if let Some(previous) = previous
             && let Some(file) = previous.file(&relative)
             && file.size == reference.size
-            // Documents and Intake assign a fresh ID to each immutable blob.
             && match indexed_hashes.get(reference.id.as_str()) {
                 Some(expected) => file.sha256 == *expected,
-                None => reference.module != "files",
+                None => matches!(reference.module.as_str(), "documents" | "file-intake"),
             }
             && let Some(version) = previous_versions.get(&reference.id)
         {

@@ -24,17 +24,10 @@ use runtime::{Compiler, Invocation};
 use starling::{Compiler, Invocation, PreparedComponents};
 use std::{
     io,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
-
-// IPC v3 has no deadline field. The executor sends Cancel at its deadline.
-const PARENT_FAILURE_LIMIT: Duration = Duration::from_secs(300);
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -50,7 +43,7 @@ fn main() -> Result<()> {
         )),
         #[cfg(feature = "quickjs-runner")]
         Some("--engine-size") => {
-            println!("{}", runtime::COMPILED_ENGINE.len());
+            println!("{}", runtime::EMBEDDED_QUICKJS_ENGINE.len());
             Ok(())
         }
         _ => bail!("expected --function-worker"),
@@ -159,7 +152,7 @@ fn worker() -> Result<()> {
     } else if !limits.validate() || {
         #[cfg(feature = "starling-runner")]
         {
-            !valid_components(&components)
+            !PreparedComponents::accepts(&components)
         }
         #[cfg(feature = "quickjs-runner")]
         {
@@ -188,6 +181,16 @@ fn worker() -> Result<()> {
     let interrupt = compiler.engine.clone();
     let invoke_generation = generation.clone();
     thread::spawn(move || {
+        let cancel_active = |capability: &protocol::Capability| {
+            let active = waiting.lock().unwrap();
+            if let Some(request) = active
+                .as_ref()
+                .filter(|request| request.capability == *capability)
+            {
+                request.cancel();
+                interrupt.increment_epoch();
+            }
+        };
         while let Ok(message) = protocol::read_parent(&mut input) {
             match message {
                 ParentMessage::OperationResult {
@@ -196,14 +199,7 @@ fn worker() -> Result<()> {
                     ..
                 } if matches!(result, Err(code) if code == "cancelled" || code == "deadline_exceeded") =>
                 {
-                    let active = waiting.lock().unwrap();
-                    if let Some(request) = active
-                        .as_ref()
-                        .filter(|request| request.capability == *capability)
-                    {
-                        request.cancelled.store(true, Ordering::Release);
-                        interrupt.increment_epoch();
-                    }
+                    cancel_active(capability);
                     if replies_tx.try_send(message).is_err() {
                         break;
                     }
@@ -213,25 +209,13 @@ fn worker() -> Result<()> {
                         break;
                     }
                 }
-                ParentMessage::Cancel { capability } => {
-                    let active = waiting.lock().unwrap();
-                    if let Some(request) = active
-                        .as_ref()
-                        .filter(|request| request.capability == capability)
-                    {
-                        request.cancelled.store(true, Ordering::Release);
-                        interrupt.increment_epoch();
-                    }
-                }
+                ParentMessage::Cancel { capability } => cancel_active(&capability),
                 ParentMessage::Invoke { ref capability, .. }
                 | ParentMessage::Spin { ref capability } => {
                     if capability.generation != invoke_generation {
                         break;
                     }
-                    let request = Arc::new(Request {
-                        capability: capability.clone(),
-                        cancelled: AtomicBool::new(false),
-                    });
+                    let request = Arc::new(Request::new(capability.clone()));
                     *waiting.lock().unwrap() = Some(request.clone());
                     let command = match message {
                         ParentMessage::Invoke {
@@ -247,7 +231,7 @@ fn worker() -> Result<()> {
             }
         }
         if let Some(request) = waiting.lock().unwrap().as_ref() {
-            request.cancelled.store(true, Ordering::Release);
+            request.cancel();
             interrupt.increment_epoch();
         }
     });
@@ -267,7 +251,6 @@ fn worker() -> Result<()> {
         for (name, source) in &bundles {
             let compile_bridge = Bridge::new(
                 store_limits(limits.heap_bytes),
-                Instant::now() + PARENT_FAILURE_LIMIT,
                 None,
                 replies.clone(),
                 0,
@@ -295,7 +278,6 @@ fn worker() -> Result<()> {
         };
         let bridge = Bridge::new(
             store_limits(limits.heap_bytes),
-            Instant::now() + PARENT_FAILURE_LIMIT,
             Some(request.clone()),
             replies.clone(),
             limits.operation_limit,
@@ -356,22 +338,6 @@ fn valid_bundles(bundles: &std::collections::BTreeMap<String, String>) -> bool {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 && !source.is_empty()
                 && source.len() <= 1024 * 1024
-        })
-}
-
-#[cfg(feature = "starling-runner")]
-fn valid_components(components: &std::collections::BTreeMap<String, u32>) -> bool {
-    let mut descriptors = std::collections::BTreeSet::new();
-    !components.is_empty()
-        && components.len() <= 32
-        && components.iter().all(|(name, fd)| {
-            !name.is_empty()
-                && name.len() <= 64
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                && *fd > 2
-                && descriptors.insert(*fd)
         })
 }
 

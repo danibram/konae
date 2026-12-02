@@ -72,7 +72,7 @@ Declare an action of `"kind": "call"` and the Kernel sends the request from its 
 
 - Read the outbox with `calls_read` and the project's `projectId`. It lists calls newest first with their status (`pending`, `delivered` or `failed`), attempts, URL, error kind and what the `then` mutation did. In local test mode, `konae dev` captures each call for a synthetic reply. `bun run konae -- events --dir <folder>` lists the captured calls.
 - Query the table the `then` mutation wrote. In the starter app, that is `status.escalations`.
-- After `secret_set`, read the names back with `secrets_list`. After `release_apply`, read the Deployment back with `project_inspect`.
+- After `secret_set`, read the names back with `secrets_list`. After `release_apply`, read its receipt with `release_read` using the same `planId` and the `projectId`.
 
 The editor preview answers `{ callId, queued: true }`, sends nothing and has no outbox. Try calls on `konae dev` or on a published Deployment. The app database carries the outbox, including pending calls. Put the source app in maintenance before exporting it for a move. [Delivery and the outbox](../reference/routes-and-calls.md#delivery-and-the-outbox) has the details.
 

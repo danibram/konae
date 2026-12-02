@@ -2,11 +2,11 @@ use super::Function;
 use super::trace::{TraceBuffer, TraceRecord};
 use crate::{ActionProgram, refusal::Refusal};
 use konae_functions_executor::{Budget, BudgetError, MutationOutcomeState, Output};
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
+use rusqlite::{ErrorCode, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fmt,
     io::Write,
     path::PathBuf,
@@ -35,7 +35,7 @@ struct FunctionReceiptEffect<'a> {
 }
 
 impl crate::execution::TransactionEffect for FunctionReceiptEffect<'_> {
-    fn prepare(&self, connection: &Connection) -> rusqlite::Result<()> {
+    fn prepare(&self, connection: &crate::execution::EffectTransaction<'_>) -> rusqlite::Result<()> {
         connection.execute(
             "INSERT INTO __konae_function_receipts (actor_scope,function_name,idempotency_key,fingerprint,response_json) VALUES (?1,?2,?3,?4,?5)",
             params![self.actor_scope, self.function_name, self.key, self.fingerprint, RECEIPT_RESPONSE_MARKER],
@@ -122,8 +122,11 @@ pub enum Admission {
     Run(Invocation),
 }
 
-/// The HTTP caller verifies the head before returning a replay, conflict or error.
-/// A miss is checked again inside the fenced write transaction.
+enum ReceiptSchema {
+    ReadOnly,
+    Create,
+}
+
 pub(super) fn lookup_receipt(
     database: &PathBuf,
     actor: Option<&str>,
@@ -132,86 +135,17 @@ pub(super) fn lookup_receipt(
     budget: &Budget,
 ) -> Result<Option<String>> {
     let connection = RequestConnection::open(database, true, true, budget)?;
-    let stored: Option<(String, Option<String>)> = connection.internal(|| {
-        connection.sql(|| {
-            connection
-                .db
-                .query_row(
-                    "SELECT type,sql FROM sqlite_schema WHERE lower(name)=lower(?1) LIMIT 1",
-                    [RECEIPTS],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()
-        })
-    })?;
-    let Some((kind, Some(sql))) = stored else {
+    if !connection.check_receipt_schema(ReceiptSchema::ReadOnly)? {
         return Ok(None);
-    };
-    if kind != "table" || normalize_sql(&sql) != normalize_sql(RECEIPT_SCHEMA) {
-        return Err(Failure::schema());
-    }
-    let extras: i64 = connection.internal(|| connection.sql(|| connection.db.query_row(
-        "SELECT count(*) FROM sqlite_schema WHERE lower(tbl_name)=lower(?1) AND lower(name)!=lower(?1) AND type IN ('trigger','view','index') LIMIT 1",
-        [RECEIPTS],
-        |row| row.get(0),
-    )))?;
-    if extras != 0 {
-        return Err(Failure::schema());
-    }
-    let columns: Vec<(String, String, bool, i64, i64)> = connection.internal(|| {
-        connection.sql(|| {
-            let mut statement = connection
-                .db
-                .prepare("PRAGMA table_xinfo(__konae_function_receipts)")?;
-            statement
-                .query_map([], |row| {
-                    Ok((
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                    ))
-                })?
-                .collect()
-        })
-    })?;
-    let expected: Vec<_> = [
-        "actor_scope",
-        "function_name",
-        "idempotency_key",
-        "fingerprint",
-        "response_json",
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(index, name)| {
-        (
-            name.to_owned(),
-            "TEXT".to_owned(),
-            true,
-            if index < 3 { index as i64 + 1 } else { 0 },
-            0,
-        )
-    })
-    .collect();
-    if columns != expected {
-        return Err(Failure::schema());
     }
     let actor_scope = serde_json::to_string(&actor).map_err(|_| Failure::storage())?;
-    let receipt: Option<String> = connection.internal(|| connection.sql(|| connection.db.query_row(
-        "SELECT fingerprint FROM __konae_function_receipts WHERE actor_scope=?1 AND function_name=?2 AND idempotency_key=?3 LIMIT 1",
-        params![actor_scope, function_name, key],
-        |row| row.get(0),
-    ).optional()))?;
-    Ok(receipt)
+    connection.receipt_fingerprint(&actor_scope, function_name, key)
 }
 pub struct Invocation {
     context: crate::execution::Context,
     database: Option<PathBuf>,
     program: Arc<ActionProgram>,
     function_name: String,
-    allowed: HashSet<String>,
     actor_scope: String,
     method: String,
     verify_read_response: bool,
@@ -226,7 +160,6 @@ pub struct Invocation {
     transaction_recorded: bool,
 }
 
-/// El caller ya comprobó identidad, módulos y permisos actuales y mantiene el bloqueo de publicación.
 pub fn admit(config: InvocationConfig, budget: Budget) -> Result<Admission> {
     admit_with_response_check(config, budget, false, None)
 }
@@ -323,16 +256,11 @@ pub(super) fn admit_with_response_check(
             } else {
                 crate::execution::Actor::Anonymous
             },
-            config.function.actions.iter().cloned(),
-        ).with_limits(crate::execution::Limits {
-            max_operations: MAX_OPERATIONS,
-            max_input_bytes: konae_functions_executor::protocol::MAX_OPERATION_BYTES,
-            deadline: Some(budget.deadline()),
-        }),
+            config.function.actions,
+        ),
         database: config.database,
         program: config.program,
         function_name: config.function_name,
-        allowed: config.function.actions.into_iter().collect(),
         actor_scope,
         method: config.method,
         verify_read_response,
@@ -346,18 +274,15 @@ pub(super) fn admit_with_response_check(
         trace: None,
         transaction_recorded: false,
     };
-    if invocation.key.is_some() {
+    if let Some(key) = invocation.key.clone() {
         invocation.open_connection(trace)?;
         let conn = invocation.connection.as_ref().unwrap();
         {
             let _phase = trace.map(|trace| trace.phase("konae.function.sqlite_write_begin"));
             conn.sql(|| conn.db.execute_batch("BEGIN IMMEDIATE"))?;
         }
-        conn.ensure_receipt_schema()?;
-        let receipt: Option<String> = conn.internal(|| conn.sql(|| conn.db.query_row(
-            "SELECT fingerprint FROM __konae_function_receipts WHERE actor_scope=?1 AND function_name=?2 AND idempotency_key=?3 LIMIT 1",
-            params![invocation.actor_scope, invocation.function_name, invocation.key],
-            |row| row.get(0)).optional()))?;
+        conn.check_receipt_schema(ReceiptSchema::Create)?;
+        let receipt = conn.receipt_fingerprint(&invocation.actor_scope, &invocation.function_name, &key)?;
         if let Some(stored_fingerprint) = receipt {
             if stored_fingerprint != invocation.fingerprint {
                 return Err(Failure::new(
@@ -407,7 +332,7 @@ impl Invocation {
         }
         let started = std::time::Instant::now();
         let trace_start_us = trace.map(TraceBuffer::elapsed_us);
-        let resolved = self.allowed.contains(name) && self.program.actions.contains_key(name);
+        let resolved = self.context.operation(name).is_some();
         let span_index = trace.map(|trace| {
             trace.push(TraceRecord {
                 parent: Some(0),
@@ -483,22 +408,22 @@ impl Invocation {
         action_span: Option<u8>,
     ) -> Result<Value> {
         self.budget.check()?;
-        if !self.context.permits(name) || !self.allowed.contains(name) {
-            return Err(Failure::new(
+        let operation = self.context.operation(name).ok_or_else(|| {
+            Failure::new(
                 "function.action-not-allowed",
                 403,
                 "The function cannot invoke this Server Action.",
-            ));
-        }
+            )
+        })?;
         self.operations += 1;
-        if self.operations > self.context.limits.max_operations {
+        if self.operations > MAX_OPERATIONS {
             return Err(Failure::new(
                 "function.operation-limit",
                 429,
                 "The function exceeded its Server Action limit.",
             ));
         }
-        bounded_json(input, self.context.limits.max_input_bytes)
+        bounded_json(input, konae_functions_executor::protocol::MAX_OPERATION_BYTES)
         .map_err(|_| {
             Failure::new(
                 "function.input-too-large",
@@ -509,17 +434,9 @@ impl Invocation {
         let action = self
             .program
             .actions
-            .get(name)
+            .get(operation.name())
             .ok_or_else(Failure::storage)?
             .clone();
-        if action.issue.is_some()
-            && let Some(database) = self.database.as_deref()
-        {
-            crate::app_recovery::allow_path_store_change(database, "issue a document attachment")
-                .map_err(|failure| Failure::new("function.action-unavailable", 503, failure.to_string()))?;
-        }
-        crate::functions::check_function_action(&self.function_name, name, &action, &self.program)?;
-        crate::validate_action(name, &action)?;
         if self.method == "GET" && action.kind != "query" {
             return Err(Failure::new(
                 "function.get-mutation",
@@ -527,8 +444,8 @@ impl Invocation {
                 "GET functions cannot invoke mutations.",
             ));
         }
-        let authorized = self.context
-            .authorize_action(name, &action.access)
+        let authorized = operation
+            .authorize_action(&action.access)
             .map_err(|error| match error {
                 crate::execution::AuthorizationError::AuthenticationRequired => {
                     Failure::new("authentication-required", 401, "authentication-required")
@@ -617,7 +534,6 @@ impl Invocation {
             let conn = self.connection.as_ref().ok_or_else(Failure::storage)?;
             let commit_started = std::time::Instant::now();
             let result = (|| {
-                conn.ensure_receipt_schema()?;
                 let effect = FunctionReceiptEffect {
                     actor_scope: &self.actor_scope,
                     function_name: &self.function_name,
@@ -625,11 +541,9 @@ impl Invocation {
                     fingerprint: &self.fingerprint,
                 };
                 conn.internal(|| {
-                    conn.sql(|| crate::execution::TransactionEffect::prepare(&effect, &conn.db))
+                    conn.sql(|| crate::execution::prepare_effect(&conn.db, &effect))
                 })?;
-                self.budget.begin_commit()?;
-                conn.commit()?;
-                self.budget.committed();
+                self.budget.commit(|| conn.commit())?;
                 if self.budget.check().is_err() {
                     return Err(Failure::unknown());
                 }
@@ -792,14 +706,15 @@ impl RequestConnection {
         let _reset = Reset(&self.internal);
         operation()
     }
-    fn ensure_receipt_schema(&self) -> Result<()> {
+    fn check_receipt_schema(&self, mode: ReceiptSchema) -> Result<bool> {
         self.internal(|| {
             let stored: Option<(String, Option<String>)> = self.sql(|| self.db.query_row(
                 "SELECT type,sql FROM sqlite_schema WHERE lower(name)=lower(?1) LIMIT 1", [RECEIPTS],
                 |row| Ok((row.get(0)?, row.get(1)?))).optional())?;
-            match stored {
-                None => { self.sql(|| self.db.execute_batch(RECEIPT_SCHEMA))?; }
-                Some((kind, Some(sql))) if kind == "table" && normalize_sql(&sql) == normalize_sql(RECEIPT_SCHEMA) => {}
+            match (stored, mode) {
+                (Some((kind, Some(sql))), _) if kind == "table" && normalize_sql(&sql) == normalize_sql(RECEIPT_SCHEMA) => {}
+                (None, ReceiptSchema::Create) => self.sql(|| self.db.execute_batch(RECEIPT_SCHEMA))?,
+                (None | Some((_, None)), ReceiptSchema::ReadOnly) => return Ok(false),
                 _ => return Err(Failure::schema()),
             }
             let extras: i64 = self.sql(|| self.db.query_row(
@@ -812,8 +727,15 @@ impl RequestConnection {
             let expected: Vec<_> = ["actor_scope","function_name","idempotency_key","fingerprint","response_json"].into_iter()
                 .enumerate().map(|(index,name)| (name.to_owned(), "TEXT".to_owned(), true, if index < 3 { index as i64 + 1 } else { 0 }, 0)).collect();
             if columns != expected { return Err(Failure::schema()); }
-            Ok(())
+            Ok(true)
         })
+    }
+    fn receipt_fingerprint(&self, actor_scope: &str, function_name: &str, key: &str) -> Result<Option<String>> {
+        self.internal(|| self.sql(|| self.db.query_row(
+            "SELECT fingerprint FROM __konae_function_receipts WHERE actor_scope=?1 AND function_name=?2 AND idempotency_key=?3 LIMIT 1",
+            params![actor_scope, function_name, key],
+            |row| row.get(0),
+        ).optional()))
     }
     fn commit(&self) -> Result<()> {
         loop {

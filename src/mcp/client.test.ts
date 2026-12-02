@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { McpClient } from "./client";
+import { McpClient, McpError } from "./client";
 
-function endpoint() {
+function endpoint(refusal?: unknown) {
   const calls: { name: string; arguments: Record<string, unknown> }[] = [];
   const fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
     const request = JSON.parse(String(init?.body));
@@ -9,11 +9,30 @@ function endpoint() {
     if (request.method === "initialize") return reply({ protocolVersion: "2025-11-25" });
     if (request.method !== "tools/call") return new Response(null, { status: 202 });
     calls.push(request.params);
+    if (refusal !== undefined) {
+      return reply({ isError: true, content: [{ text: "Preparation refused." }], structuredContent: { error: refusal } });
+    }
     const result = request.params.name === "transfer_begin" ? { transferId: "t1", size: 3, sha256: "", chunkBytes: 2 } : {};
     return reply({ structuredContent: { result } });
   }) as typeof globalThis.fetch;
   return { calls, client: new McpClient("http://kernel.test/mcp", { fetch }) };
 }
+
+test("both MCP call paths keep a refusal without a valid hint", async () => {
+  const refusal = { code: "function.future-check", message: "The function could not be prepared." };
+  const execution = { projectId: "app", conversationId: "chat", executorId: "device", generation: 1, callId: "call" };
+  for (const error of [refusal, { ...refusal, hint: { fix: "unexpected", remedy: 123 } }]) {
+    const { client } = endpoint(error);
+    const responses = [
+      await client.call("function_candidate_check").catch((failure: unknown) => failure),
+      await client.callForAgent("function_candidate_check", {}, execution).catch((failure: unknown) => failure),
+    ];
+    for (const failure of responses) {
+      if (!(failure instanceof McpError)) throw new Error("Expected an MCP refusal.");
+      expect(failure.refusal).toEqual(refusal);
+    }
+  }
+});
 
 describe("McpClient.upload", () => {
   test("binds agent MCP calls to the server-fenced execution identity", async () => {

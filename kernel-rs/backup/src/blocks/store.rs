@@ -90,7 +90,6 @@ fn directory_put(root: &Path, group: &str, id: &str, bytes: &[u8]) -> Result<boo
     }
 }
 
-/// Returns false when another publication already owns the name.
 pub(super) async fn put(source: &Source, group: &str, id: &str, bytes: &[u8]) -> Result<bool> {
     match source {
         Source::Directory(root) => directory_put(root, group, id, bytes),

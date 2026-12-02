@@ -28,46 +28,29 @@ export class ProposalHostLifecycle {
     return this.proposal?.id === id;
   }
 
-  async prepareProposal(id: string, source: PreviewSource): Promise<MiniAppRuntimeHost | null> {
-    if (this.disposed) return null;
-    await this.discardProposal();
-    const generation = ++this.generation;
-    this.pendingId = id;
-    let host: MiniAppRuntimeHost | null = null;
-    try {
-      host = await this.appliedHost.cloneForProposal(id, source.schema, source.actions, source.fileAccess);
-      if (this.disposed || generation !== this.generation) {
-        await host.dispose(true);
-        return null;
-      }
-      this.proposal = { id, host };
-      return host;
-    } catch (error) {
-      if (host) await host.dispose(true);
-      throw error;
-    } finally {
-      if (generation === this.generation) this.pendingId = null;
-    }
+  prepareProposal(id: string, source: PreviewSource): Promise<MiniAppRuntimeHost | null> {
+    return this.prepare(id, () => this.appliedHost.cloneForProposal(id, source.schema, source.actions, source.fileAccess));
   }
 
-  /** Recovered candidates must start with fresh local rows, uploaded test files and actor state. */
-  async prepareRecoveredProposal(id: string, source: PreviewSource): Promise<MiniAppRuntimeHost | null> {
+  prepareRecoveredProposal(id: string, source: PreviewSource): Promise<MiniAppRuntimeHost | null> {
+    return this.prepare(id, () => MiniAppRuntimeHost.openFreshProposal(id, source.schema, source.actions, source.fileAccess));
+  }
+
+  private async prepare(id: string, open: () => Promise<MiniAppRuntimeHost>): Promise<MiniAppRuntimeHost | null> {
     if (this.disposed) return null;
-    await this.discardProposal();
+    const discarding = this.discardProposal();
     const generation = ++this.generation;
     this.pendingId = id;
-    let host: MiniAppRuntimeHost | null = null;
     try {
-      host = new MiniAppRuntimeHost(id, source.schema, source.actions, { fileAccess: source.fileAccess });
+      await discarding;
+      if (this.disposed || generation !== this.generation) return null;
+      const host = await open();
       if (this.disposed || generation !== this.generation) {
         await host.dispose(true);
         return null;
       }
       this.proposal = { id, host };
       return host;
-    } catch (error) {
-      if (host) await host.dispose(true);
-      throw error;
     } finally {
       if (generation === this.generation) this.pendingId = null;
     }

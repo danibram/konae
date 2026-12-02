@@ -7,7 +7,6 @@ import { PROVIDERS } from "./catalog";
 import type { AgentKeyStore, AgentSessionConfig, ProviderId } from "./contracts";
 import { redactDurableValue, redactText } from "./durable-trace";
 
-/** Pi Durable's Pi AI 1.5.2 types/runtime stay explicitly scoped away from legacy 0.84.2. */
 export function createDurableModels(keyStore: AgentKeyStore) {
   const providers = [anthropicProvider(), openaiProvider(), openrouterProvider()];
   const credentials = {
@@ -53,13 +52,13 @@ export function durableModelFor(config: AgentSessionConfig, models: Models): Mod
   return withBrowserHeaders({ ...base, id, name: id, provider } as Model<Api>, provider);
 }
 
-/** Harness resolves a persisted ModelRef on every request; retain custom selections there. */
 export function modelsWithConfiguredModel(models: Models, config: AgentSessionConfig, keyStore?: AgentKeyStore, onEvent?: (event: any) => void): Models {
   return new Proxy(models, {
     get(target, property) {
       if (property === "getModel") return (provider: string, id: string) => {
         if (provider === config.provider && id === config.modelId.trim()) {
-          try { return durableModelFor(config, target); } catch { /* keep the provider's normal resolution error */ }
+          try { return durableModelFor(config, target); }
+          catch { return target.getModel(provider, id); }
         }
         return target.getModel(provider, id);
       };
@@ -116,9 +115,6 @@ export async function forwardSanitizedStream(source: ReturnType<Models["streamSi
         continue;
       }
       if (event.type === "toolcall_delta") {
-        // Partial JSON can contain a credential split across provider chunks.
-        // Keep the call identity, but do not persist arguments until the complete
-        // toolcall_end has been scrubbed as structured data.
         output.push({ ...event, delta: "", partial: sanitizePartial(event.partial, emittedText, credentials) });
         continue;
       }

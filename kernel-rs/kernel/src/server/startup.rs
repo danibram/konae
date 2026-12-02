@@ -16,7 +16,6 @@ use crate::{
     schedule, security,
 };
 
-/// What a Kernel process reads from its environment before it serves.
 pub struct Startup {
     pub port: u16,
     pub bind: String,
@@ -39,8 +38,6 @@ impl Startup {
     }
 }
 
-/// A started Kernel: its state, and the lock that makes `files-migrate` and
-/// `files-reconcile` refuse while it serves.
 pub struct Running {
     pub state: AppState,
     pub _lock: std::fs::File,
@@ -48,11 +45,6 @@ pub struct Running {
     _ftps: Option<crate::ftps::Runtime>,
 }
 
-/// Loads every app folder, builds the state and starts the workers: copies,
-/// schedules, email and calls. `mail_key` seals queued links when
-/// `KONAE_MAIL_SECRET` is unset. `own_origins` and `audit` are what the
-/// starter adds: the origins it answers on and where app users' uploads and
-/// deletes are recorded.
 pub async fn start(
     startup: &Startup,
     installation: installation::Installation,
@@ -74,7 +66,6 @@ impl Running {
     }
 }
 
-/// The binaries acquire the volume before opening accounts or reading the local mail key.
 pub async fn start_locked(
     startup: &Startup,
     lock: std::fs::File,
@@ -120,6 +111,7 @@ pub async fn start_locked(
         eprintln!("Not serving apps/{}: {} is this installation's own host. Move the app with hostname_set.", deployment.id, deployment.hostname);
     }
 
+    let ftps = crate::ftps::start(&state).await?;
     schedule::spawn(state.clone(), schedule_clock);
     if let Some(queue) = state.accounts.queue.clone() {
 
@@ -134,13 +126,9 @@ pub async fn start_locked(
         mail::spawn_worker(queue, state.copies.clone(), state.clone());
     }
     crate::modules::start_durable_work(&state);
-    let ftps = crate::ftps::start(&state).await?;
     Ok(Running { state, _lock: lock, copy_config, _ftps: ftps })
 }
 
-/// The state a Kernel serves with, read from the environment, without its
-/// workers. An operator command holds the volume permit beside a running
-/// Kernel. Also answers the copy settings the workers need.
 pub async fn state_from_env(
     startup: &Startup,
     installation: installation::Installation,
@@ -148,7 +136,7 @@ pub async fn state_from_env(
     own_origins: Vec<String>,
     audit: Option<runtime::AuditSink>,
 ) -> Result<(AppState, Option<copies::CopyConfig>)> {
-
+    heap::limit_from_env()?;
     state_from_configuration(startup, installation, mail_key, own_origins, audit, None).await
 }
 
@@ -161,12 +149,14 @@ async fn state_from_configuration(
     conversion: Option<&crate::app_recovery::StorageConfig>,
 ) -> Result<(AppState, Option<copies::CopyConfig>)> {
 
-    heap::limit_from_env()?;
     let data_root = startup.data_root.clone();
     let public_origin = startup.hosts.public_origin.clone();
     tokio::fs::create_dir_all(crate::layout::apps(&data_root)).await?;
     let durability = crate::app_recovery::configuration()?;
     let storage = crate::app_recovery::StorageConfig::from_env()?;
+    if storage.is_some() {
+        crate::import::require_local_imports_resolved(&data_root)?;
+    }
     if storage.is_none() {
         crate::app_recovery::validate_admission(&data_root, durability.as_ref())?;
     }
@@ -185,7 +175,7 @@ async fn state_from_configuration(
         drop(installation::database::open(&data_root)?);
         installation::source_objects::bootstrap_all(&data_root).await?;
         if let Some(config) = storage.as_ref() {
-            installation::configuration::bootstrap(&data_root, config).await?;
+            installation::configuration::preserve(&data_root, config).await?;
             for id in published_folders(&data_root)? {
                 crate::app_recovery::storage::begin_app_enrollment(&data_root, &id)?;
             }
@@ -307,6 +297,7 @@ async fn state_from_configuration(
         }
         return Ok((state, copy_config));
     }
+    crate::import::recover_local_imports(&state).await?;
     match durability.as_ref() {
         Some(config) if config.bootstrap => {
             let deployments = load_deployments(&data_root, &public_origin).await?;
@@ -388,6 +379,7 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
     let legacy = crate::app_recovery::configuration()?.context("Set the original KONAE_DURABILITY settings before converting.")?;
     ensure!(!legacy.bootstrap, "Unset KONAE_DURABILITY_BOOTSTRAP before converting.");
     let target = StorageConfig { bootstrap: false, s3: legacy.s3.clone(), key: legacy.key.clone() };
+    heap::limit_from_env()?;
     if storage::begin_conversion(root, &target, &legacy.app_id).await? { return Ok(()); }
 
     if target.repository(storage::INSTALLATION_ID)?.has_head().await? {
@@ -398,7 +390,7 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
     let mail_key = crate::operator::mail_key(root)?;
     let (state, _) = state_from_configuration(startup, installation, &mail_key, Vec::new(), None, Some(&target)).await?;
     installation::source_objects::bootstrap_configured(root, &target, Some(&legacy.app_id)).await?;
-    installation::configuration::bootstrap(root, &target).await?;
+    installation::configuration::preserve(root, &target).await?;
     file_store::convert_files(root, state.files.store.as_ref(), &target.s3).await?;
     copies::convert_targets(&state, &target).await?;
 
@@ -428,7 +420,6 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
     storage::finish_conversion(root, &state.app_recovery, &target, &legacy.app_id).await
 }
 
-/// Enrolls a newly published app before its publisher confirms the release.
 pub async fn enroll_storage_app(state: &AppState, id: &str) -> Result<()> {
     let Some(config) = crate::app_recovery::StorageConfig::from_env()? else { return Ok(()) };
     if state.app_recovery.protects(id) {
@@ -519,10 +510,12 @@ async fn finish_recovery(
         &package,
         replayed_database,
     )?;
-    let publication = if recovering && crate::app_recovery::StorageConfig::from_env()?.is_some() {
-        crate::deployments::publication::RecoveredPublication::read(&state.data_root, &materialized, &config.app_id)?
-    } else {
-        None
+    let publication = match crate::app_recovery::StorageConfig::from_env()? {
+        Some(storage) if recovering => crate::deployments::publication::RecoveredPublication::read(
+            &state.data_root, &materialized, &config.app_id, &storage,
+            package.metadata["sourcesDigest"].as_str().context("Confirmed app cut has no sources digest.")?,
+        ).await?,
+        _ => None,
     };
     crate::app_recovery::repository::invalidate_ftps_tickets(
         &crate::layout::secrets(&materialized, &config.app_id),
@@ -680,9 +673,6 @@ async fn startup_deployments(
     Ok(result)
 }
 
-/// Binds the Kernel's port. A port another process holds is refused with its
-/// number and the variable that picks another; any other failure keeps the
-/// system's text beside the address.
 pub async fn bind(startup: &Startup) -> Result<tokio::net::TcpListener> {
     let (host, port) = (startup.bind.as_str(), startup.port);
     tokio::net::TcpListener::bind((host, port)).await.map_err(|error| {

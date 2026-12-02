@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { cloneStarter } from "../lib/starter";
 import { handlePreviewMcp } from "../mcp/preview";
 import { sdkContract } from "../sdk/contract";
@@ -91,6 +91,27 @@ describe("runtime host", () => {
     quotaBytes = Infinity;
     const rows = await host.handle("actions.invoke", { name: "tasks.list" }) as Array<{ title: string }>;
     expect(rows.map((row) => row.title)).toEqual(["kept"]);
+  });
+
+  test("a schema still opens and reapplies when preview storage is full", async () => {
+    const expanded = `${schema}\nCREATE TABLE IF NOT EXISTS later (id INTEGER PRIMARY KEY);`;
+    const host = new MiniAppRuntimeHost("schema-quota", schema, actions);
+    await host.handle("actions.invoke", { name: "tasks.create", input: { title: "Saved row" } });
+    const saved = new Map(localValues);
+    quotaBytes = 0;
+    await host.setSchema(expanded);
+    expect(host.schemaError).toBeNull();
+    expect((await host.inspectDatabase()).map((table) => table.name)).toContain("later");
+    expect(localValues).toEqual(saved);
+    await host.dispose();
+
+    const reopened = new MiniAppRuntimeHost("schema-quota", expanded, actions);
+    try {
+      expect((await reopened.inspectDatabase()).map((table) => table.name)).toContain("later");
+      expect(await reopened.handle("actions.invoke", { name: "tasks.list" })).toMatchObject([{ title: "Saved row" }]);
+    } finally {
+      await reopened.dispose();
+    }
   });
 
   test("a signed-out preview session has the Kernel's anonymous shape", async () => {
@@ -355,16 +376,65 @@ describe("proposal preview host lifecycle", () => {
     await applied.handle("actions.invoke", { name: "tasks.create", input: { title: "Saved row" } });
     applied.setPreviewActor("alice");
     await applied.handle("files.upload", { name: "saved.txt", type: "text/plain", size: 3, dataUrl: "data:text/plain,old" });
-    const recovered = await lifecycle.prepareRecoveredProposal("proposal:recovered", { schema, actions });
+    await applied.createDatabaseBackup();
+    const id = "proposal:recovered";
+    for (const kind of ["database", "files", "database-backups"]) {
+      localValues.set(`konae:${kind}:${id}`, localValues.get(`konae:${kind}:recovered_fresh`)!);
+    }
+    const saved = new Map(localValues);
+    const recovered = await lifecycle.prepareRecoveredProposal(id, { schema, actions });
     expect(recovered).not.toBeNull();
     expect(recovered).not.toBe(applied);
     expect(recovered!.getPreviewActor()).toBe("guest");
     expect(await recovered!.handle("actions.invoke", { name: "tasks.list" })).toEqual([]);
-    expect(await recovered!.handle("files.list")).toEqual([]);
+    expect(recovered!.getFiles()).toEqual([]);
+    expect(await recovered!.listDatabaseBackups()).toEqual([]);
     expect(await applied.handle("actions.invoke", { name: "tasks.list" })).toMatchObject([{ title: "Saved row" }]);
     expect(applied.getPreviewActor()).toBe("alice");
     expect(applied.getFiles()).toHaveLength(1);
     await lifecycle.dispose();
+    expect(localValues).toEqual(saved);
+  });
+
+  test("a recovered proposal can be discarded as soon as preparation starts", async () => {
+    const lifecycle = new ProposalHostLifecycle("discard-recovered", { schema, actions });
+    try {
+      const preparing = lifecycle.prepareRecoveredProposal("proposal:discard", { schema, actions });
+      await lifecycle.discardProposal("proposal:discard");
+      expect(await preparing).toBeNull();
+      expect(lifecycle.proposalHost).toBeNull();
+    } finally {
+      await lifecycle.dispose();
+    }
+  });
+
+  test("discard closes a recovered host that finishes after the next proposal starts", async () => {
+    const lifecycle = new ProposalHostLifecycle("discard-opening", { schema, actions });
+    const opened = Promise.withResolvers<MiniAppRuntimeHost>();
+    const finish = Promise.withResolvers<void>();
+    const open = MiniAppRuntimeHost.openFreshProposal;
+    const delay = spyOn(MiniAppRuntimeHost, "openFreshProposal").mockImplementationOnce(async (...args) => {
+      const host = await open(...args);
+      opened.resolve(host);
+      await finish.promise;
+      return host;
+    });
+    try {
+      const preparing = lifecycle.prepareRecoveredProposal("proposal:old", { schema, actions });
+      const old = await opened.promise;
+      const close = spyOn(old, "dispose");
+      await lifecycle.discardProposal("proposal:old");
+      const current = await lifecycle.prepareRecoveredProposal("proposal:current", { schema, actions });
+      expect(current).not.toBeNull();
+      finish.resolve();
+      expect(await preparing).toBeNull();
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(lifecycle.proposalHost).toBe(current);
+    } finally {
+      finish.resolve();
+      delay.mockRestore();
+      await lifecycle.dispose();
+    }
   });
 });
 

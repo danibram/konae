@@ -73,12 +73,8 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
 
   return (
     <section className="database-studio" aria-label="Database panel">
-      {/* No title here: the tab that opened this panel already names it, and the
-          group toolbar carries Export. What stays is what the tab cannot say —
-          which view of the database, and which database. */}
       {tableError && <div className="backup-error" role="alert">Could not refresh database tables: {tableError}</div>}
       <header className="database-studio-header">
-        {/* Which rows this is comes first: an empty table of test rows must never read as a live app with none. */}
         {onTargetChange && (
           <Segmented
             label="Which rows"

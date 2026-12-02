@@ -60,7 +60,7 @@ An export never moves sessions, email links, live API keys or signing secrets. P
 - On the destination, sign in with an existing password and open one row the app owned.
 - After `project_export`, the read-back is `transfer_read`. Verify the size and SHA-256 of every download.
 - After `transfer_begin` or `transfer_complete`, the read-back is `transfer_status`. `transfer_write` answers `nextOffset`, the start of the next block, so it needs none. Bytes in an open transfer are not a Deployment.
-- After `release_apply` on the destination, the read-back is `project_inspect`.
+- After `release_apply` on the destination, read its receipt with `release_read` using the destination `projectId` and the same `planId`.
 
 ## What the folder holds
 

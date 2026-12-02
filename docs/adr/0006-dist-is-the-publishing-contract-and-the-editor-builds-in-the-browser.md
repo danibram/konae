@@ -8,14 +8,16 @@ An app may be built in the editor's tab, by `konae build` on a laptop, or by any
 
 ### Any builder may write `dist/`, and the Kernel checks it
 
-The publishing contract is the static files in `dist/` with a manifest of their paths, hashes, sizes, content types, `encodings` and `routing`. It is not a compiler or a project layout. The Kernel does not build. It treats what it receives as untrusted input. It decodes the files `encodings` names, refuses a `routing` other than `"pages"` or `"spa"` with the builders' words, and serves the result under the Content Security Policy of ADR-0002. `/_konae/*` belongs to the Kernel on every app. A whole-document artifact carries the SDK loader and `runtime.js` only when a module with a browser call is on. The Kernel has no `/runtime.js` route when the artifact has no SDK. Owner authentication says who may publish. It never says the bytes are well formed.
+The client sends a Build Artifact with `version`, `entrypoint`, `files`, and optional `encodings`. The Kernel requires `index.html`, decodes the binary files, and checks paths and sizes before installing the files under `dist/`. The project manifest declares `routing` as `"pages"` or `"spa"`. A release with Functions also carries a separately validated Server Artifact. The Kernel prepares the Functions bundle for its configured runner before serving it. [Server functions](../functions.md#build-and-run)
+
+The Kernel serves the static artifact under the Content Security Policy of ADR-0002 and reserves `/_konae/*`. A builder includes the SDK loader for a whole-document page when the app needs the SDK. Owner authentication identifies who may publish. The artifact still has to pass release validation.
 
 ### The static publishing rules
 
-`src/lib/static-artifact.js` decides which files of `app/` become the artifact, and `konae build`, the editor's browser build and the app folder's own build script all run it. It is plain JavaScript with no imports for that reason.
+The standard CLI, browser and app folder recipes use `src/lib/static-artifact.js` to decide which files of `app/` become the artifact. The file is plain JavaScript with no imports so all three can load it.
 
 - Every `.html` at the root of `app/` and under `pages/` is a page, served without the `pages/` prefix. Files under `public/` are served as they are, without the prefix. Every other file ships only when a page, or a stylesheet a page loads, references it. A reference to a file `app/` does not hold refuses the build with the path.
-- When a module with a browser call is on, a whole-document page keeps its head and loads the SDK from `/runtime.js` through a loader that knows the page's base path. A fragment page runs in the app's document, and its `<title>` and icon links move into that document's head. With all such modules off, the builder injects no SDK and allows whole-document pages that load no script.
+- When the app needs the SDK, a whole-document page keeps its head and loads the SDK from `/runtime.js` through a loader that knows the page's base path. A fragment page runs in the app's document, and its `<title>` and icon links move into that document's head. When the app needs no SDK, the builder skips SDK injection.
 - `routing` is `"pages"` by default, where an unknown path answers 404 with `404.html`. `"spa"` answers `index.html` for every unknown path.
 - `encodings` names the files that travel as base64, so images and fonts publish.
 - Each builder uses the same static artifact rules, but the built files are not guaranteed to be byte-identical. The editor resolves packages through esm.sh, while local builders use the package contents installed in `node_modules`.
@@ -42,4 +44,3 @@ The editor bundles `app/` with `esbuild-wasm` in its own worker (`src/runtime/br
 - Build time and memory are the owner's tab, which bounds how large an app built in the editor can be. A larger app builds on its owner's machine and publishes its `dist/`.
 - The editor's build and `konae build` use the same package versions but not byte-identical bundles, because esm.sh compiles a package for `es2022` and npm ships what the author published. esm.sh sees the list of packages an app names.
 - A page that names a root-relative URL leaves the app's prefix on a path address. The TypeScript build reports the warning; the Kernel does not run that warning check (ADR-0014).
-- Package resolution differs: the editor fetches exact package versions from esm.sh, while local builders read `node_modules`; their bundles can differ.

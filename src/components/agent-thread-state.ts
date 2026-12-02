@@ -173,12 +173,7 @@ function withSnapshot(state: AgentThreadState, snapshot?: AgentThreadSnapshot): 
 export type ProposalFooter =
   | { kind: "empty"; canApply: false }
   | { kind: "unvalidated"; changedFiles: ProjectFile[]; canApply: false }
-  /** `detail` carries the reason, such as the Kernel's sentence for an action it would refuse. */
   | { kind: "blocked"; changedFiles: ProjectFile[]; canApply: false; stage: ValidationStage; message: string; detail?: string; code?: string; hint?: ValidationResult["errors"][number]["hint"]; remainingErrors: number }
-  /**
-   * `checked` is what the pass covers; the panel may not claim more than this.
-   * `owner` is a release refusal only the owner clears: Apply stays open, Deploy refuses.
-   */
   | { kind: "validated"; changedFiles: ProjectFile[]; canApply: true; checked: ValidationStage[]; owner?: OwnerRefusal; warnings: ValidationWarning[] };
 
 export type OwnerRefusal = { message: string; detail?: string };

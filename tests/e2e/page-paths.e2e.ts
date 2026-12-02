@@ -48,8 +48,11 @@ test("page files load scripts at host and path addresses", async ({ page, baseUR
   } finally {
     await client.cancel(transfer.transferId).catch(() => {});
   }
-  const published = await publishProject(client, project, () => ({ project, visibility: "public", artifact }), async () => true, undefined, undefined, created.sourcesRevision);
-  const receipt = published.receipt as { url: string };
+  const { receipt } = await publishProject<{ url: string }>(client, {
+    project,
+    prepare: () => ({ sources: project, visibility: "public", artifact, observedSourcesRevision: created.sourcesRevision }),
+    confirm: async () => true,
+  });
   await client.call("database_execute", { projectId: id, operation: "sql", input: { sql: "INSERT INTO posts VALUES ('hello', 'Hello', 'Summary', 'cover.png', 'Body rendered by the page script', 1, 1)" } });
   const address = new URL(receipt.url);
   const outcomes: string[] = [];

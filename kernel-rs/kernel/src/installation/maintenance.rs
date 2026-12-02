@@ -4,8 +4,6 @@ use axum::{http::Method, middleware::Next};
 use crate::*;
 
 pub const MARKER_FILE: &str = "maintenance.json";
-/// How long the mail worker puts back a held job before looking again.
-pub const MAIL_HOLD_MS: i64 = 60_000;
 
 const MESSAGE: &str = "This app is in maintenance. It accepts no writes, signups, recovery, administrative changes or email until it comes out of maintenance.";
 const UNREADABLE: &str = "This app is in maintenance because its maintenance state (maintenance.json) cannot be read. The operator must repair or remove that file.";
@@ -45,23 +43,18 @@ fn marker(data_root: &Path, id: &str) -> Option<Marker> {
     }
 }
 
-/// Whether the app is in maintenance, since when, and why the Kernel holds
-/// it, as an owner or an operator reads it. `installation` names a hold that
-/// the app's own state cannot lift: a restore that was not reconciled.
 pub fn read(data_root: &Path, id: &str) -> Value {
     let own = marker(data_root, id);
+    let installation_hold = crate::recovery::hold(data_root);
     json!({
-        "maintenance": own.is_some() || crate::recovery::hold(data_root).is_some(),
+        "maintenance": own.is_some() || installation_hold.is_some()
+            || crate::import::local_import_in_progress(data_root, id),
         "since": own.as_ref().filter(|marker| !marker.unreadable).map(|marker| marker.since),
         "unreadable": own.as_ref().is_some_and(|marker| marker.unreadable),
-        "installation": crate::recovery::hold(data_root),
+        "installation": installation_hold,
     })
 }
 
-/// Puts the app `id` in maintenance or takes it out, and answers as `read`
-/// does. Putting a paused app in again keeps the time it started. Taking it
-/// out removes the state even when it cannot be read, since whoever runs the
-/// app has decided. A hold of the whole installation stays.
 pub fn set(data_root: &Path, id: &str, on: bool) -> Result<Value> {
     anyhow::ensure!(valid_id(id), "Invalid app ID.");
     let path = marker_path(data_root, id);
@@ -83,10 +76,8 @@ pub fn set(data_root: &Path, id: &str, on: bool) -> Result<Value> {
     Ok(read(data_root, id))
 }
 
-/// The caller holds the project and publication locks.
 pub async fn set_for_app(state: &AppState, id: &str, on: bool) -> Result<Value> {
-    let _serve = crate::named_lock(state, &format!("serve:{id}"), true).await;
-    let _data = database_lock(state, id).await;
+    let _switch = crate::app_data::lock_release_switch(state, id).await;
     state.app_recovery.ensure_available(id)?;
     let path = marker_path(&state.data_root, id);
     let previous = match std::fs::read(&path) {
@@ -117,19 +108,20 @@ pub fn pause_for_test(data_root: &Path, id: &str, paused: bool) {
     }
 }
 
-/// Why a Deployment is paused: its own maintenance state, or the
-/// installation's when a restore has not reconciled its revocation record.
 pub fn pause(data_root: &Path, id: &str) -> Option<String> {
     if let Some(message) = crate::recovery::hold(data_root) {
         return Some(message);
     }
-    marker(data_root, id).map(|marker| marker.message().to_owned())
+    marker(data_root, id)
+        .map(|marker| marker.message().to_owned())
+        .or_else(|| crate::import::local_import_in_progress(data_root, id).then(|| MESSAGE.to_owned()))
 }
 
-/// Whether the mail worker must hold a job of this scope.
 pub fn holds_mail(data_root: &Path, scope: &str) -> bool {
     crate::recovery::hold(data_root).is_some()
-        || scope.strip_prefix("deployment:").and_then(|id| marker(data_root, id)).is_some()
+        || scope.strip_prefix("deployment:").is_some_and(|id| {
+            marker(data_root, id).is_some() || crate::import::local_import_in_progress(data_root, id)
+        })
 }
 
 fn escape(value: &str) -> String {
@@ -161,10 +153,6 @@ pub(crate) fn refusal(message: &str) -> Response {
     response
 }
 
-/// Middleware on every route. A request to a paused app's host gets the
-/// maintenance page when it asks for a page, and a 503 with the message for
-/// anything else: actions, uploads, signups, sign-ins, recovery, invitations
-/// and HTTP routes. Nothing is redirected.
 pub async fn guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if path == "/_konae/health" {

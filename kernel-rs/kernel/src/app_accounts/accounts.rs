@@ -8,13 +8,8 @@ use auth::{
 #[derive(Clone)]
 pub struct AccountSettings {
     pub verification: Verification,
-    /// A transport called directly after the challenge commits. Tests use it;
-    /// an installation uses `queue`.
     pub mail: Option<Arc<dyn AccountMail>>,
-    /// The persistent queue in `mail.sqlite` (`mail.rs`). When set, every
-    /// account email goes through it.
     pub queue: Option<Arc<mail::MailQueue>>,
-    /// Where the Kernel reaches Google. Each app sets its own client.
     pub google: Arc<google::Google>,
 }
 
@@ -29,9 +24,6 @@ impl AccountSettings {
         }
     }
 
-    /// Reads `KONAE_ACCOUNT_VERIFICATION` and the mail transport
-    /// (`mail::MailQueue::from_env`). Every transport, including
-    /// `development`, sends through the queue.
     pub fn from_env(data_root: &Path, mail_key: &str, public_origin: &str, installation: &crate::installation::Installation, mode: crate::execution::ExecutionMode) -> Result<Self> {
         let verification = Verification::from_env().map_err(anyhow::Error::msg)?;
         let queue = mail::MailQueue::from_env(data_root, mail_key, installation, mode.is_test())?;
@@ -50,14 +42,10 @@ pub struct AccountMessage {
     pub expires_at: i64,
 }
 
-/// Where account emails go. A transport receives each message once, after
-/// the challenge is stored; a persistent queue can implement this.
 pub trait AccountMail: Send + Sync {
     fn deliver(&self, message: &AccountMessage) -> Result<()>;
 }
 
-/// Writes each message as one JSON line to a file the operator reads. For
-/// development and tests only: the file holds live links.
 pub struct DevelopmentMailbox {
     path: PathBuf,
     lock: std::sync::Mutex<()>,
@@ -79,7 +67,6 @@ impl AccountMail for DevelopmentMailbox {
 }
 
 impl DevelopmentMailbox {
-    /// Appends one JSON line, an account message or a notice.
     pub fn append(&self, message: &impl Serialize) -> Result<()> {
         use std::io::Write;
         let _guard = self.lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -116,28 +103,17 @@ pub fn routes() -> Router<AppState> {
 
 const LINK_SENT: &str = "If this email can use the app, a link is on its way. Open it to choose your password.";
 
-/// The answer to a sign-in that failed in a browser that started a signup
-/// for the same email on this app. It keeps the 401 and the first sentence.
 pub const SIGNUP_HINT: &str = "Email or password is incorrect. If you signed up with this email in this browser, open the link we emailed to choose your password first.";
 
-/// [`SIGNUP_HINT`] on an installation whose development transport sends no
-/// email: the link went to the server's mailbox file, so "we emailed" would be false.
 pub const SIGNUP_HINT_LOCAL: &str = "Email or password is incorrect. If you signed up with this email in this browser, open your confirmation link to choose your password first. This installation sends no email, so the link is in the mailbox.jsonl file on its server.";
 pub const SIGNUP_HINT_TEST_LOCAL: &str = "Email or password is incorrect. If you signed up with this email in this browser, open your confirmation link to choose your password first. Local test email goes to mail-testbox.jsonl in this app's data directory.";
 
-/// The signup hint this installation can truthfully give.
 pub fn signup_hint(state: &AppState) -> &'static str {
     if state.accounts.queue.as_ref().is_some_and(|queue| queue.local_mailbox().is_some()) {
         if state.execution_mode.is_test() { SIGNUP_HINT_TEST_LOCAL } else { SIGNUP_HINT_LOCAL }
     } else { SIGNUP_HINT }
 }
 
-/// Why a pending account may not sign in yet, said to a caller who proved
-/// the password or the identity. With a transport that sends email it stays
-/// the sentence clients know. The development transport sends nothing, so
-/// the sentence says where the link went instead of "the link we sent". An
-/// invitation waiting for this email is named, because that link, not a
-/// confirmation, activates the account.
 pub fn pending_message(state: &AppState, invited: bool) -> String {
     let mailbox = state.accounts.queue.as_ref().and_then(|queue| queue.local_mailbox());
     let mailbox_name = mailbox.as_deref().and_then(Path::file_name).and_then(|name| name.to_str()).unwrap_or(mail::MAILBOX_FILE);
@@ -150,8 +126,6 @@ pub fn pending_message(state: &AppState, invited: bool) -> String {
     }
 }
 
-/// Whether an invitation for `email` is waiting on this Deployment. A store
-/// without invitations reads as none.
 pub async fn invitation_pending(state: &AppState, deployment: &Deployment, email: &str) -> bool {
     let Ok(email) = auth::normalize_email(email) else { return false };
     let auth = app_store(state, deployment);
@@ -170,9 +144,6 @@ pub async fn invitation_pending(state: &AppState, deployment: &Deployment, email
     .unwrap_or(false)
 }
 
-/// The cookie a browser keeps after it asks for a signup link, so a sign-in
-/// that fails before the link is opened can say why. It holds a hash of the
-/// Deployment and the email the person typed, never the email.
 fn signup_hint_name(state: &AppState) -> &'static str {
     if state.public_origin.starts_with("https://") { "__Host-konae_signup" } else { "konae_signup" }
 }
@@ -182,10 +153,6 @@ fn signup_hint_value(deployment: &Deployment, email: &str) -> Option<String> {
     Some(auth::hash_token(&format!("{}\n{email}", deployment.id)))
 }
 
-/// The `Set-Cookie` for an answered signup request. Every answer that says a
-/// link is on its way sets it, whether the email is new, pending, active or
-/// suspended, so the cookie records only what this browser asked for and
-/// says nothing about the account. It lives as long as a verification link.
 pub fn signup_hint_cookie(state: &AppState, deployment: &Deployment, email: &str) -> Option<HeaderValue> {
     let value = signup_hint_value(deployment, email)?;
     let name = signup_hint_name(state);
@@ -197,11 +164,6 @@ pub fn signup_hint_cookie(state: &AppState, deployment: &Deployment, email: &str
     .ok()
 }
 
-/// Whether this browser asked for a signup link for `email` on this app.
-/// The hint depends on this alone, never on the account's state, so it tells
-/// a person who missed the email what to do and tells someone testing
-/// addresses nothing: their own signup request sets the same cookie for an
-/// address with an account as for one without.
 pub fn signup_hint_applies(state: &AppState, deployment: &Deployment, headers: &HeaderMap, email: &str) -> bool {
     let Some(expected) = signup_hint_value(deployment, email) else { return false };
     let name = signup_hint_name(state);
@@ -214,14 +176,12 @@ pub fn signup_hint_applies(state: &AppState, deployment: &Deployment, headers: &
         .any(|value| value == expected)
 }
 
-/// Opens one Deployment's account store in this installation's mode.
 pub fn app_store(state: &AppState, deployment: &Deployment) -> Result<AuthService, AuthError> {
-    AuthService::open_in(
-        crate::layout::identity(&state
-            .data_root, &deployment.id),
-        &deployment_scope(&deployment.id),
-        state.accounts.verification,
-    )
+    open_app_store(&state.data_root, &deployment.id, state.accounts.verification)
+}
+
+pub(super) fn open_app_store(root: &Path, deployment: &str, verification: Verification) -> Result<AuthService, AuthError> {
+    AuthService::open_in(crate::layout::identity(root, deployment), &deployment_scope(deployment), verification)
 }
 
 #[derive(Clone)]
@@ -238,21 +198,16 @@ pub fn mail(state: &AppState) -> Result<Outbox, AuthError> {
     }
 }
 
-/// Who a challenge's message is for and where its link opens.
 pub struct Delivery {
     pub email: String,
     pub client: Option<std::net::IpAddr>,
     pub scope: String,
     pub creator: Option<String>,
     pub app_name: String,
-    /// The inviting owner's account email, for an invitation.
     pub inviter: Option<String>,
     pub page: String,
 }
 
-/// Issues a challenge with `issue` and gets its message out. Through the
-/// queue, the limits run first and the job commits with the challenge;
-/// a refusal stores neither. Returns the account ID when a challenge was issued.
 pub async fn issue_and_send(
     outbox: Outbox,
     delivery: Delivery,
@@ -301,8 +256,6 @@ pub async fn issue_and_send(
     }
 }
 
-/// Who answers for a Deployment's daily email allowance, as the
-/// installation names it.
 pub fn project_creator(state: &AppState, project_id: &str) -> Option<String> {
     (state.installation.mail_group)(&state.data_root, project_id)
 }
@@ -319,17 +272,10 @@ fn app_delivery(state: &AppState, deployment: &Deployment, email: &str, client: 
     }
 }
 
-/// Whether this installation can send account email at all. Tools that
-/// create something a message must follow check this before writing.
 pub fn mail_ready(state: &AppState) -> Result<(), AuthError> {
     mail(state).map(|_| ())
 }
 
-/// Gets out the message for a challenge another module issued in its own
-/// transaction, such as an invitation. It goes through the same outbox,
-/// budgets and transport as signup and recovery. `page` is where the link
-/// opens; the link is `page#<purpose>=<token>`. Owner tools pass no client,
-/// so only the creator, app and installation budgets apply.
 pub async fn deliver_issued(
     state: &AppState,
     deployment: &Deployment,
@@ -374,8 +320,6 @@ fn current_deployment_admits(deployments: &HashMap<String, Deployment>, id: &str
         .is_some_and(|current| current.signup_policy.allows(email))
 }
 
-/// Starts a signup on an app that requires verification. The current signup
-/// policy is checked under the identity lock, like an unverified signup.
 pub async fn signup_app(
     state: &AppState,
     deployment: &Deployment,
@@ -397,8 +341,6 @@ pub async fn signup_app(
     Ok(())
 }
 
-/// Starts a recovery on an app. Unknown, suspended and malformed emails get
-/// the same answer as real ones.
 pub async fn recover_app(
     state: &AppState,
     deployment: &Deployment,
@@ -414,8 +356,6 @@ pub async fn recover_app(
     Ok(())
 }
 
-/// Answers an app challenge. Verification rechecks the Deployment's current
-/// signup policy inside the transaction that would activate the account.
 pub async fn complete_app(
     state: &AppState,
     deployment: &Deployment,
@@ -452,7 +392,6 @@ pub struct RecoveryRequest {
     pub email: String,
 }
 
-/// Reads a small JSON body after the origin check and the rate limit.
 pub async fn read_body<T: serde::de::DeserializeOwned>(
     state: &AppState,
     request: Request,
@@ -492,18 +431,16 @@ pub fn link_sent() -> Response {
     response
 }
 
-/// The `Set-Cookie` value that carries an app session to the browser, under
-/// the name `app_cookie_name` chose for the request.
 pub fn app_session_cookie(cookie_name: &str, session: &AuthSession) -> HeaderValue {
     HeaderValue::from_str(&format!(
-        "{cookie_name}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800{}",
+        "{cookie_name}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
         session.token,
+        auth::SESSION_TTL_SECONDS,
         crate::cookie_secure(cookie_name)
     ))
     .unwrap()
 }
 
-/// The app session cookie and body for a session just issued.
 pub fn app_session_response(cookie_name: &str, session: AuthSession) -> Response {
     let cookie = app_session_cookie(cookie_name, &session);
     let mut response =
@@ -515,8 +452,6 @@ pub fn app_session_response(cookie_name: &str, session: AuthSession) -> Response
     response
 }
 
-/// Runs one runtime MCP account tool for the app on this host. Returns the
-/// tool result and, when the tool signed someone in, the session cookie.
 pub async fn runtime_tool(
     state: &AppState,
     headers: &HeaderMap,
@@ -586,7 +521,7 @@ async fn app_account_page(State(state): State<AppState>, headers: HeaderMap) -> 
     if deployment_for(&state, &headers).await.is_none() {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     }
-    html_page(crate::own_page::style(APP_ACCOUNT_PAGE))
+    html_page(APP_ACCOUNT_PAGE)
 }
 
 async fn app_verify(State(state): State<AppState>, request: Request) -> Response {
@@ -647,7 +582,9 @@ pub fn html_page(body: impl Into<Body>) -> Response {
     response
 }
 
-const APP_ACCOUNT_PAGE: &str = r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Your account</title><style>/*KERNEL_PAGE_CSS*/</style><link rel="icon" href="data:,">
+const APP_ACCOUNT_PAGE: &str = crate::own_page::inline_stylesheet!(
+    r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Your account</title>"#,
+    r#"<link rel="icon" href="data:,">
 <main><h1 id="title">Reset your password</h1><p id="note">Enter the email of your account. If it can use this app, we send a link to choose a new password.</p>
 <form id="recover"><label>Email <input name="email" type="email" required autocomplete="email"></label><button>Send link</button></form>
 <form id="answer" hidden><label>New password <input name="password" type="password" minlength="8" required autocomplete="new-password"></label><button id="confirm">Confirm</button></form>
@@ -660,464 +597,9 @@ if(token){history.replaceState(null,'',location.pathname);$('#recover').hidden=t
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});const b=await r.json().catch(()=>({}));if(!r.ok)throw Error(b.error||'Request failed.');return {status:r.status,body:b};}
 $('#recover').addEventListener('submit',async e=>{e.preventDefault();try{const r=await post(at('/_konae/auth/recover'),{email:new FormData(e.currentTarget).get('email')});$('#note').textContent=r.body.result.message;$('#error').textContent='';}catch(x){$('#error').textContent=x.message}});
 $('#answer').addEventListener('submit',async e=>{e.preventDefault();try{await post(at(purpose==='verification'?'/_konae/auth/verify':'/_konae/auth/reset'),{token,password:new FormData(e.currentTarget).get('password')});location.replace(at('/'));}catch(x){$('#error').textContent=x.message}});
-</script></html>"#;
+</script></html>"#
+);
 
 #[cfg(any(test, feature = "testing"))]
 #[allow(dead_code, unused_imports)]
-pub mod tests {
-    use super::*;
-
-    pub const APP_HOST: &str = "accounts-test.localhost";
-    pub const OTHER_HOST: &str = "other-app.localhost";
-    pub const PASSWORD: &str = "correct horse battery";
-
-    pub fn deployment(host: &str) -> Deployment {
-        let app_id = Uuid::new_v4().to_string();
-        Deployment {
-            id: app_id.clone(),
-            project_id: app_id,
-            project_name: "Accounts test".into(),
-            slug: "app".into(),
-            url: format!("http://{host}"),
-            created_at: now_ms(),
-            released_at: 0,
-            source_digest: None,
-            manifest: json!({"visibility": "public"}),
-            hostname: host.into(),
-            actions: "{}".into(),
-            artifact_version: "v1".into(),
-            signup_policy: SignupPolicy::default(),
-            sign_in_methods: default_sign_in_methods(),
-            contact_email: None,
-            modules: crate::modules::auth_enabled_defaults(),
-            released_schema: String::new(), server: None,
-        }
-    }
-
-    pub struct Fixture {
-        pub state: AppState,
-        pub mailbox: Arc<MemoryMailbox>,
-        pub root: PathBuf,
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
-    pub fn fixture(verification: Verification, with_mail: bool) -> Fixture {
-        let root = std::env::temp_dir().join(format!("konae-accounts-{}", Uuid::new_v4()));
-        let mut deployments = HashMap::new();
-        for host in [APP_HOST, OTHER_HOST] {
-            let item = deployment(host);
-            std::fs::create_dir_all(crate::layout::data(&root, &item.id)).unwrap();
-            deployments.insert(host.to_owned(), item);
-        }
-        let mailbox = Arc::new(MemoryMailbox::default());
-        let state = AppState {
-            deployments: Arc::new(RwLock::new(deployments)),
-            accounts: AccountSettings {
-                verification,
-                mail: with_mail.then(|| mailbox.clone() as Arc<dyn AccountMail>),
-                queue: None,
-                google: Arc::new(google::Google::real()),
-            },
-            ..AppState::for_test(&root)
-        };
-        Fixture { state, mailbox, root }
-    }
-
-    impl Fixture {
-        pub async fn app(&self, host: &str) -> Deployment {
-            self.state.deployments.read().await.get(host).cloned().unwrap()
-        }
-
-        /// The token of the newest message, and its purpose.
-        pub fn last_link(&self) -> (Purpose, String) {
-            let messages = self.mailbox.0.lock().unwrap();
-            let message = messages.last().expect("a message was sent");
-            let token = message.link.split_once('=').unwrap().1.to_owned();
-            (message.purpose, token)
-        }
-
-        /// The whole link of the last message, page and fragment.
-        pub fn last_url(&self) -> String {
-            self.mailbox.0.lock().unwrap().last().expect("a message was sent").link.clone()
-        }
-
-        pub fn sent(&self) -> usize {
-            self.mailbox.0.lock().unwrap().len()
-        }
-
-        pub async fn app_state_of(&self, host: &str, email: &str) -> String {
-            let app = self.app(host).await;
-            Connection::open(crate::layout::identity(&self.root, &app.id))
-                .unwrap()
-                .query_row("SELECT state FROM app_users WHERE email = ?1", [email], |row| row.get(0))
-                .unwrap()
-        }
-
-        async fn set_policy(&self, mode: SignupMode) {
-            for item in self.state.deployments.write().await.values_mut() {
-                item.signup_policy = SignupPolicy::from_input(mode, &[]).unwrap();
-            }
-        }
-    }
-
-    pub fn request(method: &str, host: &str, path: &str, body: Value) -> Request {
-        Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::HOST, host)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap()
-    }
-
-    pub fn host_headers(host: &str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, HeaderValue::from_str(host).unwrap());
-        headers
-    }
-
-    pub fn cookie_of(response: &Response) -> Option<String> {
-        response
-            .headers()
-            .get(header::SET_COOKIE)
-            .map(|value| value.to_str().unwrap().split(';').next().unwrap().to_owned())
-    }
-
-    pub async fn app_signup(fixture: &Fixture, host: &str, email: &str) -> Response {
-        let body = json!({"email": email, "password": PASSWORD});
-        crate::signup(State(fixture.state.clone()), host_headers(host), request("POST", host, "/_konae/auth/signup", body)).await
-    }
-
-    async fn app_login(fixture: &Fixture, host: &str, email: &str, password: &str) -> Response {
-        let body = json!({"email": email, "password": password});
-        crate::login(State(fixture.state.clone()), host_headers(host), request("POST", host, "/_konae/auth/login", body)).await
-    }
-
-    pub async fn app_answer(fixture: &Fixture, host: &str, path: &str, token: &str, password: &str) -> Response {
-        let body = json!({"token": token, "password": password});
-        let request = request("POST", host, path, body);
-        if path.ends_with("/verify") {
-            app_verify(State(fixture.state.clone()), request).await
-        } else {
-            app_reset(State(fixture.state.clone()), request).await
-        }
-    }
-
-    async fn session_user(fixture: &Fixture, host: &str, cookie: &str) -> Option<AuthUser> {
-        let app = fixture.app(host).await;
-        let mut headers = host_headers(host);
-        headers.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
-        authenticate_deployment(&fixture.state, &app, &headers).await.ok().flatten()
-    }
-
-    #[tokio::test]
-    async fn app_signup_waits_for_verification_and_a_get_changes_nothing() {
-        let fixture = fixture(Verification::Required, true);
-        let login = crate::login_page(State(fixture.state.clone()), host_headers(APP_HOST)).await;
-        let login = String::from_utf8(axum::body::to_bytes(login.into_body(), 1 << 16).await.unwrap().to_vec()).unwrap();
-        assert!(login.contains("formnovalidate") && login.contains("a link to choose your password"));
-        let response = app_signup(&fixture, APP_HOST, "person@example.test").await;
-        assert_eq!(response.status(), StatusCode::ACCEPTED);
-        assert!(cookie_of(&response).is_some_and(|cookie| cookie.starts_with("konae_signup=")), "a pending account gets no session, only the signup hint");
-        let (purpose, token) = fixture.last_link();
-        assert_eq!(purpose, Purpose::Verification);
-        let link = fixture.mailbox.0.lock().unwrap()[0].link.clone();
-        assert!(link.starts_with(&format!("http://{APP_HOST}/_konae/account#verification=")));
-        assert_eq!(fixture.app_state_of(APP_HOST, "person@example.test").await, "pending");
-        assert_eq!(app_login(&fixture, APP_HOST, "person@example.test", PASSWORD).await.status(), StatusCode::UNAUTHORIZED);
-
-        let page = app_account_page(State(fixture.state.clone()), host_headers(APP_HOST)).await;
-        assert_eq!(page.status(), StatusCode::OK);
-        assert_eq!(page.headers()["x-robots-tag"], "noindex");
-        assert!(page.headers().get(header::SET_COOKIE).is_none());
-        let body = String::from_utf8(axum::body::to_bytes(page.into_body(), 1 << 16).await.unwrap().to_vec()).unwrap();
-        assert!(body.contains("method:'POST'") && !body.contains(&token));
-        assert_eq!(fixture.app_state_of(APP_HOST, "person@example.test").await, "pending");
-
-        let verified = app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, "the chosen password").await;
-        assert_eq!(verified.status(), StatusCode::OK);
-        let cookie = cookie_of(&verified).unwrap();
-        assert_eq!(session_user(&fixture, APP_HOST, &cookie).await.unwrap().name, "person@example.test");
-        assert_eq!(fixture.app_state_of(APP_HOST, "person@example.test").await, "active");
-        let again = app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, "another password").await;
-        assert_eq!(again.status(), StatusCode::GONE, "a link works once");
-        assert_eq!(app_login(&fixture, APP_HOST, "person@example.test", "the chosen password").await.status(), StatusCode::OK);
-
-        let repeated = app_signup(&fixture, APP_HOST, "person@example.test").await;
-        assert_eq!(repeated.status(), StatusCode::ACCEPTED);
-        assert_eq!(fixture.sent(), 1);
-    }
-
-    async fn app_login_with(fixture: &Fixture, host: &str, cookie: &str, email: &str, password: &str) -> (StatusCode, String) {
-        let mut headers = host_headers(host);
-        headers.insert(header::COOKIE, HeaderValue::from_str(cookie).unwrap());
-        let body = json!({"email": email, "password": password});
-        let response = crate::login(State(fixture.state.clone()), headers, request("POST", host, "/_konae/auth/login", body)).await;
-        let status = response.status();
-        let body: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap()).unwrap();
-        (status, body["error"].as_str().unwrap_or_default().to_owned())
-    }
-
-    #[tokio::test]
-    async fn a_sign_in_before_the_link_hints_only_in_the_browser_that_asked_and_never_by_account_state() {
-        let mut fixture = fixture(Verification::Required, true);
-        let plain = (StatusCode::UNAUTHORIZED, "Email or password is incorrect.".to_owned());
-        let hinted = (StatusCode::UNAUTHORIZED, SIGNUP_HINT.to_owned());
-
-        let started = app_signup(&fixture, APP_HOST, "ana@example.test").await;
-        assert_eq!(started.status(), StatusCode::ACCEPTED);
-        let set = started.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().to_owned();
-        assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax") && set.contains(&format!("Max-Age={}", auth::VERIFICATION_TTL_SECONDS)));
-        assert!(!set.contains("ana@example.test"), "the cookie holds a hash, never the email");
-        let hint = cookie_of(&started).unwrap();
-        assert_eq!(app_login_with(&fixture, APP_HOST, &hint, "ana@example.test", PASSWORD).await, hinted);
-        assert_eq!(app_login_with(&fixture, APP_HOST, &hint, "ANA@example.test", PASSWORD).await, hinted, "the email matches as typed in any case");
-        assert_eq!(app_login(&fixture, APP_HOST, "ana@example.test", PASSWORD).await.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(app_login_with(&fixture, APP_HOST, "other=1", "ana@example.test", PASSWORD).await, plain);
-        assert_eq!(app_login_with(&fixture, APP_HOST, &hint, "ben@example.test", PASSWORD).await, plain);
-        assert_eq!(app_login_with(&fixture, OTHER_HOST, &hint, "ana@example.test", PASSWORD).await, plain);
-
-        fixture.state.guards = Arc::new(Guards::new(Vec::new()));
-        let first = app_signup(&fixture, APP_HOST, "dora@example.test").await;
-        let token = fixture.last_link().1;
-        assert_eq!(app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, "dora's real password").await.status(), StatusCode::OK);
-        let probe = app_signup(&fixture, APP_HOST, "dora@example.test").await;
-        assert_eq!(probe.status(), StatusCode::ACCEPTED);
-        let probe_cookie = cookie_of(&probe).unwrap();
-        assert_eq!(probe_cookie, cookie_of(&first).unwrap(), "the cookie depends on the app and the email, not on the account");
-        assert_eq!(app_login_with(&fixture, APP_HOST, &probe_cookie, "dora@example.test", "a guessed password").await, hinted);
-        let fresh = app_signup(&fixture, APP_HOST, "nobody@example.test").await;
-        assert_eq!(app_login_with(&fixture, APP_HOST, &cookie_of(&fresh).unwrap(), "nobody@example.test", "a guessed password").await, hinted);
-        assert_eq!(app_login_with(&fixture, APP_HOST, &probe_cookie, "dora@example.test", "dora's real password").await.0, StatusCode::OK);
-
-        fixture.state.guards = Arc::new(Guards::new(Vec::new()));
-        let over_mcp = rpc(&fixture, APP_HOST, None, "tools/call", json!({"name": "auth_signup", "arguments": {"email": "cara@example.test"}})).await;
-        let cara = cookie_of(&over_mcp).unwrap();
-        assert!(cara.starts_with("konae_signup="));
-        assert_eq!(app_login_with(&fixture, APP_HOST, &cara, "cara@example.test", PASSWORD).await, hinted);
-    }
-
-    struct Development;
-
-    impl mail::Transport for Development {
-        fn name(&self) -> &'static str {
-            "development"
-        }
-        fn send<'a>(&'a self, _email: &'a mail::OutgoingEmail) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::SendOutcome> + Send + 'a>> {
-            Box::pin(async { mail::SendOutcome::Accepted { provider_id: None, delivered: true } })
-        }
-        fn preflight<'a>(&'a self, _sender: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = mail::PreflightResult> + Send + 'a>> {
-            Box::pin(async { mail::PreflightResult::Ready })
-        }
-    }
-
-    /// A pending account that proved its password hears why it waits. With
-    /// the development transport nothing was sent, so the answer never says
-    /// "the link we sent", and a waiting invitation is named.
-    #[tokio::test]
-    async fn a_pending_sign_in_says_where_the_link_went() {
-        let mut fixture = fixture(Verification::Local, true);
-        assert_eq!(app_signup(&fixture, APP_HOST, "ana@example.test").await.status(), StatusCode::OK);
-        let app = fixture.app(APP_HOST).await;
-        let db = Connection::open(crate::layout::identity(&fixture.root, &app.id)).unwrap();
-        // As the switch to required verification leaves an unverified account.
-        db.execute("UPDATE app_users SET state = 'pending' WHERE email = 'ana@example.test'", []).unwrap();
-        async fn refused(fixture: &Fixture) -> (StatusCode, String) {
-            app_login_with(fixture, APP_HOST, "other=1", "ana@example.test", PASSWORD).await
-        }
-        assert_eq!(refused(&fixture).await, (StatusCode::FORBIDDEN, AuthError::AccountPending.to_string()));
-
-        let queue = mail::MailQueue::open(&fixture.root, Arc::new(Development), "Konae <konae@localhost>",
-            "a mail secret that is long enough for tests", mail::Limits::default(), std::time::Duration::from_millis(50)).unwrap();
-        fixture.state.accounts.queue = Some(Arc::new(queue));
-        let (status, local) = refused(&fixture).await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert!(local.starts_with("Confirm your email before signing in. This installation sends no email"), "{local}");
-        assert!(local.contains("mailbox.jsonl") && !local.contains("we sent"), "{local}");
-
-        db.execute_batch("CREATE TABLE IF NOT EXISTS app_invitations (email TEXT NOT NULL COLLATE NOCASE, state TEXT NOT NULL);
-            INSERT INTO app_invitations (email, state) VALUES ('Ana@Example.test', 'pending');").unwrap();
-        let (_, invited) = refused(&fixture).await;
-        assert!(invited.starts_with("An invitation to this app is waiting for this email."), "{invited}");
-        assert!(invited.contains("mailbox.jsonl"), "{invited}");
-    }
-
-    /// The signup hint says "we emailed" only when the installation sends email.
-    #[tokio::test]
-    async fn the_signup_hint_never_says_we_emailed_when_nothing_was_sent() {
-        let mut fixture = fixture(Verification::Required, true);
-        assert_eq!(signup_hint(&fixture.state), SIGNUP_HINT);
-        let queue = mail::MailQueue::open(&fixture.root, Arc::new(Development), "Konae <konae@localhost>",
-            "a mail secret that is long enough for tests", mail::Limits::default(), std::time::Duration::from_millis(50)).unwrap();
-        fixture.state.accounts.queue = Some(Arc::new(queue));
-        assert_eq!(signup_hint(&fixture.state), SIGNUP_HINT_LOCAL);
-        assert!(!SIGNUP_HINT_LOCAL.contains("we emailed") && SIGNUP_HINT_LOCAL.starts_with("Email or password is incorrect."));
-    }
-
-    #[tokio::test]
-    async fn verification_rechecks_the_policy_and_a_refusal_keeps_the_link() {
-        let fixture = fixture(Verification::Required, true);
-        assert_eq!(app_signup(&fixture, APP_HOST, "person@example.test").await.status(), StatusCode::ACCEPTED);
-        let (_, token) = fixture.last_link();
-        fixture.set_policy(SignupMode::Closed).await;
-        let closed = app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, PASSWORD).await;
-        assert_eq!(closed.status(), StatusCode::FORBIDDEN);
-        assert!(cookie_of(&closed).is_none());
-        assert_eq!(app_signup(&fixture, APP_HOST, "late@example.test").await.status(), StatusCode::FORBIDDEN);
-        fixture.set_policy(SignupMode::Open).await;
-        assert_eq!(app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, PASSWORD).await.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn a_link_does_nothing_on_another_app_or_for_another_purpose() {
-        let fixture = fixture(Verification::Required, true);
-        app_signup(&fixture, APP_HOST, "person@example.test").await;
-        let (_, token) = fixture.last_link();
-        assert_eq!(app_answer(&fixture, OTHER_HOST, "/_konae/auth/verify", &token, PASSWORD).await.status(), StatusCode::GONE);
-        assert_eq!(app_answer(&fixture, APP_HOST, "/_konae/auth/reset", &token, PASSWORD).await.status(), StatusCode::GONE);
-        assert_eq!(fixture.app_state_of(APP_HOST, "person@example.test").await, "pending");
-        // A weak password is refused before the token is touched.
-        assert_eq!(app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, "short").await.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, PASSWORD).await.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn recovery_answers_the_same_for_everyone_and_ends_earlier_sessions() {
-        let fixture = fixture(Verification::Required, true);
-        app_signup(&fixture, APP_HOST, "person@example.test").await;
-        let (_, token) = fixture.last_link();
-        let first = cookie_of(&app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, PASSWORD).await).unwrap();
-        let recover = |email: &'static str| {
-            let state = fixture.state.clone();
-            async move {
-                let response = app_recover(State(state), request("POST", APP_HOST, "/_konae/auth/recover", json!({"email": email}))).await;
-                let status = response.status();
-                let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
-                (status, body)
-            }
-        };
-        let unknown = recover("nobody@example.test").await;
-        assert_eq!(fixture.sent(), 1, "an unknown email gets no message");
-        let known = recover("person@example.test").await;
-        assert_eq!(unknown, known, "the answer does not reveal whether the account exists");
-        assert_eq!(known.0, StatusCode::ACCEPTED);
-        let (purpose, token) = fixture.last_link();
-        assert_eq!(purpose, Purpose::Recovery);
-        let reset = app_answer(&fixture, APP_HOST, "/_konae/auth/reset", &token, "a new password").await;
-        assert_eq!(reset.status(), StatusCode::OK);
-        let fresh = cookie_of(&reset).unwrap();
-        assert!(session_user(&fixture, APP_HOST, &first).await.is_none());
-        assert!(session_user(&fixture, APP_HOST, &fresh).await.is_some());
-        assert_eq!(app_answer(&fixture, APP_HOST, "/_konae/auth/reset", &token, "third password").await.status(), StatusCode::GONE);
-        assert_eq!(app_login(&fixture, APP_HOST, "person@example.test", PASSWORD).await.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn a_suspended_app_user_loses_every_session_and_gets_no_new_one() {
-        let fixture = fixture(Verification::Required, true);
-        app_signup(&fixture, APP_HOST, "person@example.test").await;
-        let (_, token) = fixture.last_link();
-        let cookie = cookie_of(&app_answer(&fixture, APP_HOST, "/_konae/auth/verify", &token, PASSWORD).await).unwrap();
-        let app = fixture.app(APP_HOST).await;
-        app_store(&fixture.state, &app).unwrap().suspend("person@example.test").unwrap();
-        assert!(session_user(&fixture, APP_HOST, &cookie).await.is_none());
-        assert_eq!(app_login(&fixture, APP_HOST, "person@example.test", PASSWORD).await.status(), StatusCode::FORBIDDEN);
-        let sent = fixture.sent();
-        app_recover(State(fixture.state.clone()), request("POST", APP_HOST, "/_konae/auth/recover", json!({"email": "person@example.test"}))).await;
-        assert_eq!(fixture.sent(), sent, "a suspended account gets no recovery link");
-    }
-
-    #[tokio::test]
-    async fn without_mail_signup_and_recovery_explain_why_and_existing_accounts_still_sign_in() {
-        let local = fixture(Verification::Local, false);
-        let session = app_signup(&local, APP_HOST, "person@example.test").await;
-        assert_eq!(session.status(), StatusCode::OK, "local mode keeps unverified signup");
-        let app = local.app(APP_HOST).await;
-        let mut state = local.state.clone();
-        state.accounts = AccountSettings { verification: Verification::Required, mail: None, queue: None, google: Arc::new(google::Google::real()) };
-        let required = Fixture { state, mailbox: local.mailbox.clone(), root: std::env::temp_dir().join("konae-accounts-unused") };
-        assert_eq!(app_signup(&required, APP_HOST, "new@example.test").await.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let recover = app_recover(State(required.state.clone()), request("POST", APP_HOST, "/_konae/auth/recover", json!({"email": "person@example.test"}))).await;
-        assert_eq!(recover.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(app_login(&required, APP_HOST, "person@example.test", PASSWORD).await.status(), StatusCode::FORBIDDEN);
-        assert_eq!(local.app_state_of(APP_HOST, "person@example.test").await, "pending");
-        let _ = app;
-    }
-
-    async fn rpc(fixture: &Fixture, host: &str, cookie: Option<&str>, method: &str, params: Value) -> Response {
-        let mut builder = Request::builder()
-            .method("POST")
-            .uri("/_konae/mcp")
-            .header(header::HOST, host)
-            .header(header::CONTENT_TYPE, "application/json");
-        if let Some(cookie) = cookie {
-            builder = builder.header(header::COOKIE, cookie);
-        }
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        crate::runtime::runtime(State(fixture.state.clone()), builder.body(Body::from(body.to_string())).unwrap()).await
-    }
-
-    pub async fn rpc_json(response: Response) -> Value {
-        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap()).unwrap()
-    }
-
-    #[tokio::test]
-    async fn runtime_mcp_account_tools_work_before_sign_in_on_a_private_app() {
-        let fixture = fixture(Verification::Required, true);
-        for item in fixture.state.deployments.write().await.values_mut() {
-            item.manifest = json!({"visibility": "private"});
-        }
-        assert_eq!(rpc(&fixture, APP_HOST, None, "tools/list", json!({})).await.status(), StatusCode::UNAUTHORIZED);
-        let refused = rpc(&fixture, APP_HOST, None, "tools/call", json!({"name": "actions_invoke", "arguments": {"name": "x"}})).await;
-        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
-
-        let signup = rpc(&fixture, APP_HOST, None, "tools/call", json!({"name": "auth_signup", "arguments": {"email": "person@example.test"}})).await;
-        assert!(cookie_of(&signup).is_some_and(|cookie| cookie.starts_with("konae_signup=")), "no session, only the signup hint");
-        let body = rpc_json(signup).await;
-        assert_eq!(body["result"]["structuredContent"]["result"]["status"], "link-sent", "{body}");
-        assert!(!body.to_string().contains(&fixture.last_link().1), "no tool returns a token");
-        let (_, token) = fixture.last_link();
-        let verify = rpc(&fixture, APP_HOST, None, "tools/call", json!({"name": "auth_verify", "arguments": {"token": token, "password": PASSWORD}})).await;
-        let cookie = cookie_of(&verify).unwrap();
-        let body = rpc_json(verify).await;
-        assert_eq!(body["result"]["isError"], false, "{body}");
-        assert!(!body.to_string().contains(cookie.split('=').nth(1).unwrap()), "the session token stays in the cookie");
-        let again = rpc_json(rpc(&fixture, APP_HOST, None, "tools/call", json!({"name": "auth_verify", "arguments": {"token": token, "password": PASSWORD}})).await).await;
-        assert_eq!(again["result"]["isError"], true);
-        let session = rpc_json(rpc(&fixture, APP_HOST, Some(&cookie), "tools/call", json!({"name": "auth_session", "arguments": {}})).await).await;
-        assert_eq!(session["result"]["structuredContent"]["result"]["name"], "person@example.test");
-
-        rpc(&fixture, APP_HOST, None, "tools/call", json!({"name": "auth_recover", "arguments": {"email": "person@example.test"}})).await;
-        let (purpose, token) = fixture.last_link();
-        assert_eq!(purpose, Purpose::Recovery);
-        let reset = rpc(&fixture, APP_HOST, None, "tools/call", json!({"name": "auth_reset", "arguments": {"token": token, "password": "a new password"}})).await;
-        assert!(cookie_of(&reset).is_some());
-        assert!(session_user(&fixture, APP_HOST, &cookie).await.is_none(), "reset ends the earlier session");
-    }
-
-    #[test]
-    fn the_development_mailbox_appends_one_line_per_message() {
-        let path = std::env::temp_dir().join(format!("konae-mailbox-{}.jsonl", Uuid::new_v4()));
-        let mailbox = DevelopmentMailbox::new(path.clone());
-        let message = AccountMessage {
-            to: "person@example.test".into(),
-            purpose: Purpose::Recovery,
-            scope: "deployment:app".into(),
-            link: "http://app.localhost/_konae/account#recovery=abc".into(),
-            expires_at: 1,
-        };
-        mailbox.deliver(&message).unwrap();
-        mailbox.deliver(&message).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0]["purpose"], "recovery");
-        assert_eq!(lines[0]["link"], message.link);
-        let _ = std::fs::remove_file(path);
-    }
-}
+pub mod tests;

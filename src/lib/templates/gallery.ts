@@ -1,8 +1,7 @@
 import { templateHelpers, templateStyles } from "./shared";
 import type { TemplateSource } from "./types";
 
-const schema = `-- One row per published image. The bytes live with the Kernel under file_id.
-CREATE TABLE IF NOT EXISTS photos (
+const schema = `CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id TEXT NOT NULL,
   file_id TEXT NOT NULL,

@@ -6,8 +6,6 @@ const RESERVED: &[&str] = &["_konae", "p", "app", "mcp", "www", "api", "admin", 
 const MIN_LENGTH: usize = 3;
 const MAX_LENGTH: usize = 40;
 
-/// The name in its stored form, or the refusal. Surrounding whitespace is
-/// trimmed and the name is lowercased first.
 pub fn check_name(raw: &str) -> Result<String, Refusal> {
     let name = raw.trim().to_lowercase();
     if name.is_empty() {

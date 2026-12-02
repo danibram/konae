@@ -12,7 +12,6 @@ export type CheckpointInput = {
   base: CheckpointFiles;
   scratch: CheckpointFiles;
   modelView: CheckpointFiles;
-  /** The exact model-visible entries at this boundary, including compaction records. */
   modelContext: unknown;
   nativeSequence: number;
   validationSettings: Record<string, unknown>;
@@ -47,8 +46,6 @@ export type CheckpointRead = {
   error?: string;
 };
 
-/** Read only the saved source and candidate file sets for keyless owner inspection.
- * This deliberately does not reconstruct model context, claim a lease or contact a provider. */
 export async function inspectCheckpointCandidate(checkpoint: DurableCheckpoint, readBlob: (digest: string) => Promise<Uint8Array>) {
   const payload = checkpoint.payload as any;
   if (!payload || payload.formatVersion !== DURABLE_CHECKPOINT_FORMAT) throw new Error(`Checkpoint format ${String(payload?.formatVersion)} cannot be inspected.`);
@@ -66,8 +63,6 @@ export async function inspectCheckpointCandidate(checkpoint: DurableCheckpoint, 
   return { id: checkpoint.checkpointId, sequence: checkpoint.sequence, sourcesRevision: payload.sourcesRevision as number, status: payload.status as CheckpointStatus, base, scratch };
 }
 
-/** Create a checkpoint draft. The native commit adapter uploads every byte before atomically
- * committing this metadata with its Pi batch; a failed upload or commit exposes no checkpoint. */
 export async function createCheckpointDraft(input: CheckpointInput): Promise<DurableCheckpointDraft> {
   const blobs: Array<{ key: string; bytes: Uint8Array }> = [];
   const fileSets = await Promise.all([

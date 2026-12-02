@@ -2,7 +2,10 @@
 mod linux {
     use crate::WorkerError;
     use anyhow::Result;
-    use std::{io, mem, os::fd::RawFd};
+    use std::{
+        io, mem,
+        os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    };
 
     const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
     const LANDLOCK_ACCESS_FS_ALL: u64 = 0x1_ffff;
@@ -10,8 +13,7 @@ mod linux {
     const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
     const LANDLOCK_ACCESS_FS_IOCTL_DEV: u64 = 1 << 15;
     const LANDLOCK_ACCESS_FS_RESOLVE_UNIX: u64 = 1 << 16;
-    // ABI 2 is required so the empty ruleset can deny REFER operations too.
-    const LANDLOCK_ABI_REQUIRED: libc::c_long = 2;
+    const LANDLOCK_ABI_WITH_REFER: libc::c_long = 2;
     const PR_SET_NO_NEW_PRIVS: libc::c_int = 38;
     const PR_SET_SECCOMP: libc::c_int = 22;
     const CAP_VERSION_3: u32 = 0x2008_0522;
@@ -66,7 +68,7 @@ mod linux {
 
     fn landlock_handled_access_fs(version: libc::c_long) -> u64 {
         let mut handled = LANDLOCK_ACCESS_FS_ALL;
-        if version < 2 {
+        if version < LANDLOCK_ABI_WITH_REFER {
             handled &= !LANDLOCK_ACCESS_FS_REFER;
         }
         if version < 3 {
@@ -82,7 +84,7 @@ mod linux {
     }
 
     fn close_inherited_descriptors() -> Result<()> {
-        let result = unsafe { libc::syscall(436, 3u32, u32::MAX, 0u32) };
+        let result = unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) };
         if result == 0 {
             return Ok(());
         }
@@ -100,30 +102,36 @@ mod linux {
     fn restrict_filesystem() -> Result<()> {
         let version = unsafe {
             libc::syscall(
-                444,
+                libc::SYS_landlock_create_ruleset,
                 std::ptr::null::<RulesetAttr>(),
                 0usize,
                 LANDLOCK_CREATE_RULESET_VERSION,
             )
         };
-        if version < LANDLOCK_ABI_REQUIRED {
+        if version < LANDLOCK_ABI_WITH_REFER {
             return Err(fail());
         }
-        // ABI 2 adds REFER, and ABI 9 adds RESOLVE_UNIX.
         let attr = RulesetAttr {
             handled_access_fs: landlock_handled_access_fs(version),
         };
-        let fd = unsafe { libc::syscall(444, &attr, mem::size_of::<RulesetAttr>(), 0u32) };
+        let fd = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                &attr,
+                mem::size_of::<RulesetAttr>(),
+                0u32,
+            )
+        };
         if fd < 0 {
             return Err(fail());
         }
+        let ruleset = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
         if unsafe { libc::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0
-            || unsafe { libc::syscall(446, fd as RawFd, 0u32) } != 0
+            || unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) }
+                != 0
         {
-            unsafe { libc::close(fd as RawFd) };
             return Err(fail());
         }
-        unsafe { libc::close(fd as RawFd) };
         Ok(())
     }
 

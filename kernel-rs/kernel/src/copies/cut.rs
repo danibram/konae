@@ -11,8 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Leave time for the task that releases the permits to run before two seconds.
-const PAUSE: Duration = Duration::from_millis(1850);
+const MAX_WRITER_PAUSE: Duration = Duration::from_secs(2);
+const RELEASE_MARGIN: Duration = Duration::from_millis(150);
+const PAUSE: Duration = MAX_WRITER_PAUSE.saturating_sub(RELEASE_MARGIN);
 
 fn regular(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
@@ -91,13 +92,10 @@ struct Attachment {
     size: u64,
     expected: Option<String>,
     legacy: bool,
-    reader: Option<Blob>,
-    digest: Option<String>,
-    version: Option<String>,
 }
 
 impl Attachment {
-    async fn open(&mut self, state: &AppState, app: &str) -> Result<()> {
+    async fn open(self, state: &AppState, app: &str) -> Result<PinnedAttachment> {
         let id = &self.id;
         let (blob, version) = state
             .files
@@ -111,37 +109,44 @@ impl Attachment {
             blob.length,
             self.size
         );
-        self.version = version;
-        self.reader = Some(blob);
-        Ok(())
+        Ok(PinnedAttachment { file: self, blob, version })
     }
 
-    async fn save(&mut self, staging: &Path) -> Result<()> {
-        let blob = self
-            .reader
-            .take()
-            .context("The attachment has no open reader.")?;
-        let (size, digest) = crate::file_store::save_blob(blob, &staging.join(&self.path)).await?;
+    fn checked(self, digest: String, version: Option<String>) -> CheckedFile {
+        CheckedFile { path: self.path, size: self.size, digest, legacy: self.legacy, version }
+    }
+}
+
+struct PinnedAttachment {
+    file: Attachment,
+    blob: Blob,
+    version: Option<String>,
+}
+
+impl PinnedAttachment {
+    async fn save(self, staging: &Path) -> Result<CheckedFile> {
+        let Self { file, blob, version } = self;
+        let (size, digest) = crate::file_store::save_blob(blob, &staging.join(&file.path)).await?;
         ensure!(
-            size == self.size,
+            size == file.size,
             "Read {size} bytes for {}. The index requires {}.",
-            self.path,
-            self.size
+            file.path,
+            file.size
         );
         ensure!(
-            self.expected.as_ref().is_none_or(|hash| hash == &digest),
+            file.expected.as_ref().is_none_or(|hash| hash == &digest),
             "File {} does not match its recorded SHA-256.",
-            self.path
+            file.path
         );
-        self.digest = Some(digest);
-        Ok(())
+        Ok(file.checked(digest, version))
     }
 }
 
 struct Cut {
     budget: Budget,
     images: Vec<Image>,
-    blobs: Vec<Attachment>,
+    pinned_blobs: Vec<PinnedAttachment>,
+    checked_blobs: Vec<CheckedFile>,
     durable: Vec<crate::import::DurableBackup>,
 }
 
@@ -277,11 +282,10 @@ impl Cut {
         if !references.is_empty() {
             fs::create_dir_all(layout::files(staging, app))?;
         }
-        for mut file in attachments(app, &index_bytes, prior, references)? {
+        for file in attachments(app, &index_bytes, prior, references)? {
             self.budget.reserve(file.size)?;
             self.budget.reader()?;
-            file.open(state, app).await?;
-            self.blobs.push(file);
+            self.pinned_blobs.push(file.open(state, app).await?);
         }
         Ok(())
     }
@@ -316,17 +320,13 @@ fn attachments(
                 path,
                 size,
                 legacy: indexed_digest.is_none(),
-                reader: None,
-                digest: None,
-                version: None,
             })
         })
         .collect()
 }
 
 struct Index {
-    // Keeping the old file open prevents the filesystem from recycling its inode.
-    _file: File,
+    _pinned_inode: File,
     metadata: Metadata,
     bytes: Vec<u8>,
 }
@@ -361,7 +361,7 @@ impl Index {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         Ok(Some(Self {
-            _file: file,
+            _pinned_inode: file,
             metadata,
             bytes,
         }))
@@ -410,52 +410,63 @@ pub(super) struct CheckedFile {
 }
 
 #[derive(Default)]
-pub(super) struct SourceCache {
-    directory: Option<super::Staging>,
-    files: HashMap<String, CheckedFile>,
+pub(super) struct SourceCache(Option<RetainedFiles>);
+
+struct RetainedFiles {
+    directory: super::Staging,
+    files: HashMap<String, CachedFile>,
+}
+
+struct CachedFile {
+    size: u64,
+    digest: String,
+    version: String,
 }
 
 impl SourceCache {
     pub(super) fn keep(&mut self, staging: &Path, files: Vec<CheckedFile>) -> Result<()> {
         let files: Vec<_> = files
             .into_iter()
-            .filter(|file| file.version.is_some())
+            .filter_map(|file| {
+                let version = file.version?;
+                Some((file.path, CachedFile { size: file.size, digest: file.digest, version }))
+            })
             .collect();
         if files.is_empty() {
-            *self = Self::default();
+            self.0 = None;
             return Ok(());
         }
         let parent = staging
             .parent()
             .context("The copy has no staging directory.")?;
         let cache = super::Staging(parent.join(format!("cache-{}", uuid::Uuid::new_v4())));
-        // The staging directory already limits access to the files. Keep a single generation.
         let mut options = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut options, 0o700);
         options.create(&cache.0)?;
         let mut entries = HashMap::new();
-        for file in files {
-            let target = cache.0.join(&file.path);
+        for (path, file) in files {
+            let target = cache.0.join(&path);
             fs::create_dir_all(
                 target
                     .parent()
                     .context("The cached file has no directory.")?,
             )?;
-            fs::hard_link(staging.join(&file.path), target)?;
-            entries.insert(file.path.clone(), file);
+            fs::hard_link(staging.join(&path), target)?;
+            entries.insert(path, file);
         }
-        *self = Self {
-            directory: Some(cache),
+        self.0 = Some(RetainedFiles {
+            directory: cache,
             files: entries,
-        };
+        });
         Ok(())
     }
 
     fn evict_if_space_is_low(&mut self, available: u64) {
-        let retained = self.files.values().map(|file| file.size).sum::<u64>();
-        if available / 2 < retained {
-            *self = Self::default();
+        if self.0.as_ref().is_some_and(|cache| {
+            available / 2 < cache.files.values().map(|file| file.size).sum::<u64>()
+        }) {
+            self.0 = None;
         }
     }
 
@@ -464,17 +475,10 @@ impl SourceCache {
         state: &AppState,
         app: &str,
         staging: &Path,
-        file: &mut Attachment,
-    ) -> bool {
-        let Some(cached) = self.files.get(&file.path) else {
-            return false;
-        };
-        let Some(version) = cached.version.as_deref() else {
-            return false;
-        };
-        let Some(directory) = &self.directory else {
-            return false;
-        };
+        file: &Attachment,
+    ) -> Option<(String, String)> {
+        let cache = self.0.as_ref()?;
+        let cached = cache.files.get(&file.path)?;
         if !file
             .expected
             .as_ref()
@@ -482,12 +486,12 @@ impl SourceCache {
             || !state
                 .files
                 .store
-                .confirms_version(app, &file.id, version, file.size)
+                .confirms_version(app, &file.id, &cached.version, file.size)
                 .await
         {
-            return false;
+            return None;
         }
-        let source = directory.0.join(&file.path);
+        let source = cache.directory.0.join(&file.path);
         let target = staging.join(&file.path);
         let size = file.size;
         let digest = cached.digest.clone();
@@ -500,18 +504,14 @@ impl SourceCache {
         })
         .await
         .is_ok_and(|outcome| outcome.unwrap_or_default());
-        if reused {
-            file.digest = Some(cached.digest.clone());
-            file.version = Some(version.to_owned());
-        }
-        reused
+        reused.then(|| (cached.digest.clone(), cached.version.clone()))
     }
 }
 
 struct Prepared {
     scratch: super::Staging,
     indexes: HashMap<String, AppInventory>,
-    blobs: Result<Vec<Attachment>>,
+    blobs: Result<Vec<CheckedFile>>,
 }
 
 impl Prepared {
@@ -548,12 +548,11 @@ impl Prepared {
                 pending.extend(files.into_iter().map(|file| (app.clone(), file)));
             }
             stream::iter(pending)
-                .map(|(app, mut file)| async move {
-                    if !cache.reuse(state, &app, staging, &mut file).await {
-                        file.open(state, &app).await?;
-                        file.save(staging).await?;
+                .map(|(app, file)| async move {
+                    if let Some((digest, version)) = cache.reuse(state, &app, staging, &file).await {
+                        return Ok(file.checked(digest, Some(version)));
                     }
-                    Ok(file)
+                    file.open(state, &app).await?.save(staging).await
                 })
                 .buffer_unordered(8)
                 .try_collect::<Vec<_>>()
@@ -577,7 +576,7 @@ impl Prepared {
         })
     }
 
-    fn install(&mut self, staging: &Path) -> Result<Vec<Attachment>> {
+    fn install(&mut self, staging: &Path) -> Result<Vec<CheckedFile>> {
         let blobs = std::mem::replace(&mut self.blobs, Ok(Vec::new()))?;
         let apps = layout::apps(staging);
         fs::remove_dir(&apps)?;
@@ -626,9 +625,9 @@ async fn volume(root: &Path) -> Result<File> {
 
 struct Views {
     at: u64,
-    cut: Cut,
-    imports: File,
-    generations: tokio::sync::OwnedRwLockWriteGuard<()>,
+    images: PinnedImages,
+    pinned_blobs: Vec<PinnedAttachment>,
+    checked_blobs: Vec<CheckedFile>,
 }
 
 async fn pin(
@@ -667,8 +666,6 @@ async fn pin(
         drop((gate, external, imports, generations));
         return Ok(None);
     }
-    // A file writer publishes a new index after storing its bytes. A failed
-    // replacement leaves an operation record, which the cut checks above.
     let remote = prepared.is_some();
     let blobs = if let Some(prepared) = prepared.as_mut() {
         let matches = prepared.matches(&state.data_root, deadline)?;
@@ -695,10 +692,11 @@ async fn pin(
             readers,
         },
         images: vec![],
-        blobs,
+        pinned_blobs: Vec::new(),
+        checked_blobs: blobs,
         durable,
     };
-    for file in &cut.blobs {
+    for file in &cut.checked_blobs {
         cut.budget.reserve(file.size)?;
     }
     tokio::time::timeout_at(until, async {
@@ -741,9 +739,9 @@ async fn pin(
 
     Ok(Some(Views {
         at,
-        cut,
-        imports,
-        generations,
+        images: PinnedImages { images: cut.images, _imports: imports, _generations: generations },
+        pinned_blobs: cut.pinned_blobs,
+        checked_blobs: cut.checked_blobs,
     }))
 }
 
@@ -774,39 +772,42 @@ fn install_durable_history(
     Ok(())
 }
 
+struct PinnedImages {
+    images: Vec<Image>,
+    _imports: File,
+    _generations: tokio::sync::OwnedRwLockWriteGuard<()>,
+}
+
+impl PinnedImages {
+    fn materialize_until_cancelled(
+        mut self,
+        mut stopped: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<Vec<(PathBuf, PathBuf)>> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut paths = Vec::new();
+        for image in self.images.drain(..) {
+            if let Some(pin) = image.wal {
+                pin.materialize(&image.raw, || {
+                    ensure!(
+                        stopped.try_recv() == Err(tokio::sync::oneshot::error::TryRecvError::Empty),
+                        "The copy was cancelled."
+                    );
+                    ensure!(Instant::now() < deadline, "Timed out copying WAL pages.");
+                    Ok(())
+                })?;
+            }
+            paths.push((image.raw, image.target));
+        }
+        Ok(paths)
+    }
+}
+
 impl Views {
     async fn write(self, staging: &Path) -> Result<Vec<CheckedFile>> {
-        let Self {
-            cut,
-            imports,
-            generations,
-            ..
-        } = self;
-        // Replacements wait until every SQLite handle has closed, including WAL and SHM.
-        // Cancellation closes the sender even when the blocking task is still running.
+        let Self { images, pinned_blobs, mut checked_blobs, .. } = self;
         let (cancel, stopped) = tokio::sync::oneshot::channel::<()>();
-        let compact = tokio::task::spawn_blocking(move || -> Result<_> {
-            let _guards = (imports, generations);
-            let mut stopped = stopped;
-            let deadline = Instant::now() + Duration::from_secs(60);
-            let mut paths = Vec::new();
-            for image in cut.images {
-                if let Some(pin) = image.wal {
-                    pin.materialize(&image.raw, || {
-                        ensure!(
-                            stopped.try_recv()
-                                == Err(tokio::sync::oneshot::error::TryRecvError::Empty),
-                            "The copy was cancelled."
-                        );
-                        ensure!(Instant::now() < deadline, "Timed out copying WAL pages.");
-                        Ok(())
-                    })?;
-                }
-                paths.push((image.raw, image.target));
-            }
-            Ok(paths)
-        })
-        .await??;
+        let compact = tokio::task::spawn_blocking(move || images.materialize_until_cancelled(stopped))
+            .await??;
         drop(cancel);
         for (raw, target) in compact {
             tokio::task::spawn_blocking(move || -> Result<()> {
@@ -816,20 +817,10 @@ impl Views {
             })
             .await??;
         }
-        let mut checked = Vec::new();
-        for mut file in cut.blobs {
-            if file.reader.is_some() {
-                file.save(staging).await?;
-            }
-            checked.push(CheckedFile {
-                path: file.path,
-                size: file.size,
-                digest: file.digest.context("Missing staged digest.")?,
-                legacy: file.legacy,
-                version: file.version,
-            });
+        for file in pinned_blobs {
+            checked_blobs.push(file.save(staging).await?);
         }
-        Ok(checked)
+        Ok(checked_blobs)
     }
 }
 
@@ -915,7 +906,8 @@ pub(super) fn test_deployment(source: &Path, target: &Path) -> Result<()> {
     Cut {
         budget,
         images: vec![],
-        blobs: vec![],
+        pinned_blobs: vec![],
+        checked_blobs: vec![],
         durable: vec![],
     }
     .deployment(source, target, "")

@@ -95,12 +95,10 @@ fn invalidate_file_index_path(path: &Path) {
     cache.recent.retain(|entry| entry != path);
 }
 
-/// Drops the cached metadata for a Deployment after its index changes.
 pub(crate) fn invalidate_file_index(directory: &Path) {
     invalidate_file_index_path(&directory.join("index.json"));
 }
 
-/// Drops cached indexes below a data root after a full restore replaces it.
 pub(crate) fn invalidate_file_indexes(data_root: &Path) {
     let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let removed = cache.entries.keys().filter(|path| path.starts_with(data_root)).cloned().collect::<Vec<_>>();
@@ -119,8 +117,9 @@ pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    if is_private(&deployment) && actor.is_none() {
-        return error(StatusCode::UNAUTHORIZED, "authentication-required");
+    let reader = FileReader::session(actor.as_ref());
+    if let Err(response) = reader.admit(&deployment) {
+        return response;
     }
     let _index = match lock_published_index(&state, &deployment.id).await {
         Ok(guard) => guard,
@@ -134,13 +133,13 @@ pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Re
     };
     let visible = files
         .iter()
-        .filter(|file| file_readable(&deployment, file, actor_id))
+        .filter(|file| reader.can_read(&deployment, file))
         .map(|file| file_view(&deployment, file, actor_id))
         .collect::<Vec<_>>();
     Json(json!({"result": visible})).into_response()
 }
 
-pub(crate) async fn lock_published_index(
+pub(super) async fn lock_published_index(
     state: &AppState, app_id: &str,
 ) -> Result<Option<NamedLockGuard>, Response> {
     if !state.app_recovery.protects(app_id) {
@@ -152,9 +151,7 @@ pub(crate) async fn lock_published_index(
     Ok(Some(guard))
 }
 
-/// Finds indexed metadata for one ID. Read routes treat a missing or invalid
-/// index like a missing file.
-pub async fn find_file_metadata(state: &AppState, deployment: &str, id: &str) -> Option<Value> {
+pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &str) -> Option<Value> {
     if !valid_file_id(id) {
         return None;
     }
@@ -186,7 +183,6 @@ fn cached_hits(path: &Path) -> usize {
     cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entries.get(path).map_or(0, |entry| entry.hits)
 }
 
-/// Reads the index under the Deployment's lock. A missing index is an empty one.
 pub(super) async fn read_file_index(directory: &Path) -> Result<Vec<Value>, Response> {
     match tokio::fs::read(directory.join("index.json")).await {
         Ok(bytes) => serde_json::from_slice::<Vec<Value>>(&bytes)
@@ -196,23 +192,99 @@ pub(super) async fn read_file_index(directory: &Path) -> Result<Vec<Value>, Resp
     }
 }
 
-/// The refusal when one more file of `size` bytes would not fit.
-pub(super) async fn file_room(state: &AppState, app: &str, files: &[Value], size: u64) -> Option<Response> {
+pub(super) struct WritableFileIndex<'a> {
+    state: &'a AppState,
+    app: &'a str,
+    directory: PathBuf,
+    pub(super) files: Vec<Value>,
+    _guard: NamedLockGuard,
+}
+
+impl<'a> WritableFileIndex<'a> {
+    pub(super) async fn open(state: &'a AppState, deployment: &'a Deployment) -> Result<Self, Response> {
+        let app = &deployment.id;
+        let guard = database_lock(state, app).await;
+        reconcile_ftps_uploads(state, deployment).await
+            .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+        let directory = crate::layout::files(&state.data_root, app);
+        let files = read_file_index(&directory).await?;
+        Ok(Self { state, app, directory, files, _guard: guard })
+    }
+
+    pub(super) async fn check_room(&self, size: u64) -> Result<(), Response> {
+        check_file_room(self.state, self.app, &self.files, size).await.map_err(FileRoomError::into_response)
+    }
+
+    pub(super) async fn sync(&self) -> Result<(), Response> {
+        async {
+            tokio::fs::File::open(self.directory.join("index.json")).await?.sync_all().await?;
+            tokio::fs::File::open(&self.directory).await?.sync_all().await
+        }.await.map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))
+    }
+
+    pub(super) async fn publish(self) -> Result<(), Response> {
+        let index = serde_json::to_vec_pretty(&self.files)
+            .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+        write_atomic(&self.directory.join("index.json"), &index).await
+            .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
+        invalidate_file_index(&self.directory);
+        if let Err(failure) = self.sync().await {
+            self.state.app_recovery.mark_unavailable(self.app);
+            return Err(failure);
+        }
+        self.state.app_recovery.publish_app_cut(&self.state.data_root, self.app, self.state.files.store.as_ref()).await
+            .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum FileRoomError {
+    Inventory(String),
+    Quota(String),
+    Count,
+}
+
+impl std::fmt::Display for FileRoomError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Inventory(message) | Self::Quota(message) => message,
+            Self::Count => TOO_MANY_FILES,
+        })
+    }
+}
+
+impl std::error::Error for FileRoomError {}
+
+impl FileRoomError {
+    fn into_response(self) -> Response {
+        let status = match self {
+            Self::Inventory(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Quota(_) | Self::Count => StatusCode::PAYLOAD_TOO_LARGE,
+        };
+        error(status, &self.to_string())
+    }
+}
+
+pub(super) async fn check_file_room(
+    state: &AppState,
+    app: &str,
+    files: &[Value],
+    size: u64,
+) -> Result<(), FileRoomError> {
     let root = state.data_root.clone();
     let app = app.to_owned();
-    let inventory = tokio::task::spawn_blocking(move || crate::modules::blob_references(&root, &app)).await;
-    let used = match inventory {
-        Ok(Ok(references)) => references.iter().fold(0u64, |total, reference| total.saturating_add(reference.size)),
-        Ok(Err(failure)) => return Some(error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string())),
-        Err(failure) => return Some(error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string())),
-    };
+    let references = tokio::task::spawn_blocking(move || crate::modules::blob_references(&root, &app))
+        .await
+        .map_err(|failure| FileRoomError::Inventory(failure.to_string()))?
+        .map_err(|failure| FileRoomError::Inventory(failure.to_string()))?;
+    let used = references.iter().fold(0u64, |total, reference| total.saturating_add(reference.size));
     if used.saturating_add(size) > state.files.limits.quota_bytes {
-        return Some(error(StatusCode::PAYLOAD_TOO_LARGE, &state.files.limits.quota_reached()));
+        return Err(FileRoomError::Quota(state.files.limits.quota_reached()));
     }
     if files.len() >= MAX_FILES {
-        return Some(error(StatusCode::PAYLOAD_TOO_LARGE, TOO_MANY_FILES));
+        return Err(FileRoomError::Count);
     }
-    None
+    Ok(())
 }
 
 #[cfg(test)]
@@ -321,7 +393,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn measures_cold_and_hot_lookup_latency_with_ten_thousand_files() {
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    async fn bench_file_index_lookup_at_capacity() {
         let root = std::env::temp_dir().join(format!("konae-file-index-10k-{}", Uuid::new_v4()));
         let state = AppState::for_test(&root);
         let directory = crate::layout::files(&root, "app");
@@ -351,7 +424,7 @@ mod tests {
         }
         cold.sort_unstable();
         hot.sort_unstable();
-        eprintln!("file index with {MAX_FILES} rows, median cold lookup {} us, median hot lookup {} us (same find_file_metadata function)", cold[cold.len() / 2].as_micros(), hot[hot.len() / 2].as_micros());
+        eprintln!("file index with {MAX_FILES} rows, median lookup without index cache {} us, with cache {} us", cold[cold.len() / 2].as_micros(), hot[hot.len() / 2].as_micros());
         invalidate_file_index(&directory);
         let _ = tokio::fs::remove_dir_all(root).await;
     }

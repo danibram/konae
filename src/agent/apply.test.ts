@@ -17,7 +17,7 @@ describe("landing a proposal", () => {
   test("writes the changed files and leaves the rest of the Capsule alone", () => {
     const current = capsule();
     const proposed = capsule({ "styles.css": "/* agent */" });
-    const merge = mergeProposal(current, proposalFor(proposed, ["styles.css"]));
+    const merge = mergeProposal({ files: current }, proposalFor(proposed, ["styles.css"]));
 
     expect(merge.ok).toBe(true);
     expect(merge.ok && merge.files["styles.css"]).toBe("/* agent */");
@@ -27,9 +27,9 @@ describe("landing a proposal", () => {
   test("an unvalidated or empty proposal is never written", () => {
     const current = capsule();
     const proposed = capsule({ "styles.css": "/* agent */" });
-    expect(mergeProposal(current, proposalFor(proposed, ["styles.css"], false))).toEqual({ ok: false, reason: "unvalidated" });
-    expect(mergeProposal(current, proposalFor(proposed, []))).toEqual({ ok: false, reason: "empty" });
-    expect(mergeProposal(current, { files: proposed, changedFiles: ["styles.css"], validation: null }))
+    expect(mergeProposal({ files: current }, proposalFor(proposed, ["styles.css"], false))).toEqual({ ok: false, reason: "unvalidated" });
+    expect(mergeProposal({ files: current }, proposalFor(proposed, []))).toEqual({ ok: false, reason: "empty" });
+    expect(mergeProposal({ files: current }, { files: proposed, changedFiles: ["styles.css"], validation: null }))
       .toEqual({ ok: false, reason: "unvalidated" });
   });
 
@@ -38,14 +38,19 @@ describe("landing a proposal", () => {
     const proposal = proposalFor({ ...seen, "actions.json": "{ \"version\": 1, \"actions\": {} }" }, ["actions.json"]);
 
     const handEdited = capsule({ "schema.sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER);" });
-    expect(mergeProposal(handEdited, proposal)).toEqual({ ok: false, reason: "drifted" });
-    expect(mergeProposal(seen, proposal).ok).toBe(true);
+    expect(mergeProposal({ files: handEdited }, proposal)).toEqual({ ok: false, reason: "drifted" });
+    expect(mergeProposal({ files: seen }, proposal).ok).toBe(true);
+  });
+
+  test("distinguishes an empty file from an absent file outside the proposed changes", () => {
+    const proposed = capsule({ "styles.css": "/* agent */", "empty.txt": "" });
+    expect(mergeProposal({ files: capsule() }, proposalFor(proposed, ["styles.css"]))).toEqual({ ok: false, reason: "drifted" });
   });
 
   test("a hand edit to a file the proposal also changed is overwritten, not a drift", () => {
     const seen = capsule();
     const proposal = proposalFor(capsule({ "styles.css": "/* agent */" }), ["styles.css"]);
-    const merge = mergeProposal(capsule({ "styles.css": "/* by hand */" }), proposal);
+    const merge = mergeProposal({ files: capsule({ "styles.css": "/* by hand */" }) }, proposal);
     expect(merge.ok && merge.files["styles.css"]).toBe("/* agent */");
     expect(seen["styles.css"]).not.toBe("/* agent */");
   });
@@ -103,6 +108,16 @@ describe("Apply over a project that holds a file that is not text", () => {
     expect(applied?.project.files["public/logo.png"]).toBe(png);
     expect(applied?.project.files["public/current-only.bin"]).toBeUndefined();
     expect(applied?.project.encodings).toEqual({ "public/logo.png": "base64" });
+  });
+
+  test("checks and applies encoding changes even when the file text is identical", () => {
+    const files = { ...project.files, "styles.css": "/* agent */" };
+    const undeclared = { ...proposalFor(files, ["styles.css"]), encodings: {} };
+    expect(applyProposal(project, undeclared)).toBeNull();
+    const declared = { ...undeclared, changedFiles: ["styles.css", "public/logo.png"] };
+    const applied = applyProposal(project, declared);
+    expect(applied?.project.files["public/logo.png"]).toBe(png);
+    expect(applied?.project.encodings).toBeUndefined();
   });
 
   test("answers null when the merge refuses", () => {

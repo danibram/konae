@@ -2,7 +2,29 @@
 
 This page shows how Konae and the Kernel fit together, where each app's state lives, and how the Kernel keeps apps apart. It is for people who change Konae.
 
-Read it in order. [One installation](#one-installation) shows the processes and stores. [The app folder](#the-app-folder) and [Who owns which store](#who-owns-which-store) show where state lives. [A published app](#a-published-app) and [Isolation of hosted code](#isolation-of-hosted-code) show what a browser can reach. [The Kernel's design](#the-kernels-design) holds the module map and the rules for adding a module.
+Use [the domain map](#domain-map) to find the code and tests for a product change. [One installation](#one-installation) shows how the processes fit together. [Who owns which store](#who-owns-which-store) shows where state lives.
+
+## Domain map
+
+The [product vocabulary](../CONTEXT.md) names the concepts. Start in the module that can decide whether a change is valid and confirm it. The editor, CLI, HTTP and MCP carry requests to those modules.
+
+| Product work | Start here | Check the result here |
+| --- | --- | --- |
+| Describe and edit an app | `src/agent/apply.ts` merges a validated proposal. `src/EditorApp.tsx` coordinates the workbench, `src/runtime/` runs the preview, and `kernel-rs/konae/src/conversations/` owns saved conversation history and execution leases. | `src/agent/apply.test.ts`, `tests/durable-mvp/` |
+| Validate app rules | `src/agent/gate.ts` checks the Capsule. `kernel-rs/kernel/src/actions/` and `deployments/validation.rs` check what will run. The two sides use the shared case files in `kernel-rs/kernel/src/`. | [Gate and Kernel](./gate-and-kernel.md#how-the-two-doors-stay-the-same) |
+| Save sources and publish | `kernel-rs/konae/src/projects/` works with saved sources and release plans. `projects/catalog.rs` confirms Project revisions and receipts. `kernel-rs/kernel/src/deployments/` confirms and activates the live Deployment. `src/deployments/release.ts` drives the same owner tools from the CLI and editor. | `src/deployments/release.test.ts`, `tests/mcp.integration.test.ts` |
+| Decide who can act | `kernel-rs/konae/src/owners/` owns installation accounts and OAuth. `kernel-rs/konae/src/mcp/mod.rs::owned_project` checks delegated scope and Project ownership. `kernel-rs/kernel/src/app_accounts/` owns app accounts and sessions. `actions/` and `files/` use the app actor to apply row and file rules. | [Accounts and access](./accounts-and-access.md), `tests/kernel-export.integration.test.ts` |
+| Run a published app | `kernel-rs/kernel/src/routing/` resolves addresses and serves pages. `actions/`, `functions/`, and the other [Kernel modules](#modules-of-kernel) own their declarations and effects. | `tests/page-paths.integration.test.ts`, `tests/static-publishing.integration.test.ts` |
+| Take an app with its data and rules | `kernel-rs/kernel/src/app_folders/` owns the portable format, startup, and replacement. `app_data/` owns schema changes and database backups. Start an editor export at `src/lib/export-project.ts`, a CLI export at `scripts/konae.ts::exportLocal`, or an archive import at `src/lib/import-folder.ts`. | `tests/package.integration.test.ts`, `tests/kernel-export.integration.test.ts` |
+| Operate or recover an installation | `kernel-rs/kernel/src/installation/` owns installation stores. `app_recovery/` confirms and recovers protected app state. `copies.rs` and `copies/` copy and restore the whole installation. `kernel-rs/backup/` implements the storage format. | [Recovery drill](./recovery-drill.md), `tests/copy-restore.integration.test.ts` |
+
+Keep a capability's declarations, decisions, and state together. For example, Files decides which app actor may read a file. File Store retrieves the bytes, and the HTTP or MCP adapter returns them. When moving a decision, follow its callers and the code that confirms it. Put tests for the decision with its owner and keep tests that cross owners at the product entry point.
+
+### Tests, examples and experiments
+
+- Tests next to a module cover its rules. `tests/` drives Konae, the Kernel and the editor across module boundaries. CLI tests also live beside `scripts/konae.ts`. Root `package.json`, the Cargo manifests and `.github/workflows/` list the commands that run them.
+- `examples/product-fit/` holds apps that exercise the product. `examples/site/` and `examples/architecture-map/` are Konae apps. Edit the documentation in `docs/` and generate the site with `bun run docs:site`.
+- `spikes/` and the research notes under `docs/architecture/` record experiments and measurements. Follow the [architecture decisions](./adr/README.md) and the implementation for the current contract. Keep benchmarks with the work they measure and record the workload, environment, and result.
 
 ## One installation
 
@@ -37,7 +59,7 @@ An installation has a main server process and one data directory. Functions may 
 
 ## Kernel, Konae and the functions executor
 
-The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns identity, authorization, SQLite, and request admission. The executor supervises workers and sends bounded `konae-functions-ipc/4` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0020](./adr/0020-wasm-functions-runner.md)
+The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/4` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0020](./adr/0020-wasm-functions-runner.md)
 
 ```text
 kernel-rs/
@@ -50,13 +72,15 @@ kernel-rs/
 └── functions-prepare/   the StarlingMonkey component preparer
 ```
 
-`kernel` runs apps. Its binary opens every folder under `<KONAE_DATA_DIR>/apps/`, checks each as a release, and applies the schema change `app/schema.sql` asks of `data/database.sqlite` when actions is on. It serves Server Actions, app accounts, files, schedules, notices, HTTP routes, functions, calls and Usage according to each app's modules. It answers the runtime endpoint `/_konae/mcp` that the browser SDK calls. It never opens an owner's records. Its commands on one app (`users`, `invite`, `suspend`, `resume`, `signup-policy`, `api-key`, `secret`, `sql`, `events`, `maintenance`, `enter`, `import`) live in `server/operator.rs`. Each calls the function the matching owner tool calls. It also runs the installation commands `restore`, `reconcile`, `files-migrate` and `files-reconcile`.
+`kernel` runs app folders under `<KONAE_DATA_DIR>/apps/`. With an unchanged artifact it keeps the installed release. When it opens a new folder or applies a changed artifact, it checks the release and plans the schema change if Actions is on. The browser SDK calls its runtime endpoint, `/_konae/mcp`. The standalone binary offers app commands such as `users`, `sql`, `maintenance` and `import` in `server/operator.rs`. Installation commands include `restore`, `reconcile`, `files-migrate` and `files-reconcile`. [Revisions and drafts](./reference/export-and-import.md#revisions-and-drafts)
 
 The Functions interface, actor binding, action allowlist, replay behavior, and export boundary are documented in [Server functions](./functions.md). [Functions research](./architecture/functions-research.md) records earlier experiments.
 
 `konae` is the platform. It starts the same Kernel with an `Installation` that adds its own stores. It adds the owner's MCP on `/mcp`, OAuth for MCP clients, owner accounts and their admission, optional Clerk sign-in, the `platform_guide` topics and the project list. When `KONAE_EDITOR_DIR` names it, it also serves the built editor on the editor host. It runs the same installation commands, and adds `owner-code-*` and `owner-account-*` commands that admit and suspend owners.
 
-The editor in `src/` and the CLI in `scripts/konae.ts` talk to Konae over the owner's MCP. Both publish through `publishProject` in `src/deployments/release.ts`, and `konae tool <name>` calls any owner tool by name, so a new tool needs no new command. `konae dev` talks to neither. It builds the folder and runs the `kernel` binary on it.
+The editor in `src/` and the CLI in `scripts/konae.ts` talk to Konae over the owner's MCP. Both use `publishProject` in `src/deployments/release.ts` to send the candidate, ask for a plan and apply it. The Kernel checks the candidate again during release. `konae tool <name>` calls an owner tool by name.
+
+The editor runs the Validation Gate before Apply and builds the candidate in the browser. The CLI and the script inside an exported folder can build on the local machine. They share the compiler and artifact assembler. Each still coordinates its own build. `konae dev` builds locally and runs the `kernel` binary on the app folder. [Current build contract](./adr/0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md) · [Local and preview differences](./divergences.md)
 
 ### Modules of `kernel`
 
@@ -64,24 +88,25 @@ The Kernel groups code under `kernel-rs/kernel/src/` by the decisions it makes. 
 
 | Module | Owns |
 | --- | --- |
-| `server/` | Startup, route composition, runtime MCP, transfer protocol, middleware, and operator commands |
+| `server/` | Startup, route composition, runtime MCP, App MCP OAuth, transfers, middleware, and operator commands |
 | `deployments/` | The live Deployment, publishing, artifact activation, and applied settings |
-| `app_folders/` | Folder layout, startup from an app folder, saved sources, import, and export |
+| `app_folders/` | Folder layout, source snapshots, startup from an app folder, import, and export |
+| `app_recovery.rs`, `app_recovery/` | Confirmation and recovery of protected app stores and the app's availability |
 | `app_accounts/` | Signup Policy, account verification, sessions, invitations, and Google sign-in |
 | `app_data/` | App database connections, schema changes, Owner SQL, and app database backups |
 | `actions/` | Action declarations, bindings, SQL rules, and execution |
 | `files/` | File access policy, the app's index, upload, listing, reads, and deletion |
 | `functions/` | Manifest and artifact checks, HTTP admission, worker reuse, and the Function-specific idempotency receipt |
-| `execution.rs` | App and release context, actor authority, operation limits, shared SQL admission, typed effects, and the bounded in-process dispatcher |
-| `server/state.rs`, `server/startup.rs` | Dispatcher ownership, fair admission, and recovery wake-ups |
+| `execution.rs` | App, release and actor context, operation allowlists, transaction effects, and the bounded in-process dispatcher |
+| `server/state.rs`, `server/startup.rs` | Assembly of installation state, workers, and runtime admission |
 | `integrations/calls.rs` | Portable Calls records, accepted declaration and input, job handler, transport boundary, and guarded completion |
-| `notify.rs`, `installation/mail.rs` | Portable notice intents, per-recipient delivery state, idempotent handoff, and installation mail transport |
-| `modules.json`, `modules/` | Module state contract, reserved database objects, versions, migrations, dependencies, and package components |
+| `notify.rs`, `notify/` | Portable notice intents, per-recipient delivery state, and idempotent handoff to installation mail |
+| `modules.json`, `modules/` | Module state, options, dependencies, reserved tables, migrations, and package components |
 | `app_data/schema_change.rs`, `app_data/schema_transform.rs` | Registered table ownership, schema planning, and module migrations |
 | `routing/` | Hostnames, domains, path addresses, pages, static responses, and SEO |
-| `modules/` | The registry, module state, options, and dependencies |
-| `installation/`, `copies/` | Installation stores, mail delivery, maintenance, copies, restore, and revocation records |
-| `file_store.rs` | Local and S3 blob adapters, quotas, migration, and reconciliation |
+| `installation/` | Installation stores, source objects, mail transport, maintenance, and revocations |
+| `copies.rs`, `copies/` | Installation copies and restore |
+| `file_store.rs`, `file_store/` | Local and S3 blob adapters, storage limits, migration, and reconciliation |
 | `usage.rs`, `usage/` | Usage, Signals, and Functions timing data |
 | `refusal.rs` | Refusal codes, messages, and hints |
 
@@ -92,8 +117,9 @@ Keep decisions in the module that owns the state. For example, the file URL and 
 | Module | Owns |
 | --- | --- |
 | `main.rs`, `state.rs` | Start the Kernel with Konae's routes, stores, and account settings |
-| `mcp/` | The Owner's MCP on `/mcp`, its tool catalogue, credentials, and audit |
-| `projects/` | Source revisions, release planning and apply, import, and export |
+| `database.rs` | Opens the shared installation database for Konae modules and reads its table columns |
+| `mcp/` | Owner's MCP on `/mcp`, tool catalogue, scope checks, and audit. `mcp/catalog.rs` currently connects the installation hooks and initializes the shared store |
+| `projects/` | Source revisions, release planning and apply, import, export, and catalogue confirmation |
 | `owners/` | Owner accounts, admission, optional Clerk sign-in, OAuth, and sign-in pages |
 | `conversations/` | Account-scoped editor conversations and their history |
 | `editor/` | Serving the built editor from `KONAE_EDITOR_DIR` |
@@ -124,13 +150,13 @@ apps/<id>/
     └── maintenance.json # only while the app is in maintenance
 ```
 
-A folder from `konae init` also carries developer files beside `konae.json`: `AGENTS.md`, `action-contract.md`, `actions.d.ts`, `compose.yaml`, `.env.example`, `.gitignore`, `package.json`, `tsconfig.json`, `scripts/build.mjs`, `scripts/static-artifact.mjs`, `scripts/local-builder.mjs` and `scripts/runtime.js`. The Kernel opens a portable folder with `konae.json`, `app/`, `dist/` and `data/`. Generated developer files are optional. It does not require `.konae/sources.json` or `manifest.runtime`.
+A folder from `konae init` also carries developer files beside `konae.json`. These include `AGENTS.md`, `action-contract.md`, `actions.d.ts`, `compose.yaml`, `.env.example`, `package.json`, `tsconfig.json` and the scripts under `scripts/`. A portable folder carries the app settings, sources, built pages, and the data its modules use. An app with Functions also carries the private bundles in `server/`. Generated developer files are optional for the Kernel.
 
 Inside Konae, `.konae/` keeps installation state and never leaves in an export. It contains the project record, applied artifact metadata, backups, address state and maintenance state.
 
 The `<id>` is the project's ID, and it names the Deployment too. An export hands over everything above except `.konae/` and `data/secrets.sqlite`. It carries the app's accounts. It leaves its owner, sessions, email links and signing secrets behind, and its API keys arrive revoked ([ADR-0008](./adr/0008-an-app-leaves-by-export-and-returns-by-import.md)). The `kernel` binary starts an exported folder by writing its own `.konae/`.
 
-`schema.sql` is the only model of the database. At publish, at import and when the `kernel` binary starts a folder, the Kernel compares it with the live database and derives the schema change. A new table, column or index applies. A dropped table, a dropped column or a retyped column applies only with the confirmation the plan names ([ADR-0005](./adr/0005-schema-sql-is-the-only-model-and-a-release-is-all-or-nothing.md)).
+`schema.sql` declares the app's schema. When the Kernel applies a release, it plans the change against the app's database. With `project_import`, a data-only import checks the incoming database against the installed release, and a combined import uses the incoming release. The standalone `kernel import` command uses `schema.sql` in the destination folder. A change that loses data requires the confirmation in its plan. [Schema change](./adr/0005-schema-sql-is-the-only-model-and-a-release-is-all-or-nothing.md) · [Import modes](./reference/export-and-import.md#import-into-an-existing-app)
 
 ## Who owns which store
 
@@ -222,7 +248,7 @@ Every verification, recovery and invitation link leaves through the queue in `ko
 
 A scheduled copy takes each app's locks, snapshots its SQLite files with `VACUUM INTO`, copies the rest of its folder and writes a manifest of SHA-256 checksums last. `restore` installs one copy into an empty data directory, verifies every checksum, signs out every session and agent credential, and ends every open email link. The Kernel writes suspensions and API key revocations made after the copy to each copy target as they happen. Restore applies them, or starts the installation in maintenance when it cannot read them.
 
-A copy moves an installation for the same owner. An export moves one app, maybe to another owner. So an import revokes its API keys and a restore keeps them.
+A copy moves an installation for the same owner and keeps its API keys. An export moves one app, possibly to another owner. Importing it as a new app leaves keys from the origin behind. Replacing an existing app keeps the destination's keys.
 
 ## Isolation of hosted code
 
@@ -245,7 +271,7 @@ connect-src 'self'; form-action 'self'; frame-ancestors 'none';
 object-src 'none'; base-uri 'none'
 ```
 
-A fragment page in a Build Artifact inlines the runtime and the compiled module when a module with a browser call is on. A whole-document page loads the runtime from `/runtime.js` and its modules from the app's origin under the same condition. With every browser-call module off, pages ship without the runtime. The Kernel hashes every inline `<script>` of each HTML response and lists those hashes, so exactly the scripts in the published file run. Inline event handler attributes, `eval`, `new Function`, WebAssembly, Blob scripts and scripts from other origins do not run, because `script-src` names neither `'unsafe-eval'` nor `'wasm-unsafe-eval'`.
+When the app needs the SDK, a fragment page inlines it and the compiled module. A whole-document page loads the SDK from `/runtime.js` and its modules from the app's origin. The Kernel hashes every inline `<script>` of each HTML response and lists those hashes, so exactly the scripts in the published file run. Inline event handler attributes, `eval`, `new Function`, WebAssembly, Blob scripts and scripts from other origins do not run, because `script-src` names neither `'unsafe-eval'` nor `'wasm-unsafe-eval'`.
 
 - Styles allow `'unsafe-inline'` because apps write `style="..."` attributes through `innerHTML` and the artifact inlines `styles.css`. Google Fonts is the only other origin, because the templates import it. Neither font host can read app data.
 - Images and media accept `blob:` and `data:` so a page can show bytes it built itself, such as a generated PDF or an image preview before upload.
@@ -280,13 +306,13 @@ The preview is a development boundary, not a sandbox for hostile code. It applie
 
 ## Two doors, one set of refusals
 
-A Capsule meets two checks. The Validation Gate (`src/agent/gate.ts`, with the parser in `src/kernel/actions.ts`) runs in the editor before Apply. When actions is on, the Kernel parses the same `actions.json` and `schema.sql` at `release_plan` and when the `kernel` binary starts a folder. When actions is off, it accepts both files missing and creates no app database. Both refuse a used module that is off with the same code and sentence.
+A Capsule meets two checks. The Validation Gate (`src/agent/gate.ts`, with the parser in `src/kernel/actions.ts`) runs in the editor before Apply. When Actions is on, the Kernel validates `actions.json` and `schema.sql` when planning or applying a release, including a new or rebuilt app folder. When Actions is off, the Kernel can accept both files missing. Durable storage can still initialize an app database. Both checks refuse a used module that is off with the same code and sentence.
 
 Shared rules have case files that both test suites run, such as `module-use-cases.json`, `sql-rule-cases.json`, `action-cases.json`, `http-binding-cases.json`, `guard-cases.json`, `schedule-cases.json` and `call-cases.json`. Other case files cover one side only ([ADR-0004](./adr/0004-the-gate-and-the-kernel-refuse-with-the-same-code-and-words.md)). The query bound is `src/lib/query-bound.ts` on one side and its port in `actions/sql.rs` on the other.
 
-An artifact holds pages and the files they load. `src/lib/static-artifact.js` decides which Capsule files become the artifact, and the CLI, the editor and an app folder's `npm run build` all run it.
+An artifact holds pages and the files they load. The standard recipes in the CLI, editor and generated app folder use `src/lib/static-artifact.js` to decide which Capsule files become the artifact.
 
-When a module with a browser call is on, the builder refuses a Capsule with an entry (`src/main.tsx`, `src/main.ts` or `app.js`) whose pages are all whole documents that load no script, because that entry would never run. The Validation Gate refuses it with the same sentence. With all such modules off, the builder accepts those documents and injects no SDK.
+When the build needs the SDK, the builder checks whether the app entry can run. The [Validation Gate uses the same check](./gate-and-kernel.md#what-the-gate-does-not-check).
 
 `kernel-rs/kernel/src/routing/artifact.rs` decides which file answers a path. It tries an exact file first, then `<path>.html` for a path with no extension, and `<path>/index.html` for one that ends in `/`. Under the default `pages` routing anything else answers 404 with the artifact's `404.html` or a small Kernel page. Under `spa` it serves `index.html`.
 
@@ -306,23 +332,37 @@ This map shows how the Kernel serves apps, runs workers and talks to installatio
 
 ```mermaid
 flowchart TB
-  AUTHORS["Editor + agent · CLI + Git"]
+  subgraph AUTHORING["Authoring on the owner's machine"]
+    EDITOR["Editor and agent"]
+    GATE["Validation Gate in the editor"]
+    CLI["konae CLI"]
+    BUILD["Build Artifact and optional Functions bundles"]
+    EDITOR --> GATE --> BUILD
+    CLI --> BUILD
+  end
   USERS["Browser SDK · external clients"]
   DEVICE["Devices"]
   subgraph PLATFORM["Konae · owner operations"]
     OWNER["Owner accounts + OAuth + MCP"]
-    PROJECT["Projects + source revisions + conversations<br/>app files declare operations, inputs and access"]
-    GATE["Validation Gate + build<br/>refuse invalid app contracts before publication"]
-    OWNER --> PROJECT --> GATE
+    PROJECT["Projects and source revisions"]
+    CHAT["Conversations"]
+    OWNER --> PROJECT
+    OWNER --> CHAT
   end
-  AUTHORS --> OWNER
+  EDITOR --> OWNER
+  CLI --> OWNER
+  BUILD -->|"candidate for release"| OWNER
   subgraph KERNEL["Kernel · shared by all apps"]
     subgraph LIFE["Publication and app lifecycle"]
       REG["Module registry + contracts + data inventory"]
       RELEASE["Deployments + compatibility + coherent activation"]
-      PORT["App folders + export / import + copies / restore"]
+      PORT["App Folders<br/>startup, export and import"]
       REG --> RELEASE
       RELEASE --> PORT
+    end
+    subgraph OPS["Installation storage and recovery"]
+      RECOVERY["App Recovery<br/>protected app stores"]
+      COPIES["Copies<br/>installation backup and restore"]
     end
     ENTRY["HTTP, MCP, Functions, cron, schedules<br/>resolve app + release + actor/job · admit authority and limits"]
     subgraph MODS["App modules · each owns its operations and permissions"]
@@ -357,13 +397,13 @@ flowchart TB
     REG --> INVENTORY
     INVENTORY --> RELEASE
     INVENTORY --> PORT
+    INVENTORY --> COPIES
     TIMER --> ENTRY
     JOBS --> HANDLERS
     FUNCTIONS --> RUNNER
-    DOCUMENTS -.-> RUNNER
     TX -->|"after commit"| JOBS
   end
-  GATE --> REG
+  PROJECT --> RELEASE
   USERS --> ENTRY
   subgraph ADAPTERS["Runtime and installation adapters"]
     JS["JavaScript runners<br/>StarlingMonkey and deno_core"]
@@ -374,7 +414,7 @@ flowchart TB
   end
   DEVICE --> FTP -->|"device destination credential"| INTAKE
   RUNNER --> JS
-  RUNNER -.-> TYPST
+  DOCUMENTS --> TYPST
   MAIL --> PROVIDERS
   HANDLERS --> PROVIDERS
   BLOBS --> STORAGE
@@ -384,6 +424,9 @@ flowchart TB
   end
   TX --> APPDATA
   PORT --> APPDATA
+  RECOVERY --> APPDATA
+  COPIES --> APPDATA
+  COPIES --> HOSTDATA
   OWNER --> HOSTDATA
   PROJECT --> HOSTDATA
   classDef evolved fill:#d9e6ff,stroke:#3159a3,color:#172b4d
@@ -440,7 +483,7 @@ Functions requires Actions when its declaration invokes actions. Documents requi
 | Shared piece | Implemented behavior | Extension point |
 | --- | --- | --- |
 | Module registry | `modules.json` and the compiled registry own module settings, reserved table names, state versions and export components. Schema migration and SQL authorization consult registered names. | A module registers its tables, version, migration and export components once. |
-| Execution and transactions | `execution::Context` carries app, release, actor or job, typed job authority, allowed operations and limits. Actions, Functions, schedules and Calls continuations use the same authority checks. Typed effects prepare receipts and Notify intents on the app transaction's connection. | New in-process handlers receive the context and connection-owned services without depending on a JavaScript engine. |
+| Execution and transactions | `execution::Context` carries the app, release, actor or job, typed job authority and allowed operations. Actions, Functions, schedules and Calls continuations use the same authority checks. Typed effects prepare receipts and Notify intents on the app transaction's connection. | New in-process handlers receive the context and connection-owned services without depending on a JavaScript engine. |
 | Background execution | The compiled registry starts the Calls and Notify workers. The dispatcher gives ready apps turns by resource. Import and maintenance resume wake all registered handlers. | A module registers its handler and keeps its durable records, retry policy and transport adapter. |
 | Publication and lifecycle | The publisher checks pending Calls against the candidate schema before activation. Static GET captures bytes and ETag under the lock for the same release, including rollback. | A module declares retained inputs and compatibility checks before adding a data migration. |
 | Export and import | Registered reserved names and export components keep internal state known to schema migration, SQL authorization and portable packages, including when Actions is off. | New module state joins the registered inventory and the existing package path. |
@@ -451,31 +494,7 @@ The offline queue migration transfers old installation rows into the app databas
 
 #### Migrating the legacy queues
 
-The Kernel does not convert `calls.sqlite` during startup. The operator stops the Kernel first, then runs these commands against a local copy of the installation data.
-
-The first `queues preflight` reads installed records without upgrading app settings. It reports affected app IDs and whether their consumers are paused. Put those apps in maintenance, then run preflight again. Proceed only when `consumersPaused` is true.
-
-Preflight also checks for a declaration for each pending Call in the current release, the supported `mail.sqlite` columns, and the key that opens every encrypted account link. It reports a short key fingerprint, never the key.
-
-Legacy Calls did not retain their accepted declarations. Migration fixes the currently published declaration for each old job, matching the declaration the old worker would use at that moment. If the declaration is missing or the old job requires different behavior, drain it with the previous release before migrating. New jobs retain their declaration when accepted.
-
-```sh
-export KONAE_DATA_DIR=/path/to/local-installation-copy
-export KONAE_QUEUE_CONSUMERS_PAUSED=1
-./konae queues preflight
-./kernel maintenance on --app <affected-id>
-./konae queues preflight
-./konae queues migrate
-./konae queues rollback /path/printed/by/migrate
-```
-
-Stop every process that serves this data directory before the first command. Repeat the maintenance command for every app ID that preflight returns. The exclusive Kernel lock makes migration and rollback refuse while a serving Kernel runs.
-
-`migrate` writes a checksummed backup of the queue and app databases before changing anything. It copies each Calls row transactionally and deletes its source only after the target commit, so interruption can resume without changing IDs or duplicating rows. It leaves `mail.sqlite` and all app files in place.
-
-Rollback checks every backup checksum before it restores databases and sidecars. Use rollback before you resume writes, because it restores the database contents at backup time.
-
-`mail.sqlite` is an ordinary SQLite database, not an encrypted database. Account links in `jobs.link_sealed` use AES-256-GCM with the job ID as associated data. The migration reads `KONAE_MAIL_SECRET`, then `KONAE_SETUP_KEY`, then the private `mail-key` fallback, and checks the ciphertext before proceeding. Keep the same installation key through migration. Never copy it into an app folder or export. If no key opens the old bytes, use the previous release and its original key to drain those messages. A replacement key cannot decrypt them.
+Operators can [migrate the legacy queues](./operate.md#migrating-the-legacy-queues) with the Kernel stopped.
 
 ### How another module is added
 
@@ -537,21 +556,23 @@ Check this design by filling one app's render slots while another serves reads. 
 
 ### Functions execution
 
-`functions/manifest_artifact.rs` checks declarations and reads bundled handlers. `functions/http.rs` selects the Deployment and authenticates the request. `execution::Context` pins app, artifact release, actor, operation allowlist and limits. Actions, Functions, scheduled mutations and call continuations use that authority check. `functions/invocation.rs` keeps the Function transaction open across its declared actions, and its typed `FunctionReceiptEffect` writes the existing idempotency receipt on that same connection before commit. Actions run synchronous SQL directly. A Function reuses its connection, budget and admitted app and installation slots for every action it groups.
+`functions/manifest_artifact.rs` checks declarations and reads bundled handlers. `functions/http.rs` selects the Deployment and authenticates the request. `execution::Context` pins the app, artifact release, actor and operation allowlist. Actions, Functions, scheduled mutations and call continuations use that authority check. `functions/invocation.rs` keeps the Function transaction open across its declared actions, and its typed `FunctionReceiptEffect` writes the existing idempotency receipt on that same connection before commit. Actions run synchronous SQL directly. A Function reuses its connection, budget and admitted app and installation slots for every action it groups.
 
-`execution::TransactionEffect::prepare(&Connection)` is the in-process hook for a module-owned effect that must commit with app rows. `TransactionEffects` runs those hooks before the transaction commits. A handler must use the supplied SQLite connection, perform no network I/O, open no nested transaction and acquire no second SQL slot. Function receipts and notice intents use this hook. Calls persist their accepted declaration and input in the app database. After commit, the dispatcher wakes their module handlers. A Calls result commits only while its app, accepted release, operation ID and attempt still own the job. Notify delivery keeps its durable intent and per-recipient outcome in the app database, then transfers it idempotently to the installation mail queue.
+`execution::prepare_effect` checks for an open SQLite transaction before calling the module's `TransactionEffect` hook. The handler uses that connection for all its work. It performs no network I/O, opens no nested transaction and acquires no second SQL slot. Function receipts and notice intents use this hook. Calls persist their accepted declaration and input in the app database. After commit, the dispatcher wakes their module handlers. A Calls result commits only while its app, accepted release, operation ID and attempt still own the job. Notify delivery keeps its durable intent and per-recipient outcome in the app database, then transfers it idempotently to the installation mail queue.
 
 A standalone HTTP host could use the worker runtime once it has a second caller. That host would mount validated bundles and supply the capabilities it allows. Konae's app identity, Server Action permissions, and data rules belong to the Kernel host.
 
 ### One revision per request
 
-Publishing switches `dist/` before replacing the in-memory Deployment. Static serving takes the app's shared `serve:{id}` lock, resolves the Deployment again under that lock, and keeps it until the response is built.
+The artifact handler, declared page paths, Runtime MCP and Functions pin the release for their work. HTTP Actions select the route before taking the database lock. That path still needs a check that the selected release is current when the action starts.
 
-The publisher holds the matching exclusive lock from before it takes the database lock until it has replaced the database, sources, artifact, Deployment and routes. A running function or MCP call holds `publish:{id}` shared, so it can delay a publish but never a static page. Take `serve:{id}` before the database lock, never after.
+The artifact handler resolves the app before acquiring its shared `serve:{id}` lock. It checks the address again under that lock and requires the same app ID. The handler keeps the lock while it builds the response, including when a declared page path runs an Actions query.
 
-A GET therefore uses one release for its access rules, ETag and bytes, including when publication rolls back. Static serving drops the lock before dispatching a page action.
+For a normal publication, the Kernel first validates the candidate and prepares any Functions. It then acquires exclusive `publish:{id}` and validates again. At activation it takes exclusive `serve:{id}` and then the app database lock through `lock_release_switch`. It switches the staged artifacts and confirms the release before replacing the live Deployment. A protected app can require recovery after confirmation fails. [S3 storage and recovery](./operate.md#installation-storage-in-s3)
 
-The publisher holds the app lock only while it checks and installs the candidate database and switches release files. A release with identical `schema.sql` and schema-transform declarations checks pending Calls against the live database and skips the database copy. Other schema changes use a staged database. Before activation, the publisher prepares every pending Calls continuation against the candidate schema. A continuation that no longer prepares blocks publication with `schema.pending-work`. Finishing the job permits the owner to plan and confirm the change. In a concurrent publish test, the body and ETag must belong to the same revision after success or rollback, and a second app must answer while the first is switching.
+A release with identical `schema.sql` and schema-transform declarations checks pending Calls against the live database and skips the database copy. Other schema changes use a staged database. The Kernel prepares pending Calls continuations against the target schema. A continuation that no longer prepares blocks publication with `schema.pending-work`. Finishing the job permits the owner to plan and confirm the change.
+
+An import that replaces a publication also updates the Project catalogue. For local storage, the Kernel keeps the serving, database and identity guards through catalogue confirmation and records the import in the same transaction. The local import journal pauses the app during the operation. On refusal or restart before confirmation, `app_folders/import_local.rs` restores the previous app and removes stores that the failed import created. On restart after confirmation, it keeps the imported app. Recovery removes the journal and preserves maintenance set by the owner. For a protected app, Installation resumes confirmation through its S3 recovery journal. Read a publication receipt by plan ID with `release_read`. `project_inspect` shows the current Deployment.
 
 ### Refactor acceptance
 

@@ -343,20 +343,99 @@ pub(super) fn authorized(
     Ok(found.unwrap_or(false))
 }
 
+pub(super) enum TicketStatus {
+    Pending,
+    Expired,
+    Consumed,
+}
+
+impl TicketStatus {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Expired => "expired",
+            Self::Consumed => "complete",
+        }
+    }
+}
+
 pub(super) fn ticket_status(
     root: &Path,
     upload_id: &str,
     app_id: &str,
     user_id: &str,
-) -> Result<Option<(bool, bool)>> {
+) -> Result<Option<TicketStatus>> {
     database(root, app_id)?.query_row(
         "SELECT expires_at<=?4,consumed_at IS NOT NULL FROM __konae_ftps_credentials WHERE upload_id=?1 AND app_id=?2 AND kind='member' AND user_id=?3",
-        params![upload_id, app_id, user_id, now_ms()], |row| Ok((row.get(0)?, row.get(1)?)),
+        params![upload_id, app_id, user_id, now_ms()], |row| {
+            let expired: bool = row.get(0)?;
+            let consumed: bool = row.get(1)?;
+            Ok(match (expired, consumed) {
+                (_, true) => TicketStatus::Consumed,
+                (true, false) => TicketStatus::Expired,
+                (false, false) => TicketStatus::Pending,
+            })
+        },
     ).optional().map_err(Into::into)
 }
 
-/// Reserves an upload atomically. Expired and revoked credentials cannot reserve.
-pub(super) fn reserve(
+struct ReservedUpload {
+    root: PathBuf,
+    app_id: String,
+    credential_id: String,
+    upload_id: String,
+}
+
+impl ReservedUpload {
+    fn finish(&self, accepted: bool) -> Result<bool> {
+        finish(
+            &self.root, &self.app_id, &self.credential_id, &self.upload_id, accepted,
+        )
+    }
+}
+
+pub(super) struct UploadReservation(Option<ReservedUpload>);
+
+impl UploadReservation {
+    pub(super) fn finish(mut self, accepted: bool) {
+        if self.0.as_ref().is_some_and(|upload| upload.finish(accepted).is_ok()) {
+            self.0 = None;
+        }
+    }
+}
+
+impl Drop for UploadReservation {
+    fn drop(&mut self) {
+        if let Some(upload) = self.0.take() {
+            tokio::task::spawn_blocking(move || {
+                let _ = upload.finish(false);
+            });
+        }
+    }
+}
+
+pub(super) fn reserve_upload(
+    root: &Path,
+    credential: &Credential,
+    upload_id: &str,
+) -> Result<Option<UploadReservation>> {
+    let reserved = reserve(
+        root,
+        &credential.app_id,
+        &credential.id,
+        credential.generation,
+        upload_id,
+        credential.user_id.as_deref(),
+    )?;
+    Ok(reserved.then(|| UploadReservation(Some(ReservedUpload {
+        root: root.to_owned(),
+        app_id: credential.app_id.clone(),
+        credential_id: credential.id.clone(),
+        upload_id: upload_id.to_owned(),
+    }))))
+}
+
+fn reserve(
     root: &Path,
     app_id: &str,
     id: &str,
@@ -376,27 +455,21 @@ pub(super) fn reserve(
     Ok(changed == 1)
 }
 
-pub(super) fn finish(
+fn finish(
     root: &Path,
     app_id: &str,
     id: &str,
     upload_id: &str,
     accepted: bool,
 ) -> Result<bool> {
-    let now = now_ms();
-    let mut db = database(root, app_id)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let kind: Option<String> = tx.query_row("SELECT kind FROM __konae_ftps_credentials WHERE id=?1 AND app_id=?3 AND reserved_upload_id=?2 AND revoked_at IS NULL", params![id, upload_id, app_id], |r| r.get(0)).optional()?;
-    let Some(kind) = kind else {
-        return Ok(false);
-    };
-    if accepted && kind == "member" {
-        tx.execute("UPDATE __konae_ftps_credentials SET consumed_at=?4,reserved_upload_id=NULL,reserved_at=NULL WHERE id=?1 AND app_id=?3 AND reserved_upload_id=?2 AND revoked_at IS NULL", params![id, upload_id, app_id, now])?;
-    } else {
-        tx.execute("UPDATE __konae_ftps_credentials SET reserved_upload_id=NULL,reserved_at=NULL WHERE id=?1 AND app_id=?3 AND reserved_upload_id=?2 AND revoked_at IS NULL", params![id, upload_id, app_id])?;
-    }
-    tx.commit()?;
-    Ok(true)
+    let changed = database(root, app_id)?.execute(
+        "UPDATE __konae_ftps_credentials
+         SET consumed_at=CASE WHEN ?4 AND kind='member' THEN ?5 ELSE consumed_at END,
+             reserved_upload_id=NULL,reserved_at=NULL
+         WHERE id=?1 AND app_id=?3 AND reserved_upload_id=?2 AND revoked_at IS NULL",
+        params![id, upload_id, app_id, accepted, now_ms()],
+    )?;
+    Ok(changed == 1)
 }
 
 pub(super) fn mark_receipt(root: &Path, app_id: &str, upload_id: &str) -> Result<bool> {
@@ -594,5 +667,29 @@ mod tests {
             .is_some()
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_reservation_releases_its_slot_without_consuming_the_ticket() {
+        let root = temp_root();
+        let member = issue_member(&root, "app", "app", "photos", "user-1").unwrap();
+        let upload_id = member.upload_id.as_deref().unwrap();
+        let reserve_slot = || reserve_upload(&root, &member.credential, upload_id).unwrap();
+        let reservation = reserve_slot().unwrap();
+        assert!(reserve_slot().is_none());
+        drop(reservation);
+        let retry = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Some(reservation) = reserve_slot() {
+                    break reservation;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        retry.finish(true);
+        assert!(reserve_slot().is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

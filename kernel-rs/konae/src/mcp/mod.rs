@@ -3,13 +3,20 @@ use super::runtime::*;
 use super::transfers::{ADMIN_CHUNK, ADMIN_MCP_BODY_BYTES, MAX_TRANSFER, transfer, transfer_call, transfer_path};
 use rusqlite::params;
 
+mod audit;
+pub(super) use audit::runtime_sink as runtime_audit;
+#[cfg(test)]
+use audit::{AUDIT_MAX_ROWS, AUDIT_PRUNE_INTERVAL, audit_partition};
+
 mod catalog;
-pub(super) use catalog::{check_storage_catalog, initialize_store, installation, store};
+pub(super) use catalog::{check_storage_catalog, initialize_store, installation};
 #[cfg(test)]
 use catalog::check_restored_catalog;
 
 #[path = "function_candidate.rs"]
 mod function_candidate;
+use crate::conversations::AgentExecution;
+use crate::database::store;
 use crate::projects::sources::{ensure_no_component, validate_sources};
 #[cfg(test)]
 use crate::projects::release::source_revision_refusal;
@@ -24,18 +31,13 @@ fn admin_body_refused() -> String {
 }
 
 pub(super) fn owner_cookie_name(state: &Konae) -> &'static str {
-    let mcp_https = state.mcp_origin.as_deref().is_some_and(|origin| origin.starts_with("https://"));
+    let mcp_https = kernel::runtime::configured_request_origin(state).is_some_and(|origin| origin.starts_with("https://"));
     if state.public_origin.starts_with("https://") || mcp_https {
         "__Host-konae_owner_session"
     } else {
         "konae_owner_session"
     }
 }
-const AUDIT_MAX_ROWS: i64 = 10_000;
-const AUDIT_PRUNE_INTERVAL: i64 = 128;
-const AUDIT_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-const AUDIT_TEXT_CHARACTERS: usize = 128;
-
 pub fn routes() -> Router<Konae> {
     Router::new()
         .route("/mcp", post(admin))
@@ -47,9 +49,7 @@ pub fn routes() -> Router<Konae> {
         .route("/_konae/owner/clerk", post(owner_clerk))
 }
 
-/// Tools that change nothing a paused app serves. Every other tool that
-/// names a paused Deployment, its project or one of its plans is refused.
-const OPEN_TOOLS: [&str; 18] = [
+const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 18] = [
     "platform_guide",
     "platform_describe",
     "mail_status",
@@ -69,17 +69,15 @@ const OPEN_TOOLS: [&str; 18] = [
     "project_export",
     "release_plan",
 ];
-/// What `initialize` tells an owner's agent on `/mcp`.
-const OWNER_INSTRUCTIONS: &str = "A delegated credential can access only projects that already exist; it cannot create a project. Source and builds stay on your computer. Run konae init and konae dev, then konae login --browser and konae publish. After a write, read its effect through the door named by platform_guide rules.";
+const OWNER_INITIALIZE_INSTRUCTIONS: &str = "A delegated credential can access only projects that already exist; it cannot create a project. Source and builds stay on your computer. Run konae init and konae dev, then konae login --browser and konae publish. After a write, read its effect through the door named by platform_guide rules.";
 
 
-const PAUSED_TOOLS: [&str; 2] = ["maintenance_set", "project_import"];
+const TOOLS_ALLOWED_DURING_MAINTENANCE: [&str; 2] = ["maintenance_set", "project_import"];
 const READ_TOOLS_SUFFIX: [&str; 2] = ["_list", "_read"];
 
 
 async fn admin_guard(state: &Konae, name: &str, a: &Value) -> Result<()> {
-    if name.starts_with("transfer_")
-        || OPEN_TOOLS.contains(&name)
+    if TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES.contains(&name)
         || READ_TOOLS_SUFFIX.iter().any(|suffix| name.ends_with(suffix))
         || (name == "database_execute" && ["inspect", "browse", "list-backups"].contains(&a["operation"].as_str().unwrap_or("")))
     {
@@ -88,7 +86,7 @@ async fn admin_guard(state: &Konae, name: &str, a: &Value) -> Result<()> {
     if let Some(message) = super::recovery::hold(&state.data_root) {
         anyhow::bail!(message);
     }
-    if PAUSED_TOOLS.contains(&name) {
+    if TOOLS_ALLOWED_DURING_MAINTENANCE.contains(&name) {
         return Ok(());
     }
     let deployment = {
@@ -132,11 +130,16 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    pub(super) fn require(&self, scope: &str, project: Option<&str>) -> Result<()> {
+    fn require_scope(&self, scope: &str) -> Result<()> {
         anyhow::ensure!(
             self.scopes.iter().any(|s| s == scope),
             "Permission denied for {scope}."
         );
+        Ok(())
+    }
+
+    pub(super) fn require(&self, scope: &str, project: Option<&str>) -> Result<()> {
+        self.require_scope(scope)?;
         if !self.projects.is_empty() {
             anyhow::ensure!(
                 project.is_some_and(|p| self.projects.iter().any(|id| id == p)),
@@ -268,7 +271,16 @@ pub(super) const DELETE_NAME_MISMATCH: &str = "The name does not match this proj
 
 
 
-async fn delete_project(state: &Konae, id: &str) -> Result<Vec<String>> {
+async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &Value) -> Result<Vec<String>> {
+    owner.require("write", Some(id))?;
+    let _project_effects = super::conversations::guard_project_deletion(state, &owner.id, id)
+        .await
+        .map_err(|message| anyhow::anyhow!(message))?;
+    let _guard = database_lock(state, &format!("project:{id}")).await;
+    let (project, _) = owned_project(state, owner, id, "write")?;
+    anyhow::ensure!(&project["name"] == expected_name, "{}", DELETE_NAME_MISMATCH);
+    let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
+    let _serve = kernel::named_lock(state, &format!("serve:{id}"), true).await;
     let _generation = state.copies.generations.read().await;
     let pending = crate::copies::Pending::begin(&state.data_root, id, "removing the project folder and catalogue entry")?;
     let published = {
@@ -296,10 +308,7 @@ async fn delete_project(state: &Konae, id: &str) -> Result<Vec<String>> {
     park(&folder, &trash, id).await?;
     let mut db = store(state)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let owner: Option<String> = tx.query_row("SELECT owner FROM projects WHERE id=?1", [id], |r| r.get(0)).optional()?;
-    if let Some(owner) = owner {
-        super::conversations::delete_project_tx(&tx, &owner, id, now_ms() as i64)?;
-    }
+    super::conversations::delete_project_tx(&tx, &owner.id, id, now_ms() as i64)?;
     for (table, column) in [("plans", "project"), ("package_imports", "project")] {
         let present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| r.get(0))?;
         if present {
@@ -310,6 +319,9 @@ async fn delete_project(state: &Konae, id: &str) -> Result<Vec<String>> {
     tx.execute("DELETE FROM projects WHERE id=?1", [id])?;
     tx.commit()?;
     pending.finish()?;
+    if state.kernel.app_recovery.protects(id) {
+        state.kernel.app_recovery.mark_unavailable(id);
+    }
     Ok(ids)
 }
 
@@ -363,9 +375,54 @@ pub(super) async fn owned_deployment(
     Ok(deployment)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum OwnerToolAccess {
+    Authenticated,
+    Scope(&'static str),
+    ModuleConfiguration,
+    BrowserSession,
+    BrowserSessionWithScope(&'static str),
+}
+
+impl OwnerToolAccess {
+    pub(super) fn is_listed_for(self, owner: &Owner) -> bool {
+        let has_scope = |scope: &str| owner.scopes.iter().any(|held| held == scope);
+        match self {
+            Self::Authenticated => true,
+            Self::Scope(scope) => has_scope(scope),
+            Self::ModuleConfiguration => kernel::modules::switchable_permissions().any(has_scope),
+            Self::BrowserSession => owner.session,
+            Self::BrowserSessionWithScope(scope) => owner.session && has_scope(scope),
+        }
+    }
+}
+
+type OwnerToolGroup = (OwnerToolAccess, Vec<Value>);
+
+fn owner_tool_catalogue() -> &'static [OwnerToolGroup] {
+    static TOOLS: std::sync::LazyLock<Vec<OwnerToolGroup>> =
+        std::sync::LazyLock::new(build_owner_tool_catalogue);
+    &TOOLS
+}
+
 pub(super) fn admin_tools(owner: &Owner) -> Vec<Value> {
+    owner_tool_catalogue()
+        .iter()
+        .filter(|(access, _)| access.is_listed_for(owner))
+        .flat_map(|(_, definitions)| definitions.iter().cloned())
+        .collect()
+}
+
+pub(super) fn owner_tool(name: &str) -> Option<(OwnerToolAccess, &'static Value)> {
+    owner_tool_catalogue().iter().find_map(|(access, definitions)| {
+        definitions.iter().find(|tool| tool["name"] == name).map(|tool| (*access, tool))
+    })
+}
+
+fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
+    use OwnerToolAccess::*;
     let text = json!({"type":"string","minLength":1});
-    let mut tools = vec![
+    let mut groups = vec![(Authenticated, vec![
         tool(
             "platform_describe",
             "Read Konae capabilities and local development instructions.",
@@ -408,6 +465,13 @@ pub(super) fn admin_tools(owner: &Owner) -> Vec<Value> {
             &["projectId"],
             true,
         ),
+        tool(
+            "release_read",
+            "Read the receipt for a specific release plan. It remains readable after another publication. A null receipt means the plan has no confirmed release.",
+            json!({"projectId":text,"planId":text}),
+            &["projectId","planId"],
+            true,
+        ),
         tool("project_sources_read", "Download the saved project sources, or cancel a pending source read with cancelRequestId. metadataOnly returns id, name, slug and manifest without creating a source transfer. Pass requestId to make an in-progress download cancelable on page departure.", json!({"projectId":text,"metadataOnly":{"type":"boolean"},"requestId":text,"cancelRequestId":text}), &["projectId"], true),
         tool(
             "database_execute",
@@ -416,16 +480,14 @@ pub(super) fn admin_tools(owner: &Owner) -> Vec<Value> {
             &["projectId", "operation"],
             false,
         ),
-    ];
-    if owner.scopes.iter().any(|s| s == "write") {
-        tools.extend([
-            tool("function_candidate_check", "Check a completed candidate Server Artifact before Apply. The upload must belong to projectId, fit its write grant and match buildFingerprint, the SHA-256 of the exact uploaded bytes. This changes no project or Deployment.", json!({"projectId":text,"transferId":text,"scratchRevision":text,"buildFingerprint":{"type":"string","pattern":"^[0-9a-f]{64}$"}}), &["projectId","transferId","scratchRevision","buildFingerprint"], false),
-            tool("project_create", "Register a project and return a template's files, the ones konae init writes: template is tasks, notes (the default), members, form, webhook, digest or gallery, and without a manifest the project takes the template's visibility. Write the files into the folder and keep id, slug and manifest in konae.json. To save the editor's files with it, upload the project JSON without a projectId and pass sourcesTransferId to create the project and its files atomically. Repeating the same initial files is safe; existing saved files cannot be replaced here.", json!({"projectId":text,"name":text,"slug":text,"manifest":{"type":"object"},"sourcesTransferId":text,"template":{"type":"string","enum":["tasks","notes","members","form","webhook","digest","gallery"]}}), &["name"], false),
+    ])];
+    groups.push((Scope("write"), vec![
+        tool("function_candidate_check", "Check a completed candidate Server Artifact before Apply. The upload must belong to projectId, fit its write grant and match buildFingerprint, the SHA-256 of the exact uploaded bytes. This changes no project or Deployment.", json!({"projectId":text,"transferId":text,"scratchRevision":text,"buildFingerprint":{"type":"string","pattern":"^[0-9a-f]{64}$"}}), &["projectId","transferId","scratchRevision","buildFingerprint"], false),
+        tool("project_create", "Register a project and return a template's files, the ones konae init writes: template is tasks, notes (the default), members, form, webhook, digest or gallery, and without a manifest the project takes the template's visibility. Write the files into the folder and keep id, slug and manifest in konae.json. To save the editor's files with it, upload the project JSON without a projectId and pass sourcesTransferId to create the project and its files atomically. Repeating the same initial files is safe; existing saved files cannot be replaced here.", json!({"projectId":text,"name":text,"slug":text,"manifest":{"type":"object"},"sourcesTransferId":text,"template":{"type":"string","enum":["tasks","notes","members","form","webhook","digest","gallery"]}}), &["name"], false),
         tool("project_sources_save", "Save project sources if expectedRevision still matches. Upload the full document for compatibility, or { format: \"delta\", metadata: { name, slug, directories, manifest, updatedAt }, files: { changedPath: contents }, encodings, removedPaths } to send changed files only. Base64 files use encodings: { path: \"base64\" }.", json!({"projectId":text,"transferId":text,"expectedRevision":{"type":"integer","minimum":0}}), &["projectId","transferId","expectedRevision"], false),
-            tool("project_delete", "Delete a project for good: its registry entry, saved editor files and secrets, and, when it is published, its Deployment with the database, app accounts, uploaded files, backups and custom domain. The address stops answering at once. name must equal the project's name. Read back with projects_list.", json!({"projectId":text,"name":text}), &["projectId","name"], false),
-        ]);
-    }
-    tools.extend([
+        tool("project_delete", "Delete a project for good: its registry entry, saved editor files and secrets, and, when it is published, its Deployment with the database, app accounts, uploaded files, backups and custom domain. The address stops answering at once. name must equal the project's name. Read back with projects_list.", json!({"projectId":text,"name":text}), &["projectId","name"], false),
+    ]));
+    groups.push((Authenticated, vec![
         tool("secrets_list", "List a project's signing secrets: each one's name, use and svixKey, which says whether its value decodes as a svix whsec_ key. Values are never returned.", json!({"projectId":text}), &["projectId"], true),
         tool("api_keys_list", "List a deployment's API keys without their secrets.", json!({"projectId":text}), &["projectId"], true),
         domain_read_tool(),
@@ -433,100 +495,88 @@ pub(super) fn admin_tools(owner: &Owner) -> Vec<Value> {
         tool("maintenance_read", "Read whether a deployment is in maintenance and since when. installation names a hold of the whole installation that the app's own state cannot lift.", json!({"projectId":text}), &["projectId"], true),
         tool("contact_email_read", "Read the app's contact email, where \"notify\": { \"to\": \"owner\" } sends, and ownerNotices, the actions that send there. A contact email of null with ownerNotices listed means those notices are not sent.", json!({"projectId":text}), &["projectId"], true),
         tool("modules_read", "Read every module's state and options. Read back module_set with this tool.", json!({"projectId":text}), &["projectId"], true),
-    ]);
-    let module_registry: Value = serde_json::from_str(include_str!("../../../kernel/src/modules.json")).expect("module registry is valid JSON");
-    if owner.scopes.iter().any(|scope| module_registry["modules"].as_object().into_iter().flatten().any(|(_, module)| module["switch"] == true && module["permission"] == scope.as_str())) {
-        tools.push(tool("module_set", "Turn a module on or off, or change its options. Pass the state returned by modules_read as expected. Read the result back with modules_read.", json!({"projectId":text,"module":text,"on":{"type":"boolean"},"options":{"type":"object"},"expected":{"type":"object"}}), &["projectId", "module"], false));
-    }
-    if owner.scopes.iter().any(|s| s == "export_data") {
-        tools.extend([
-            tool(
-                "project_export",
-                "Export the app as its folder: konae.json, app/ and dist/ in the folder download, and a consistent copy of data/ (database, accounts without sessions or links, files, Usage) as one download per component that the manifest lists. Never secrets, owners or the installation's records. Requires export_data.",
-                json!({"projectId":text}),
-                &["projectId"],
-                true,
-            ),
-        ]);
-    }
-    tools.extend(usage_tools());
-    tools.extend(calls_tools());
-    tools.extend(mail_tools());
-    if owner.scopes.iter().any(|s| s == "manage_users") {
-        tools.extend(invitations_tools());
-        tools.extend([
-            tool("ftps_credentials_list", "List this deployment's FTP / FTPS destinations and credentials without passwords.", json!({"projectId":text}), &["projectId"], true),
-            tool("ftps_device_create", "Issue a permanent FTP / FTPS credential for one device destination. The password appears once in this answer. transport names the destination policy; tlsAvailable and plainFtpAvailable name usable transports. Read back with ftps_credentials_list.", json!({"projectId":text,"destination":{"type":"string","minLength":1,"maxLength":100},"label":{"type":"string","minLength":1,"maxLength":80}}), &["projectId","destination","label"], false),
-            tool("ftps_device_rotate", "Replace a device FTPS password. The new password appears once in this answer. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
-            tool("ftps_credential_revoke", "Revoke an FTPS credential. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
-        ]);
-        if owner.session {
-            tools.push(tool(
-                "app_user_enter",
-                "Enter a deployment as one of its active app accounts. Returns a link on the app's own address that works once, for two minutes, and signs the browser that opens it in as that account. The owner's audit log records who entered as whom, and Usage and Signals do not count what that session does. Needs manage_users and the owner's own browser session; a delegated token cannot call it.",
-                json!({"projectId":text,"userId":text}),
-                &["projectId", "userId"],
-                false,
-            ));
-        }
-    }
-    if owner.scopes.iter().any(|s| s == "publish") {
-        tools.extend([
-            tool("secret_set", "Set a signing secret an action's http signature names, or, with use call, one a call action signs with or an API key it sends, or, with use google, the app's Google OAuth client as google_client_id and google_client_secret. The value is never returned. Read back with secrets_list, and read Google client state with modules_read.", json!({"projectId":text,"name":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"string","minLength":16,"maxLength":512},"use":{"type":"string","enum":["route","call","google"]}}), &["projectId","name","value"], false),
-            tool("secret_delete", "Delete a signing secret no published action uses. A Google client secret is refused while Google sign-in is on.", json!({"projectId":text,"name":{"type":"string","minLength":1,"maxLength":64}}), &["projectId","name"], false),
-            tool("api_keys_create", "Issue an API key for one deployment, scoped to named actions with an HTTP route and to file visibilities. The key appears only in this answer.", json!({"projectId":text,"name":{"type":"string","minLength":1,"maxLength":80},"actions":{"type":"array","items":{"type":"string","minLength":1,"maxLength":100}},"files":{"type":"array","items":{"type":"string","enum":["public","private"]}}}), &["projectId","name"], false),
-            tool("api_keys_revoke", "Revoke a deployment's API key by its ID.", json!({"projectId":text,"keyId":text}), &["projectId","keyId"], false),
-            tool(
-                "release_plan",
-                "Validate a release against the source revision this caller read. Existing apps need observedSourcesRevision from project_inspect or project_sources_read. If sources changed, run konae pull --dir <folder> and publish again. transferId is the release JSON; sourcesTransferId is app/ as { files, encodings }.",
-                json!({"transferId":text,"sourcesTransferId":text,"observedSourcesRevision":{"type":"integer","minimum":0}}),
-                &["transferId"],
-                false,
-            ),
-            tool(
-                "release_apply",
-                "Apply a current release plan. Repeating an applied plan returns its receipt. When the plan's schema change loses data, pass its schema.confirmation as confirmSchema.",
-                json!({"planId":text,"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
-                &["planId"],
-                false,
-            ),
-        ]);
-        tools.extend(domain_tools());
-        tools.extend(path_tools());
-        tools.push(tool(
-            "project_import",
-            "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows the backup and restore-backup brings it back. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its Signup Policy, sign-in methods, address, secrets, sessions and API keys. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
-            json!({"projectId":text,"replace":{"type":"string","enum":["sources","data","both"]},"transferId":text,"sourcesTransferId":text,"artifactTransferId":text,"package":{"type":"object"},"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
-            &["projectId", "replace"],
+    ]));
+    groups.push((ModuleConfiguration, vec![
+        tool("module_set", "Turn a module on or off, or change its options. Pass the state returned by modules_read as expected. Read the result back with modules_read.", json!({"projectId":text,"module":text,"on":{"type":"boolean"},"options":{"type":"object"},"expected":{"type":"object"}}), &["projectId", "module"], false),
+    ]));
+    groups.push((Scope("export_data"), vec![
+        tool(
+            "project_export",
+            "Export the app as its folder: konae.json, app/ and dist/ in the folder download, and a consistent copy of data/ (database, accounts without sessions or links, files, Usage) as one download per component that the manifest lists. Never secrets, owners or the installation's records. Requires export_data.",
+            json!({"projectId":text}),
+            &["projectId"],
+            true,
+        ),
+    ]));
+    groups.extend([usage_tools(), calls_tools(), mail_tools()].map(|tools| (Authenticated, tools)));
+    groups.push((Scope("manage_users"), invitations_tools()));
+    groups.push((Scope("manage_users"), vec![
+        tool("ftps_credentials_list", "List this deployment's FTP / FTPS destinations and credentials without passwords.", json!({"projectId":text}), &["projectId"], true),
+        tool("ftps_device_create", "Issue a permanent FTP / FTPS credential for one device destination. The password appears once in this answer. transport names the destination policy; tlsAvailable and plainFtpAvailable name usable transports. Read back with ftps_credentials_list.", json!({"projectId":text,"destination":{"type":"string","minLength":1,"maxLength":100},"label":{"type":"string","minLength":1,"maxLength":80}}), &["projectId","destination","label"], false),
+        tool("ftps_device_rotate", "Replace a device FTPS password. The new password appears once in this answer. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
+        tool("ftps_credential_revoke", "Revoke an FTPS credential. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
+    ]));
+    groups.push((BrowserSessionWithScope("manage_users"), vec![
+        tool(
+            "app_user_enter",
+            "Enter a deployment as one of its active app accounts. Returns a link on the app's own address that works once, for two minutes, and signs the browser that opens it in as that account. The owner's audit log records who entered as whom, and Usage and Signals do not count what that session does. Needs manage_users and the owner's own browser session; a delegated token cannot call it.",
+            json!({"projectId":text,"userId":text}),
+            &["projectId", "userId"],
             false,
-        ));
-        tools.push(tool(
-            "contact_email_set",
-            "Set the app's contact email in konae.json, where \"notify\": { \"to\": \"owner\" } sends, or clear it with email null. A publish of an app with none fills it with the owner's email when Konae knows it; an owner who signs in through Clerk sets it here. A later publish keeps it. Pass expected from contact_email_read to refuse a change made since that read. Requires publish. Read back with contact_email_read.",
-            json!({"projectId":text,"email":{"type":["string","null"],"maxLength":254},"expected":{"type":["string","null"],"maxLength":254}}),
-            &["projectId", "email"],
+        ),
+    ]));
+    let mut publish_tools = vec![
+        tool("secret_set", "Set a signing secret an action's http signature names, or, with use call, one a call action signs with or an API key it sends, or, with use google, the app's Google OAuth client as google_client_id and google_client_secret. The value is never returned. Read back with secrets_list, and read Google client state with modules_read.", json!({"projectId":text,"name":{"type":"string","minLength":1,"maxLength":64},"value":{"type":"string","minLength":16,"maxLength":512},"use":{"type":"string","enum":["route","call","google"]}}), &["projectId","name","value"], false),
+        tool("secret_delete", "Delete a signing secret no published action uses. A Google client secret is refused while Google sign-in is on.", json!({"projectId":text,"name":{"type":"string","minLength":1,"maxLength":64}}), &["projectId","name"], false),
+        tool("api_keys_create", "Issue an API key for one deployment, scoped to named actions with an HTTP route and to file visibilities. The key appears only in this answer.", json!({"projectId":text,"name":{"type":"string","minLength":1,"maxLength":80},"actions":{"type":"array","items":{"type":"string","minLength":1,"maxLength":100}},"files":{"type":"array","items":{"type":"string","enum":["public","private"]}}}), &["projectId","name"], false),
+        tool("api_keys_revoke", "Revoke a deployment's API key by its ID.", json!({"projectId":text,"keyId":text}), &["projectId","keyId"], false),
+        tool(
+            "release_plan",
+            "Validate a release against the source revision this caller read. Existing apps need observedSourcesRevision from project_inspect or project_sources_read. If sources changed, run konae pull --dir <folder> and publish again. Repeating an initial package already applied to this project returns its saved receipt even with the original source revision. transferId is the release JSON; sourcesTransferId is app/ as { files, encodings }.",
+            json!({"transferId":text,"sourcesTransferId":text,"observedSourcesRevision":{"type":"integer","minimum":0}}),
+            &["transferId"],
             false,
-        ));
-        tools.push(tool(
-            "maintenance_set",
-            "Put a deployment in maintenance (on true) or take it out (on false). In maintenance the app serves a maintenance page, refuses writes, signups and sign-ins, holds its email, calls and schedule, and refuses every administrative tool that would change it except maintenance_set and project_import. Moving an app with no lost write is maintenance, project_export, then an import on the other installation. Pass expected from maintenance_read to refuse a change made since that read. Requires publish. Read back with maintenance_read.",
-            json!({"projectId":text,"on":{"type":"boolean"},"expected":{"type":"boolean"}}),
-            &["projectId", "on"],
+        ),
+        tool(
+            "release_apply",
+            "Apply a current release plan. Repeating an applied plan returns its receipt. When the plan's schema change loses data, pass its schema.confirmation as confirmSchema.",
+            json!({"planId":text,"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
+            &["planId"],
             false,
-        ));
-    }
-    if owner.session {
-        tools.extend([
-            tool("tokens_list", "List active delegated credentials without exposing their secrets.", json!({}), &[], true),
-            tool("token_create", "Issue a revocable agent credential with selected scopes and project grants.", json!({"scopes":{"type":"array","items":{"type":"string","enum":["read","write","publish","manage_users","export_data"]},"minItems":1},"projectIds":{"type":"array","items":text},"ttlSeconds":{"type":"integer","minimum":60,"maximum":2592000}}), &["scopes"], false),
-            tool("token_revoke", "Revoke an agent credential using its returned ID.", json!({"tokenId":text}), &["tokenId"], false),
-        ]);
-    }
-    tools.extend(transfer_tools(false));
-    tools
+        ),
+    ];
+    publish_tools.extend(domain_tools());
+    publish_tools.extend(path_tools());
+    publish_tools.push(tool(
+        "project_import",
+        "Replace an existing deployment's sources, data or both with those of an exported app folder. It backs up what it replaces first; database_execute list-backups shows it. restore-backup accepts data-only backups for apps with S3 storage protection. Rows are never merged. replace sources or both takes transferId, the release JSON, and may take sourcesTransferId for app/ and artifactTransferId for { version, entrypoint, files, encodings }. The app keeps its sign-in methods, address, secrets and existing API keys. Sessions remain for active accounts. A release that takes a public app private changes an Open Signup Policy to Closed. When the schema change loses data, the answer is { imported: false, schema } and nothing changed; call again with schema.confirmation as confirmSchema after the owner agrees. Works in maintenance. Requires publish. Read back with project_inspect and database_execute list-backups.",
+        json!({"projectId":text,"replace":{"type":"string","enum":["sources","data","both"]},"transferId":text,"sourcesTransferId":text,"artifactTransferId":text,"package":{"type":"object"},"confirmSchema":{"type":"string","minLength":64,"maxLength":64}}),
+        &["projectId", "replace"],
+        false,
+    ));
+    publish_tools.push(tool(
+        "contact_email_set",
+        "Set the app's contact email in konae.json, where \"notify\": { \"to\": \"owner\" } sends, or clear it with email null. A publish of an app with none fills it with the owner's email when Konae knows it; an owner who signs in through Clerk sets it here. A later publish keeps it. Pass expected from contact_email_read to refuse a change made since that read. Requires publish. Read back with contact_email_read.",
+        json!({"projectId":text,"email":{"type":["string","null"],"maxLength":254},"expected":{"type":["string","null"],"maxLength":254}}),
+        &["projectId", "email"],
+        false,
+    ));
+    publish_tools.push(tool(
+        "maintenance_set",
+        "Put a deployment in maintenance (on true) or take it out (on false). In maintenance the app serves a maintenance page, refuses writes, signups and sign-ins, holds its email, calls and schedule, and refuses every administrative tool that would change it except maintenance_set and project_import. Moving an app with no lost write is maintenance, project_export, then an import on the other installation. Pass expected from maintenance_read to refuse a change made since that read. Requires publish. Read back with maintenance_read.",
+        json!({"projectId":text,"on":{"type":"boolean"},"expected":{"type":"boolean"}}),
+        &["projectId", "on"],
+        false,
+    ));
+    groups.push((Scope("publish"), publish_tools));
+    groups.push((BrowserSession, vec![
+        tool("tokens_list", "List active delegated credentials without exposing their secrets.", json!({}), &[], true),
+        tool("token_create", "Issue a revocable agent credential with selected scopes and project grants.", json!({"scopes":{"type":"array","items":{"type":"string","enum":["read","write","publish","manage_users","export_data"]},"minItems":1},"projectIds":{"type":"array","items":text},"ttlSeconds":{"type":"integer","minimum":60,"maximum":2592000}}), &["scopes"], false),
+        tool("token_revoke", "Revoke an agent credential using its returned ID.", json!({"tokenId":text}), &["tokenId"], false),
+    ]));
+    groups.push((Authenticated, transfer_tools(false)));
+    groups
 }
-
-
 
 fn calls_tools() -> Vec<Value> {
     let text = json!({"type": "string", "minLength": 1});
@@ -733,7 +783,6 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
         return error(StatusCode::CONFLICT, "The signed-in owner changed. Reload before continuing.");
     }
     let principal = format!("owner:{}", owner.id);
-    let tools = admin_tools(&owner);
 
 
 
@@ -755,17 +804,18 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
     }
     let result = match method {
         "initialize" => Ok(
-            json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"konae","version":env!("CARGO_PKG_VERSION")},"instructions":OWNER_INSTRUCTIONS}),
+            json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"konae","version":env!("CARGO_PKG_VERSION")},"instructions":OWNER_INITIALIZE_INSTRUCTIONS}),
         ),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools":tools})),
+        "tools/list" => Ok(json!({"tools":admin_tools(&owner)})),
         "tools/call" => {
             let Some(name) = call["params"]["name"].as_str() else {
                 return rpc_error(id, -32602, "Tool name is required.");
             };
-            let Some(definition) = tools.iter().find(|t| t["name"] == name) else {
-
-                let hint = super::guide::missing_permission(name, &owner);
+            let tool = owner_tool(name);
+            let Some((_, definition)) = tool.filter(|(access, _)| access.is_listed_for(&owner)) else {
+                let module = call["params"]["arguments"]["module"].as_str();
+                let hint = super::guide::unlisted_tool_hint(name, tool.map(|(access, _)| access), module);
                 return rpc_error(id, -32602, &hint.map_or("Unknown tool or insufficient permission.".to_owned(), |hint| format!("Unknown tool or insufficient permission. {hint}")));
             };
             let arguments = call["params"]
@@ -788,8 +838,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
             if any_execution && matches!(name, "ftps_device_create" | "ftps_device_rotate") {
                 return rpc_error(id, -32000, "Issue FTPS device passwords from Integrations or a direct owner MCP client.");
             }
-            let mut execution: Option<(String, String, String, i64, String, Option<String>, bool)> = None;
-            if any_execution {
+            let execution = if any_execution {
                 let get = |name: &str| {
                     headers.get(name).and_then(|value| value.to_str().ok())
                 };
@@ -801,121 +850,37 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
                     Ok(value) => value,
                     Err(_) => return rpc_error(id, -32602, "Invalid agent execution generation."),
                 };
-                let observes = get("x-konae-execution-observes").map(str::to_owned);
-                let admission = {
-                    let _project_effects = database_lock(&state, &format!("conversation-effects:{project}")).await;
-                    super::conversations::authorize_agent_mcp_call(
-                        &state, &owner.id, project, conversation, executor, generation, call_id,
-                        name, &arguments, observes.as_deref(),
-                    )
+                let requested = AgentExecution {
+                    project, conversation, executor, generation, call_id,
+                    observes: get("x-konae-execution-observes"),
                 };
-                let write = match admission {
-                    Ok(value) => value,
+                match requested.admit(&state, &owner.id, name, &arguments).await {
+                    Ok(admitted) => Some(admitted),
                     Err(message) => return rpc_error(id, -32000, &message),
-                };
-                execution = Some((project.to_owned(), conversation.to_owned(), executor.to_owned(), generation, call_id.to_owned(), observes, write));
-            }
-            let package_transfer = (name.starts_with("transfer_") && name != "transfer_begin")
-                .then(|| transfer(&state, &principal, &arguments).ok())
-                .flatten();
-            let export_transfer = package_transfer.clone().filter(|t| t["exportData"] == true);
-            let component_upload = name == "transfer_write" && package_transfer.is_some_and(|t| t["component"].is_string());
-            let mut result = if name.starts_with("transfer_") {
-                let (project, live_transfer) = if name == "transfer_begin" {
-                    (arguments["projectId"].as_str().map(str::to_owned), false)
-                } else if name == "transfer_cancel" {
-                    super::projects::release::transfer_project_for_owner(&state, &owner, &principal, arguments["transferId"].as_str().unwrap_or_default()).unwrap_or((None, false))
-                } else {
-                    (transfer(&state, &principal, &arguments)
-                        .ok()
-                        .and_then(|t| t["projectId"].as_str().map(str::to_owned)), false)
-                };
-                let scope = if export_transfer.is_some() && name != "transfer_cancel" {
-                    "export_data"
-                } else if ["transfer_read", "transfer_status", "transfer_cancel"]
-                    .contains(&name)
-                {
-                    "read"
-                } else {
-                    "publish"
-                };
-                let authorize = |scope| match project.as_deref() {
-                    Some(id) => owned_project(&state, &owner, id, scope).map(|_| ()),
-                    None => owner.require(scope, None),
-                };
-
-
-                let held = |accepted: &[&'static str]| {
-                    accepted
-                        .iter()
-                        .copied()
-                        .find(|wanted| owner.scopes.iter().any(|s| s == wanted))
-                        .unwrap_or(accepted[0])
-                };
-                let permission = if name == "transfer_cancel" {
-                    match project.as_deref() {
-                        Some(id) => owner.require(held(&["read", "publish", "write", "export_data"]), Some(id)),
-                        None if live_transfer => owner.require(held(&["read", "publish", "write", "export_data"]), None),
-                        // An unknown or already-consumed ID has no resource to
-                        // access. Require one cancellation-capable scope, while
-                        // using a retained plan mapping above when one exists.
-                        None if ["read", "publish", "write", "export_data"].iter().any(|scope| owner.scopes.iter().any(|held| held == scope)) => Ok(()),
-                        None => Err(anyhow::anyhow!("Permission denied for read.")),
-                    }
-                } else if scope == "publish" {
-                    authorize(held(&["publish", "write"]))
-                } else {
-                    authorize(scope)
-                };
-                match permission {
-                    Ok(()) => transfer_call(&state, &principal, name, &arguments, false).await,
-                    Err(e) => Err(e),
                 }
             } else {
-                match admin_guard(&state, name, &arguments).await {
-                    Ok(()) => admin_call(&state, &owner, &principal, name, arguments.clone()).await,
-                    Err(e) => Err(e),
-                }
+                None
             };
-            if name == "release_apply" && result.is_ok() {
-                if let Some(plan_id) = arguments["planId"].as_str() {
-                    if let Err(error_value) = super::projects::release::cleanup_release_uploads(&state, &owner, &principal, plan_id).await {
-                        result = Err(error_value);
-                    }
-                }
-            }
-            if name == "transfer_cancel" && result.is_ok() {
-                if let Some(transfer_id) = arguments["transferId"].as_str() {
-                    if let Ok(db) = store(&state) {
-                        let _ = db.execute("DELETE FROM source_read_requests WHERE transfer=?1", [transfer_id]);
-                    }
-                }
-            }
-            if let Some((project, conversation, _executor, _generation, call_id, observes, write)) = &execution {
-                let message = result.as_ref().err().map(|error| format!("{error:#}"));
-                let definitive_refusal = message.as_deref().is_some_and(|value| {
-                    value.contains("Permission denied") || value.contains("Sources changed since revision")
+            let (mut result, transfer) = if name.starts_with("transfer_") {
+                owner_transfer(&state, &owner, &principal, name, &arguments).await
+            } else {
+                let result = match admin_guard(&state, name, &arguments).await {
+                    Ok(()) => admin_call(&state, &owner, &principal, name, arguments.clone()).await,
+                    Err(error) => Err(error),
+                };
+                (result, None)
+            };
+            if let Some(admitted) = execution {
+                let definitive_refusal = result.as_ref().err().is_some_and(|error| {
+                    let message = format!("{error:#}");
+                    message.contains("Permission denied") || message.contains("Sources changed since revision")
                 });
-                if let Err(message) = super::conversations::finish_agent_mcp_call(
-                    &state, &owner.id, project, conversation, call_id, *write, result.is_ok(),
-                    definitive_refusal, observes.as_deref(), name,
-                ) {
+                let observed = result.as_ref().is_ok_and(|value| name != "release_read" || value["receipt"].is_object());
+                if let Err(message) = admitted.finish(&state, observed, definitive_refusal) {
                     result = Err(anyhow::anyhow!(message));
                 }
             }
-            match export_transfer.as_ref().filter(|_| name == "transfer_read") {
-                // One row per component download, written at its first
-                // block or on a refusal, so a 256 MiB database read in
-                // 64 blocks does not push the rest out of the log.
-                Some(t) if arguments["offset"] == 0 || result.is_err() => {
-                    let target = json!({"projectId":t["projectId"],"component":t["component"]});
-                    audit(&state, &principal, "package_download", &target, &result);
-                }
-                Some(_) => {}
-                // An upload of a part of an export is audited at its first block.
-                None if component_upload && arguments["offset"] != 0 && result.is_ok() => {}
-                None => audit(&state, &principal, name, &arguments, &result),
-            }
+            audit::tool_call(&state, &principal, name, &arguments, transfer.as_ref(), &result);
             Ok(tool_result(result))
         }
         _ => return rpc_error(id, -32601, "Method not found."),
@@ -923,108 +888,81 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
     answer(id, result)
 }
 
-/// Records one tool call. The target is the project or Deployment the call
-/// acted on; `detail` adds what the arguments alone do not show.
-fn audit(
+async fn owner_transfer(
     state: &Konae,
+    owner: &Owner,
     principal: &str,
     name: &str,
     arguments: &Value,
-    result: &Result<Value>,
-) {
-    let (target, detail): (Option<String>, Option<String>) = match name {
-        "release_apply" => {
-            let project = store(state).ok().and_then(|db| {
-                db.query_row(
-                    "SELECT project FROM plans WHERE id=?1",
-                    [arguments["planId"].as_str().unwrap_or("")],
-                    |r| r.get::<_, String>(0),
-                )
-                .ok()
-            });
-            let deployment = result
-                .as_ref()
-                .ok()
-                .and_then(|receipt| receipt["id"].as_str())
-                .map(|id| format!("deployment {id}"));
-            (project, deployment)
+) -> (Result<Value>, Option<Value>) {
+    let transfer = if name == "transfer_begin" {
+        None
+    } else {
+        match super::transfers::owned_transfer(state, principal, arguments) {
+            Ok(transfer) => transfer,
+            Err(error) => return (Err(error), None),
         }
-        // Who entered as whom: the principal is the actor, the detail names the account.
-        "app_user_enter" => (
-            arguments["projectId"].as_str().map(str::to_owned),
-            Some(match result {
-                Ok(entered) => format!("as {} ({})", entered["email"].as_str().unwrap_or_default(), entered["userId"].as_str().unwrap_or_default()),
-                Err(_) => format!("as {} (refused)", arguments["userId"].as_str().unwrap_or_default()),
-            }),
-        ),
-        "project_import" => (
-            arguments["projectId"].as_str().map(str::to_owned),
-            Some(match result {
-                Ok(done) if done["imported"] == true => format!("{} after backup {}", done["replace"].as_str().unwrap_or_default(), done["backup"]["id"].as_str().unwrap_or_default()),
-                Ok(_) => format!("{} waits for a schema confirmation", arguments["replace"].as_str().unwrap_or_default()),
-                Err(_) => format!("{} refused", arguments["replace"].as_str().unwrap_or_default()),
-            }),
-        ),
-        "package_download" => (
-            arguments["projectId"].as_str().map(str::to_owned),
-            arguments["component"].as_str().map(str::to_owned),
-        ),
-        _ => (
-            arguments["projectId"].as_str().map(str::to_owned),
-            None,
-        ),
     };
-    record_audit(&state.data_root, principal, name, target.as_deref(), detail.as_deref(), result.is_ok());
-}
-
-/// The sink for an app user's file uploads and deletes, which the runtime
-
-pub(super) fn runtime_audit(root: PathBuf) -> super::runtime::AuditSink {
-    Arc::new(move |principal: &str, name: &str, app: &str, ok: bool| record_audit(&root, principal, name, Some(app), None, ok))
-}
-
-
-fn record_audit(root: &Path, principal: &str, name: &str, target: Option<&str>, detail: Option<&str>, ok: bool) {
-    let written = kernel::installation::database::open(root).and_then(|db| {
-        let text = |value: &str| value.chars().take(AUDIT_TEXT_CHARACTERS).collect::<String>();
-        db.execute(
-            "INSERT INTO audit(at,actor,tool,target,ok,detail) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![now_ms(), text(principal), text(name), target.map(text), ok, detail.map(text)],
-        )?;
-        let id = db.last_insert_rowid();
-        if id % AUDIT_PRUNE_INTERVAL == 0 {
-            db.execute("DELETE FROM audit WHERE at<?1", [now_ms().saturating_sub(AUDIT_RETENTION_MS)])?;
-
-
-
-            let actor = text(principal);
-            let (low, high) = audit_partition(&actor);
-            db.execute(
-                "DELETE FROM audit WHERE actor>=?1 AND actor<?2 AND id<=(SELECT id FROM audit WHERE actor>=?1 AND actor<?2 ORDER BY id DESC LIMIT 1 OFFSET ?3)",
-                params![low, high, AUDIT_MAX_ROWS],
-            )?;
+    let result = async {
+        if name == "transfer_cancel" {
+            return cancel_owner_transfer(state, owner, principal, arguments, transfer.as_ref()).await;
         }
-        Ok(())
-    });
-    if let Err(error_value) = written {
-        eprintln!("Could not write the audit row for {principal} {name}: {error_value}");
+        let project = if name == "transfer_begin" {
+            arguments["projectId"].as_str()
+        } else {
+            transfer.as_ref().and_then(|record| record["projectId"].as_str())
+        };
+        let scope = if transfer.as_ref().is_some_and(|record| record["exportData"] == true) {
+            "export_data"
+        } else if matches!(name, "transfer_read" | "transfer_status") {
+            "read"
+        } else {
+            first_granted_scope(owner, &["publish", "write"])
+        };
+        if let Some(id) = project {
+            owned_project(state, owner, id, scope)?;
+        } else {
+            owner.require(scope, None)?;
+        }
+        transfer_call(state, principal, name, arguments, false).await
+    }.await;
+    (result, transfer)
+}
+
+fn first_granted_scope(owner: &Owner, scopes: &[&'static str]) -> &'static str {
+    scopes.iter().copied().find(|scope| owner.scopes.iter().any(|held| held == scope)).unwrap_or(scopes[0])
+}
+
+async fn cancel_owner_transfer(
+    state: &Konae,
+    owner: &Owner,
+    principal: &str,
+    arguments: &Value,
+    transfer: Option<&Value>,
+) -> Result<Value> {
+    let id = arguments["transferId"].as_str().unwrap_or_default();
+    let retained_project = if transfer.is_none() {
+        match super::projects::sources::retained_read_project(state, owner, id)? {
+            Some(project) => Some(project),
+            None => super::projects::release::retained_release_upload_project(state, owner, id)?,
+        }
+    } else {
+        None
+    };
+    let project = transfer.and_then(|record| record["projectId"].as_str()).or(retained_project.as_deref());
+    let scope = first_granted_scope(owner, &["read", "publish", "write", "export_data"]);
+    if transfer.is_some() || project.is_some() {
+        owner.require(scope, project)?;
+    } else {
+        owner.require_scope(scope)?;
     }
+
+    let result = transfer_call(state, principal, "transfer_cancel", arguments, false).await?;
+    if let Some(project) = project {
+        super::projects::sources::forget_cancelled_read(state, owner, project, id);
+    }
+    Ok(result)
 }
-
-
-
-fn audit_partition(actor: &str) -> (String, String) {
-    let prefix = actor
-        .strip_prefix("runtime:")
-        .and_then(|rest| rest.split_once(':'))
-        .map(|(deployment, _)| format!("runtime:{deployment}:"))
-        .unwrap_or_else(|| actor.to_owned());
-
-    let high = if prefix.starts_with("runtime:") { format!("{};", &prefix[..prefix.len() - 1]) } else { format!("{prefix}\u{1}") };
-    (prefix, high)
-}
-
-
 
 async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> Result<Value> {
     owner.require("read", None).or_else(|e| {
@@ -1192,16 +1130,15 @@ async fn admin_call(
                         anyhow::ensure!(saved.as_ref() == Some(&source), "This project already has saved sources. Reload before saving.");
                         revision
                     } else {
-                        let pending = super::sources::stage_write(&state.data_root, &id, &source).await?;
-                        let reference = kernel::installation::source_objects::capture(&state.data_root, &id).await?;
-                        {
+                        super::sources::write_with_confirmation(&state.data_root, &id, &source, async {
+                            let reference = kernel::installation::source_objects::capture(&state.data_root, &id).await?;
                             let mut db = store(state)?;
                             let tx = db.transaction()?;
                             tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
-                            kernel::installation::source_objects::set_reference(&tx, &id, "draft", reference.as_deref())?;
+                            kernel::installation::source_objects::record_draft(&tx, reference.as_ref())?;
                             tx.commit()?;
-                        }
-                        pending.commit().await?;
+                            Ok(())
+                        }).await?;
                         1
                     };
                     project["sourcesRevision"] = json!(revision);
@@ -1250,7 +1187,7 @@ async fn admin_call(
                         metadata.to_string()
                     }, u64::from(initial_sources.is_some())],
                 )?;
-                kernel::installation::source_objects::set_reference(&tx, &id, "draft", reference.as_deref())?;
+                kernel::installation::source_objects::record_draft(&tx, reference.as_ref())?;
                 tx.commit()?;
                 Ok(())
             });
@@ -1276,17 +1213,7 @@ async fn admin_call(
         "project_sources_save" => crate::projects::sources::save(state, owner, principal, &a).await,
         "project_delete" => {
             let id = a["projectId"].as_str().unwrap();
-            owner.require("write", Some(id))?;
-            let _project_effects = database_lock(state, &format!("conversation-effects:{id}")).await;
-            super::conversations::ensure_no_running_project_effect(&owner.id, id)
-                .map_err(|message| anyhow::anyhow!(message))?;
-            let _guard = database_lock(state, &format!("project:{id}")).await;
-            let (project, _) = owned_project(state, owner, id, "write")?;
-            anyhow::ensure!(project["name"] == a["name"], "{}", DELETE_NAME_MISMATCH);
-            let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
-            let _serve = kernel::named_lock(state, &format!("serve:{id}"), true).await;
-            let deleted = delete_project(state, id).await?;
-            if state.kernel.app_recovery.protects(id) { state.kernel.app_recovery.mark_unavailable(id); }
+            let deleted = delete_project(state, owner, id, &a["name"]).await?;
             Ok(json!({"deleted":true,"projectId":id,"deployments":deleted}))
         }
         "tokens_list" => {
@@ -1421,17 +1348,14 @@ async fn admin_call(
         "module_set" => {
             let id = a["projectId"].as_str().unwrap_or_default();
             let module = a["module"].as_str().unwrap_or_default();
-            let registry: Value = serde_json::from_str(include_str!("../../../kernel/src/modules.json"))?;
-            let scope = registry["modules"][module]["permission"].as_str().ok_or_else(|| anyhow::Error::new(kernel::refusal::refuse("module.unknown", format!("Unknown module {module}."))))?;
+            let scope = kernel::modules::configuration_permission(module).ok_or_else(|| anyhow::Error::new(kernel::refusal::refuse("module.unknown", format!("Unknown module {module}."))))?;
             let deployment = owned_deployment(state, owner, id, scope).await?;
-            let _guard = database_lock(state, &format!("project:{}", deployment.project_id)).await;
-            let _release_guard = kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
-            if module == "auth" {
-                if let Some(methods) = a.get("options").and_then(|options| options.get("signInMethods")) {
-                    requested_sign_in_methods(state, &deployment, methods)?;
-                }
-            }
-            let result = kernel::modules::set_for_app(&state.kernel, &deployment.id, module, a["on"].as_bool(), a.get("options"), a.get("expected")).await?;
+            let on = a.get("on").map(|value| {
+                value.as_bool().ok_or_else(|| kernel::refusal::refuse(
+                    "module.option-invalid", format!("Module {module} option on must be a boolean."),
+                ))
+            }).transpose()?;
+            let result = kernel::modules::set_for_app(&state.kernel, &deployment.id, module, on, a.get("options"), a.get("expected")).await?;
             Ok(result)
         }
         "contact_email_set" => {
@@ -1441,7 +1365,7 @@ async fn admin_call(
             let _guard = database_lock(state, &format!("project:{}", deployment.project_id)).await;
             let _publication = kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
             let current = owned_deployment(state, owner, id, "publish").await?;
-            super::refusal::check_setting_expected_read(a.get("expected"), json!(current.contact_email), owner.scopes.iter().any(|scope| scope == "read"))?;
+            super::refusal::check_setting_expected(a.get("expected"), json!(current.contact_email), owner.scopes.iter().any(|scope| scope == "read"))?;
             super::notify::set_contact_email(state, &current, a["email"].as_str()).await
         }
         "maintenance_set" => {
@@ -1452,7 +1376,7 @@ async fn admin_call(
             let _release = kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
             let on = a["on"].as_bool().ok_or_else(|| anyhow::anyhow!("on must be true or false."))?;
             let current = super::maintenance::read(&state.data_root, &deployment.id)["maintenance"].clone();
-            super::refusal::check_setting_expected(a.get("expected"), current)?;
+            super::refusal::check_setting_expected(a.get("expected"), current, owner.scopes.iter().any(|scope| scope == "read"))?;
             super::maintenance::set_for_app(state, &deployment.id, on).await
         }
         "database_execute" => {
@@ -1483,7 +1407,10 @@ async fn admin_call(
         "function_candidate_check" => function_candidate::check(state, owner, principal, &a).await,
         "release_plan" => crate::projects::release::plan(state, owner, principal, &a).await,
         "release_apply" => crate::projects::release::apply(state, owner, principal, &a).await,
-        "project_import" => crate::copies::Pending::through_catalogue(crate::projects::release::import(state, owner, principal, &a)).await?,
+        "release_read" => crate::projects::release::read_receipt(
+            state, owner, a["projectId"].as_str().unwrap(), a["planId"].as_str().unwrap(),
+        ).await,
+        "project_import" => Box::pin(crate::projects::release::import(state, owner, principal, &a)).await,
         "app_user_enter" => {
             anyhow::ensure!(owner.session, "app_user_enter signs a browser in to the app, so it takes the owner's own browser session. A delegated token cannot call it.");
             let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap_or_default(), "manage_users").await?;
@@ -1501,6 +1428,7 @@ async fn admin_call(
             let found = owned_deployment(state, owner, id, scope).await?;
             let _guard = if scope == "publish" && !name.starts_with("hostname_") { Some(database_lock(state, &format!("project:{}", found.project_id)).await) } else { None };
             let deployment = owned_deployment(state, owner, id, scope).await?;
+            let can_read = owner.scopes.iter().any(|scope| scope == "read");
             if a.get("expected").is_some() && name != "hostname_set" {
                 let current = if name == "domain_set" || name == "domain_clear" {
                     json!(super::domain::admin_call(state, &deployment, "domain_read", &a).await?["hostname"])
@@ -1510,12 +1438,12 @@ async fn admin_call(
                 } else {
                     Value::Null
                 };
-                super::refusal::check_setting_expected_read(a.get("expected"), current, owner.scopes.iter().any(|scope| scope == "read"))?;
+                super::refusal::check_setting_expected(a.get("expected"), current, can_read)?;
             }
             if name.starts_with("domain_") {
                 super::domain::admin_call(state, &deployment, name, &a).await
             } else if name.starts_with("hostname_") {
-                super::hostname::admin_call(state, &deployment, name, &a).await
+                super::hostname::admin_call(state, &deployment, name, &a, can_read).await
             } else {
                 super::path::admin_call(state, &deployment, name, &a).await
             }
@@ -1526,14 +1454,11 @@ async fn admin_call(
 
 async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a: &Value) -> Result<()> {
     let scope = if name == "module_set" {
-        let registry: Value = serde_json::from_str(include_str!("../../../kernel/src/modules.json"))?;
-        registry["modules"][a["module"].as_str().unwrap_or("")]["permission"]
-            .as_str()
+        kernel::modules::configuration_permission(a["module"].as_str().unwrap_or(""))
             .unwrap_or("publish")
-            .to_owned()
     } else {
         let Some(scope) = recovery_write_scope(name, a["operation"].as_str()) else { return Ok(()) };
-        scope.to_owned()
+        scope
     };
     let project = if name == "release_apply" {
         let plan = a["planId"].as_str().unwrap_or_default();
@@ -1551,7 +1476,7 @@ async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a:
     if let Some(deployment) = deployment
         && state.kernel.app_recovery.protects(&deployment.id)
     {
-        owned_project(state, owner, &project, &scope)?;
+        owned_project(state, owner, &project, scope)?;
         if matches!(name, "release_apply" | "project_sources_save" | "project_delete" | "module_set" | "contact_email_set" | "maintenance_set" | "domain_set" | "domain_clear" | "path_set" | "path_clear" | "hostname_set" | "hostname_clear") || (name == "project_create" && a["sourcesTransferId"].is_null())
             || name == "project_import" {
             state.kernel.app_recovery.ensure_available(&deployment.id)?;
@@ -1608,25 +1533,6 @@ pub(super) fn inviter_email(state: &Konae, owner_id: &str) -> Option<String> {
     db.query_row("SELECT email FROM app_users WHERE id = ?1", [owner_id], |row| row.get(0)).optional().ok().flatten()
 }
 
-const METHODS_INVALID: &str = "Name the methods as password and google.";
-
-
-
-fn requested_sign_in_methods(state: &Konae, deployment: &Deployment, requested: &Value) -> Result<Vec<SignInMethod>> {
-    use super::refusal::refuse;
-    let requested: Vec<SignInMethod> = serde_json::from_value(requested.clone())
-        .map_err(|_| refuse("signin.methods-invalid", METHODS_INVALID))?;
-    let methods = sign_in_methods_from_input(&requested).map_err(|message| refuse("signin.password-required", message))?;
-    if methods.contains(&SignInMethod::Google) && !super::google::client_set(state, deployment).complete() {
-        return Err(refuse("signin.google-client-unset", super::google::NEEDS_CLIENT).into());
-    }
-    Ok(methods)
-}
-
-
-
-
-
 fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {
     let client = super::google::client_set(state, deployment);
     let mut offered = vec![SignInMethod::Password];
@@ -1665,7 +1571,7 @@ async fn owner_config(State(state): State<Konae>, headers: HeaderMap) -> Respons
         Ok(Some(config)) => Json(json!({"mode":"clerk","publishableKey":config.publishable_key})).into_response(),
         Ok(None) => {
 
-            let editor = std::env::var("KONAE_EDITOR_DIR").is_ok_and(|dir| !dir.trim().is_empty());
+            let editor = state.serves_editor_on(&headers);
 
             let mail = std::env::var("KONAE_MAIL_TRANSPORT").unwrap_or_default();
 
@@ -1786,9 +1692,9 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Response {
     let email = a["email"].as_str().unwrap_or("").to_owned();
     let password = a["password"].as_str().unwrap_or("").to_owned();
     if let Some(admission) = admission.clone().filter(|_| state.accounts.verification == auth::Verification::Required) {
-        let page = super::owners::admission::login_page(
+        let page = super::owners::admission::account_link_page(
             &origin(&state, &headers),
-            super::owners::admission::return_to(&a).as_deref(),
+            a["returnTo"].as_str(),
         );
         return match super::owners::signup_creator(&state, &email, &page, admission, client).await {
             Ok(created) => {
@@ -2072,16 +1978,38 @@ mod tests {
         let imported_source = json!({"id":id,"name":"Import failure","slug":"import-failure","files":{"index.html":"imported source"},"directories":[],"manifest":old_source["manifest"],"updatedAt":2});
         super::super::sources::write(&state.data_root, id, &imported_source).await.unwrap();
         let backup = record.view();
+        state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+        let locks = kernel::import::ProjectImport::lock(&state.kernel, &deployment).await.unwrap();
         let result = crate::copies::Pending::through_catalogue(restore_import_after_release_failure(
-            &state, &deployment, true, &backup, anyhow::anyhow!("Injected release failure"),
+            &locks, true, &backup, anyhow::anyhow!("Injected release failure"),
         )).await.unwrap();
-        let error = result.unwrap_err();
+        let error = result.into_answer().unwrap_err();
         assert_eq!(std::fs::read_dir(root.join(".copy-operations")).unwrap().count(), 0);
         assert!(error.to_string().contains("Injected release failure"));
         let row: String = rusqlite::Connection::open(&database).unwrap().query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
         assert_eq!(row, "old row");
         let restored = super::super::sources::read(&state.data_root, id).await.unwrap().unwrap();
         assert_eq!(restored["files"]["index.html"], "old source");
+
+        rusqlite::Connection::open(&database).unwrap().execute("UPDATE notes SET body='new row'", []).unwrap();
+        tokio::fs::write(backup_folder.join("release.json"), "{}").await.unwrap();
+        let failed = crate::copies::Pending::through_catalogue(restore_import_after_release_failure(
+            &locks, true, &backup, anyhow::anyhow!("Injected release failure"),
+        )).await;
+        let error = match failed {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("The damaged publication should stop the restore."),
+        };
+        assert!(error.contains("Injected release failure"), "{error}");
+        assert!(error.contains("Restoring its backup failed"), "{error}");
+        let row: String = rusqlite::Connection::open(&database).unwrap().query_row("SELECT body FROM notes", [], |row| row.get(0)).unwrap();
+        assert_eq!(row, "old row");
+        assert!(std::fs::read_dir(root.join(".copy-operations")).unwrap().count() > 0);
+        drop(locks);
+        let target = root.with_extension("copy");
+        let error = crate::copies::run_copy(&state, &[crate::copies::Target::Directory(target.clone())]).await.unwrap_err();
+        assert!(format!("{error:#}").contains("Unfinished operation"), "{error:#}");
+        let _ = tokio::fs::remove_dir_all(target).await;
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -2206,11 +2134,17 @@ mod tests {
         store(&state).unwrap().execute("INSERT INTO projects(id,owner,body) VALUES('app_redact','o','{}')", []).unwrap();
         let publish = Owner { id:"o".into(), display:None, scopes:vec!["publish".into()], projects:vec![], session:false };
         let publish_and_read = Owner { scopes:vec!["publish".into(),"read".into()], ..publish.clone() };
-        for (owner, contains_value) in [(&publish, false), (&publish_and_read, true)] {
-            let error = admin_call(&state, owner, "owner:o", "contact_email_set", json!({"projectId":"app_redact","email":"new@example.test","expected":"stale@example.test"})).await.unwrap_err();
-            let refusal = error.downcast_ref::<crate::refusal::Refusal>().unwrap();
-            assert_eq!(refusal.code, "setting.changed");
-            assert_eq!(refusal.message.contains("current value is null"), contains_value);
+        for (tool, arguments) in [
+            ("contact_email_set", json!({"projectId":"app_redact","email":"new@example.test","expected":"stale@example.test"})),
+            ("hostname_set", json!({"projectId":"app_redact","name":"new-host","expected":"stale.localhost"})),
+            ("maintenance_set", json!({"projectId":"app_redact","on":true,"expected":true})),
+        ] {
+            for (owner, contains_value) in [(&publish, false), (&publish_and_read, true)] {
+                let error = admin_call(&state, owner, "owner:o", tool, arguments.clone()).await.unwrap_err();
+                let refusal = error.downcast_ref::<crate::refusal::Refusal>().unwrap();
+                assert_eq!(refusal.code, "setting.changed", "{tool}");
+                assert_eq!(refusal.message.contains("Its current value is "), contains_value, "{tool}");
+            }
         }
         let _ = tokio::fs::remove_dir_all(root).await;
     }
@@ -2238,6 +2172,15 @@ mod tests {
         assert_eq!(files_after["modules"]["files"]["state"]["fileAccess"], "app-users");
         assert_eq!(state.deployments.read().await.values().find(|item| item.id == "app_modules").unwrap().modules["files"]["fileAccess"], "app-users");
         let expected = before["modules"]["seo"]["state"].clone();
+        for on in [json!("on"), Value::Null] {
+            let failure = admin_call(&state, &publisher, "owner:o", "module_set", json!({
+                "projectId":"app_modules","module":"seo","on":on,
+                "options":{"canonical":"path"},"expected":expected,
+            })).await.unwrap_err();
+            assert_eq!(failure.downcast_ref::<crate::refusal::Refusal>().unwrap().code, "module.option-invalid");
+            let actual = admin_call(&state, &publisher, "owner:o", "modules_read", json!({"projectId":"app_modules"})).await.unwrap();
+            assert_eq!(actual["modules"]["seo"]["state"], expected);
+        }
         admin_call(&state, &publisher, "owner:o", "module_set", json!({"projectId":"app_modules","module":"seo","on":true,"options":{"canonical":"path"},"expected":expected})).await.unwrap();
         let after = admin_call(&state, &publisher, "owner:o", "modules_read", json!({"projectId":"app_modules"})).await.unwrap();
         assert_eq!(after["modules"]["seo"]["state"]["on"], true);
@@ -2715,7 +2658,7 @@ mod tests {
         let (state, _) = kernel::tests::login_test_state(&root, "public").await;
         let state = Konae::for_test(state);
         let ok: Result<Value> = Ok(json!({}));
-        audit(&state, "owner:ana", "project_create", &json!({"projectId": "p1"}), &ok);
+        audit::tool_call(&state, "owner:ana", "project_create", &json!({"projectId": "p1"}), None, &ok);
         let rows = AUDIT_MAX_ROWS + 3 * AUDIT_PRUNE_INTERVAL;
         {
             let db = store(&state).unwrap();
@@ -2748,15 +2691,105 @@ mod tests {
         let (state, _) = kernel::tests::login_test_state(&root, "public").await;
         let state = Konae::for_test(state);
         let issued = Ok(json!({"credentialId":"credential-1","password":"one-time-secret"}));
-        audit(
+        audit::tool_call(
             &state, "owner:ana", "ftps_device_create",
-            &json!({"projectId":"p1","destination":"meters","label":"Meter"}), &issued,
+            &json!({"projectId":"p1","destination":"meters","label":"Meter"}), None, &issued,
         );
         let detail: String = store(&state).unwrap().query_row(
             "SELECT COALESCE(target,'') || COALESCE(detail,'') FROM audit WHERE tool='ftps_device_create'",
             [], |row| row.get(0),
         ).unwrap();
         assert!(!detail.contains("one-time-secret"));
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_keeps_project_grants_after_the_transfer_is_gone() {
+        let root = std::env::temp_dir().join(format!("konae-cancel-project-{}", Uuid::new_v4()));
+        let state = Konae::for_test(AppState::for_test(&root));
+        let owner = Owner {
+            id: "ana".into(), display: None, scopes: vec!["read".into()],
+            projects: vec!["granted".into()], session: false,
+        };
+        let principal = "owner:ana";
+        let upload = Uuid::new_v4().to_string();
+        let read = Uuid::new_v4().to_string();
+        let unknown = Uuid::new_v4().to_string();
+        let expired = Uuid::new_v4().to_string();
+        let db = store(&state).unwrap();
+        db.execute(
+            "INSERT INTO plans(id,owner,project,revision,transfer,expires) VALUES('plan','ana','other',0,?1,1)",
+            [&upload],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO source_read_requests(owner,request_id,project,transfer,expires) VALUES('ana','read','other',?1,?2)",
+            params![read, now_ms() + 60_000],
+        ).unwrap();
+
+        db.execute(
+            "INSERT INTO source_read_requests(owner,request_id,project,transfer,expires) VALUES('ana','expired','other',?1,1)",
+            [&expired],
+        ).unwrap();
+
+        for id in [&upload, &read] {
+            let (result, _) = owner_transfer(&state, &owner, principal, "transfer_cancel", &json!({"transferId":id})).await;
+            assert_eq!(result.unwrap_err().to_string(), "Project is outside this token's grants.");
+        }
+        for id in [&unknown, &expired] {
+            let (result, _) = owner_transfer(&state, &owner, principal, "transfer_cancel", &json!({"transferId":id})).await;
+            assert_eq!(result.unwrap(), json!({"ok":true}));
+        }
+        let retained: String = db.query_row(
+            "SELECT transfer FROM source_read_requests WHERE request_id='expired'",
+            [],
+            |row| row.get(0),
+        ).unwrap();
+        assert_eq!(retained, expired);
+        assert_eq!(super::super::projects::sources::retained_read_project(&state, &owner, &read).unwrap(), Some("other".into()));
+
+        let owner = Owner { projects: vec!["other".into()], ..owner };
+        for id in [&upload, &read] {
+            let (result, _) = owner_transfer(&state, &owner, principal, "transfer_cancel", &json!({"transferId":id})).await;
+            assert_eq!(result.unwrap(), json!({"ok":true}));
+        }
+        assert_eq!(super::super::projects::sources::retained_read_project(&state, &owner, &read).unwrap(), None);
+        drop(db);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn cancellation_checks_direct_plan_links_before_decoding_component_lists() {
+        let root = std::env::temp_dir().join(format!("konae-cancel-legacy-{}", Uuid::new_v4()));
+        let state = Konae::for_test(AppState::for_test(&root));
+        let owner = Owner {
+            id: "ana".into(), display: None, scopes: vec!["publish".into()],
+            projects: vec!["draft".into()], session: false,
+        };
+        let principal = "owner:ana";
+        let upload = Uuid::new_v4().to_string();
+        let unknown = Uuid::new_v4().to_string();
+        let db = store(&state).unwrap();
+        db.execute_batch(
+            "INSERT INTO plans(id,owner,project,revision,transfer,expires,cleanup_uploads)
+             VALUES('old','ana','draft',0,'old-upload',1,'damaged');",
+        ).unwrap();
+        db.execute(
+            "INSERT INTO plans(id,owner,project,revision,transfer,expires) VALUES('current','ana','draft',0,?1,1)",
+            [&upload],
+        ).unwrap();
+
+        let cancel = |id: &str| {
+            let arguments = json!({"transferId":id});
+            let (state, owner) = (&state, &owner);
+            async move { owner_transfer(state, owner, principal, "transfer_cancel", &arguments).await.0 }
+        };
+        assert_eq!(cancel(&upload).await.unwrap(), json!({"ok":true}));
+        assert!(cancel(&unknown).await.unwrap_err().is::<serde_json::Error>());
+
+        db.execute("DROP TABLE plans", []).unwrap();
+        assert!(cancel(&upload).await.unwrap_err().is::<rusqlite::Error>());
+
+        drop(db);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -2849,7 +2882,7 @@ mod tests {
                 deployment.sign_in_methods = vec![SignInMethod::Password, SignInMethod::Google];
             }
             let answer = match case["tool"].as_str().unwrap() {
-                "module_set" => requested_sign_in_methods(&state, &deployment, &case["input"]["methods"]).map(|_| json!(null)),
+                "module_set" => kernel::google::requested_sign_in_methods(&state.data_root, &deployment.id, &case["input"]["methods"]).map(|_| json!(null)).map_err(Into::into),
                 tool => super::super::http::secrets_call(&db, "p1", Some(&deployment), tool, &case["input"]),
             };
             match (case["error"].as_str(), answer) {
@@ -2879,6 +2912,9 @@ mod tests {
             "manifest": {"visibility": "private"}, "hostname": "practice.localhost", "actions": "{}"
         }))
         .unwrap();
+        let requested_sign_in_methods = |state: &Konae, deployment: &Deployment, methods: &Value| {
+            kernel::google::requested_sign_in_methods(&state.data_root, &deployment.id, methods)
+        };
         let refused = |state: &Konae, deployment: &Deployment, methods: Value| requested_sign_in_methods(state, deployment, &methods).unwrap_err().to_string();
         assert_eq!(refused(&state, &deployment, json!(["password", "google"])), "Set this app's Google client ID and client secret before turning Google on.");
         assert_eq!(refused(&state, &deployment, json!(["google"])), PASSWORD_REQUIRED);

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { McpClient, type Transfer } from "../src/mcp/client";
@@ -14,6 +14,7 @@ let origin: Kernel;
 let localPort: number;
 let served: ReturnType<typeof Bun.spawn> | undefined;
 const password = "pull-integration-password";
+const prebuiltKonae = process.env.KONAE_PULL_TEST_KONAE_BIN;
 let nextClient = 0;
 const freshClient = () => { nextClient++; return `198.19.${Math.floor(nextClient / 250)}.${nextClient % 250 + 1}`; };
 
@@ -25,7 +26,7 @@ async function setSignupPolicy(client: McpClient, projectId: string, mode: strin
 async function start(name: string, port: number): Promise<Kernel> {
   const url = `http://127.0.0.1:${port}`;
   const setupKey = `pull-integration-${name}-setup-secret`;
-  const process_ = Bun.spawn(["kernel-rs/target/debug/konae"], {
+  const process_ = Bun.spawn([prebuiltKonae ?? "kernel-rs/target/debug/konae"], {
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))), KONAE_DATA_DIR: path.join(root, name), KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1" },
     stdout: "ignore", stderr: "inherit",
   });
@@ -46,8 +47,10 @@ async function start(name: string, port: number): Promise<Kernel> {
 }
 
 beforeAll(async () => {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
-  expect(await build.exited).toBe(0);
+  if (!prebuiltKonae) {
+    const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { stdout: "ignore", stderr: "inherit" });
+    expect(await build.exited).toBe(0);
+  }
   root = await mkdtemp(path.join(tmpdir(), "konae-pull-"));
   const port = Number(process.env.KONAE_PULL_TEST_PORT) || 19900 + Math.floor(Math.random() * 80);
   origin = await start("origin", port);
@@ -111,9 +114,10 @@ describe("every template init offers", () => {
       await provideLocalAppDependencies(folder);
       const { url, set, kernel, local } = await serveLocally(folder);
       expect(set).toHaveLength(template === "webhook" ? 1 : 0);
-      expect(await setDevSecrets(folder, kernel)).toEqual([]);
       const page = await fetch(`${local.url}/`, { headers: { host: hostOf({ url }), "x-forwarded-for": freshClient() }, redirect: "manual" });
       expect(page.status).toBe(200);
+      await stopLocal();
+      expect(await setDevSecrets(folder, kernel)).toEqual([]);
     }, 60_000);
   }
 });
@@ -178,7 +182,7 @@ describe("init, publish, pull, dev --reset", () => {
 
   test("a pull without export_data names the login flag, and a project without a Deployment says to publish", async () => {
     const { token } = await origin.owner.call<{ token: string }>("token_create", { scopes: ["read", "write", "publish"], ttlSeconds: 600 });
-    await expect(pullLocal(app, new McpClient(`${origin.url}/mcp`, { token }), origin.url, config.project.id)).rejects.toThrow("login with --export-data");
+    await expect(pullLocal(app, new McpClient(`${origin.url}/mcp`, { token }), origin.url, config.project.id)).rejects.toThrow("login --browser --export-data --url <installation URL> --dir <folder>");
     await origin.owner.call("project_create", { projectId: "pull_unpublished", name: "Unpublished" });
     await expect(pullLocal(app, new McpClient(`${origin.url}/mcp`, { token: origin.token }), origin.url, "pull_unpublished")).rejects.toThrow("Publish it first");
     expect((await readPulled(app))?.manifest.projectId).toBe(config.project.id);
@@ -296,7 +300,8 @@ describe("a file of app/ that is not text", () => {
     const actions = JSON.parse(await readFile(actionsPath, "utf8"));
     actions.actions["notes.list"].statement = actions.actions["notes.list"].statement.replace("id, title, created_at", "id, title, pinned, created_at");
     await writeFile(actionsPath, JSON.stringify(actions, null, 2));
-    const next = await buildAndPublish(folder, { ...settings, url: origin.url }, origin.token, () => {});
+    const pulledConfig = configOf(await readSettings(folder), origin.url);
+    const next = await buildAndPublish(folder, pulledConfig, origin.token, () => {});
     const nextAccount = await member(origin, hostOf(next), "login");
     expect(await nextAccount.call("actions_invoke", { name: "notes.list" })).toMatchObject([{ title: "Kept through source changes", pinned: 0 }]);
     expect(await readFile(path.join(root, "origin/apps", next.id, "app/public/logo.png"))).toEqual(png);
@@ -311,7 +316,7 @@ describe("a file of app/ that is not text", () => {
     const sourceUpload = await origin.owner.upload(new TextEncoder().encode(JSON.stringify(sourceDocument)), settings.project.id);
     try { await origin.owner.call("project_sources_save", { projectId: settings.project.id, transferId: sourceUpload.transferId, expectedRevision: saved.revision }); }
     finally { await origin.owner.cancel(sourceUpload.transferId); }
-    const stalePublish = await buildAndPublish(folder, { ...settings, url: origin.url }, origin.token, () => {}).then(() => null, (error) => error);
+    const stalePublish = await buildAndPublish(folder, pulledConfig, origin.token, () => {}).then(() => null, (error) => error);
     expect(stalePublish?.refusal?.code).toBe("sources.revision-conflict");
     expect((await origin.owner.call<{ deployment: { artifactVersion: string } }>("project_inspect", { projectId: settings.project.id })).deployment.artifactVersion).toBe(inspected.deployment.artifactVersion);
 
@@ -320,51 +325,68 @@ describe("a file of app/ that is not text", () => {
     expect(await readFile(path.join(folder, "app/remote-change.txt"), "utf8")).toBe("Saved on the installation");
     const { visibility: _visibility, signupPolicy: _signupPolicy, runtime: _runtime, ...pulledManifest } = source.manifest;
     expect(JSON.parse(await readFile(path.join(folder, "konae.json"), "utf8")).manifest).toEqual(pulledManifest);
-    const final = await buildAndPublish(folder, { ...settings, url: origin.url }, origin.token, () => {});
+    const final = await buildAndPublish(folder, configOf(await readSettings(folder), origin.url), origin.token, () => {});
     expect(final.id).toBe(published.id);
     expect(await nextAccount.call("actions_invoke", { name: "notes.list" })).toMatchObject([{ title: "Kept through source changes", pinned: 0 }]);
   }, 120_000);
+
+  test("pull keeps an unpublished empty directory and stages the empty directory published by the Kernel", async () => {
+    const folder = path.join(root, "empty-source-roundtrip");
+    const settings = await initLocal(folder, { name: "Empty directory round trip" });
+    await mkdir(path.join(folder, "app/remote/empty"), { recursive: true });
+    await buildAndPublish(folder, configOf(settings, origin.url), origin.token, () => {});
+
+    await mkdir(path.join(folder, "app/local/empty"), { recursive: true });
+    const client = new McpClient(`${origin.url}/mcp`, { token: origin.token });
+    const dirty = await pullLocal(folder, client, origin.url, settings.id);
+    expect(dirty.sourcesInstalled).toBe(false);
+    expect((await stat(path.join(folder, "app/local/empty"))).isDirectory()).toBe(true);
+    expect((await stat(path.join(folder, ".konae/pull/app/remote/empty"))).isDirectory()).toBe(true);
+
+    await rm(path.join(folder, "app/local"), { recursive: true });
+    const clean = await pullLocal(folder, client, origin.url, settings.id);
+    expect(clean.sourcesInstalled).toBe(true);
+    expect((await stat(path.join(folder, "app/remote/empty"))).isDirectory()).toBe(true);
+  }, 60_000);
 
   test("a source revision marker is bound to its installation and project", async () => {
     const port = Number(new URL(origin.url).port) + 2;
     const other = await start("other-origin", port);
     try {
       const source = path.join(root, "scope-source");
-      const sourceSettings = configOf(await initLocal(source, { name: "Scoped source" }));
-      sourceSettings.project.id = "scope_collision";
+      const sourceSettings = { ...await initLocal(source, { name: "Scoped source" }), id: "scope_collision" };
       await writeFile(path.join(source, "konae.json"), JSON.stringify(sourceSettings, null, 2) + "\n");
       await provideLocalAppDependencies(source);
       await writeFile(path.join(source, "app/app.js"), "window.sourceInstallation = 'first';");
-      await buildAndPublish(source, { ...sourceSettings, url: origin.url }, origin.token, () => {});
+      await buildAndPublish(source, configOf(sourceSettings, origin.url), origin.token, () => {});
 
       const collision = path.join(root, "scope-collision");
-      const collisionSettings = configOf(await initLocal(collision, { name: "Other installation copy" }));
-      collisionSettings.project.id = "scope_collision";
+      const collisionSettings = { ...await initLocal(collision, { name: "Other installation copy" }), id: "scope_collision" };
       await writeFile(path.join(collision, "konae.json"), JSON.stringify(collisionSettings, null, 2) + "\n");
       await provideLocalAppDependencies(collision);
       await writeFile(path.join(collision, "app/app.js"), "window.sourceInstallation = 'second';");
-      const otherRelease = await buildAndPublish(collision, { ...collisionSettings, url: other.url }, other.token, () => {});
+      const otherRelease = await buildAndPublish(collision, configOf(collisionSettings, other.url), other.token, () => {});
       const before = await other.owner.call<{ sourcesRevision: number; deployment: { artifactVersion: string } }>("project_inspect", { projectId: "scope_collision" });
-      const refused = await buildAndPublish(source, { ...sourceSettings, url: other.url }, other.token, () => {}).then(() => null, (error) => error);
+      const refused = await buildAndPublish(source, configOf(sourceSettings, other.url), other.token, () => {}).then(() => null, (error) => error);
       expect(refused?.refusal?.code).toBe("sources.revision-conflict");
       expect(await other.owner.call("project_inspect", { projectId: "scope_collision" })).toMatchObject(before);
       expect(await readFile(path.join(root, "other-origin", "apps", otherRelease.id, "app/app.js"), "utf8")).toBe("window.sourceInstallation = 'second';");
 
       const changedId = path.join(root, "scope-changed-id");
-      const changedSettings = configOf(await initLocal(changedId, { name: "Changed project id" }));
-      changedSettings.project.id = "scope_other_project";
+      const changedSettings = { ...await initLocal(changedId, { name: "Changed project id" }), id: "scope_other_project" };
       await writeFile(path.join(changedId, "konae.json"), JSON.stringify(changedSettings, null, 2) + "\n");
       await provideLocalAppDependencies(changedId);
-      await buildAndPublish(changedId, { ...changedSettings, url: other.url }, other.token, () => {});
+      await buildAndPublish(changedId, configOf(changedSettings, other.url), other.token, () => {});
       const otherProjectBefore = await other.owner.call<{ sourcesRevision: number; deployment: { artifactVersion: string } }>("project_inspect", { projectId: "scope_other_project" });
-      sourceSettings.project.id = "scope_other_project";
-      await writeFile(path.join(source, "konae.json"), JSON.stringify(sourceSettings, null, 2) + "\n");
-      const changedProjectRefused = await buildAndPublish(source, { ...sourceSettings, url: other.url }, other.token, () => {}).then(() => null, (error) => error);
+      const changedSourceSettings = { ...sourceSettings, id: "scope_other_project" };
+      await writeFile(path.join(source, "konae.json"), JSON.stringify(changedSourceSettings, null, 2) + "\n");
+      const changedSourceConfig = configOf(changedSourceSettings, other.url);
+      const changedProjectRefused = await buildAndPublish(source, changedSourceConfig, other.token, () => {}).then(() => null, (error) => error);
       expect(changedProjectRefused?.refusal?.code).toBe("sources.revision-conflict");
       expect(await other.owner.call("project_inspect", { projectId: "scope_other_project" })).toMatchObject(otherProjectBefore);
 
       await writeFile(path.join(source, ".konae/source-revision.json"), JSON.stringify({ sourcesRevision: 1, sourceDigest: "legacy", settingsDigest: "legacy" }));
-      const unscopedRefused = await buildAndPublish(source, { ...sourceSettings, url: other.url }, other.token, () => {}).then(() => null, (error) => error);
+      const unscopedRefused = await buildAndPublish(source, changedSourceConfig, other.token, () => {}).then(() => null, (error) => error);
       expect(unscopedRefused?.refusal?.code).toBe("sources.revision-conflict");
       expect(await other.owner.call("project_inspect", { projectId: "scope_other_project" })).toMatchObject(otherProjectBefore);
     } finally {

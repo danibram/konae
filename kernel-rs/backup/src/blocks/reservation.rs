@@ -1,12 +1,23 @@
-//! Each S3 participant registers before checking for incompatible participants.
-//! Strongly consistent PUT and LIST make at least one side observe the other.
 #[cfg(feature = "s3")]
 use super::store;
 use super::Source;
 use anyhow::{Context, Result};
 use std::fs::File;
 
-pub(super) enum Reservation {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Access {
+    Read,
+    Publish,
+    Collect,
+}
+
+pub(super) struct Reservation {
+    lock: Option<Lock>,
+    #[cfg(feature = "s3")]
+    access: Access,
+}
+
+enum Lock {
     Directory(File),
     #[cfg(feature = "s3")]
     Remote {
@@ -17,7 +28,8 @@ pub(super) enum Reservation {
 }
 
 impl Reservation {
-    pub(super) async fn acquire(source: &Source, exclusive: bool) -> Result<Self> {
+    pub(super) async fn acquire(source: &Source, access: Access) -> Result<Self> {
+        let exclusive = access == Access::Collect;
         match source {
             Source::Directory(root) => {
                 let file = File::open(root)?;
@@ -27,7 +39,7 @@ impl Reservation {
                     file.try_lock_shared()
                 }
                 .context("The repository is busy or cannot lock its directory.")?;
-                Ok(Self::Directory(file))
+                Ok(Self::new(Lock::Directory(file), access))
             }
             #[cfg(feature = "s3")]
             Source::S3 {
@@ -42,11 +54,11 @@ impl Reservation {
                     "S3 reservation name already exists."
                 );
                 let key = format!("{prefix}{group}/{name}");
-                let reservation = Self::Remote {
+                let reservation = Self::new(Lock::Remote {
                     client: client.clone(),
                     bucket: bucket.clone(),
                     key: key.clone(),
-                };
+                }, access);
                 let check = async {
                     let collectors =
                         crate::list_s3_keys(client, bucket, &format!("{prefix}collectors/"))
@@ -79,7 +91,20 @@ impl Reservation {
         }
     }
 
-    pub(super) async fn release(self) -> Result<()> {
+    fn new(lock: Lock, _access: Access) -> Self {
+        Self { lock: Some(lock), #[cfg(feature = "s3")] access: _access }
+    }
+
+    pub(super) async fn release(mut self) -> Result<()> {
+        if let Some(lock) = self.lock.take() {
+            lock.release().await?;
+        }
+        Ok(())
+    }
+}
+
+impl Lock {
+    async fn release(self) -> Result<()> {
         match self {
             Self::Directory(file) => drop(file),
             #[cfg(feature = "s3")]
@@ -101,14 +126,11 @@ impl Reservation {
     }
 }
 
-// Only a reader can release its reservation from Drop. A cancelled remote
-// mutation may still reach S3, so its reservation survives cancellation.
-pub(super) struct Reader(pub(super) Option<Reservation>);
-
-impl Drop for Reader {
+impl Drop for Reservation {
     fn drop(&mut self) {
         #[cfg(feature = "s3")]
-        if let Some(remote @ Reservation::Remote { .. }) = self.0.take()
+        if self.access == Access::Read
+            && let Some(remote @ Lock::Remote { .. }) = self.lock.take()
             && let Ok(runtime) = tokio::runtime::Handle::try_current()
         {
             runtime.spawn(async move {

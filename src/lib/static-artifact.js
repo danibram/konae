@@ -29,11 +29,6 @@ export function basePath(pathname) {
   return match ? `/p/${match[1]}` : "";
 }
 
-/**
- * The inline loader a document page carries in its head. It writes the SDK's
- * script tag under the page's base path with document.write, so the tag runs
- * before the page's own scripts, as a tag written in the head would.
- */
 export function runtimeLoaderScript() {
   return `<script>(function(){var m=/${pathPrefixPattern.source}/.exec(location.pathname);document.write('<script src="'+(m?'/p/'+m[1]:'')+'/${runtimeFile}"><\\/script>')})();</script>`;
 }
@@ -45,17 +40,12 @@ const reservedRoots = ["_konae", "oauth", ".well-known", "mcp", "server", "funct
 const fetchingRels = ["stylesheet", "icon", "apple-touch-icon", "mask-icon", "manifest", "preload", "modulepreload", "prefetch"];
 const defaultBody = "<main id=app></main>";
 
-/**
- * Refuses a routing value other than "pages" or "spa". Undefined means "pages".
- * The Kernel refuses the same values with the same text at release_plan.
- */
 export function checkRouting(value) {
   if (value === undefined || value === null) return "pages";
   if (!routingModes.includes(value)) throw new Error(routingMessage);
   return value;
 }
 
-/** The served path of a Capsule file, or null when the file is not a page or a public file. */
 export function servedPath(source) {
   if (source.startsWith("public/")) return source.slice("public/".length) || null;
   if (!source.endsWith(".html")) return null;
@@ -64,28 +54,17 @@ export function servedPath(source) {
   return null;
 }
 
-/** True when the HTML is a whole document, false when it is a fragment for the Capsule body. */
 export function isDocument(html) {
   return /^\s*(?:<!--[\s\S]*?-->\s*)*<(?:!doctype|html)[\s>]/i.test(html);
 }
 
-/** The files a fragment page runs, first held wins. */
 export const appEntries = ["src/main.tsx", "src/main.ts", "app.js"];
 
-/** The entry the build bundles into fragment pages, or null when the Capsule holds none. */
 export function appEntry(paths) {
   const held = new Set(paths);
   return appEntries.find((entry) => held.has(entry)) ?? null;
 }
 
-/**
- * The refusal for a Capsule whose entry never runs: it holds an entry, every
- * page is a whole document, and no page loads a script besides the SDK. A
- * whole document keeps its own body, so the build puts no app in it. A page
- * with no script of its own, such as a 404, passes while another page runs
- * the app. `pages` maps each page's Capsule path to its HTML. Returns null
- * when the Capsule passes.
- */
 export function entryNeverRunsMessage(paths, pages, sdk = true) {
   if (!sdk) return null;
   const list = [...paths];
@@ -93,18 +72,16 @@ export function entryNeverRunsMessage(paths, pages, sdk = true) {
   if (entry === null) return null;
   const sources = list.filter((source) => !source.startsWith("public/") && servedPath(source)?.endsWith(".html"));
   const index = sources.find((source) => servedPath(source) === "index.html");
-  // Without index.html the build serves the fragment <main id=app></main>, which runs the entry.
   if (index === undefined) return null;
   for (const source of sources) {
     const html = pages[source];
-    if (typeof html !== "string" || !isDocument(html) || loadsScript(html, servedPath(source), sdk)) return null;
+    if (typeof html !== "string" || !isDocument(html) || loadsAppScript(html, servedPath(source))) return null;
   }
   const load = entry.endsWith(".js") ? `add <script type="module" src="${entry}"></script> to it` : `add a <script type="module" src> that names a .js file importing ${entry}`;
   return `${index} is a whole document that loads no script, so ${entry} never runs and the page stays empty. Drop its doctype and its <html>, <head> and <body> tags so the build puts ${entry} into it, or ${load}.`;
 }
 
-/** True when the page has a script element other than the SDK's tag. */
-function loadsScript(html, from, sdk) {
+function loadsAppScript(html, from) {
   const visible = html.replace(/<!--[\s\S]*?-->/g, "");
   for (const match of visible.matchAll(/<script\b((?:\s+[^\s=\/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*\/?>([\s\S]*?)(?:<\/script\s*>|$)/gi)) {
     const src = parseAttributes(match[1] ?? "").src;
@@ -120,13 +97,6 @@ function loadsScript(html, from, sdk) {
   return false;
 }
 
-/**
- * The one document shape a fragment page runs in, shared by the preview and
- * every Deployment. The compiled module is emitted as is: esbuild output may
- * end in a top-level `export`, which is only legal at module scope, and a
- * startup throw must reach the runtime's window error reporting instead of a
- * local catch.
- */
 export function renderCapsuleDocument(input) {
   const { head, body } = splitFragmentHead(input.body);
   const runtime = input.runtime ? `<script ${runtimeScriptAttribute}>${escapeInlineScript(input.runtime)}</script>` : "";
@@ -140,6 +110,7 @@ export function renderCapsuleDocument(input) {
 export function splitFragmentHead(fragment) {
   const lead = /^\s*(<!--[^]*?-->|<title\b[^>]*>[^]*?<\/title\s*>|<meta\b[^>]*>|<link\b[^>]*>|<script\b(?=[^>]*\btype\s*=\s*["']application\/ld\+json["'])[^>]*>[^]*?<\/script\s*>)/i;
   const moved = [];
+  const kept = [];
   let rest = fragment;
   for (let match = lead.exec(rest); match; match = lead.exec(rest)) {
     const element = match[0].trim();
@@ -147,46 +118,25 @@ export function splitFragmentHead(fragment) {
       || /^<link\b(?=[^>]*\brel\s*=\s*["'][^"']*(?:canonical|alternate|icon|apple-touch-icon))/i.test(element)
       || /^<script\b(?=[^>]*\btype\s*=\s*["']application\/ld\+json["'])/i.test(element);
     if (eligible) moved.push(element);
+    else if (!element.startsWith("<!--")) kept.push(match[0]);
     rest = rest.slice(match[0].length);
   }
-  const body = rest;
   if (!moved.length) return { head: "", body: fragment };
-  const consumed = fragment.slice(0, fragment.length - rest.length);
-  const kept = consumed.replace(/\s*(<!--[^]*?-->|<title\b[^>]*>[^]*?<\/title\s*>|<meta\b[^>]*>|<link\b[^>]*>|<script\b(?=[^>]*\btype\s*=\s*["']application\/ld\+json["'])[^>]*>[^]*?<\/script\s*>)/gi, (token) => {
-    const element = token.trim();
-    const eligible = /^<title\b/i.test(element) || /^<meta\b(?=[^>]*\b(?:name|property)\s*=)/i.test(element)
-      || /^<link\b(?=[^>]*\brel\s*=\s*["'][^"']*(?:canonical|alternate|icon|apple-touch-icon))/i.test(element)
-      || /^<script\b(?=[^>]*\btype\s*=\s*["']application\/ld\+json["'])/i.test(element);
-    return eligible || element.startsWith("<!--") ? "" : token;
-  });
-  return { head: moved.join(""), body: `${kept}${body}`.replace(/^\s+/, "") };
+  return { head: moved.join(""), body: `${kept.join("")}${rest}`.replace(/^\s+/, "") };
 }
 
-/**
- * Builds the artifact from a Capsule.
- *
- * input.paths   every file the Capsule holds, relative and with `/`
- * input.read    path -> string for text, Uint8Array for binary
- * input.compile () -> { styles, script }: styles.css and the bundled app for fragment pages
- * input.bundle  path -> { script, styles }: one module script a document page names
- * input.runtime the SDK source
- * input.head    optional markup for the head of every page
- * input.routing optional "pages" or "spa"
- * input.warn    optional, called with each root-relative URL warning (see rootRelativeWarnings)
- */
 export async function assembleStaticArtifact(input) {
   checkRouting(input.routing);
   const sourceOnly = new Set(sourceOnlyFiles);
   const held = new Set(input.paths.filter((path) => !sourceOnly.has(path) && !path.startsWith("functions/")));
-  /** served path -> Capsule path */
-  const sources = new Map();
+  const sourceByServedPath = new Map();
   const claim = (served, source) => {
     const reserved = reservedRoots.find((root) => served === root || served.startsWith(`${root}/`));
     if (reserved) throw new Error(`${source} would publish at /${served}, under /${reserved}, which the Kernel keeps.`);
     if (served === runtimeFile) throw new Error(`${source} would publish at /${runtimeFile}, where the build puts the Konae SDK. Rename it.`);
-    const other = sources.get(served);
+    const other = sourceByServedPath.get(served);
     if (other && other !== source) throw new Error(`${other} and ${source} would both publish at /${served}. Keep one.`);
-    sources.set(served, source);
+    sourceByServedPath.set(served, source);
   };
   for (const source of [...held].sort()) {
     const served = servedPath(source);
@@ -206,21 +156,20 @@ export async function assembleStaticArtifact(input) {
   };
 
   const pageRoutes = held.has("actions.json") ? pageRoutesFromActions(await text("actions.json")) : [];
-  const pages = [...sources].filter(([served]) => served.endsWith(".html") && !sources.get(served).startsWith("public/"));
+  const pages = [...sourceByServedPath].filter(([served, source]) => served.endsWith(".html") && !source.startsWith("public/"));
   const pageDepths = new Map(pageRoutes.map(({ path, file }) => [servedPath(file) ?? file, path.split("/").filter(Boolean).length]));
-  if (!sources.has("index.html")) pages.unshift(["index.html", null]);
+  if (!sourceByServedPath.has("index.html")) pages.unshift(["index.html", null]);
   let compiled;
   let usesRuntimeFile = false;
   const bundled = new Set();
   const pending = [];
-  /** Capsule path -> text, for the pages and stylesheets the root-relative check reads. */
-  const seen = {};
+  const sourceTextForWarnings = {};
   const reference = (raw, from, kind) => {
     const target = resolveReference(raw, from);
     if (target === null) return;
     if (target === runtimeFile) { if (input.sdk !== false) usesRuntimeFile = true; return; }
-    if (sources.has(target)) {
-      if (kind === "module" && !bundled.has(target) && !sources.get(target).startsWith("public/")) pending.push({ target, kind, from, raw });
+    if (sourceByServedPath.has(target)) {
+      if (kind === "module" && !bundled.has(target) && !sourceByServedPath.get(target).startsWith("public/")) pending.push({ target, kind, from, raw });
       return;
     }
     if (!held.has(target)) throw new Error(`${from} references ${raw}, but the Capsule holds no ${target}.`);
@@ -228,13 +177,13 @@ export async function assembleStaticArtifact(input) {
     pending.push({ target, kind, from, raw });
   };
 
-  for (const [, source] of pages) if (source !== null) seen[source] = await text(source);
+  for (const [, source] of pages) if (source !== null) sourceTextForWarnings[source] = await text(source);
   const sdk = input.sdk !== false;
-  const neverRuns = entryNeverRunsMessage(held, seen, sdk);
+  const neverRuns = entryNeverRunsMessage(held, sourceTextForWarnings, sdk);
   if (neverRuns) throw new Error(neverRuns);
 
   for (const [served, source] of pages) {
-    const sourceHtml = source === null ? defaultBody : seen[source];
+    const sourceHtml = source === null ? defaultBody : sourceTextForWarnings[source];
     const bom = sourceHtml.startsWith("\uFEFF") ? "\uFEFF" : "";
     const html = bom ? sourceHtml.slice(1) : sourceHtml;
     const depth = pageDepths.get(served) ?? 0;
@@ -247,16 +196,15 @@ export async function assembleStaticArtifact(input) {
       continue;
     }
     scanHtml(html, served, reference);
-    // A page's own SDK tag would load /runtime.js from the origin root, which a path address cannot reach.
     const sourceDirectory = (servedPath(source) ?? served).split("/").slice(0, -1).join("/");
-    const page = insertIntoHead(rewritePageUrls(withoutRuntimeTags(html, served), depth, sourceDirectory), `${input.head ?? ""}${sdk ? runtimeLoaderScript() : ""}`);
+    const page = prependToHead(rewritePageUrls(withoutPageRuntimeTags(html, served), depth, sourceDirectory), `${input.head ?? ""}${sdk ? runtimeLoaderScript() : ""}`);
     usesRuntimeFile ||= sdk;
     files[served] = bom + page;
   }
 
   while (pending.length) {
     const { target, kind, from, raw } = pending.shift();
-    const source = sources.get(target);
+    const source = sourceByServedPath.get(target);
     if (kind === "module" && !source.startsWith("public/")) {
       if (bundled.has(target)) continue;
       bundled.add(target);
@@ -270,20 +218,22 @@ export async function assembleStaticArtifact(input) {
     put(target, contents);
     if (target.endsWith(".css")) {
       const css = typeof contents === "string" ? contents : new TextDecoder().decode(contents);
-      seen[source] = css;
+      sourceTextForWarnings[source] = css;
       scanCss(css, target, reference);
     }
   }
 
-  for (const [served, source] of sources) {
+  for (const [served, source] of sourceByServedPath) {
     if (source.startsWith("public/") && files[served] === undefined) {
       const contents = await input.read(source);
       put(served, contents);
-      if (source.endsWith(".html")) seen[source] = typeof contents === "string" ? contents : new TextDecoder().decode(contents);
+      if (source.endsWith(".html") || source.endsWith(".css")) {
+        sourceTextForWarnings[source] = typeof contents === "string" ? contents : new TextDecoder().decode(contents);
+      }
     }
   }
   if (usesRuntimeFile) files[runtimeFile] = input.runtime;
-  for (const { message } of rootRelativeWarnings(seen)) input.warn?.(message);
+  for (const { message } of rootRelativeWarnings(sourceTextForWarnings)) input.warn?.(message);
   const artifact = { version: 1, entrypoint: "index.html", files };
   if (Object.keys(encodings).length) artifact.encodings = encodings;
   return artifact;
@@ -341,15 +291,6 @@ function rewritePageUrls(html, depth, sourceDirectory = "") {
     .replace(/\u0002(\d+)\u0002/g, (_, index) => scriptBodies[Number(index)]);
 }
 
-/**
- * Drops the comment esbuild writes above each module it bundles, such as
- * `
- * builder ran in, so it would ship the builder's directory layout to every
- * visitor and make two builds of one Capsule from two folders differ. Only a
- * line that names a file the Capsule holds is dropped, with the `konae:`
- * namespace the editor's builder adds. esbuild drops a page's other comments
- * already, except legal ones, which stay.
- */
 export function stripModulePaths(code, held) {
   const named = (path) => held.has(path.startsWith("konae:") ? path.slice("konae:".length) : path);
   return code.replace(/^(?:\/\/ (\S+)|\/\* (\S+) \*\/)\n/gm, (line, js, css) => named(js ?? css) ? "" : line);
@@ -382,21 +323,35 @@ export function resolveReference(raw, from) {
   return target;
 }
 
-/** Calls `reference(raw, from, kind)` for every file a page fetches when it loads. */
-export function scanHtml(html, from, reference) {
+function* htmlElements(html) {
   const visible = html.replace(/<!--[\s\S]*?-->/g, "");
+  const lowercase = visible.toLowerCase();
   const tags = /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s=\/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*\/?>/g;
   let match;
   while ((match = tags.exec(visible))) {
     const tag = match[1].toLowerCase();
     const attributes = parseAttributes(match[2] ?? "");
-    const end = tags.lastIndex;
+    let style;
     if (tag === "script" || tag === "style") {
-      const close = visible.toLowerCase().indexOf(`</${tag}`, end);
-      const body = visible.slice(end, close === -1 ? visible.length : close);
-      if (tag === "style") scanCss(body, from, reference);
+      const start = tags.lastIndex;
+      const close = lowercase.indexOf(`</${tag}`, start);
       tags.lastIndex = close === -1 ? visible.length : close;
+      if (tag === "style") style = visible.slice(start, tags.lastIndex);
     }
+    yield { tag, attributes, style };
+  }
+}
+
+function* srcsetUrls(srcset) {
+  for (const candidate of srcset.split(",")) {
+    const url = candidate.trim().split(/\s+/)[0];
+    if (url) yield url;
+  }
+}
+
+export function scanHtml(html, from, reference) {
+  for (const { tag, attributes, style } of htmlElements(html)) {
+    if (style !== undefined) scanCss(style, from, reference);
     if (attributes.style) scanCss(attributes.style, from, reference);
     if (tag === "script" && attributes.src !== undefined) {
       reference(attributes.src, from, (attributes.type ?? "").toLowerCase() === "module" ? "module" : "asset");
@@ -407,44 +362,21 @@ export function scanHtml(html, from, reference) {
       if (attributes.src !== undefined) reference(attributes.src, from, "asset");
       if (attributes.poster !== undefined) reference(attributes.poster, from, "asset");
       if (attributes.srcset !== undefined) {
-        for (const candidate of attributes.srcset.split(",")) {
-          const url = candidate.trim().split(/\s+/)[0];
-          if (url) reference(url, from, "asset");
-        }
+        for (const url of srcsetUrls(attributes.srcset)) reference(url, from, "asset");
       }
     }
   }
 }
 
-/** Calls `reference` for every url() and @import in a stylesheet. */
 export function scanCss(css, from, reference) {
-  const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  for (const match of clean.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/gi)) {
-    reference(match[1] ?? match[2] ?? match[3] ?? "", from, "asset");
-  }
-  for (const match of clean.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) {
-    reference(match[1] ?? match[2] ?? "", from, "asset");
-  }
+  walkCss(css, (raw) => reference(raw, from, "asset"));
 }
 
-/**
- * True for a URL that starts at the origin root: `/about`, `/`, `/?q=1`,
- * `/_konae/...`. A protocol-relative `
- * SDK file the build supplies. On a path address such a URL leaves the app's
- * prefix, so the build and the Validation Gate warn about it.
- */
 export function isRootRelativeUrl(raw) {
   const value = raw.trim();
   return value.startsWith("/") && !value.startsWith("//") && value !== `/${runtimeFile}`;
 }
 
-/**
- * The warnings for root-relative URLs in every page and in each stylesheet a
- * page loads. `files` maps a Capsule path to its text. A file under public/
- * is served without that prefix and counts as a page when it is .html. The
- * message names the Capsule file, the URL and the relative address to write.
- * Returns `{ source, message }` in file-name order, then markup order.
- */
 export function rootRelativeWarnings(files) {
   const assetAt = (source) => (source.startsWith("public/") ? source.slice("public/".length) : source);
   const heldAt = new Map(Object.keys(files).map((source) => [assetAt(source), source]));
@@ -471,7 +403,7 @@ export function rootRelativeWarnings(files) {
   for (const source of Object.keys(files).sort()) {
     const served = servedPath(source);
     if (served === null || !served.endsWith(".html")) continue;
-    walkHtml(files[source], served, (raw, tag, attribute, rels) => {
+    walkHtml(files[source], (raw, tag, attribute, rels) => {
       warn(source, served, raw, tag, attribute);
       if (tag === "link" && rels.includes("stylesheet")) queue(raw, served);
     });
@@ -505,34 +437,20 @@ function verbFor(tag, attribute) {
 }
 
 
-function walkHtml(html, from, visit) {
-  const visible = html.replace(/<!--[\s\S]*?-->/g, "");
-  const tags = /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s=\/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*\/?>/g;
-  let match;
-  while ((match = tags.exec(visible))) {
-    const tag = match[1].toLowerCase();
-    const attributes = parseAttributes(match[2] ?? "");
-    const end = tags.lastIndex;
-    if (tag === "script" || tag === "style") {
-      const close = visible.toLowerCase().indexOf(`</${tag}`, end);
-      if (tag === "style") walkCss(visible.slice(end, close === -1 ? visible.length : close), (raw, attribute) => visit(raw, tag, attribute, []));
-      tags.lastIndex = close === -1 ? visible.length : close;
-    }
+function walkHtml(html, visit) {
+  for (const { tag, attributes, style } of htmlElements(html)) {
+    if (style !== undefined) walkCss(style, (raw, attribute) => visit(raw, tag, attribute, []));
     if (attributes.style !== undefined) walkCss(attributes.style, (raw, attribute) => visit(raw, tag, attribute, []));
     const rels = (attributes.rel ?? "").toLowerCase().split(/\s+/);
     for (const name of ["href", "src", "action", "formaction", "poster", "data"]) {
       if (attributes[name] !== undefined) visit(attributes[name], tag, name, rels);
     }
     if (attributes.srcset !== undefined) {
-      for (const candidate of attributes.srcset.split(",")) {
-        const url = candidate.trim().split(/\s+/)[0];
-        if (url) visit(url, tag, "srcset", rels);
-      }
+      for (const url of srcsetUrls(attributes.srcset)) visit(url, tag, "srcset", rels);
     }
   }
 }
 
-/** Calls `visit(raw, "url" | "@import")` for each url() and @import in a stylesheet. */
 function walkCss(css, visit) {
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
   for (const match of clean.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]*))\s*\)/gi)) visit(match[1] ?? match[2] ?? match[3] ?? "", "url");
@@ -552,16 +470,14 @@ function decodeEntities(value) {
   return value.replace(/&(amp|quot|#39|apos|lt|gt);/g, (_, name) => ({ amp: "&", quot: '"', "#39": "'", apos: "'", lt: "<", gt: ">" })[name]);
 }
 
-/** Removes the empty script tags a page writes for the SDK, so the loader is the only one. */
-function withoutRuntimeTags(html, from) {
+function withoutPageRuntimeTags(html, from) {
   return html.replace(/<script\b([^>]*)>\s*<\/script\s*>/gi, (tag, attributes) => {
     const src = parseAttributes(attributes).src;
     return src !== undefined && resolveReference(src, from) === runtimeFile ? "" : tag;
   });
 }
 
-/** Puts markup first in the head, so the SDK runs before any script the page names. */
-function insertIntoHead(html, markup) {
+function prependToHead(html, markup) {
   if (!markup) return html;
   const head = /<head(?:\s[^>]*)?>/i.exec(html);
   if (head) return html.slice(0, head.index + head[0].length) + markup + html.slice(head.index + head[0].length);

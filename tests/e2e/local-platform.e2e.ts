@@ -65,6 +65,30 @@ test("platform pages require an owner session and return to the requested page a
   await expect(page.getByRole("navigation", { name: "Workspace sections" })).toBeVisible();
 });
 
+test("editor shortcuts keep Preview and Describe reachable on wide and compact screens", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await createProject(page, "Keyboard workspace");
+  await page.locator("#describe-rail-fold").click();
+  await expect(page.locator("#describe-rail-open")).toBeFocused();
+  await page.keyboard.press("Control+j");
+  await expect(page.locator("#agent-composer")).toBeFocused();
+
+  await page.setViewportSize({ width: 800, height: 900 });
+  const sections = page.getByRole("navigation", { name: "Workspace sections" });
+  await expect(sections.getByRole("tab", { name: "Preview", exact: true })).toBeVisible();
+  await sections.getByRole("tab", { name: "Preview", exact: true }).focus();
+  await page.keyboard.press("Control+b");
+  await expect(page.locator("#explorer-new-file")).toBeFocused();
+  await page.keyboard.press("Control+b");
+  await expect(page.getByRole("button", { name: "File list", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Control+u");
+  await expect(sections.getByRole("tab", { name: "Preview", exact: true })).toBeFocused();
+  await page.keyboard.press("Control+j");
+  await expect(sections.getByRole("tab", { name: "Describe", exact: true })).toBeFocused();
+  await page.keyboard.press("Control+j");
+  await expect(sections.getByRole("tab", { name: "Preview", exact: true })).toBeFocused();
+});
+
 async function signInApp(page: Page) {
   await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
   await page.getByLabel("Email").fill(`app-${crypto.randomUUID()}@example.test`);
@@ -360,6 +384,58 @@ test("workspace count follows Kernel projects across the component gallery", asy
   await expect(page.locator(".account-content").getByRole("heading", { name: "Usage", exact: true })).toBeVisible();
 });
 
+test("the project list and component gallery open when the browser denies storage", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "localStorage", {
+      get() { throw new DOMException("Storage denied", "SecurityError"); },
+    });
+  });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await page.goto("/design-system");
+  const variants = page.getByRole("radiogroup", { name: "Design system variant" });
+  await expect(variants.getByRole("radio", { name: "Brutal" })).toHaveAttribute("aria-checked", "true");
+  await variants.getByRole("radio", { name: "Clean" }).click();
+  await expect(page.locator(".account-home").filter({ has: page.getByRole("heading", { name: "Design system", exact: true }) })).toHaveAttribute("data-ds", "clean");
+});
+
+for (const entry of ["first visit", "return from editor"] as const) test(`the project list preserves Describe when creation inspection fails on ${entry}`, async ({ page }) => {
+  if (entry === "return from editor") {
+    await createProject(page, "Project to return from");
+    await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Projects" }).click();
+  } else {
+    await page.goto("/");
+  }
+  const session = await (await page.request.get("/_konae/owner/session")).json();
+  const description = "Keep this description when the first inspection is unavailable.";
+  let projectId: string | undefined;
+  let writes = 0;
+  let blockedInspection = false;
+  await page.route("**/mcp", async (route) => {
+    const { name, arguments: args } = route.request().postDataJSON()?.params ?? {};
+    if (name === "project_create") { writes++; projectId = args.projectId; }
+    if (name === "project_inspect" && projectId && args.projectId === projectId && !blockedInspection) {
+      blockedInspection = true;
+      return route.fulfill({ status: 503, json: { error: "Inspection unavailable." } });
+    }
+    return route.continue();
+  });
+  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByRole("textbox", { name: "What should it do?" }).fill(description);
+  await page.getByRole("textbox", { name: "Project name", exact: true }).fill("Observed draft");
+  await page.getByRole("button", { name: /^Create/ }).click();
+  await expect(page.getByText(/The project inspection did not confirm the created project/)).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+  expect(projectId).toBeTruthy();
+  const key = `konae:owner:${encodeURIComponent(session.ownerId)}:describe-draft:${projectId}`;
+  expect(await page.evaluate((key) => localStorage.getItem(key), key)).toBe(description);
+  await page.reload();
+  await page.getByRole("link", { name: "Observed draft", exact: true }).click();
+  await showSection(page, "Describe");
+  await expect(page.getByRole("textbox", { name: "Message to agent" })).toHaveValue(description);
+  expect(writes).toBe(1);
+});
+
 test("uploads added through the app appear in the editor file list", async ({ page }) => {
   await createProject(page, "Preview files");
   await showSection(page, "Preview");
@@ -505,18 +581,21 @@ test("the Gate and Kernel refuse a query without LIMIT with the same code and wo
   });
   const session = await client.call<{ can: { publish: boolean } }>("session_inspect");
   expect(session.can.publish).toBe(true);
-  const inspected = await client.call<{ project: { id: string; name: string; slug: string; manifest: unknown }; sourcesRevision: number }>("project_inspect", { projectId });
+  const inspected = await client.call<{ project: { id: string; name: string; slug: string; manifest: Record<string, unknown> }; sourcesRevision: number }>("project_inspect", { projectId });
   const artifact = { version: 1, entrypoint: "index.html", files: {
     "index.html": '<main>Query refusal test</main><script src="app.js"></script>',
     "app.js": "document.body.dataset.ready = 'yes';",
   } };
   let refused: unknown;
   try {
-    await publishProject(client, inspected.project, () => ({
-      project: { ...inspected.project, files: { ...source.files, "actions.json": invalid } },
-      visibility: "public",
-      artifact,
-    }), async () => false, undefined, undefined, inspected.sourcesRevision);
+    await publishProject(client, {
+      project: inspected.project,
+      prepare: () => ({
+        sources: { files: { ...source.files, "actions.json": invalid } },
+        visibility: "public", artifact, observedSourcesRevision: inspected.sourcesRevision,
+      }),
+      confirm: async () => false,
+    });
   } catch (error) { refused = error; }
   expect(refused).toBeInstanceOf(McpError);
   expect((refused as McpError).message).toBe(message);
@@ -669,6 +748,7 @@ test("manual action edits leave the running preview unchanged until Run", async 
   await expect(page.getByRole("navigation", { name: "Workspace sections" })).toBeVisible();
   await showSection(page, "Preview");
   const preview = page.frameLocator('iframe[title="Mini-app preview"]');
+  await preview.locator("html").evaluate((root) => { root.setAttribute("data-mount-probe", "same-document"); });
   await preview.locator("#task-input").fill("Before edit");
   await preview.getByRole("button", { name: "Add task" }).click();
   await expect(preview.getByText("Before edit", { exact: true })).toBeVisible();
@@ -678,6 +758,7 @@ test("manual action edits leave the running preview unchanged until Run", async 
   expect(original).toContain('"tasks.list"');
   await actions.fill(original.replace('"tasks.list": {', '"tasks.pending": {'));
   await showSection(page, "Preview");
+  await expect(preview.locator("html")).toHaveAttribute("data-mount-probe", "same-document");
   await expect(preview.getByText("Before edit", { exact: true })).toBeVisible();
   await preview.locator("#task-input").fill("Still using the checked preview");
   await preview.getByRole("button", { name: "Add task" }).click();
@@ -728,6 +809,75 @@ test("a stale contact email save shows the current value", async ({ page, contex
   await settings.getByRole("button", { name: "Change email", exact: true }).click();
   await expect(settings.getByRole("alert")).toContainText("The setting changed since you read it.");
   await expect(settings.getByLabel("Email", { exact: true })).toHaveValue("second@example.test");
+});
+
+test("settings use the observed contact email and maintenance state after a write", async ({ page }) => {
+  await createProject(page, "Settings observation");
+  await publish(page);
+  await fromMore(page, "App settings");
+  const settings = page.getByRole("dialog", { name: "App settings", exact: true });
+  const calls: string[] = [];
+  let blockedMaintenanceRead = false;
+  await page.route("**/mcp", async (route) => {
+    const request = route.request().postDataJSON();
+    const tool = request?.params?.name;
+    if (typeof tool !== "string") return route.continue();
+    calls.push(tool);
+    if (tool === "maintenance_read" && calls.includes("maintenance_set") && !blockedMaintenanceRead) {
+      blockedMaintenanceRead = true;
+      return route.fulfill({ status: 503, json: { error: "Could not read the maintenance fixture." } });
+    }
+    if (tool !== "contact_email_read" || !calls.includes("contact_email_set")) return route.continue();
+    const response = await route.fetch();
+    const packet = await response.json();
+    packet.result.structuredContent.result.contactEmail = "other@example.test";
+    await route.fulfill({ response, json: packet });
+  });
+  await settings.getByRole("tab", { name: "Contact email" }).click();
+  await settings.getByLabel("Email", { exact: true }).fill("Changed@example.test");
+  await settings.getByRole("button", { name: "Change email", exact: true }).click();
+  await expect(settings.getByRole("alert")).toContainText("The contact email does not show the change yet.");
+  await expect(settings.getByText("Saved.", { exact: true })).toHaveCount(0);
+  await expect(settings.getByLabel("Email", { exact: true })).toHaveValue("other@example.test");
+  expect(calls.filter((tool) => tool.startsWith("contact_email")).slice(-2)).toEqual(["contact_email_set", "contact_email_read"]);
+
+  await settings.getByRole("tab", { name: "Move this app" }).click();
+  await settings.getByRole("button", { name: "Put in maintenance", exact: true }).click();
+  await expect(settings.getByRole("alert")).toContainText("Could not read the maintenance fixture.");
+  await settings.getByRole("button", { name: "Retry loading", exact: true }).click();
+  await expect(settings.getByText("In maintenance", { exact: true })).toBeVisible();
+  expect(calls.filter((tool) => tool.startsWith("maintenance")).slice(-3)).toEqual(["maintenance_set", "maintenance_read", "maintenance_read"]);
+});
+
+test("a generated address move retries the inspection without writing twice", async ({ page }) => {
+  await page.setViewportSize({ width: 1300, height: 900 });
+  await createProject(page, "Observed address");
+  await publish(page);
+  await fromMore(page, "App settings");
+  const settings = page.getByRole("dialog", { name: "App settings", exact: true });
+  const generated = settings.getByRole("region", { name: "Generated address", exact: true });
+  await expect(generated).toBeVisible();
+  const calls: string[] = [];
+  let blockedInspection = false;
+  await page.route("**/mcp", async (route) => {
+    const tool = route.request().postDataJSON()?.params?.name;
+    if (tool !== "hostname_set" && tool !== "project_inspect") return route.continue();
+    calls.push(tool);
+    if (tool === "project_inspect" && calls.includes("hostname_set") && !blockedInspection) {
+      blockedInspection = true;
+      return route.fulfill({ status: 503, json: { error: "Could not read the address fixture." } });
+    }
+    return route.continue();
+  });
+  await generated.getByLabel("Name", { exact: true }).fill("observed-address-move");
+  await generated.getByRole("button", { name: "Change address", exact: true }).click();
+  await generated.getByRole("button", { name: "Move address", exact: true }).click();
+  await expect(generated.getByRole("alert")).toContainText("Could not read the address fixture.");
+  await expect(generated.getByRole("button", { name: "Change address", exact: true })).toBeDisabled();
+  await generated.getByRole("button", { name: "Retry loading", exact: true }).click();
+  await expect(generated.getByRole("status")).toContainText("This app now answers at");
+  await expect(generated.getByRole("link")).toHaveAttribute("href", /\/\/observed-address-move\./);
+  expect(calls.slice(calls.indexOf("hostname_set"))).toEqual(["hostname_set", "project_inspect", "project_inspect"]);
 });
 
 test("mobile domain settings persist claims, explain TXT checks and confirm changes", async ({ page, context }) => {
@@ -1173,7 +1323,11 @@ test("the editor reloads sources published from an app folder", async ({ page, b
   project.files["actions.json"] = project.files["actions.json"].replace("LIMIT 100", "LIMIT 50");
   project.files["app.js"] = "window.folderRelease = true;";
   const artifact = { version: 1, entrypoint: "index.html", files: { "index.html": "<p>Published from a folder</p>" } };
-  await publishProject(folder, project, () => ({ project, visibility: "public", artifact }), async () => true, undefined, undefined, saved.revision);
+  await publishProject(folder, {
+    project,
+    prepare: () => ({ sources: project, visibility: "public", artifact, observedSourcesRevision: saved.revision }),
+    confirm: async () => true,
+  });
 
   const dialog = page.getByRole("dialog", { name: /^Deploy / });
   const app = await openFile(page, "app.js");
@@ -1208,6 +1362,7 @@ test("switching between cached TypeScript projects compiles each selected source
   await page.getByText("Start from a template instead", { exact: true }).click();
   await page.getByRole("radio", { name: /^Shared list/ }).check();
   await page.getByRole("button", { name: /^Create/ }).click();
+  await expect(page).toHaveURL(/\/app\/[^/]+$/);
   const secondPath = new URL(page.url()).pathname;
   await writeTypedPreview(page, "Second cached app");
 
@@ -1476,6 +1631,8 @@ test("the editor keeps edits made while a release response is pending", async ({
   await page.getByRole("banner").getByRole("button", { name: "Deploy changes", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Deploy changes", exact: true }).click();
   await responseReady;
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: /^Deploy / })).toBeVisible();
   await editor.fill("window.draftDuringPublish = true;", { force: true });
   await page.waitForTimeout(800);
   expect(sourceSavesWhileHeld).toBe(0);
@@ -1485,6 +1642,16 @@ test("the editor keeps edits made while a release response is pending", async ({
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await page.unroute("**/mcp");
   await waitForKernelSave(page);
+});
+
+test("the source poll sends an expired owner session back to sign-in", async ({ page }) => {
+  const projectPath = await createProject(page, `Expired owner ${Date.now()}`, "tasks");
+  await publish(page);
+  await logoutOwner(page);
+  await expect(page).toHaveURL(/\/_konae\/owner\/login\?returnTo=/);
+  const signIn = new URL(page.url());
+  expect(signIn.searchParams.get("returnTo")).toBe(projectPath);
+  await expect(page.getByRole("heading", { name: "Owner sign-in" })).toBeVisible();
 });
 
 test("public notes authenticate users and isolate private rows", async ({ page, context }, testInfo) => {

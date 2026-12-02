@@ -1,24 +1,25 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { McpClient, Transfer } from "../src/mcp/client";
+import { McpError, type McpClient, type Transfer } from "../src/mcp/client";
 import { checkPackageManifest, packageComponentFiles, type PackageComponentName, type PackageManifest } from "../src/lib/portable-package";
 import { dataEntries, SETTINGS_FILE } from "../src/lib/app-folder";
 import { downloadToFile } from "./package-files";
 import { verifyServerFolder } from "../src/kernel/functions";
 import { readTar } from "../src/lib/tar";
-import { sourceDigest } from "../src/deployments/source-digest";
-import { sourceFilesFrom } from "../src/lib/source-files";
+import { directoriesForFiles } from "../src/lib/project-files";
+import { sourcePathHeld } from "../src/lib/source-rules";
 import { settingsDigest, settingsMatchAfterLocalModuleDecision } from "./settings-digest";
 import { matchesSourceRevisionScope, sourceRevisionScope } from "./source-revision";
+import { fingerprintSourceTree, readSourceTree } from "./source-tree";
 
 export const PULL_DIRECTORY = ".konae/pull";
 const RECORD = "pull.json";
 
 export type Pulled = { manifest: PackageManifest; from: string; at: number; snapshotId?: string; dataOnly?: boolean; sourceBaseline?: { packageId: string; sourceDigest?: string; sourcesRevision?: number; capturedAt: number }; sourcesRevision?: number; sourceDigest?: string; sourcesInstalled?: boolean };
 
-export const NEEDS_EXPORT_DATA = "Downloading live data needs a credential with the export_data permission. Run login with --export-data, or create a token with export_data for this project.";
+export const NEEDS_EXPORT_DATA = "Downloading live data needs a credential with export_data. Run konae login --browser --export-data --url <installation URL> --dir <folder>, or create a token with export_data for this project.";
 
 export async function downloadPackage(client: McpClient, deploymentId: string, directory: string, includeFolder = true) {
   let exported: { manifest: unknown; downloads: Record<string, Transfer>; folder?: Transfer };
@@ -79,7 +80,7 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
     const downloaded = await downloadPackage(client, remote.deployment.id, scratch);
     const manifest = downloaded.manifest;
     if (!downloaded.folderFile) throw new Error("The export has no app folder download.");
-    const sourceMetadata = await client.call<{ revision: number; project?: { id: string; name: string; slug: string; manifest: Record<string, unknown> } | null }>("project_sources_read", { projectId, metadataOnly: true });
+    const sourceMetadata = await client.call<{ revision: number; project?: { id: string; name: string; slug: string; manifest: Record<string, unknown>; directories?: unknown } | null }>("project_sources_read", { projectId, metadataOnly: true });
     if (manifest.sourcesRevision != null && sourceMetadata.revision !== manifest.sourcesRevision) throw new Error("Sources changed during pull. Run konae pull again.");
     if (sourceMetadata.project && sourceMetadata.project.id !== projectId) throw new Error("The exported sources do not match this project.");
     const folderEntries = readTar(new Uint8Array(await readFile(downloaded.folderFile)));
@@ -121,6 +122,11 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, entry.contents);
     }
+    const declaredDirectories = sourceMetadata.project?.directories ?? remoteSettings.directories ?? [];
+    if (!Array.isArray(declaredDirectories) || !declaredDirectories.every((directory) => typeof directory === "string" && sourcePathHeld(directory))) {
+      throw Error("The exported source directories are invalid.");
+    }
+    for (const directory of declaredDirectories) await mkdir(path.join(stagedApp, directory), { recursive: true });
     const stagedDist = path.join(scratch, "dist");
     await mkdir(stagedDist, { recursive: true });
     for (const entry of artifactEntries) {
@@ -137,23 +143,27 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
         await writeFile(target, entry.contents);
       }
     }
-    const source = sourceFilesFrom(await listFiles(stagedApp));
-    const digest = await sourceDigest(source);
-    const pulled: Pulled = { manifest, from, at: Date.now(), snapshotId: randomUUID(), sourcesRevision: manifest.sourcesRevision ?? 0, sourceDigest: digest };
+    const incoming = await readSourceTree(stagedApp);
+    const fingerprint = await fingerprintSourceTree(incoming);
+    const pulled: Pulled = { manifest, from, at: Date.now(), snapshotId: randomUUID(), sourcesRevision: manifest.sourcesRevision ?? 0, sourceDigest: fingerprint.sourceDigest };
     const target = path.join(root, PULL_DIRECTORY);
     const currentApp = path.join(root, "app");
     const markerPath = path.join(root, ".konae/source-revision.json");
-    let marker: { sourceDigest?: string; settingsDigest?: string; installation?: string; projectId?: string } | undefined;
+    let marker: { sourceDigest?: string; treeDigest?: string; settingsDigest?: string; installation?: string; projectId?: string } | undefined;
     try { marker = JSON.parse(await readFile(markerPath, "utf8")) as typeof marker; } catch { marker = undefined; }
     if (!matchesSourceRevisionScope(marker, from, projectId)) marker = undefined;
-    let localAppDigest: string | undefined;
-    try { localAppDigest = await sourceDigest(sourceFilesFrom(await listFiles(currentApp))); } catch { localAppDigest = undefined; }
-    let localSettingsDigest: string | undefined;
-    try { localSettingsDigest = settingsDigest(JSON.parse(await readFile(path.join(root, SETTINGS_FILE), "utf8"))); } catch { localSettingsDigest = undefined; }
-    const incomingDigest = pulled.sourceDigest;
-    const cleanApp = localAppDigest !== undefined && (localAppDigest === marker?.sourceDigest || localAppDigest === incomingDigest);
+    const local = await readSourceTree(currentApp).catch(() => undefined);
+    let cleanApp = false;
+    if (local) {
+      const current = await fingerprintSourceTree(local);
+      const retainedDirectories = new Set([...directoriesForFiles(local.files), ...incoming.directories]);
+      const legacyBaseline = marker?.treeDigest === undefined && current.sourceDigest === marker?.sourceDigest
+        && local.directories.every((directory) => retainedDirectories.has(directory));
+      cleanApp = current.treeDigest === marker?.treeDigest || current.treeDigest === fingerprint.treeDigest || legacyBaseline;
+    }
     let localSettings: unknown;
     try { localSettings = JSON.parse(await readFile(path.join(root, SETTINGS_FILE), "utf8")); } catch { localSettings = undefined; }
+    const localSettingsDigest = localSettings === undefined ? undefined : settingsDigest(localSettings);
     const localModuleDecision = settingsMatchAfterLocalModuleDecision(localSettings, remoteSettings);
     const cleanSettings = localSettingsDigest !== undefined && (localSettingsDigest === marker?.settingsDigest || localSettingsDigest === remoteSettingsDigest || localModuleDecision);
     const cleanToReplace = cleanApp && cleanSettings;
@@ -168,7 +178,7 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
     const stagedSettings = path.join(root, `.settings-pull-staged-${nonce}`);
     let movedApp = false; let installedApp = false; let movedSettings = false; let installedSettings = false; let movedPull = false; let installedPull = false; let movedMarker = false; let installedMarker = false;
     if (cleanToReplace) {
-      await writeFile(stagedMarker, JSON.stringify({ ...sourceRevisionScope(from, projectId), sourcesRevision: pulled.sourcesRevision, sourceDigest: pulled.sourceDigest, settingsDigest: remoteSettingsDigest }, null, 2), { mode: 0o600 });
+      await writeFile(stagedMarker, JSON.stringify({ ...sourceRevisionScope(from, projectId), sourcesRevision: pulled.sourcesRevision, ...fingerprint, settingsDigest: remoteSettingsDigest }, null, 2), { mode: 0o600 });
       await writeFile(stagedSettings, remoteSettingsBytes, { mode: 0o600 });
     }
     try {
@@ -275,21 +285,6 @@ async function renameDirectory(from: string, to: string) {
 }
 
 async function exists(file: string) { try { await stat(file); return true; } catch { return false; } }
-
-async function listFiles(directory: string): Promise<[string, Uint8Array][]> {
-  const files: [string, Uint8Array][] = [];
-  const pending = [directory];
-  while (pending.length) {
-    const current = pending.pop()!;
-    for (const entry of await readdir(current, { withFileTypes: true })) {
-      if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) pending.push(full);
-      else if (entry.isFile()) files.push([path.relative(directory, full).split(path.sep).join("/"), new Uint8Array(await readFile(full))]);
-    }
-  }
-  return files;
-}
 
 export async function readPulled(root: string): Promise<Pulled | undefined> {
   let text: string;

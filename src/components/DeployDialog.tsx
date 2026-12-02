@@ -17,6 +17,7 @@ type Props = {
   project: MiniAppProject;
   deployment: DeploymentReceipt | null;
   publishing: boolean;
+  awaitingReadback?: boolean;
   error: string;
   errorCode?: string;
   session: OwnerSession;
@@ -79,7 +80,7 @@ function setsSecret(code: string | undefined): boolean {
   return code !== undefined && refusalCodes().includes(code as RefusalCode) && hintOf(code as RefusalCode).tool === "secret_set";
 }
 
-export function DeployDialog({ project, deployment, publishing, error, errorCode, session, signInHref, onClose, onDeploy, onEditAuth, current = null, onOpenUsers, onOpenIntegrations, onOpenAppSettings, onOpenActions, unchanged = null, ownerEmail }: Props) {
+export function DeployDialog({ project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onEditAuth, current = null, onOpenUsers, onOpenIntegrations, onOpenAppSettings, onOpenActions, unchanged = null, ownerEmail }: Props) {
   const republish = Boolean(current);
   const [chosenVisibility, setVisibility] = useState<DeploymentVisibility>(project.manifest.visibility);
   const visibility = republish ? project.manifest.visibility : chosenVisibility;
@@ -108,7 +109,7 @@ export function DeployDialog({ project, deployment, publishing, error, errorCode
       footer={deployment ? undefined : <>
         {signedOut && <p className="publish-footnote"><KeyRound size={13} aria-hidden="true" /> Sign in as the owner to deploy. You come back to this app.</p>}
         <Button onClick={onClose}>Cancel</Button>
-        {signedOut ? (
+        {awaitingReadback ? null : signedOut ? (
           <a className="ui-button ui-button-md ui-button-primary deploy-confirm" href={signInHref}><KeyRound size={14} /> Sign in to deploy</a>
         ) : (
           <Button
@@ -125,7 +126,10 @@ export function DeployDialog({ project, deployment, publishing, error, errorCode
       </>}
     >
       {deployment ? (
-        <PublishedState deployment={deployment} ownerEmail={ownerEmail} busy={publishing} onClose={onClose} onOpenUsers={onOpenUsers} onOpenAppSettings={onOpenAppSettings} />
+        <>
+          <PublishedState deployment={deployment} ownerEmail={ownerEmail} busy={publishing} onClose={onClose} onOpenUsers={onOpenUsers} onOpenAppSettings={onOpenAppSettings} />
+          {awaitingReadback && error && <div className="ui-dialog-body" ref={errorRef} tabIndex={-1}><Alert tone="danger">{error}</Alert></div>}
+        </>
       ) : (
         <div className="ui-dialog-body publish-body">
           {refusal ? (

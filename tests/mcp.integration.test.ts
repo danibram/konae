@@ -35,7 +35,7 @@ async function setPolicy(client: McpClient, projectId: string, policy: { mode: s
 function invitationCode() {
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))), KONAE_DATA_DIR: root };
   const created = Bun.spawnSync(["kernel-rs/target/debug/konae", "owner-code-create"], { env });
-  expect(created.exitCode).toBe(0);
+  expect(created.exitCode, created.stderr.toString()).toBe(0);
   return created.stdout.toString().match(/shown once: (\S+)/)![1];
 }
 
@@ -58,7 +58,11 @@ beforeAll(async () => {
   url = `http://127.0.0.1:${port}`;
   await startKernel();
   const first = await owner("alice@owner.test"); alice = first.client; aliceCookie = first.cookie;
-  bob = (await owner("bob@owner.test", { code: invitationCode() })).client;
+  kernel.kill();
+  await kernel.exited;
+  const code = invitationCode();
+  await startKernel();
+  bob = (await owner("bob@owner.test", { code })).client;
 }, 120_000);
 
 async function startKernel() {
@@ -300,12 +304,14 @@ describe("authenticated MCP", () => {
       } }),
     };
     const artifact = { version: 1, entrypoint: "index.html", files: { "index.html": files["index.html"] }, serverArtifact };
-    const { plan } = await publishProject(alice, project, () => ({
-      project: { ...project, files },
-      visibility: "public",
-      artifact,
-      initialModules: { functions: { on: false }, actions: { on: false }, auth: { on: false } },
-    }), async () => true, undefined, undefined, 0);
+    const { plan } = await publishProject(alice, {
+      project,
+      prepare: () => ({
+        sources: { files }, visibility: "public", artifact, observedSourcesRevision: 0,
+        initialModules: { functions: { on: false }, actions: { on: false }, auth: { on: false } },
+      }),
+      confirm: async () => true,
+    });
     expect(plan.firstRelease).toBe(true);
     expect(await alice.call("modules_read", { projectId: id })).toMatchObject({ modules: {
       functions: { state: { on: true }, current: { functions: ["cleanup"], crons: ["cleanup"] } },
@@ -945,7 +951,7 @@ describe("authenticated MCP", () => {
   test("owner discovery, can maps and project grants match each credential scope", async () => {
     const projectId = "owner_scope_proof";
     const otherProjectId = "owner_scope_other";
-    await alice.call("project_create", { projectId, name: "Scope proof" });
+    await release(projectId);
     await alice.call("project_create", { projectId: otherProjectId, name: "Other scope" });
     const inspect = async (scope: string) => {
       const { token } = await alice.call<{ token: string }>("token_create", { scopes: [scope], projectIds: [projectId], ttlSeconds: 60 });
@@ -980,6 +986,12 @@ describe("authenticated MCP", () => {
     expect(exportData.tools.map((tool) => tool.name)).toContain("project_export");
     await expect(read.request("tools/call", { name: "project_inspect", arguments: { projectId: otherProjectId } })).resolves.toMatchObject({ result: { isError: true, content: [expect.objectContaining({ text: expect.stringContaining("outside this token's grants") })] } });
     await expect(write.request("tools/call", { name: "project_create", arguments: { projectId: "new_from_scoped_token", name: "No grant" } })).resolves.toMatchObject({ result: { isError: true, content: [expect.objectContaining({ text: expect.stringContaining("outside this token's grants") })] } });
+    for (const [credential, module, missingScope] of [[users, "files", "publish"], [publish, "auth", "manage_users"]] as const) {
+      expect(credential.tools.map((tool) => tool.name)).toContain("module_set");
+      await expect(credential.request("tools/call", { name: "module_set", arguments: { projectId, module } })).resolves.toMatchObject({
+        result: { isError: true, content: [expect.objectContaining({ text: expect.stringContaining(`Permission denied for ${missingScope}.`) })] },
+      });
+    }
   });
 
   test("platform_describe derives runtime discovery, and a private Server Action needs its app session", async () => {
@@ -1069,7 +1081,11 @@ describe("authenticated MCP", () => {
     };
     const request = payload(grantedId);
     const inspected = await scoped.call<{ sourcesRevision: number }>("project_inspect", { projectId: grantedId });
-    await publishProject(publishingClient, request.project, () => request, async () => true, () => {}, undefined, inspected.sourcesRevision);
+    await publishProject(publishingClient, {
+      project: request.project,
+      prepare: () => ({ ...request, sources: request.project, observedSourcesRevision: inspected.sourcesRevision }),
+      confirm: async () => true,
+    });
     expect(uploads).toHaveLength(2);
     for (const transferId of uploads) {
       await expect(scoped.cancel(transferId)).resolves.toMatchObject({ ok: true });
@@ -1335,7 +1351,7 @@ describe("authenticated MCP", () => {
     await expect(member.call("auth_session")).rejects.toThrow();
     expect(await setPolicy(manager, receipt.id, { mode: "closed", allowlist: [] })).toMatchObject({ mode: "closed" });
 
-    const audit = new Database(path.join(root, "mcp.sqlite"));
+    const audit = new Database(path.join(root, "konae.sqlite"), { readwrite: true });
     const rows = audit.query("SELECT tool, target, ok FROM audit WHERE tool LIKE 'app_%' AND target = ?1").all(receipt.id) as Array<{ tool: string; ok: number }>;
     audit.close();
     expect(new Set(rows.map((row) => row.tool))).toEqual(new Set(["app_invitations_create", "app_users_list", "app_invitations_list", "app_user_suspend"]));
@@ -1431,7 +1447,7 @@ describe("authenticated MCP", () => {
     for (const visibility of ["public", "private", "public"]) await other.call("files_update", { fileId: savedId, visibility });
     await other.call("files_delete", { fileId: savedId });
     await expect(other.call("files_delete", { fileId: savedId })).rejects.toThrow("File not found.");
-    const db = new Database(path.join(root, "mcp.sqlite"));
+    const db = new Database(path.join(root, "konae.sqlite"), { readwrite: true });
     try {
       expect(db.query("SELECT COUNT(*) AS n FROM audit WHERE actor LIKE 'runtime:%' AND tool NOT IN ('files_upload', 'files_delete')").get()).toEqual({ n: 0 });
       expect(db.query("SELECT COUNT(*) AS n, SUM(ok) AS ok FROM audit WHERE actor LIKE 'runtime:%' AND tool = 'files_upload' AND target = ?1").get(receipt.id)).toEqual({ n: 1, ok: 1 });

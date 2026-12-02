@@ -27,9 +27,7 @@ export type ContractOutput =
     unnamed: { expression: string }[];
   }
   | { kind: "changes"; fields: ["changes", "lastInsertId"] }
-  /** Reserved for actions that record a Signal (ADR-0010). The generator does not write it yet. */
   | { kind: "signal"; signal: string }
-  /** A call action: the Kernel queued the request (ADR-0013). */
   | { kind: "queued"; fields: ["callId", "queued"] };
 
 export type ContractCall = {
@@ -243,7 +241,9 @@ export function unnamedWarning(action: string, expression: string): string {
 const CALL_ANSWER = "{ ok, status, error, body, input }: ok is true for a 2xx answer, status is the HTTP status or null, error is the Kernel's error kind or null, body is the answer parsed as JSON or null, input is the call's own inputs";
 
 function contractCall(call: CallDeclaration): ContractCall {
-  const auth = call.auth && ("key" in call.auth ? { key: call.auth.key } : { secret: call.auth.secret, header: call.auth.header, scheme: SIGNATURE_SCHEME });
+  const auth = call.auth && (call.auth.kind === "bearer"
+    ? { key: call.auth.secretName }
+    : { secret: call.auth.secretName, header: call.auth.header, scheme: SIGNATURE_SCHEME });
   return {
     method: call.method, url: call.url, body: { ...call.body },
     ...(auth ? { auth } : {}),
