@@ -92,19 +92,37 @@ export class McpClient {
     }
   }
 
-  async download(transfer: Transfer, signal?: AbortSignal): Promise<Uint8Array> {
+  async download(transfer: Transfer, signal?: AbortSignal, { parallel = false } = {}): Promise<Uint8Array> {
     try {
       if (!Number.isSafeInteger(transfer.size) || transfer.size < 0 || transfer.size > 32 * 1024 * 1024) throw new McpError("Invalid MCP download size.");
-      blockLimit(transfer);
+      const blockBytes = blockLimit(transfer);
       const bytes = new Uint8Array(transfer.size);
-      let offset = 0;
-      while (offset < transfer.size) {
-        const block = await this.call<{ data: string; offset: number; nextOffset: number }>("transfer_read", { transferId: transfer.transferId, offset }, signal);
-        const data = decodeBase64(block.data);
-        if (block.offset !== offset || !data.length || data.length > blockLimit(transfer) || block.nextOffset !== offset + data.length || block.nextOffset > bytes.length) throw new McpError("Invalid MCP download block.");
-        bytes.set(data, offset);
-        offset = block.nextOffset;
+      const fill = async (start: number, end: number) => {
+        let offset = start;
+        while (offset < end) {
+          signal?.throwIfAborted();
+          const block = await this.call<{ data: string; offset: number; nextOffset: number }>("transfer_read", { transferId: transfer.transferId, offset }, signal);
+          const data = decodeBase64(block.data);
+          if (block.offset !== offset || !data.length || data.length > blockBytes || block.nextOffset !== offset + data.length || block.nextOffset > bytes.length) throw new McpError("Invalid MCP download block.");
+          bytes.set(data.subarray(0, end - offset), offset);
+          offset = block.nextOffset;
+        }
+      };
+      if (parallel && bytes.length > blockBytes) {
+        const batchBytes = 3 * blockBytes;
+        for (let start = 0; start < bytes.length; start += batchBytes) {
+          const end = Math.min(start + batchBytes, bytes.length);
+          const reads: Promise<void>[] = [];
+          for (let offset = start; offset < end; offset += blockBytes) {
+            reads.push(fill(offset, Math.min(offset + blockBytes, end)));
+          }
+          const failure = (await Promise.allSettled(reads)).find((read) => read.status === "rejected");
+          if (failure) throw failure.reason;
+        }
+      } else {
+        await fill(0, bytes.length);
       }
+      signal?.throwIfAborted();
       if (await checksum(bytes) !== transfer.sha256) throw new McpError("MCP download checksum mismatch.");
       return bytes;
     } finally {

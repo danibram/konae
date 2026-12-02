@@ -140,6 +140,10 @@ test("a generated scripts/build.mjs builds its folder", () => {
     expect(execFileSync("node", ["scripts/build.mjs"], { cwd: root, encoding: "utf8" })).toContain("Built dist/");
     expect(readFileSync(path.join(root, "dist/index.html"), "utf8")).toContain("Folder");
     expect(readFileSync(path.join(root, "dist/app.js"), "utf8")).toContain("dataset.ready");
+    rmSync(path.join(root, "app/app.js"));
+    writeFileSync(path.join(root, "app/index.html"), "<main>HTML only</main>");
+    execFileSync("node", ["scripts/build.mjs"], { cwd: root });
+    expect(readFileSync(path.join(root, "dist/index.html"), "utf8")).toContain("<main>HTML only</main>");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -163,9 +163,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }, [loaded]);
   const [project, setProject] = useState(() => initialWorkspace.projects.find((item) => item.id === initialWorkspace.activeProjectId) ?? initialWorkspace.projects[0] ?? cloneStarter());
   const [previewProject, setPreviewProject] = useState(project);
+  const appliedPreview = previewProject.id === project.id ? previewProject : null;
   const [loadingProjectId, setLoadingProjectId] = useState("");
   const [projectLoadError, setProjectLoadError] = useState("");
   const [previewEpoch, setPreviewEpoch] = useState(0);
+  const [failedPreviewProjectId, setFailedPreviewProjectId] = useState("");
   const [route, setRoute] = useState(() => {
     const requested = parseRoute(window.location.pathname);
     if (requested.screen !== "editor" || loaded.projects.some((item) => item.id === requested.projectId)) return requested;
@@ -244,12 +246,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const hostLifecycle = hostLifecycleRef.current.lifecycle;
   useEffect(() => hostLifecycle.retain(), [hostLifecycle]);
   useEffect(() => {
+    if (!appliedPreview) return;
     void hostLifecycle.updateAppliedSource({
-      schema: previewProject.files["schema.sql"],
-      actions: previewProject.files["actions.json"],
-      fileAccess: previewProject.modules?.files?.fileAccess as "app-users" | undefined,
+      schema: appliedPreview.files["schema.sql"],
+      actions: appliedPreview.files["actions.json"],
+      fileAccess: appliedPreview.modules?.files?.fileAccess as "app-users" | undefined,
     });
-  }, [hostLifecycle, previewProject.files["schema.sql"], previewProject.files["actions.json"], previewProject.modules?.files?.fileAccess]);
+  }, [hostLifecycle, appliedPreview?.files["schema.sql"], appliedPreview?.files["actions.json"], appliedPreview?.modules?.files?.fileAccess]);
   const workspaceRef = useRef({ projects, project, deployments, publishing });
   const synchronized = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
   const serverSnapshots = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
@@ -706,6 +709,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const compilePreviewSnapshot = async (snapshot: MiniAppProject): Promise<MiniAppProject | null> => {
     const version = ++previewBuildVersion.current;
+    setFailedPreviewProjectId("");
     setOperationError("");
     try {
       const compiled = await compileProjectInBrowser(snapshot);
@@ -715,7 +719,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         files: { ...snapshot.files, "index.html": compiled.body, "styles.css": compiled.styles, "app.js": compiled.script },
       };
     } catch (error) {
-      if (version === previewBuildVersion.current) setOperationError(`Build failed: ${error instanceof Error ? error.message : String(error)}`);
+      if (version === previewBuildVersion.current) {
+        setFailedPreviewProjectId(snapshot.id);
+        setOperationError(`Build failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
       return null;
     }
   };
@@ -727,6 +734,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const invalidateProjectSelection = () => {
     projectSelectionVersion.current++;
+    previewBuildVersion.current++;
     activeProjectSelection.current = null;
     retryLoadController.current?.abort();
     retryLoadController.current = null;
@@ -1740,7 +1748,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     && hostLifecycle.isProposalReady(proposalPreview.id)
     ? proposalPreview
     : null;
-  const activePreviewProject = activeProposalPreview?.project ?? previewProject;
+  const activePreviewProject = activeProposalPreview?.project ?? appliedPreview;
   const activeRuntimeHost = activeProposalPreview ? hostLifecycle.proposalHost ?? hostLifecycle.appliedHost : hostLifecycle.appliedHost;
   const hostRef = useRuntimeBridge(previewFrame, activeRuntimeHost);
   const activePreviewId = activeProposalPreview?.id ?? project.id;
@@ -1748,7 +1756,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const proposalReady = Boolean(activeProposalPreview);
   const proposalError = proposalPreparation?.proposal === agentThread.state.proposal ? proposalPreparation.error : undefined;
 
-  const previewDocument = useMemo(() => createPreviewDocument(activePreviewProject), [activePreviewProject]);
+  const previewDocument = useMemo(() => activePreviewProject ? createPreviewDocument(activePreviewProject) : "", [activePreviewProject]);
   const previewDocumentKey = useMemo(() => documentFingerprint(previewDocument), [previewDocument]);
 
   const resetProject = () => {
@@ -2114,7 +2122,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   if (screen === "editor" && missing.some((item) => item.id === route.projectId)) return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>Could not open this app</h1><p role="alert">This app has no readable app/ source folder. The editor did not replace its files.</p><Button onClick={() => window.location.reload()}>Try again</Button><Button variant="secondary" onClick={goToProjects}>Projects</Button></section></div></main>;
 
   if (screen === "editor" && loadingProjectId === route.projectId) {
-    return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>{projectLoadError ? "Could not open this project" : "Opening project"}</h1>{projectLoadError ? <><p role="alert">{projectLoadError}</p><Button onClick={retryProjectLoad}>Try again</Button><Button variant="secondary" onClick={goToProjects}>Projects</Button></> : <p>Loading the app files…</p>}</section></div></main>;
+    return <main className="platform-page"><div className="platform-main"><section className="platform-card" aria-live="polite"><h1>{projectLoadError ? "Could not open this project" : "Opening project"}</h1>{projectLoadError ? <><p role="alert">{projectLoadError}</p><Button onClick={retryProjectLoad}>Try again</Button></> : <p>Loading the app files…</p>}<Button variant="secondary" onClick={goToProjects}>Back to Projects</Button></section></div></main>;
   }
 
   const signInHref = platformAccessHref(window.location.pathname);
@@ -2403,26 +2411,30 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             : <>This preview uses test rows. Deploy to give the app its own address and rows.</>}
         </p>
         {previewProblems.length > 0 && (
-          <section className="preview-problems" aria-label="Preview problems" aria-live="polite">
+          <section className="preview-problems" aria-label="Preview problems">
             <header>
               <CircleAlert size={13} />
-              <strong>{previewProblems.length} problem{previewProblems.length === 1 ? "" : "s"} in the preview</strong>
+              <strong aria-live="polite">{previewProblems.length} problem{previewProblems.length === 1 ? "" : "s"} in the preview</strong>
               <button onClick={() => runPreview()}><RefreshCw size={11} /> Rerun</button>
             </header>
-            <ul>
-              {previewProblems.slice(0, 4).map((problem, index) => (
-                <li key={`${problem.kind}:${index}`}>
-                  <em>{problemLabels[problem.kind]}</em>
-                  <span title={problem.stack || problem.message}>{problem.message}</span>
-                  {problem.count > 1 && <small>×{problem.count}</small>}
-                </li>
-              ))}
-            </ul>
-            {previewProblems.length > 4 && <p>{previewProblems.length - 4} more not shown.</p>}
+            <div className="preview-problem-details" role="region" aria-label="Problem details" tabIndex={0}>
+              <ul>
+                {previewProblems.slice(0, 4).map((problem, index) => (
+                  <li key={`${problem.kind}:${index}`}>
+                    <em>{problemLabels[problem.kind]}</em>
+                    <span title={problem.stack || problem.message}>{problem.message}</span>
+                    {problem.count > 1 && <small>×{problem.count}</small>}
+                  </li>
+                ))}
+              </ul>
+              {previewProblems.length > 4 && <p>{previewProblems.length - 4} more not shown.</p>}
+            </div>
           </section>
         )}
         <div className={`preview-canvas ${viewport}`}>
-          <iframe key={`${activePreviewId}:${previewEpoch}:${previewDocumentKey}`} ref={setPreviewFrame} title="Mini-app preview" sandbox="allow-scripts allow-forms" srcDoc={previewDocument} />
+          {activePreviewProject
+            ? <iframe key={`${activePreviewId}:${previewEpoch}:${previewDocumentKey}`} ref={setPreviewFrame} title="Mini-app preview" sandbox="allow-scripts allow-forms" srcDoc={previewDocument} />
+            : <div className="studio-empty" role="status">{failedPreviewProjectId === project.id ? "Preview is unavailable until the build succeeds." : "Preparing preview…"}</div>}
         </div>
       </div>
     ),
@@ -2509,7 +2521,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         />
       </nav>
 
-      <div className="stage-notices">
+      <div className="stage-notices" role="region" aria-label="Workspace notices" tabIndex={0}>
         {workspaceNotice && <Alert tone="danger" action={<Button size="sm" onClick={() => onWorkspaceNotice("")}>Dismiss</Button>}>{workspaceNotice}</Alert>}
         {operationError && <Alert tone="danger" action={<Button size="sm" onClick={() => setOperationError("")}>Dismiss</Button>}>{operationError}</Alert>}
         {sourceConflict && <Alert tone="warning" action={<Button size="sm" onClick={() => void reloadConflictingSources()}>Reload saved sources</Button>}>This app changed on another machine. Your draft is still here. Reload the saved sources to continue.</Alert>}

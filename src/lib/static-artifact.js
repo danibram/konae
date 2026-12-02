@@ -101,9 +101,10 @@ export function renderCapsuleDocument(input) {
   const { head, body } = splitFragmentHead(input.body);
   const runtime = input.runtime ? `<script ${runtimeScriptAttribute}>${escapeInlineScript(input.runtime)}</script>` : "";
   const reporter = input.reporter ? `<script data-konae-preview-reporter>${escapeInlineScript(input.reporter)}</script>` : "";
+  const bootstrap = runtime + reporter;
   return `<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${input.head ?? ""}${head}<style>${input.styles}</style></head>
-<body>${body}${runtime}${reporter}<script type="module">${escapeInlineScript(input.script)}</script></body></html>`;
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${input.head ?? ""}${input.bootstrapInHead ? bootstrap : ""}${head}<style>${input.styles}</style></head>
+<body>${body}${input.bootstrapInHead ? "" : bootstrap}<script type="module">${escapeInlineScript(input.script)}</script></body></html>`;
 }
 
 
@@ -324,7 +325,7 @@ export function resolveReference(raw, from) {
 }
 
 function* htmlElements(html) {
-  const visible = html.replace(/<!--[\s\S]*?-->/g, "");
+  const visible = html.replace(/<!--[\s\S]*?-->/g, (comment) => " ".repeat(comment.length));
   const lowercase = visible.toLowerCase();
   const tags = /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s=\/>]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?)*)\s*\/?>/g;
   let match;
@@ -338,8 +339,25 @@ function* htmlElements(html) {
       tags.lastIndex = close === -1 ? visible.length : close;
       if (tag === "style") style = visible.slice(start, tags.lastIndex);
     }
-    yield { tag, attributes, style };
+    yield { tag, attributes, style, start: match.index, end: match.index + match[0].length };
   }
+}
+
+export function rewriteScriptSources(html, source) {
+  const parts = [];
+  let cursor = 0;
+  for (const { tag, attributes, start, end } of htmlElements(html)) {
+    if (tag !== "script" || !attributes.src) continue;
+    const url = source(attributes.src);
+    if (url === undefined) continue;
+    const attribute = url.replace(/[&"]/g, (char) => char === "&" ? "&amp;" : "&quot;");
+    const opening = html.slice(start, end).replace(htmlAttribute, (match, name) =>
+      name.toLowerCase() === "src" ? 'src="' + attribute + '"' : match);
+    parts.push(html.slice(cursor, start), opening);
+    cursor = end;
+  }
+  parts.push(html.slice(cursor));
+  return parts.join("");
 }
 
 function* srcsetUrls(srcset) {
@@ -457,9 +475,11 @@ function walkCss(css, visit) {
   for (const match of clean.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) visit(match[1] ?? match[2] ?? "", "@import");
 }
 
+const htmlAttribute = /([^\s=\/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+
 function parseAttributes(source) {
   const attributes = {};
-  for (const match of source.matchAll(/([^\s=\/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+  for (const match of source.matchAll(htmlAttribute)) {
     const name = match[1].toLowerCase();
     if (!(name in attributes)) attributes[name] = decodeEntities(match[2] ?? match[3] ?? match[4] ?? "");
   }

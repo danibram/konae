@@ -64,7 +64,7 @@ export async function runPreviewTest(project: MiniAppProject, applied: MiniAppRu
       window.addEventListener("message", receive);
       timer = setTimeout(() => { channel.port1.close(); reject(new Error("Preview test timed out. The candidate did not finish its steps.")); }, 25_000);
     });
-    const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; form-action \'none\'; base-uri \'none\'">';
+    const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' data:; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; form-action \'none\'; base-uri \'none\'">';
     frame.srcdoc = createPreviewDocument({ ...project, files: { ...project.files, "index.html": compiled.body, "styles.css": compiled.styles, "app.js": compiled.script } }, testDriver).replace(/<head>/i, `<head>${policy}`);
     document.body.appendChild(frame);
     disconnect = connectPreviewFrame(frame, host);
@@ -85,8 +85,8 @@ const testDriver = String.raw`
 ;(() => {
   const pending = new Set();
   const actions = [];
-  const call = miniapp.actions.call;
-  miniapp.actions.call = (name, input = {}) => {
+  const call = window.miniapp?.actions.call;
+  if (call) miniapp.actions.call = (name, input = {}) => {
     const entry = { name, input, ok: false };
     actions.push(entry);
     const request = call(name, input).then(result => { entry.ok = true; entry.result = result; return result; }, error => { entry.error = error.message; throw error; });
@@ -122,6 +122,7 @@ const testDriver = String.raw`
       const entry = {step, ok:false}; results.push(entry);
       try {
         if (step.op === 'action') {
+          if (!call) throw new Error('This app has no Preview SDK.');
           try {
             entry.result = await miniapp.actions.call(step.name, step.input || {});
             if (step.expectedError) throw new Error('Expected a refusal, but the action succeeded.');

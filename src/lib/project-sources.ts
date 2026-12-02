@@ -165,7 +165,7 @@ export class ProjectSources {
   }
 
   private async downloadSources(projectId: string, transfer: NonNullable<SourceResult["transfer"]>, signal?: AbortSignal): Promise<MiniAppProject> {
-    const bytes = await this.client.download(transfer, signal);
+    const bytes = await this.client.download(transfer, signal, { parallel: true });
     const project = JSON.parse(new TextDecoder().decode(bytes)) as MiniAppProject;
     if (project.id !== projectId) throw new Error("The saved source does not match its project.");
     return project;

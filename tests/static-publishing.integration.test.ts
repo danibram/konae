@@ -114,6 +114,21 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
+test("an HTML-only Capsule builds, publishes through Owner MCP and serves its page and CSS", async () => {
+  const projectId = "static_html_only";
+  const folder = await capsuleOnDisk(projectId, {
+    "index.html": "<title>HTML only</title><main>Static Capsule</main>",
+    "styles.css": "main { color: green; }",
+  });
+  const { artifact } = await buildLocal(folder);
+  await release(projectId, artifact);
+  const response = await get(projectId, "/");
+  expect(response.status).toBe(200);
+  const markup = await response.text();
+  expect(markup).toContain("<main>Static Capsule</main>");
+  expect(markup).toContain("main { color: green; }");
+});
+
 test("the Konae home without its docs builds and publishes with only Search listing on", async () => {
   const folder = path.join(root, "konae-home-folder");
   const settings = await initLocal(folder, { name: "Konae home" });

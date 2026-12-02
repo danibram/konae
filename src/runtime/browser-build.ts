@@ -6,7 +6,7 @@ import type { MiniAppProject } from "../lib/types";
 import { normalizeProjectPath } from "../lib/project-files";
 import { sourceBytes, sourceContents, textFiles } from "../lib/source-files";
 import { hostedRuntime, type BuildArtifact } from "./artifact";
-import { appEntry, assembleStaticArtifact, resolveReference, servedPath } from "../lib/static-artifact.js";
+import { appEntry, assembleStaticArtifact, isDocument, resolveReference, rewriteScriptSources, runtimeFile, servedPath } from "../lib/static-artifact.js";
 import { sdkRequired } from "../lib/module-use";
 import { nodeCompatBuildError, nodeCompatGlobals, nodeCompatPlugin } from "../lib/node-compat.js";
 import { actionsModuleBody } from "../sdk/functions";
@@ -22,11 +22,12 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
     validateFunctionSources(manifest, project.files);
     validateFunctions(manifest, context);
   }
+  const files = textFiles(project);
   const artifact = await assembleStaticArtifact({
     paths: Object.keys(project.files),
     read: async (path) => sourceContents(project, path),
-    compile: () => compileProjectInBrowser({ ...project, modules }, { release: true }),
-    bundle: async (path) => bundleInBrowser(project, textFiles(project), path, true),
+    compile: () => compileAppEntry(project, files, true),
+    bundle: (path) => bundleInBrowser(project, files, path, true),
     runtime: hostedRuntime,
     sdk: sdkRequired(context.modules, project.files, project.manifest.visibility as string | undefined),
     routing: project.manifest.routing,
@@ -35,7 +36,7 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
   validateFunctions(manifest, { ...context, staticPaths: Object.keys(artifact.files) });
   const bundles: Record<string, string> = {};
   for (const [name, fn] of Object.entries(manifest.functions)) {
-    const bundle = await bundleInBrowser(project, textFiles(project), fn.entry, true, true, name, actionsModuleBody());
+    const bundle = await bundleInBrowser(project, files, fn.entry, true, true, name, actionsModuleBody());
     Object.defineProperty(bundles, name, { value: bundle.script, enumerable: true });
   }
   const serverArtifact: ServerArtifact = { version: 1, abi: FUNCTIONS_ABI, manifest, bundles };
@@ -43,24 +44,39 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
   return { ...artifact, serverArtifact };
 }
 
-export async function compileProjectInBrowser(project: MiniAppProject, options: { release?: boolean } = {}): Promise<{ body: string; styles: string; script: string }> {
-  const entrypoint = appEntry(Object.keys(project.files)) ?? "app.js";
-  const bundled = await bundleInBrowser(project, textFiles(project), entrypoint, options.release ?? false);
-  const compiled = {
-    body: project.files["index.html"] ?? "<main id=app></main>",
+async function compileAppEntry(project: MiniAppProject, files: Record<string, string>, release: boolean) {
+  const entrypoint = appEntry(Object.keys(project.files));
+  const bundled = entrypoint ? await bundleInBrowser(project, files, entrypoint, release) : { styles: "", script: "" };
+  return {
     styles: [project.files["styles.css"] ?? "", bundled.styles].filter(Boolean).join("\n"),
     script: bundled.script,
   };
-  await assembleStaticArtifact({
+}
+
+export async function compileProjectInBrowser(project: MiniAppProject): Promise<{ body: string; styles: string; script: string }> {
+  const body = project.files["index.html"] ?? project.files["public/index.html"] ?? "<main id=app></main>";
+  const files = textFiles(project);
+  let compiled: ReturnType<typeof compileAppEntry> | undefined;
+  const compile = () => compiled ??= compileAppEntry(project, files, false);
+  const artifact = await assembleStaticArtifact({
     paths: Object.keys(project.files),
     read: async (path) => sourceContents(project, path),
-    compile: async () => ({ styles: compiled.styles, script: compiled.script }),
-    bundle: async (path) => bundleInBrowser(project, textFiles(project), path, true),
+    compile,
+    bundle: (path) => bundleInBrowser(project, files, path, false),
     runtime: hostedRuntime,
     sdk: sdkRequired(project.modules, project.files, project.manifest.visibility as string | undefined),
     routing: project.manifest.routing,
   });
-  return compiled;
+  const previewBody = rewriteScriptSources(body, (raw) => {
+    const target = resolveReference(raw, "index.html");
+    if (!target) return undefined;
+    if (target === runtimeFile) return "data:text/javascript,";
+    if (!Object.hasOwn(artifact.files, target)) return undefined;
+    const script = artifact.files[target];
+    const base64 = artifact.encodings?.[target] === "base64" ? script : bytesToBase64(new TextEncoder().encode(script));
+    return `data:text/javascript;charset=utf-8;base64,${base64}`;
+  });
+  return { body: previewBody, ...(isDocument(body) ? { styles: "", script: "" } : await compile()) };
 }
 
 async function bundleInBrowser(project: MiniAppProject, files: Record<string, string>, entrypoint: string, release = false, server = false, functionName = entrypoint, actionsSource?: string): Promise<{ script: string; styles: string }> {
@@ -93,7 +109,7 @@ async function bundleInBrowser(project: MiniAppProject, files: Record<string, st
     }
   }
   const script = outputFiles.find((file) => file.path.endsWith(".js"))?.text;
-  if (!script) throw new Error("The browser builder did not produce JavaScript.");
+  if (script === undefined) throw new Error("The browser builder did not produce JavaScript.");
   return { script, styles: outputFiles.find((file) => file.path.endsWith(".css"))?.text ?? "" };
 }
 
