@@ -339,7 +339,7 @@ If the live store already uses S3, stop the Kernel and run `files-migrate --to l
 
 `files-store.json` in the data directory records the store identity. A Kernel whose settings name another store refuses to start. Every S3 upload uses `<app id>/<file id>` at the bucket root. `files-migrate` moves the bytes between the data directory and the bucket the settings name.
 
-Before upgrading a bucket with uploads under `files/`, copy each `files/<app id>/<file id>` object to `<app id>/<file id>` and verify the bytes at the destination. Keep the originals until the upgrade has passed a read-back. An S3 installation with confirmed app packages also republishes their verified blobs at the root on recovery.
+Before upgrading a bucket with uploads under `files/`, stop the Kernel and run `files-migrate --to s3` with the same bucket settings. The command keeps the old prefix in `files-store.json`, copies indexed files to the root, and checks each destination against the old bytes before it records the new format. If the command stops partway through, rerun it. It checks earlier copies before continuing. Keep the old objects until the command succeeds and a read-back works. An S3 installation with confirmed app packages may already have restored verified blobs at the root. The command checks those indexed blobs and keeps them.
 
 ```sh
 KONAE_DATA_DIR=/data konae files-migrate --to s3
@@ -348,7 +348,7 @@ KONAE_DATA_DIR=/data konae files-migrate --to local
 
 `files-migrate` copies every indexed file, reads each back and compares its SHA-256, and records the new store. Only then does it remove the old copies. A missing file or a mismatch stops it before anything switches.
 
-An upload writes its bytes before its index entry, and a delete removes the entry first. So a crash can leave bytes that no index names. `files-reconcile` removes those once they are an hour old, and `--dry-run` only counts them.
+An upload writes its bytes before its index entry, and a delete removes the entry first. So a crash can leave bytes that no index names. `files-reconcile` removes those once they are an hour old, and `--dry-run` only counts them. It scans app folders on the data volume and apps registered in the installation storage catalog. A root key that only looks like an app ID does not authorize deletion. Each S3 upload carries `konae-owner=files-v1` object metadata. Recovery preserves that metadata when it republishes a file. Reconciliation checks the metadata before counting or deleting an orphan. Older objects without it remain in the bucket.
 
 A serving Kernel holds `kernel.lock` in the data directory, so both commands refuse while it runs. A Kernel started while `files-migrate` runs refuses to start.
 

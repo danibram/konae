@@ -368,10 +368,17 @@ pub async fn prepare_artifact(
     state: &crate::AppState,
     artifact: Option<&ServerArtifact>,
 ) -> Result<PreparedPin> {
+    prepare_artifact_for(&state.functions, artifact).await
+}
+
+pub(crate) async fn prepare_artifact_for(
+    runtime: &super::runtime::Runtime,
+    artifact: Option<&ServerArtifact>,
+) -> Result<PreparedPin> {
     let Some(artifact) = artifact else {
         return Ok(PreparedPin::default());
     };
-    if !state.functions.preparation_enabled() || artifact.bundles.is_empty() {
+    if !runtime.preparation_enabled() || artifact.bundles.is_empty() {
         return Ok(PreparedPin::default());
     }
     Ok(prepare_artifact_with(artifact, None)

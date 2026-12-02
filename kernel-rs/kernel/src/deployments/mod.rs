@@ -5,6 +5,13 @@ mod release;
 mod rebuild;
 mod lookup;
 mod records;
+mod candidate;
+mod failure;
+mod release_files;
+mod import_staging;
+pub(crate) mod publication;
+pub use publication::ProjectRelease;
+pub use release::deploy_project;
 
 pub use settings::{Deployment, Settings, Installed, ReleasedSettings, KERNEL_VERSION, is_private};
 pub use input::{DeployInput, ProjectInput, BuildArtifact};
@@ -15,7 +22,7 @@ pub use records::{persist_deployment, persist_folder_snapshot, persist_folder_sn
 #[cfg(test)]
 pub(crate) use release::FAILING_RELEASE_STEPS;
 #[cfg(test)]
-pub(crate) use release::swap_database_with;
+pub(crate) use release_files::swap_database_with;
 #[cfg(any(test, feature = "testing"))]
 pub use records::write_record_for_test;
 #[cfg(test)]
@@ -25,4 +32,4 @@ pub(crate) use records::{Recorded, persist_settings_and_record};
 pub use validation::{validate_import_release, validate_release};
 pub(crate) use validation::validate_published_release;
 
-pub(crate) use release::stage_import_release;
+pub(crate) use import_staging::stage_import_release;

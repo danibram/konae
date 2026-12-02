@@ -1,8 +1,10 @@
-# StarlingMonkey parity tests
+# Functions runner parity
 
-Use the [runtime contract](../../../docs/architecture/functions-wasm-runtime-contract.md) for author behavior, diagnostic bounds and measurements. Compare the IPC/2 spike at `76d98e32` with a matched IPC/3 Kernel and runner at `0e3bf8e9`. Test production with the IPC/3 StarlingMonkey runner and Kernel from the same build. A mixed pair only verifies ABI mismatch handling.
+The [Functions CI workflow](../../../.github/workflows/functions-runner.yml) runs the same exported app with StarlingMonkey and deno_core from a single image on each Linux architecture. The `functions-parity-*` artifacts record the Kernel version, Functions IPC ABI, image ID, binary hashes and common cases that passed. The two jobs also check processor-specific startup and isolation. The deno_core export runs with development polling. See the [runtime contract](../../../docs/architecture/functions-wasm-runtime-contract.md) for the public contract and diagnostics.
 
-The table records the cases proposed during the IPC/2 spike. For the current app contract, read [Server functions](../../../docs/functions.md). The [Functions CI workflow](../../../.github/workflows/functions-runner.yml) runs the preparer, both worker suites, and Linux export checks with the current IPC/3 binaries.
+## Historical cases
+
+The table records cases proposed during the IPC/2 spike at `76d98e32` and the move to IPC/3 at `0e3bf8e9`. Check the CI reports for the cases and ABI verified on a current build. [Server functions](../../../docs/functions.md) describes the current app contract.
 
 | Test | Input and expected result | Baseline and implementation |
 | --- | --- | --- |

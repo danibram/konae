@@ -7,6 +7,7 @@ use std::{
 };
 
 const DIRECTORY: &str = ".copy-operations";
+pub(crate) const PUBLISHING_APP: &str = "installing the database, sources and release record";
 
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -76,6 +77,14 @@ impl Pending {
 }
 
 pub(crate) fn retire_recovered_mail(root: &Path) -> Result<()> {
+    retire_phase(root, "delivering mail and recording the provider outcome")
+}
+
+pub(crate) fn retire_recovered_publications(root: &Path) -> Result<()> {
+    retire_phase(root, PUBLISHING_APP)
+}
+
+fn retire_phase(root: &Path, phase: &str) -> Result<()> {
     let directory = root.join(DIRECTORY);
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
@@ -86,7 +95,7 @@ pub(crate) fn retire_recovered_mail(root: &Path) -> Result<()> {
         let path = entry?.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") { continue; }
         let record: Record = serde_json::from_slice(&fs::read(&path)?)?;
-        if record.phase == "delivering mail and recording the provider outcome" {
+        if record.phase == phase {
             fs::remove_file(path)?;
         }
     }
@@ -120,19 +129,26 @@ pub(crate) async fn action(
     action: &crate::ActionDefinition,
     work: impl Future<Output = axum::response::Response>,
 ) -> axum::response::Response {
+    confirm_action(state, app, name, action, work).await
+        .unwrap_or_else(|err| crate::error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))
+}
+
+pub(crate) async fn confirm_action<T>(
+    state: &crate::AppState,
+    app: &str,
+    name: &str,
+    action: &crate::ActionDefinition,
+    work: impl Future<Output = T>,
+) -> Result<T> {
     if action.kind != "mutation" || (action.signal.is_none() && action.notify.is_none()) {
-        return work.await;
+        return Ok(work.await);
     }
-    let result = async {
-        let pending = Pending::begin(
-            &state.data_root,
-            &format!("{app}/{name}"),
-            "writing the action row and its declared effects",
-        )?;
-        let response = crate::usage::confirmed_signals(work).await?;
-        pending.finish()?;
-        Ok::<_, anyhow::Error>(response)
-    }
-    .await;
-    result.unwrap_or_else(|err| crate::error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))
+    let pending = Pending::begin(
+        &state.data_root,
+        &format!("{app}/{name}"),
+        "writing the action row and its declared effects",
+    )?;
+    let outcome = crate::usage::confirmed_signals(work).await?;
+    pending.finish()?;
+    Ok(outcome)
 }
