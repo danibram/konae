@@ -106,6 +106,7 @@ impl S3Store {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn with_prefix(settings: S3Settings, key_prefix: String) -> Self {
         Self {
             client: s3_client(&settings),

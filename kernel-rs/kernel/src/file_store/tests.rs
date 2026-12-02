@@ -1,4 +1,3 @@
-use super::migration::convert_files_with_namespace;
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,92 +355,42 @@ async fn an_empty_local_store_can_adopt_s3_but_missing_indexed_bytes_cannot() {
 }
 
 #[tokio::test]
-async fn a_legacy_marker_cannot_change_s3_object_keys() {
-    let root = std::env::temp_dir().join(format!("konae-files-prefix-{}", uuid::Uuid::new_v4()));
+async fn s3_marker_checks_the_bucket_and_rejects_non_root_keys() {
+    let root = std::env::temp_dir().join(format!("konae-files-marker-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
-    let s3 = test_s3_store().await;
-    let mut marker = describe(Some(&s3.settings));
-    marker["prefix"] = "files/".into();
+    let settings = S3Settings {
+        endpoint: "http://127.0.0.1:1".into(),
+        region: "us-east-1".into(),
+        bucket: "fixture".into(),
+        access_key: "fixture".into(),
+        secret_key: "fixture-secret".into(),
+        path_style: true,
+    };
+    let wanted = describe(Some(&settings));
+    let mut marker = wanted.clone();
+    marker["prefix"] = "".into();
     write_marker(&root, &marker).await.unwrap();
-    let files = Files::open_with_namespace(&root, FileLimits::default(), Some(s3.settings.clone()), s3.key_prefix.clone()).await.unwrap();
-    let id = uuid::Uuid::new_v4().to_string();
-    put_bytes(files.store.as_ref(), &root, "app", &id, b"file bytes").await;
-    let object = s3.client.get_object().bucket(&s3.settings.bucket).key(format!("{}app/{id}", s3.key_prefix)).send().await.unwrap();
-    assert_eq!(object.body.collect().await.unwrap().into_bytes().as_ref(), b"file bytes");
-    for key in [format!("files/legacy/{id}"), "sqlite-wal/v1/installation/head".into(), "copies/example/manifest.json".into()] {
-        s3.client.put_object().bucket(&s3.settings.bucket).key(key).body(vec![1].into()).send().await.unwrap();
-    }
-    assert_eq!(s3.deployments().await.unwrap(), ["app"]);
-    let wrong_bucket = S3Settings { bucket: "another-bucket".into(), ..s3.settings.clone() };
-    assert!(Files::open(&root, FileLimits::default(), Some(wrong_bucket)).await.is_err());
-    std::fs::remove_dir_all(root).unwrap();
-    clean_test_s3(&s3).await;
-}
-
-#[tokio::test]
-async fn legacy_s3_marker_migrates_indexed_blobs_and_resumes_only_after_matching_bytes() {
-    let root = std::env::temp_dir().join(format!("konae-files-legacy-migrate-{}", uuid::Uuid::new_v4()));
-    let s3 = test_s3_store().await;
-    let old = S3Store::with_prefix(s3.settings.clone(), format!("{}files/", s3.key_prefix));
-    let app = uuid::Uuid::new_v4().to_string();
-    let (first, second) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
-    index(&root, &app, &[(&first, 5), (&second, 6)]);
-    put_bytes(&old, &root, &app, &first, b"first").await;
-    put_bytes(&old, &root, &app, &second, b"second").await;
-    let mut marker = describe(Some(&s3.settings));
-    marker["prefix"] = "files/".into();
-    write_marker(&root, &marker).await.unwrap();
-
-    put_bytes(&s3, &root, &app, &first, b"wrong").await;
-    assert!(convert_files_with_namespace(&root, &s3, &s3.settings, s3.key_prefix.clone()).await.unwrap_err().to_string().contains("differs between the old and new S3 keys"));
-    assert_eq!(read_marker(&root).await.unwrap(), Some(marker));
-    put_bytes(&s3, &root, &app, &first, b"first").await;
-    convert_files_with_namespace(&root, &s3, &s3.settings, s3.key_prefix.clone()).await.unwrap();
-    assert_eq!(read_marker(&root).await.unwrap(), Some(describe(Some(&s3.settings))));
-    assert_eq!(read_all(&s3, &app, &first).await.unwrap().unwrap(), b"first");
-    assert_eq!(read_all(&s3, &app, &second).await.unwrap().unwrap(), b"second");
-    let _ = std::fs::remove_dir_all(root);
-    clean_test_s3(&s3).await;
-}
-
-#[tokio::test]
-async fn legacy_marker_opens_after_confirmed_recovery_puts_indexed_blobs_at_root() {
-    let root = std::env::temp_dir().join(format!("konae-files-recovered-{}", uuid::Uuid::new_v4()));
-    let s3 = test_s3_store().await;
-    let app = uuid::Uuid::new_v4().to_string();
-    let id = uuid::Uuid::new_v4().to_string();
-    index(&root, &app, &[(&id, 8)]);
-    put_bytes(&s3, &root, &app, &id, b"restored").await;
-    let mut marker = describe(Some(&s3.settings));
-    marker["prefix"] = "files/".into();
-    write_marker(&root, &marker).await.unwrap();
-    Files::open_with_namespace(&root, FileLimits::default(), Some(s3.settings.clone()), s3.key_prefix.clone()).await.unwrap();
-    assert_eq!(read_marker(&root).await.unwrap(), Some(describe(Some(&s3.settings))));
-    let _ = std::fs::remove_dir_all(root);
-    clean_test_s3(&s3).await;
-}
-
-#[tokio::test]
-async fn legacy_root_marker_reopens_indexed_files_without_ownership_metadata() {
-    let root = std::env::temp_dir().join(format!("konae-files-legacy-root-{}", uuid::Uuid::new_v4()));
-    let s3 = test_s3_store().await;
-    let app = uuid::Uuid::new_v4().to_string();
-    let id = uuid::Uuid::new_v4().to_string();
-    index(&root, &app, &[(&id, 8)]);
-    s3.client.put_object().bucket(&s3.settings.bucket)
-        .key(format!("{}{app}/{id}", s3.key_prefix)).body(b"original".to_vec().into())
-        .send().await.unwrap();
-    assert!(!s3.owns_object(&app, &id).await.unwrap());
-    let wanted = describe(Some(&s3.settings));
-    let mut legacy = wanted.clone();
-    legacy["prefix"] = "".into();
-    write_marker(&root, &legacy).await.unwrap();
-
-    let files = Files::open_with_namespace(&root, FileLimits::default(), Some(s3.settings.clone()), s3.key_prefix.clone()).await.unwrap();
+    Files::open(&root, FileLimits::default(), Some(settings.clone()))
+        .await
+        .unwrap();
     assert_eq!(read_marker(&root).await.unwrap(), Some(wanted));
-    assert_eq!(read_all(files.store.as_ref(), &app, &id).await.unwrap().unwrap(), b"original");
+
+    let wrong_bucket = S3Settings {
+        bucket: "another-bucket".into(),
+        ..settings.clone()
+    };
+    assert!(Files::open(&root, FileLimits::default(), Some(wrong_bucket)).await.is_err());
+
+    marker["prefix"] = "old/".into();
+    write_marker(&root, &marker).await.unwrap();
+    let error = Files::open(&root, FileLimits::default(), Some(settings))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("unsupported S3 key layout"));
+    let persisted = std::fs::read(root.join(MARKER_FILE)).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&persisted).unwrap(), marker);
     std::fs::remove_dir_all(root).unwrap();
-    clean_test_s3(&s3).await;
 }
 
 #[tokio::test]
