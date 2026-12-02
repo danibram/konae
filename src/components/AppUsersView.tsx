@@ -74,7 +74,6 @@ export function AppUsersView({ projectId, deploymentId, visibility, onSetVisibil
 
   return (
     <section className="access-view" aria-label="App users">
-      {/* Inviting and the accounts it makes come first, as the everyday work. The policy and the Google set-up follow. */}
       {!deploymentId ? (
         <Card className="access-card">
           <EmptyState icon={<Users size={24} />} title="No app accounts yet" description="People create app accounts on the published app, never in this editor. Deploy the app to invite people and see their accounts here." />

@@ -53,7 +53,6 @@ pub struct ProjectInput {
 }
 
 impl ProjectInput {
-    /// The bytes of each file of `app/` the release carries.
     pub fn sources(&self) -> Result<sources::Files, String> {
         sources::decode(&self.files, &self.encodings)
     }

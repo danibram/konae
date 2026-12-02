@@ -1,12 +1,3 @@
-//! Dormant, owner-only transport for browser-owned Pi Durable 1.5.2 storage.
-//!
-//! This module stores the public StorageWrite records verbatim as ordered
-//! batches. It does not run Pi's harness or introduce a server-side scheduler.
-//! These tables live in the installation's mcp.sqlite root database, which is
-//! copied with the installation and is deliberately outside app-folder export.
-//! RawValue keeps opaque JSON slices intact across write, replay and download,
-//! including JSON-escaped lone UTF-16 code units.
-
 use super::*;
 use axum::{
     body::to_bytes,
@@ -21,6 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
 use sha2::{Digest, Sha256};
 
+mod effects;
+pub(super) use effects::{AgentExecution, guard_project_deletion};
+#[cfg(test)]
+use effects::AdmittedCall;
+
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
 const DETAIL_LIMIT: usize = 1024 * 1024;
 const OWNER_METADATA_LIMIT: i64 = 16 * 1024 * 1024;
@@ -29,9 +25,7 @@ const BLOB_LIMIT: usize = 20 * 1024 * 1024;
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 const SUPPORTED_FORMAT: i64 = 1;
 const SUPPORTED_PI_VERSION: &str = "1.5.2";
-// Registry "1" is the only tool/document registry this prototype may resume.
-// Other values remain opaque and readable through the owner timeline.
-const SUPPORTED_REGISTRY_VERSION: &str = "1";
+const RESUMABLE_REGISTRY_VERSION: &str = "1";
 
 pub(super) fn routes() -> Router<Konae> {
     Router::new()
@@ -65,11 +59,11 @@ pub(super) fn routes() -> Router<Konae> {
         )
         .route(
             "/_konae/projects/{project}/conversations/{conversation}/effects",
-            get(list_effects),
+            get(effects::list_effects),
         )
         .route(
             "/_konae/projects/{project}/conversations/{conversation}/effects/{call_id}",
-            get(read_effect).post(settle_effect),
+            get(effects::read_effect).post(effects::settle_effect),
         )
         .route(
             "/_konae/projects/{project}/conversations/{conversation}/commit",
@@ -107,37 +101,6 @@ pub(super) fn routes() -> Router<Konae> {
             "/_konae/projects/{project}/conversations/{conversation}/download",
             get(download),
         )
-}
-
-#[cfg(test)]
-mod agent_sql_classification_tests {
-    use super::agent_sql_is_read_only;
-
-    #[test]
-    fn accepts_a_single_select_with_a_trailing_semicolon() {
-        assert!(agent_sql_is_read_only(" SELECT id FROM notes LIMIT 10;  "));
-    }
-
-    #[test]
-    fn refuses_multiple_statements_and_non_select_sql() {
-        assert!(!agent_sql_is_read_only("SELECT id FROM notes LIMIT 10; DELETE FROM notes"));
-        assert!(!agent_sql_is_read_only("WITH rows AS (SELECT 1) SELECT * FROM rows LIMIT 1"));
-        assert!(!agent_sql_is_read_only("DELETE FROM notes"));
-    }
-
-    #[test]
-    fn effect_read_back_requires_a_numeric_bounded_limit() {
-        assert!(super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 50;"));
-        assert!(super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 10 OFFSET 40"));
-        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes"));
-        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1001"));
-        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes -- LIMIT 10"));
-        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes /* LIMIT 10 */"));
-        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes WHERE title = 'a LIMIT 10 string'"));
-        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM (SELECT id FROM notes LIMIT 10)"));
-        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1+1000"));
-        assert!(!super::agent_sql_is_bounded_read("SELECT id FROM notes LIMIT 1, 1001"));
-    }
 }
 
 pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
@@ -282,7 +245,7 @@ async fn owner_request(
             "The signed-in owner changed. Reload before continuing.",
         ));
     }
-    let db = super::mcp::store(state).map_err(internal)?;
+    let db = crate::database::store(state).map_err(internal)?;
     schema(&db).map_err(internal)?;
     let exists: bool = db
         .query_row(
@@ -492,7 +455,7 @@ async fn claim(
     };
     if format != SUPPORTED_FORMAT
         || pi != SUPPORTED_PI_VERSION
-        || registry != SUPPORTED_REGISTRY_VERSION
+        || registry != RESUMABLE_REGISTRY_VERSION
     {
         return fail(StatusCode::CONFLICT,"This conversation record or registry version is readable but cannot be resumed by this Konae storage adapter.");
     }
@@ -730,116 +693,6 @@ async fn lease_change(
     )
 }
 
-async fn list_effects(
-    State(state): State<Konae>,
-    AxumPath((project, conversation)): AxumPath<(String, String)>,
-    request: Request,
-) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let active = match active_agent_effects().lock() {
-        Ok(value) => value,
-        Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "Project effect registry is unavailable."),
-    };
-    match db.prepare("SELECT call_id,executor_id,generation,tool,effect_class,state,observation_call_id,created_at,updated_at,intent,refusal FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at DESC,call_id DESC LIMIT 50") {
-        Ok(mut q)=>match q.query_map(params![owner,project,conversation],|r| {
-            let call_id: String = r.get(0)?;
-            let intent: Option<String> = r.get(9)?;
-            let stored_state: String = r.get(5)?;
-            let visible_state = if stored_state == "running" && !active.contains(&effect_key(&owner, &project, &call_id)) { "unknown" } else { &stored_state };
-            Ok(json!({"callId":call_id,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)? ,"tool":r.get::<_,String>(3)? ,"effectClass":r.get::<_,String>(4)? ,"state":visible_state,"observationCallId":r.get::<_,Option<String>>(6)? ,"createdAt":r.get::<_,i64>(7)? ,"updatedAt":r.get::<_,i64>(8)? ,"intent":intent.and_then(|value|serde_json::from_str::<Value>(&value).ok()),"refusal":r.get::<_,Option<String>>(10)?}))
-        }) {
-            Ok(rows)=>match rows.collect::<rusqlite::Result<Vec<_>>>() {Ok(items)=>json_response(json!({"items":items,"limit":50})),Err(e)=>internal(e)},Err(e)=>internal(e)
-        },Err(e)=>internal(e)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct EffectSettlement {
-    state: String,
-    result: Option<Box<RawValue>>,
-    refusal: Option<String>,
-    observation_call_id: Option<String>,
-    acknowledgement: Option<String>,
-}
-async fn read_effect(
-    State(state): State<Konae>,
-    AxumPath((project, conversation, call_id)): AxumPath<(String, String, String)>,
-    request: Request,
-) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let active = match active_agent_effects().lock() {
-        Ok(value) => value,
-        Err(_) => return fail(StatusCode::SERVICE_UNAVAILABLE, "Project effect registry is unavailable."),
-    };
-    match db.query_row("SELECT tool,effect_class,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4",params![owner,project,conversation,call_id],|r|{
-        let stored_state: String = r.get(2)?;
-        let visible_state = if stored_state == "running" && !active.contains(&effect_key(&owner, &project, &call_id)) { "unknown" } else { &stored_state };
-        Ok(json!({"callId":call_id,"tool":r.get::<_,String>(0)? ,"effectClass":r.get::<_,String>(1)? ,"state":visible_state,"result":r.get::<_,Option<String>>(3)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(4)? ,"observationCallId":r.get::<_,Option<String>>(5)? ,"createdAt":r.get::<_,i64>(6)? ,"updatedAt":r.get::<_,i64>(7)?}))
-    }) { Ok(v)=>json_response(v),Err(_)=>fail(StatusCode::NOT_FOUND,"Effect receipt is not available.") }
-}
-async fn settle_effect(
-    State(state): State<Konae>,
-    AxumPath((project, conversation, call_id)): AxumPath<(String, String, String)>,
-    request: Request,
-) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let bytes = match to_bytes(request.into_body(), BODY_LIMIT).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Effect settlement exceeds 4 MiB.",
-            )
-        }
-    };
-    let input: EffectSettlement = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid effect settlement."),
-    };
-    if input.state != "acknowledged"
-        || input.refusal.is_some()
-        || input.result.is_some()
-        || input.observation_call_id.is_some()
-        || input
-            .acknowledgement
-            .as_ref()
-            .is_some_and(|s| s.len() > 512)
-    {
-        return fail(StatusCode::BAD_REQUEST,"Only an explicit informed acknowledgement can be recorded here; observations must use the authorized MCP read-back.");
-    }
-    let Some(acknowledgement) = input
-        .acknowledgement
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    else {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "An informed acknowledgement must name the owner's decision.",
-        );
-    };
-    let now = now_ms();
-    // The route can resolve only a completed unknown outcome. It can never
-    // release a call whose backend dispatch is still running.
-    let changed=match db.execute("UPDATE conversation_effects SET state='acknowledged',refusal=?5,updated_at=?6 WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state='unknown'",params![owner,project,conversation,call_id,format!("Owner acknowledged unresolved outcome: {}",acknowledgement),now]){Ok(v)=>v,Err(e)=>return internal(e)};
-    if changed == 0 {
-        return fail(
-            StatusCode::CONFLICT,
-            "Effect is already settled or unavailable.",
-        );
-    }
-    json_response(json!({"callId":call_id,"state":input.state,"updatedAt":now}))
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MintId {
@@ -877,7 +730,7 @@ async fn mint_id(
         Ok(v) => v,
         Err(e) => return internal(e),
     };
-    let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases l JOIN conversations c ON c.id=l.conversation WHERE l.conversation=?1 AND l.owner=?2 AND l.project=?3 AND l.generation=?4 AND l.expires_at>?5 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.format_version=?6 AND c.pi_version=?7 AND c.registry_version=?8)",params![conversation,owner,project,input.generation,now_ms(),SUPPORTED_FORMAT,SUPPORTED_PI_VERSION,SUPPORTED_REGISTRY_VERSION],|r|r.get(0)).unwrap_or(false);
+    let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases l JOIN conversations c ON c.id=l.conversation WHERE l.conversation=?1 AND l.owner=?2 AND l.project=?3 AND l.generation=?4 AND l.expires_at>?5 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.format_version=?6 AND c.pi_version=?7 AND c.registry_version=?8)",params![conversation,owner,project,input.generation,now_ms(),SUPPORTED_FORMAT,SUPPORTED_PI_VERSION,RESUMABLE_REGISTRY_VERSION],|r|r.get(0)).unwrap_or(false);
     if !live {
         return fail(
             StatusCode::CONFLICT,
@@ -971,9 +824,7 @@ async fn commit(
             "Request ID, sequence, generation or ordered writes are invalid.",
         );
     }
-    // Hash the exact wire body. RawValue preserves opaque records, including
-    // JSON-escaped lone UTF-16 code units, without passing them through Value.
-    let content_hash = hex::encode(Sha256::digest(&bytes));
+    let wire_hash = hex::encode(Sha256::digest(&bytes));
     let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(v) => v,
         Err(e) => return internal(e),
@@ -991,7 +842,7 @@ async fn commit(
     }
     let prior:Option<(String,String)>=tx.query_row("SELECT content_hash,receipt FROM conversation_batches WHERE conversation=?1 AND request_id=?2 AND owner=?3 AND project=?4",params![conversation,input.request_id,owner,project],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
     if let Some((previous, receipt)) = prior {
-        if previous != content_hash {
+        if previous != wire_hash {
             return fail(
                 StatusCode::CONFLICT,
                 "Request ID was already used for different conversation content.",
@@ -1217,7 +1068,7 @@ async fn commit(
     ) {
         return internal(e);
     }
-    if let Err(e)=tx.execute("INSERT INTO conversation_batches(conversation,owner,project,request_id,content_hash,expected_seq,generation,receipt,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![conversation,owner,project,input.request_id,content_hash,input.expected_seq,input.generation,receipt_text,now]){return internal(e)}
+    if let Err(e)=tx.execute("INSERT INTO conversation_batches(conversation,owner,project,request_id,content_hash,expected_seq,generation,receipt,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![conversation,owner,project,input.request_id,wire_hash,input.expected_seq,input.generation,receipt_text,now]){return internal(e)}
     if let Err(e) = tx.commit() {
         return internal(e);
     }
@@ -1233,8 +1084,7 @@ struct RecordPage {
     ids_only: Option<bool>,
 }
 
-/// A bounded, inert reader projection. Raw records stay behind the explicit details route.
-fn record_summary(payload: &str) -> Value {
+fn timeline_summary(payload: &str) -> Value {
     const TEXT_LIMIT: usize = 1_200;
     let Ok(record) = serde_json::from_str::<Value>(payload) else {
         return json!({"kind":"unreadable"});
@@ -1318,7 +1168,7 @@ async fn records(
     };
     let rows=match db.prepare(sql){Ok(mut q)=>match q.query_map(params![conversation,owner,project,before,page.before_ordinal,limit as i64],|r|{
         let record_id:Option<i64>=r.get(2)?;let record_type:String=r.get(3)?;let payload:String=r.get(5)?;
-        Ok(if ids_only { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)?}) } else { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)? ,"summary":record_summary(&payload)}) })
+        Ok(if ids_only { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)?}) } else { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)? ,"summary":timeline_summary(&payload)}) })
     }){Ok(v)=>match v.collect::<rusqlite::Result<Vec<_>>>(){Ok(v)=>v,Err(e)=>return internal(e)},Err(e)=>return internal(e)},Err(e)=>return internal(e)};
     let next = if rows.len() == limit {
         rows.last()
@@ -1482,9 +1332,8 @@ async fn batches(
         let batch = NativeBatchResponse { sequence, writes };
         if let Some(max_bytes) = max_bytes {
             let batch_bytes = match serde_json::to_vec(&batch) { Ok(value) => value.len(), Err(error) => return internal(error) };
-            // Keep a native sequence atomic for replay. A single sequence can
-            // exceed the soft page target, but no additional sequence joins it.
-            if !grouped.is_empty() && page_bytes + batch_bytes + 1 > max_bytes { break; }
+            let additional_batch_exceeds_target = !grouped.is_empty() && page_bytes + batch_bytes + 1 > max_bytes;
+            if additional_batch_exceeds_target { break; }
             page_bytes = page_bytes.saturating_add(batch_bytes + 1);
         }
         grouped.push(batch);
@@ -1521,8 +1370,6 @@ async fn receipt(
     if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
         return response;
     }
-    // Receipts are owner-readable after lease loss so a new executor can
-    // reconcile an uncertain commit without reviving the old writer.
     match db.query_row("SELECT receipt FROM conversation_batches WHERE conversation=?1 AND owner=?2 AND project=?3 AND request_id=?4",params![conversation,owner,project,request_id],|r|r.get::<_,String>(0)).optional(){Ok(Some(v))=>match serde_json::from_str(&v){Ok(v)=>json_response(v),Err(e)=>internal(e)},Ok(None)=>fail(StatusCode::NOT_FOUND,"Conversation receipt is not available."),Err(e)=>internal(e)}
 }
 
@@ -2043,284 +1890,6 @@ fn now_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-/// Validate browser execution identity and durably admit an MCP effect before
-/// the tool dispatcher is entered. The transaction ends before remote work.
-pub(super) fn authorize_agent_mcp_call(
-    state: &Konae,
-    owner: &str,
-    project: &str,
-    conversation: &str,
-    executor: &str,
-    generation: i64,
-    call_id: &str,
-    tool: &str,
-    args: &Value,
-    observes: Option<&str>,
-) -> Result<bool, String> {
-    if call_id.is_empty() || call_id.len() > 128 || executor.is_empty() || executor.len() > 128 {
-        return Err("Agent execution identity is invalid.".into());
-    }
-    let mut db = super::mcp::store(state).map_err(|e| e.to_string())?;
-    schema(&db).map_err(|e| e.to_string())?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|e| e.to_string())?;
-    let now = now_ms();
-    let bound_project = if let Some(id) = args["projectId"].as_str() {
-        Some(id.to_owned())
-    } else if tool == "release_apply" {
-        let plan = args["planId"].as_str().unwrap_or_default();
-        tx.query_row("SELECT project FROM plans WHERE id=?1", [plan], |r| {
-            r.get::<_, String>(0)
-        })
-        .optional()
-        .map_err(|e| e.to_string())?
-    } else {
-        None
-    };
-    if bound_project.as_deref().is_some_and(|id| id != project) {
-        return Err(
-            "Agent MCP call refused: its project binding does not match the leased project.".into(),
-        );
-    }
-    let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5 AND expires_at>?6)",params![owner,project,conversation,executor,generation,now],|r|r.get(0)).unwrap_or(false);
-    let is_write = agent_tool_writes(tool, args);
-    let observed_write: Option<(String, String)> = if let Some(original) = observes {
-        tx.query_row(
-            "SELECT tool,state FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state IN ('unknown','running')",
-            params![owner, project, conversation, original],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?
-    } else {
-        None
-    };
-    let authorized_observation = if let (Some(original), Some((original_tool, state))) = (observes, observed_write.as_ref()) {
-        let documented_read = super::guide::READ_BACK
-            .iter()
-            .find(|(write, _)| *write == original_tool)
-            .map(|(_, read)| *read);
-        let read_project = args["projectId"].as_str();
-        if documented_read != Some(tool)
-            || is_write
-            || read_project.is_some_and(|id| id != project)
-            || (read_tool_requires_project(tool) && read_project != Some(project))
-        {
-            return Err("This is not the documented read-back for the selected effect and project.".into());
-        }
-        if original_tool == "database_execute"
-            && (args["operation"].as_str() != Some("sql")
-                || !agent_sql_is_bounded_read(args["input"]["sql"].as_str().unwrap_or("")))
-        {
-            return Err("A database effect read-back needs one bounded, read-only SELECT against this project.".into());
-        }
-        if state == "running" {
-            if active_agent_effects()
-                .lock()
-                .map_err(|_| "Agent effect registry is unavailable.".to_owned())?
-                .contains(&effect_key(owner, project, original))
-            {
-                return Err("The original MCP write is still running; read-back is not available yet.".into());
-            }
-            tx.execute("UPDATE conversation_effects SET state='unknown',updated_at=?5 WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state='running'",params![owner,project,conversation,original,now]).map_err(|e|e.to_string())?;
-        }
-        true
-    } else {
-        false
-    };
-    if observes.is_some() && !authorized_observation {
-        return Err("The original effect is not awaiting its documented read-back.".into());
-    }
-    if !live && !authorized_observation {
-        return Err("Agent MCP call refused: project execution lease is expired or fenced.".into());
-    }
-    if is_write {
-        let blocked:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state IN ('running','unknown'))",params![owner,project],|r|r.get(0)).unwrap_or(true);
-        if blocked {
-            return Err("Agent MCP write refused: a previous effect is still running or has an unknown outcome; reconcile it before continuing.".into());
-        }
-        let canonical = serde_json::to_vec(args).map_err(|e| e.to_string())?;
-        let hash = hex::encode(Sha256::digest(&canonical));
-        let inserted=tx.execute("INSERT INTO conversation_effects(owner,project,conversation,call_id,executor_id,generation,tool,effect_class,args_hash,state,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'running',?10,?10)",params![owner,project,conversation,call_id,executor,generation,tool,if tool=="release_apply" {"publish"} else {"write"},hash,now]).map_err(|e|e.to_string())?;
-        if inserted != 1 {
-            return Err("Agent MCP call ID was already admitted; inspect its receipt before taking another action.".into());
-        }
-        if metadata_bytes(&tx, owner).map_err(|e| e.to_string())? > OWNER_METADATA_LIMIT {
-            return Err("Project effect receipts reached the owner's conversation metadata quota; no MCP write was dispatched.".into());
-        }
-        active_agent_effects()
-            .lock()
-            .map_err(|_| "Agent effect registry is unavailable.".to_owned())?
-            .insert(effect_key(owner, project, call_id));
-    }
-    if let Err(error) = tx.commit() {
-        if is_write {
-            if let Ok(mut active) = active_agent_effects().lock() {
-                active.remove(&effect_key(owner, project, call_id));
-            }
-        }
-        return Err(error.to_string());
-    }
-    Ok(is_write)
-}
-
-pub(super) fn finish_agent_mcp_call(
-    state: &Konae,
-    owner: &str,
-    project: &str,
-    conversation: &str,
-    call_id: &str,
-    write: bool,
-    success: bool,
-    definitive_refusal: bool,
-    observation_of: Option<&str>,
-    tool: &str,
-) -> Result<(), String> {
-    let now = now_ms();
-    if write {
-        let status = if definitive_refusal {
-            "refused"
-        } else {
-            "unknown"
-        };
-        let refusal = definitive_refusal.then(|| {
-            if tool == "project_sources_save" {
-                "Source revision compare-and-swap refused this write before mutation."
-            } else {
-                "The platform definitively refused this write before mutation."
-            }
-        });
-        let persisted = super::mcp::store(state).and_then(|db| {
-            db.execute("UPDATE conversation_effects SET state=?5,refusal=?6,updated_at=?7 WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state='running'",params![owner,project,conversation,call_id,status,refusal,now])?;
-            Ok(())
-        });
-        if let Ok(mut active) = active_agent_effects().lock() {
-            active.remove(&effect_key(owner, project, call_id));
-        }
-        persisted.map_err(|e| e.to_string())?;
-    }
-    if success {
-        if let Some(original) = observation_of {
-            let db = super::mcp::store(state).map_err(|e| e.to_string())?;
-            if !readback_matches(state, owner, project, original, tool)? {
-                return Err(
-                    "This read is not the documented read-back for the pending effect.".into(),
-                );
-            }
-            let changed=db.execute("UPDATE conversation_effects SET state='observed',observation_call_id=?5,updated_at=?6 WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state='unknown'",params![owner,project,conversation,original,call_id,now]).map_err(|e|e.to_string())?;
-            if changed != 1 {
-                return Err("The original write is not awaiting read-back.".into());
-            }
-        }
-    }
-    Ok(())
-}
-
-fn effect_key(owner: &str, project: &str, call_id: &str) -> String {
-    format!("{owner}\u{1f}{project}\u{1f}{call_id}")
-}
-
-// The caller holds the same project lock used for MCP admission until deletion ends.
-pub(super) fn ensure_no_running_project_effect(owner: &str, project: &str) -> Result<(), String> {
-    let prefix = effect_key(owner, project, "");
-    let active = active_agent_effects().lock().map_err(|_| "Agent effect registry is unavailable.".to_owned())?;
-    if active.iter().any(|key| key.starts_with(&prefix)) {
-        return Err("This project still has a running agent write. Wait for it to finish before deleting the project.".into());
-    }
-    Ok(())
-}
-
-fn read_tool_requires_project(tool: &str) -> bool {
-    !matches!(tool, "auth_session" | "mail_status" | "projects_list" | "tokens_list" | "transfer_status" | "transfer_read")
-}
-fn active_agent_effects() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-    static ACTIVE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        std::sync::OnceLock::new();
-    ACTIVE.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
-}
-
-fn readback_matches(
-    _state: &Konae,
-    owner: &str,
-    project: &str,
-    call_id: &str,
-    read_tool: &str,
-) -> Result<bool, String> {
-    let db = super::mcp::store(_state).map_err(|e| e.to_string())?;
-    let write: Option<String> = db
-        .query_row(
-            "SELECT tool FROM conversation_effects WHERE owner=?1 AND project=?2 AND call_id=?3",
-            params![owner, project, call_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    Ok(write.as_deref().and_then(|name| {
-        super::guide::READ_BACK
-            .iter()
-            .find(|(write, _)| *write == name)
-            .map(|(_, read)| *read)
-    }) == Some(read_tool))
-}
-
-fn agent_tool_writes(tool: &str, args: &Value) -> bool {
-    if tool == "database_execute" {
-        let operation = args["operation"].as_str().unwrap_or("");
-        if matches!(operation, "inspect" | "browse" | "list-backups") {
-            return false;
-        }
-        if operation == "sql" {
-            return !agent_sql_is_read_only(args["input"]["sql"].as_str().unwrap_or(""));
-        }
-        return true;
-    }
-    !matches!(
-        tool,
-        "session_inspect"
-            | "platform_guide"
-            | "project_inspect"
-            | "project_sources_read"
-            | "usage_summary"
-            | "notices_read"
-            | "app_users_list"
-            | "domain_read"
-            | "path_read"
-            | "modules_read"
-            | "app_invitations_list"
-            | "hostname_read"
-    )
-}
-
-pub(super) fn agent_sql_is_read_only(sql: &str) -> bool {
-    let statement = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
-    let lower = statement.to_ascii_lowercase();
-    let select = lower
-        .strip_prefix("select")
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(char::is_whitespace);
-    select && !statement.contains(';')
-}
-
-fn agent_sql_is_bounded_read(sql: &str) -> bool {
-    if !agent_sql_is_read_only(sql) {
-        return false;
-    }
-    let statement = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
-    let tokens = sql_tokens(statement);
-    let top: Vec<&SqlTok> = tokens.iter().filter(|token| token.depth == 0).collect();
-    let Some(index) = limit_index(&top) else { return false };
-    let is_integer = |token: &SqlTok| {
-        token.kind == SqlTokKind::Symbol && token.text.bytes().all(|byte| byte.is_ascii_digit())
-    };
-    let limit = match &top[index + 1..] {
-        [limit] => limit,
-        [limit, offset, rows] if offset.is_word("OFFSET") && is_integer(rows) => limit,
-        _ => return false,
-    };
-    is_integer(limit) && limit.text.parse::<u32>().is_ok_and(|rows| (1..=1000).contains(&rows))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2335,7 +1904,7 @@ mod tests {
             {"role":"assistant","content":[{"type":"text","text":"visible answer"},{"type":"thinking","thinking":"private internal text"}],"stopReason":"stop"},
             {"role":"system","content":"private configuration"}
         ]}}).to_string();
-        let summary = record_summary(&payload);
+        let summary = timeline_summary(&payload);
         assert_eq!(summary["kind"], "konae.owner-message");
         assert_eq!(summary["messages"].as_array().unwrap().len(), 2);
         assert_eq!(summary["messages"][0]["content"][0]["text"], exact);
@@ -2344,7 +1913,7 @@ mod tests {
         assert!(!summary.to_string().contains("private internal text"));
         assert!(!summary.to_string().contains("private configuration"));
         let long = "x".repeat(1_300);
-        let clipped = record_summary(&json!({"type":"entry","value":{"kind":"pi.user","model":[{"role":"user","content":long}]}}).to_string());
+        let clipped = timeline_summary(&json!({"type":"entry","value":{"kind":"pi.user","model":[{"role":"user","content":long}]}}).to_string());
         assert_eq!(clipped["messages"][0]["content"][0]["text"].as_str().unwrap().chars().count(), 1_200);
         assert_eq!(clipped["messages"][0]["content"][0]["clipped"], true);
     }
@@ -2352,12 +1921,12 @@ mod tests {
     #[test]
     fn summary_resolves_owner_intent_self_source_to_the_actual_entry_id_without_running_it() {
         let payload = json!({"type":"entry","value":{"id":"entry-actual-17","kind":"konae.owner-message","data":{"intent":{"origin":"owner-message","sourceEntryId":"$self","text":"Keep the app portable","declaredAt":1700000000123_i64}},"model":[{"role":"user","content":"Objective: Keep the app portable\n\nBuild a checklist.","timestamp":1700000000124_i64}]}}).to_string();
-        let summary = record_summary(&payload);
+        let summary = timeline_summary(&payload);
         assert_eq!(summary["intent"], json!({"origin":"owner-message","sourceEntryId":"entry-actual-17","text":"Keep the app portable","declaredAt":1700000000123_i64}));
         assert_eq!(summary["messages"][0]["content"][0]["text"], "Objective: Keep the app portable\n\nBuild a checklist.");
 
         let ordinary = json!({"type":"entry","value":{"id":"entry-actual-18","kind":"konae.owner-message","model":[{"role":"user","content":"Build a checklist."}]}}).to_string();
-        assert!(record_summary(&ordinary).get("intent").is_none());
+        assert!(timeline_summary(&ordinary).get("intent").is_none());
     }
 
     async fn fixture() -> (
@@ -2379,7 +1948,7 @@ mod tests {
         let bob = auth
             .signup("bob@example.test", "fixture-B-password-2026")
             .unwrap();
-        let db = super::super::mcp::store(&konae).unwrap();
+        let db = crate::database::store(&konae).unwrap();
         db.execute(
             "INSERT INTO projects(id,owner,body) VALUES('project_alice',?1,'{}')",
             [&alice.user.user_id],
@@ -2479,6 +2048,22 @@ mod tests {
             .await
             .unwrap();
         serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    }
+
+    async fn authorize_agent_mcp_call(
+        state: &Konae,
+        owner: &str,
+        project: &str,
+        conversation: &str,
+        executor: &str,
+        generation: i64,
+        call_id: &str,
+        tool: &str,
+        args: &Value,
+        observes: Option<&str>,
+    ) -> Result<AdmittedCall, String> {
+        AgentExecution { project, conversation, executor, generation, call_id, observes }
+            .admit(state, owner, tool, args).await
     }
 
     #[tokio::test]
@@ -2581,18 +2166,18 @@ mod tests {
             "module_set",
             &json!({"projectId":"project_alice","module":"files","on":true}),
             None,
-        )
+        ).await
         .unwrap();
-        assert!(admitted);
+        assert!(admitted.is_write());
         assert!(authorize_agent_mcp_call(
             &konae, alice_id, "project_alice", "exec_one", "fixture-device-a", generation,
             "wrong-read-tool", "project_inspect", &json!({"projectId":"project_alice"}), Some("write-1")
-        ).is_err(), "a linked receipt refuses a read method other than its documented one");
+        ).await.is_err(), "a linked receipt refuses a read method other than its documented one");
         assert!(authorize_agent_mcp_call(
             &konae, alice_id, "project_alice", "exec_one", "fixture-device-a", generation,
             "wrong-read-project", "modules_read", &json!({"projectId":"project_bob"}), Some("write-1")
-        ).is_err(), "a linked receipt refuses a read bound to another project");
-        let db = super::super::mcp::store(&konae).unwrap();
+        ).await.is_err(), "a linked receipt refuses a read bound to another project");
+        let db = crate::database::store(&konae).unwrap();
         db.execute(
             "UPDATE conversation_execution_leases SET expires_at=?3 WHERE owner=?1 AND project=?2",
             params![alice_id, "project_alice", now_ms() - 1],
@@ -2621,23 +2206,11 @@ mod tests {
             "modules_read",
             &json!({"projectId":"project_alice"}),
             Some("write-1"),
-        );
+        ).await;
         assert!(premature_observation.is_err());
         let settle=call(&state,&konae,&alice,alice_id,"POST",&format!("{one}/effects/write-1"),Some(json!({"state":"acknowledged","acknowledgement":"The owner accepts the uncertainty."})),None).await;
         assert_eq!(settle.status(), StatusCode::CONFLICT);
-        finish_agent_mcp_call(
-            &konae,
-            alice_id,
-            "project_alice",
-            "exec_one",
-            "write-1",
-            true,
-            true,
-            false,
-            None,
-            "module_set",
-        )
-        .unwrap();
+        admitted.finish(&konae, true, false).unwrap();
         db.execute("UPDATE conversation_effects SET state='running' WHERE owner=?1 AND project=?2 AND call_id='write-1'",params![alice_id,"project_alice"]).unwrap();
         let late_read = authorize_agent_mcp_call(
             &konae,
@@ -2650,41 +2223,30 @@ mod tests {
             "modules_read",
             &json!({"projectId":"project_alice"}),
             Some("write-1"),
-        )
+        ).await
         .unwrap();
-        assert!(!late_read);
-        finish_agent_mcp_call(
-            &konae,
-            alice_id,
-            "project_alice",
-            "exec_one",
-            "read-late",
-            false,
-            true,
-            false,
-            Some("write-1"),
-            "modules_read",
-        )
-        .unwrap();
+        assert!(!late_read.is_write());
+        late_read.finish(&konae, true, false).unwrap();
         let next=call(&state,&konae,&alice,alice_id,"POST",&format!("{two}/claim"),Some(json!({"expectedGeneration":generation,"executorId":"fixture-device-b","continueExplicitly":true})),None).await;
         assert_eq!(next.status(), StatusCode::OK);
         let next_generation = json(next).await["generation"].as_i64().unwrap();
         assert_eq!(next_generation, generation + 1);
-        assert!(authorize_agent_mcp_call(
+        let second_write = authorize_agent_mcp_call(
             &konae, alice_id, "project_alice", "exec_two", "fixture-device-b", next_generation,
             "write-2", "module_set", &json!({"projectId":"project_alice","module":"files","on":false}), None
-        ).unwrap());
-        finish_agent_mcp_call(&konae, alice_id, "project_alice", "exec_two", "write-2", true, true, false, None, "module_set").unwrap();
+        ).await.unwrap();
+        assert!(second_write.is_write());
+        second_write.finish(&konae, true, false).unwrap();
         db.execute("UPDATE conversation_effects SET state='running' WHERE owner=?1 AND project=?2 AND call_id='write-2'",params![alice_id,"project_alice"]).unwrap();
         let live_process_lost_read = authorize_agent_mcp_call(
             &konae, alice_id, "project_alice", "exec_two", "fixture-device-b", next_generation,
             "read-live-lost", "modules_read", &json!({"projectId":"project_alice"}), Some("write-2")
-        ).unwrap();
-        assert!(!live_process_lost_read, "a persisted running receipt with no live registry entry can be observed even while its lease remains live");
+        ).await.unwrap();
+        assert!(!live_process_lost_read.is_write(), "a persisted running receipt with no live registry entry can be observed even while its lease remains live");
         let drained: String = db.query_row("SELECT state FROM conversation_effects WHERE owner=?1 AND project=?2 AND call_id='write-2'",params![alice_id,"project_alice"],|r|r.get(0)).unwrap();
         assert_eq!(drained, "unknown", "the explicit linked observation drains the stale running row");
-        finish_agent_mcp_call(&konae, alice_id, "project_alice", "exec_two", "read-live-lost", false, true, false, Some("write-2"), "modules_read").unwrap();
-        assert!(authorize_agent_mcp_call(
+        live_process_lost_read.finish(&konae, true, false).unwrap();
+        let source_write = authorize_agent_mcp_call(
             &konae,
             alice_id,
             "project_alice",
@@ -2695,21 +2257,10 @@ mod tests {
             "project_sources_save",
             &json!({"projectId":"project_alice","revision":8}),
             None
-        )
-        .unwrap());
-        finish_agent_mcp_call(
-            &konae,
-            alice_id,
-            "project_alice",
-            "exec_two",
-            "source-save-1",
-            true,
-            true,
-            false,
-            None,
-            "project_sources_save",
-        )
+        ).await
         .unwrap();
+        assert!(source_write.is_write());
+        source_write.finish(&konae, true, false).unwrap();
         db.execute(
             "UPDATE conversation_execution_leases SET expires_at=?3 WHERE owner=?1 AND project=?2",
             params![alice_id, "project_alice", now_ms() - 1],
@@ -2726,25 +2277,13 @@ mod tests {
             "project_sources_read",
             &json!({"projectId":"project_alice","requestId":"fixture-source-read"}),
             Some("source-save-1"),
-        )
+        ).await
         .unwrap();
         assert!(
-            !source_readback,
+            !source_readback.is_write(),
             "project_sources_read is a read, including after lease expiry"
         );
-        finish_agent_mcp_call(
-            &konae,
-            alice_id,
-            "project_alice",
-            "exec_two",
-            "source-read-1",
-            false,
-            true,
-            false,
-            Some("source-save-1"),
-            "project_sources_read",
-        )
-        .unwrap();
+        source_readback.finish(&konae, true, false).unwrap();
         let source_state:String=db.query_row("SELECT state FROM conversation_effects WHERE owner=?1 AND project=?2 AND call_id='source-save-1'",params![alice_id,"project_alice"],|r|r.get(0)).unwrap();
         assert_eq!(source_state, "observed");
         let stale_write = authorize_agent_mcp_call(
@@ -2758,8 +2297,86 @@ mod tests {
             "module_set",
             &json!({"projectId":"project_alice","module":"files","on":false}),
             None,
-        );
+        ).await;
         assert!(stale_write.is_err());
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_mcp_write_keeps_its_receipt_until_dispatch_finishes() {
+        let wait = std::time::Duration::from_secs(3);
+        let (root, state, konae, alice, _) = fixture().await;
+        let owner = &alice.user.user_id;
+        let project = "project_alice";
+        let conversation = "disconnect";
+        let executor = "fixture-device";
+        let call_id = "disconnected-write";
+        let path = "/_konae/projects/project_alice/conversations/disconnect";
+        make_conversation(&state, &konae, &alice, owner, project, conversation).await;
+        let claimed = call(
+            &state, &konae, &alice, owner, "POST", &format!("{path}/claim"),
+            Some(json!({"expectedGeneration":0, "executorId":executor, "continueExplicitly":true})), None,
+        ).await;
+        assert_eq!(claimed.status(), StatusCode::OK);
+        let generation = json(claimed).await["generation"].as_i64().unwrap();
+        let guard = database_lock(&konae, "project:project_alice").await;
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::HOST, "localhost")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::COOKIE, format!("{}={}", crate::mcp::owner_cookie_name(&konae), alice.token))
+            .header("x-konae-execution-project", project)
+            .header("x-konae-execution-conversation", conversation)
+            .header("x-konae-execution-id", executor)
+            .header("x-konae-execution-generation", generation.to_string())
+            .header("x-konae-execution-call", call_id)
+            .body(Body::from(json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":"project_create","arguments":{"projectId":project,"name":"Fixture"}}
+            }).to_string()))
+            .unwrap();
+        let client = tokio::spawn(crate::stack(state.clone(), crate::owner_routes(konae.clone())).oneshot(request));
+        let db = crate::database::store(&konae).unwrap();
+        let receipt_state = || db.query_row(
+            "SELECT state FROM conversation_effects WHERE call_id=?1", [call_id],
+            |row| row.get::<_, String>(0),
+        ).optional().unwrap();
+        tokio::time::timeout(wait, async {
+            while receipt_state().as_deref() != Some("running") {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("admit the write before disconnecting");
+        client.abort();
+        assert!(client.await.unwrap_err().is_cancelled());
+        let deletion = tokio::time::timeout(wait, call(
+            &state, &konae, &alice, owner, "POST", "/mcp",
+            Some(json!({
+                "jsonrpc":"2.0", "id":2, "method":"tools/call",
+                "params":{"name":"project_delete","arguments":{"projectId":project,"name":"Fixture"}}
+            })), None,
+        )).await.expect("refuse project deletion before waiting for the project lock");
+        let deletion = json(deletion).await;
+        assert_eq!(deletion["result"]["isError"], true, "{deletion}");
+        assert!(deletion.to_string().contains("still has a running agent write"), "{deletion}");
+        let settlement = format!("{path}/effects/{call_id}");
+        let acknowledge = || call(
+            &state, &konae, &alice, owner, "POST", &settlement,
+            Some(json!({"state":"acknowledged","acknowledgement":"The owner accepts the uncertainty."})), None,
+        );
+        assert_eq!(acknowledge().await.status(), StatusCode::CONFLICT);
+        drop(guard);
+        tokio::time::timeout(wait, async {
+            while receipt_state().as_deref() != Some("unknown") {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("persist the receipt after the disconnected dispatch finishes");
+        drop(guard_project_deletion(&konae, owner, project).await.unwrap());
+        db.execute("UPDATE conversation_effects SET state='running' WHERE call_id=?1", [call_id]).unwrap();
+        assert_eq!(acknowledge().await.status(), StatusCode::OK);
+        let receipt = call(&state, &konae, &alice, owner, "GET", &settlement, None, None).await;
+        assert_eq!(json(receipt).await["state"], "acknowledged");
+        assert_eq!(acknowledge().await.status(), StatusCode::CONFLICT);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -2846,7 +2463,7 @@ mod tests {
             "conversation_a",
         )
         .await;
-        let db = super::super::mcp::store(&konae).unwrap();
+        let db = crate::database::store(&konae).unwrap();
         let envelope_bytes: i64 = db
             .query_row(
                 "SELECT byte_size FROM conversations WHERE id='conversation_a'",
@@ -3202,7 +2819,7 @@ mod tests {
         )
         .await;
         assert_eq!(released.status(), StatusCode::OK);
-        let db = super::super::mcp::store(&konae).unwrap();
+        let db = crate::database::store(&konae).unwrap();
         let copy = root.join("mcp-copy.sqlite");
         db.execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()])
             .unwrap();
@@ -3270,7 +2887,7 @@ mod tests {
         .await;
         assert_eq!(claim.status(), StatusCode::OK);
         let old_generation = json(claim).await["generation"].as_i64().unwrap();
-        let mut project_db = super::super::mcp::store(&konae).unwrap();
+        let mut project_db = crate::database::store(&konae).unwrap();
         let tx = project_db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();

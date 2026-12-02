@@ -21,7 +21,7 @@ pub(crate) fn creator_store(state: &Konae) -> Result<AuthService, AuthError> {
     AuthService::open_in(
         state.data_root.join("konae.sqlite"),
         CREATOR_SCOPE,
-        state.owner_verification,
+        state.accounts.verification,
     )
 }
 
@@ -107,7 +107,7 @@ async fn creator_recover(State(state): State<Konae>, request: Request) -> Respon
         let _guard = database_lock(&state, "owner-auth").await;
         let auth = creator_store(&state)?;
         let email = input.email.clone();
-        let delivery = creator_delivery(&email, client, &admission::login_page(&origin, None));
+        let delivery = creator_delivery(&email, client, &admission::account_link_page(&origin, None));
         issue_and_send(mail, delivery, move |outbox| auth.request_recovery_with(&email, outbox)).await?;
         Ok::<(), AuthError>(())
     }
@@ -124,12 +124,6 @@ async fn creator_host(state: &Konae, headers: &HeaderMap) -> bool {
 }
 
 
-/// Suspends or resumes a local owner account from the server, before the
-/// Kernel starts listening:
-/// `konae owner-account-suspend <email>` and
-/// `konae owner-account-resume <email>`. Suspension ends the
-/// creator's sessions, open links and MCP credentials; projects and app
-/// accounts stay. Returns false when the arguments name another command.
 pub fn operator_command() -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let suspend = match args.first().map(String::as_str) {
@@ -306,7 +300,7 @@ mod tests {
         assert_eq!(owner(&fixture, "/_konae/owner/login", login.clone()).await.status(), StatusCode::OK);
 
         let bearer = "creator-bearer-token";
-        mcp::store(&Konae::for_test(fixture.state.clone())).unwrap().execute(
+        crate::database::store(&Konae::for_test(fixture.state.clone())).unwrap().execute(
             "INSERT INTO credentials(hash, owner, scopes, projects, expires) VALUES (?1, ?2, '[\"read\"]', '[]', ?3)",
             rusqlite::params![crate::digest(bearer.as_bytes()), session.id, now_ms() + 60_000],
         ).unwrap();
@@ -321,7 +315,7 @@ mod tests {
         assert!(message.contains(&session.id));
         assert!(mcp::authenticate_owner(&Konae::for_test(fixture.state.clone()), &owner_headers(Some(&cookie), None)).unwrap().is_none());
         assert!(mcp::authenticate_owner(&Konae::for_test(fixture.state.clone()), &owner_headers(None, Some(bearer))).unwrap().is_none());
-        let credentials: i64 = mcp::store(&Konae::for_test(fixture.state.clone())).unwrap()
+        let credentials: i64 = crate::database::store(&Konae::for_test(fixture.state.clone())).unwrap()
             .query_row("SELECT COUNT(*) FROM credentials WHERE owner = ?1", [&session.id], |row| row.get(0))
             .unwrap();
         assert_eq!(credentials, 0);

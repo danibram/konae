@@ -15,8 +15,8 @@ const ID: &str = "bench";
 
 async fn run(state: &AppState, action: &ActionDefinition, params: Vec<SqlValue>) -> Duration {
     let started = Instant::now();
-    let _guard = action_lock(state, ID, &action.kind).await;
-    run_action(database_path(state, ID), action, params).await.unwrap();
+    let lock = action_lock(state, ID, &action.kind).await;
+    lock.run_sql_unmetered(action, params).await.unwrap();
     started.elapsed()
 }
 

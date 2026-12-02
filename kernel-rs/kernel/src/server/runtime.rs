@@ -3,15 +3,13 @@ use crate::*;
 use crate::transfers::{ADMIN_CHUNK, CHUNK, MAX_TRANSFER, download_body, transfer, transfer_call, transfer_path};
 use rusqlite::params;
 
-pub const VERSION: &str = "2025-11-25";
-/// What `initialize` tells a client of an app's runtime endpoint. The tools
-/// are the app's, never an owner's: Konae's owner MCP answers on `/mcp` of
-/// the installation with its own instructions.
+pub use super::mcp_protocol::{
+    MCP_BODY_BYTES, MCP_BODY_REFUSED, VERSION, answer, parse_call, read_body_up_to, read_call,
+    read_call_up_to, rpc_error, tool, tool_error, tool_result, validate_arguments, without_id,
+};
+
 pub const INSTRUCTIONS: &str = "This is one app's runtime endpoint. It acts as the visitor or the app account whose session the request carries. actions_invoke runs the app's Server Actions by name; tools/list names the actions and file tools this session may call. auth_session says who is signed in.";
 
-/// Records an app user's file upload or delete: the principal, the tool,
-/// the Deployment and whether it worked. Whoever starts the Kernel decides
-/// where it goes; without one nothing is recorded.
 pub type AuditSink = Arc<dyn Fn(&str, &str, &str, bool) + Send + Sync>;
 
 pub fn routes() -> Router<AppState> {
@@ -19,77 +17,6 @@ pub fn routes() -> Router<AppState> {
         .route("/_konae/mcp", post(runtime))
         .route("/_konae/transfers/{id}", axum::routing::put(put_transfer))
         .merge(crate::server::app_oauth::routes())
-}
-
-/// The largest JSON-RPC call an MCP door reads, except an owner's
-/// `transfer_write`, which may carry a block of `ADMIN_CHUNK` bytes.
-pub const MCP_BODY_BYTES: usize = 200_000;
-pub const MCP_BODY_REFUSED: &str = "MCP request exceeds 200 KB.";
-
-/// Reads one JSON-RPC call of at most 200 KB.
-pub async fn read_call(request: Request) -> Result<Value, Response> {
-    read_call_up_to(request, MCP_BODY_BYTES, MCP_BODY_REFUSED).await.map(|(call, _)| call)
-}
-
-/// Reads one JSON-RPC call of at most `limit` bytes and answers it with its
-/// size; a larger body is refused with `refused`.
-pub async fn read_call_up_to(request: Request, limit: usize, refused: &str) -> Result<(Value, usize), Response> {
-    let bytes = read_body_up_to(request, limit, refused).await?;
-    Ok((parse_call(&bytes)?, bytes.len()))
-}
-
-/// Reads a request body of at most `limit` bytes, refusing a longer one with `refused`.
-pub async fn read_body_up_to(request: Request, limit: usize, refused: &str) -> Result<axum::body::Bytes, Response> {
-    axum::body::to_bytes(request.into_body(), limit).await.map_err(|_| error(StatusCode::PAYLOAD_TOO_LARGE, refused))
-}
-
-/// Parses one JSON-RPC call, answering a JSON-RPC error when it is not one.
-pub fn parse_call(bytes: &[u8]) -> Result<Value, Response> {
-    let call: Value = match serde_json::from_slice(bytes) {
-        Ok(value) => value,
-        Err(_) => return Err(rpc_error(Value::Null, -32700, "Invalid JSON.")),
-    };
-    if !call.is_object()
-        || call["jsonrpc"] != "2.0"
-        || !call["method"].is_string()
-        || call
-            .get("id")
-            .is_some_and(|id| !id.is_null() && !id.is_string() && !id.is_number())
-    {
-        return Err(rpc_error(Value::Null, -32600, "Invalid JSON-RPC request."));
-    }
-    Ok(call)
-}
-
-/// The answer to a call without an ID: a notification is accepted, anything
-/// else is refused.
-pub fn without_id(method: &str) -> Response {
-    if method.starts_with("notifications/") {
-        StatusCode::ACCEPTED.into_response()
-    } else {
-        rpc_error(Value::Null, -32600, "A request ID is required.")
-    }
-}
-
-/// A tool's answer as MCP carries it: the text, the structured result and
-/// whether it failed.
-pub fn tool_result(result: Result<Value>) -> Value {
-    match result {
-        Ok(value) => json!({"content":[{"type":"text","text":serde_json::to_string(&value).unwrap()}],"structuredContent":{"result":value},"isError":false}),
-        Err(e) => tool_error(&e),
-    }
-}
-
-/// The JSON-RPC answer, never cached.
-pub fn answer(id: Value, result: Result<Value>) -> Response {
-    let mut response = match result {
-        Ok(result) => Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response(),
-        Err(e) => rpc_error(id, -32603, &e.to_string()),
-    };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }
 
 pub fn unauthorized(state: &AppState, headers: &HeaderMap) -> Response {
@@ -114,12 +41,33 @@ struct RuntimeCaller {
     deployment: Deployment,
     principal: String,
     tools: Vec<Value>,
-    anonymous: bool,
-    account_only: bool,
     app_tools: Vec<Value>,
-    actor: Option<crate::auth::AuthUser>,
-    _identity_guard: Option<crate::NamedLockGuard>,
+    credential: RuntimeCredential,
     _release_guard: crate::NamedLockGuard,
+}
+
+enum RuntimeCredential {
+    Visitor,
+    Session(AuthUser),
+    AppMcp(super::app_oauth::OAuthCaller),
+}
+
+impl RuntimeCredential {
+    fn actor(&self) -> Option<&AuthUser> {
+        match self {
+            Self::Visitor => None,
+            Self::Session(actor) => Some(actor),
+            Self::AppMcp(grant) => Some(&grant.actor),
+        }
+    }
+
+    fn upload_actor(&self) -> Result<&AuthUser, Response> {
+        match self {
+            Self::Visitor => Err(error(StatusCode::UNAUTHORIZED, "authentication-required")),
+            Self::Session(actor) => Ok(actor),
+            Self::AppMcp(_) => Err(error(StatusCode::FORBIDDEN, "A direct upload requires an app session.")),
+        }
+    }
 }
 
 pub(crate) fn published_mcp_tools(deployment: &Deployment) -> Vec<Value> {
@@ -129,8 +77,11 @@ pub(crate) fn published_mcp_tools(deployment: &Deployment) -> Vec<Value> {
     let Ok(program) = serde_json::from_str::<Value>(&deployment.actions) else { return Vec::new(); };
     let Some(actions) = program["actions"].as_object() else { return Vec::new(); };
     actions.iter().filter_map(|(name, action)| {
-        let description = action["mcp"]["description"].as_str()?;
-        if action["kind"] != "query" || action["access"] != "authenticated" { return None; }
+        let description = crate::actions::mcp_query_description(
+            action["kind"].as_str()?,
+            action["access"].as_str()?,
+            &action["mcp"],
+        )?;
         let bindings = action["bindings"].as_array()?;
         let mut properties = serde_json::Map::new();
         let mut required = Vec::new();
@@ -184,21 +135,26 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
             Err(()) => return Err(app_unauthorized(state, headers)),
         }
     } else { None };
-    let (actor, oauth_scopes, identity_guard) = match oauth {
-        Some(grant) => (Some(grant.actor), Some(grant.scopes), Some(grant.identity_guard)),
-        None => (session_user, None, None),
+    let credential = match (session_user, oauth) {
+        (Some(actor), _) => RuntimeCredential::Session(actor),
+        (None, Some(grant)) => RuntimeCredential::AppMcp(grant),
+        (None, None) => RuntimeCredential::Visitor,
     };
-    let anonymous = actor.is_none();
-    let principal = actor.as_ref().map(|user| format!("runtime:{}:{}", deployment.id, user.user_id))
+    let principal = credential.actor().map(|user| format!("runtime:{}:{}", deployment.id, user.user_id))
         .unwrap_or_else(visitor);
-    let mut tools = if oauth_scopes.is_some() { Vec::new() } else if actor.is_some() { runtime_tools() }
-        else if !is_private(&deployment) { anonymous_runtime_tools() } else { account_tools() };
-    let app_tools = if anonymous { Vec::new() } else {
-        full_app_tools.into_iter().filter(|tool| oauth_scopes.as_ref().is_none_or(|scopes| scopes.contains(tool["name"].as_str().unwrap_or("")))).collect()
+    let (mut tools, app_tools) = match &credential {
+        RuntimeCredential::Session(_) => (runtime_tools(), full_app_tools),
+        RuntimeCredential::AppMcp(grant) => (
+            Vec::new(),
+            full_app_tools.into_iter()
+                .filter(|tool| tool["name"].as_str().is_some_and(|name| grant.scopes.contains(name)))
+                .collect(),
+        ),
+        RuntimeCredential::Visitor if is_private(&deployment) => (account_tools(), Vec::new()),
+        RuntimeCredential::Visitor => (anonymous_runtime_tools(), Vec::new()),
     };
     tools.extend(app_tools.clone());
-    let account_only = actor.is_none() && is_private(&deployment);
-    Ok(RuntimeCaller { deployment, principal, tools, anonymous, account_only, app_tools, actor, _identity_guard: identity_guard, _release_guard: release_guard })
+    Ok(RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard: release_guard })
 }
 
 fn peer_of(request: &Request) -> Option<std::net::SocketAddr> {
@@ -214,9 +170,10 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
         Ok(caller) => caller,
         Err(response) => return response,
     };
-    if caller.anonymous {
-        return error(StatusCode::UNAUTHORIZED, "authentication-required");
-    }
+    let actor = match caller.credential.upload_actor() {
+        Ok(actor) => actor,
+        Err(response) => return response,
+    };
     let direct = crate::transfers::transfer(&state, &caller.principal, &json!({"transferId":id}))
         .is_ok_and(|transfer| transfer["directUpload"] == true)
         || crate::transfers::store(&state).ok().is_some_and(|database| {
@@ -226,22 +183,17 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
                 |row| row.get::<_, bool>(0),
             ).unwrap_or(false)
         });
-    if direct {
-        if caller._identity_guard.is_some() {
-            return error(StatusCode::FORBIDDEN, "A direct upload requires an app session.");
-        }
-        let Some(actor) = caller.actor.as_ref() else { return error(StatusCode::UNAUTHORIZED, "authentication-required"); };
+    let mut response = if direct {
         let result = receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id, &headers, request.into_body()).await;
-        let mut response = match result {
+        match result {
             Ok(value) => Json(json!({"result": value})).into_response(),
             Err(response) => response,
-        };
-        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        return response;
-    }
-    let mut response = match crate::transfers::receive_body(&state, &caller.principal, &id, request.into_body()).await {
-        Ok(result) => Json(json!({"result": result})).into_response(),
-        Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+        }
+    } else {
+        match crate::transfers::receive_body(&state, &caller.principal, &id, request.into_body()).await {
+            Ok(result) => Json(json!({"result": result})).into_response(),
+            Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
+        }
     };
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
@@ -308,10 +260,13 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
     let deferred = request.extensions().get::<super::http::RuntimeAppCheck>().cloned();
     let headers = request.headers().clone();
     let peer = peer_of(&request);
-    let RuntimeCaller { deployment, principal, tools, anonymous, account_only, app_tools, actor, _identity_guard, _release_guard } = match runtime_caller(&state, &headers, peer).await {
+    let RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard } = match runtime_caller(&state, &headers, peer).await {
         Ok(caller) => caller,
         Err(response) => return response,
     };
+    let actor = credential.actor();
+    let anonymous = actor.is_none();
+    let account_only = anonymous && is_private(&deployment);
     let fixed_file_access = files::app_user_files(&deployment);
     let app = deployment.id.clone();
     let call = match read_call(request).await {
@@ -383,29 +338,15 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
             } else if name.starts_with("transfer_") {
                 transfer_call(&state, &principal, name, &arguments, true).await
             } else if name == "ftps_upload_create" || name == "ftps_upload_status" {
-                match actor.as_ref() {
+                match actor {
                     Some(actor) if name == "ftps_upload_create" => {
-                        match crate::ftps::issue_member_upload(
+                        crate::ftps::issue_member_upload(
                             &state,
                             &deployment,
                             &actor.user_id,
                             arguments["destination"].as_str().unwrap_or_default(),
                         )
                         .await
-                        {
-                            Ok(created) => match created["uploadId"].as_str() {
-                                Some(upload_id) => crate::ftps::member_upload_status(
-                                    &state,
-                                    &deployment,
-                                    &actor.user_id,
-                                    upload_id,
-                                )
-                                .await
-                                .map(|_| created),
-                                None => Ok(created),
-                            },
-                            Err(error) => Err(error),
-                        }
                     }
                     Some(actor) => {
                         crate::ftps::member_upload_status(
@@ -429,7 +370,7 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
                 }
             } else if name == "actions_invoke" {
                 let response = crate::actions::invoke_action_pinned(
-                    state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::Sdk(actor.clone()),
+                    state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::Sdk(actor.cloned()),
                     arguments["name"].as_str().unwrap().to_owned(), headers.clone(),
                     arguments.get("input").cloned().unwrap_or(json!({})), deferred_app,
                 ).await;
@@ -437,7 +378,7 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
                 read_response = read;
                 result
             } else if published_action_tool {
-                match actor.clone() {
+                match actor.cloned() {
                     Some(actor) => runtime_action_result(crate::actions::invoke_action_pinned(
                         state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::AppMcp(actor),
                         name.to_owned(), headers.clone(), arguments.clone(), None,
@@ -484,7 +425,6 @@ fn audit(state: &AppState, principal: &str, name: &str, app: Option<&str>, resul
     }
 }
 
-/// The answer to an API key on the runtime endpoint.
 pub const API_KEY_ON_RUNTIME: &str =
     "An API key works only on the app's HTTP routes and its file read path. The runtime endpoint takes an app session.";
 
@@ -499,26 +439,11 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
 
 const RESERVED_IDS: [&str; 3] = ["domains", "paths", "transfer-quota"];
 
-/// A project ID names the app's folder and its lock, so it holds only
-/// lowercase letters, digits, "_" and "-": two IDs that differ in case would
-/// share a folder on a volume that ignores case.
 pub fn valid_app_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
         && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c))
         && !RESERVED_IDS.contains(&id)
-}
-
-
-pub fn tool(
-    name: &str,
-    description: &str,
-    properties: Value,
-    required: &[&str],
-    read_only: bool,
-) -> Value {
-    json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
-        "annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":false}})
 }
 
 
@@ -601,8 +526,6 @@ pub fn runtime_tools() -> Vec<Value> {
 }
 
 
-/// Account tools any visitor may call, also on a private deployment before
-/// signing in. Tokens arrive by email; no tool returns one.
 pub fn account_tools() -> Vec<Value> {
     vec![
         tool(
@@ -637,9 +560,6 @@ pub fn account_tools() -> Vec<Value> {
 }
 
 
-/// Tools a visitor without a session may call on a public deployment.
-/// `actions_invoke` still refuses every action not declared anonymous.
-/// Uploads and the transfers that would create one stay signed-in only.
 pub fn anonymous_runtime_tools() -> Vec<Value> {
     let allowed = [
         "auth_session",
@@ -723,89 +643,17 @@ pub fn transfer_tools(runtime: bool) -> Vec<Value> {
 }
 
 
-pub fn rpc_error(id: Value, code: i64, message: &str) -> Response {
-    Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response()
-}
-
-
-pub fn validate_arguments(value: &Value, schema: &Value) -> Result<()> {
-    match schema["type"].as_str() {
-        Some("object") => {
-            let object = value
-                .as_object()
-                .ok_or_else(|| anyhow::anyhow!("Arguments must be an object."))?;
-            if let Some(required) = schema["required"].as_array() {
-                for key in required {
-                    anyhow::ensure!(
-                        object.contains_key(key.as_str().unwrap()),
-                        "Missing argument {}.",
-                        key
-                    );
-                }
-            }
-            if let Some(properties) = schema["properties"].as_object() {
-                for (key, value) in object {
-                    if let Some(property) = properties.get(key) {
-                        validate_arguments(value, property)?;
-                    } else {
-                        anyhow::ensure!(
-                            schema["additionalProperties"] != false,
-                            "Unknown argument {key}."
-                        );
-                    }
-                }
-            }
-        }
-        Some("string") => {
-            let s = value
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Expected a string."))?;
-            anyhow::ensure!(
-                s.len() >= schema["minLength"].as_u64().unwrap_or(0) as usize
-                    && s.len() <= schema["maxLength"].as_u64().unwrap_or(120_000) as usize,
-                "String length is outside the allowed range."
-            );
-        }
-        Some("integer") => {
-            let n = value
-                .as_u64()
-                .ok_or_else(|| anyhow::anyhow!("Expected a nonnegative integer."))?;
-            anyhow::ensure!(
-                n >= schema["minimum"].as_u64().unwrap_or(0)
-                    && n <= schema["maximum"].as_u64().unwrap_or(u64::MAX),
-                "Integer is outside the allowed range."
-            );
-        }
-        Some("array") => {
-            let a = value
-                .as_array()
-                .ok_or_else(|| anyhow::anyhow!("Expected an array."))?;
-            anyhow::ensure!(
-                a.len() >= schema["minItems"].as_u64().unwrap_or(0) as usize && a.len() <= 100,
-                "Invalid array length."
-            );
-            for v in a {
-                validate_arguments(v, &schema["items"])?;
-            }
-        }
-        _ => {}
-    }
-    if let Some(allowed) = schema["enum"].as_array() {
-        anyhow::ensure!(
-            allowed.contains(value),
-            "Value is outside the allowed choices."
-        );
-    }
-    Ok(())
-}
-
-
 pub async fn response_value(response: Response) -> Result<Value> {
     let status = response.status();
+    if !status.is_success()
+        && let Some(refused) = response.extensions().get::<crate::refusal::Refusal>()
+    {
+        return Err(refused.clone().into());
+    }
     let bytes = axum::body::to_bytes(response.into_body(), MAX_TRANSFER).await?;
     let value: Value = serde_json::from_slice(&bytes)?;
     if !status.is_success() {
-        if let Some(refused) = crate::refusal::from_body(&value) {
+        if let Some(refused) = crate::refusal::Refusal::from_http_body(&value) {
             return Err(refused.into());
         }
     }
@@ -839,17 +687,6 @@ async fn runtime_action(
 fn runtime_action_result(reply: crate::actions::ActionReply) -> (Result<Value>, bool) {
     let read = reply.database_read && !reply.result.as_ref().is_err_and(|failure| failure.is_busy());
     (reply.result.map_err(crate::actions::ActionFailure::into_tool_error), read)
-}
-
-
-/// A tool's failed result. The text stays the sentence clients read today; a
-/// refused Capsule also answers `{ error: { code, message, hint } }` (ADR-0004).
-pub fn tool_error(error: &anyhow::Error) -> Value {
-    let text = json!([{"type": "text", "text": error.to_string()}]);
-    match crate::refusal::of(error) {
-        Some(refused) => json!({"content": text, "structuredContent": {"error": refused.to_json()}, "isError": true}),
-        None => json!({"content": text, "isError": true}),
-    }
 }
 
 
@@ -900,16 +737,7 @@ pub async fn runtime_call(
         }
         "auth_logout" => response_value(logout(State(state.clone()), headers.clone()).await).await,
         "actions_invoke" => runtime_action(state, headers, &a, None).await.0,
-        "files_list" => {
-            let mut files =
-                response_value(files::list_files(State(state.clone()), headers.clone()).await).await?;
-            if let Some(files) = files.as_array_mut() {
-                for file in files {
-                    file.as_object_mut().unwrap().remove("url");
-                }
-            }
-            Ok(files)
-        }
+        "files_list" => response_value(files::list_files(State(state.clone()), headers.clone()).await).await,
         "files_read" => {
             let mut whole = headers.clone();
             whole.remove(header::RANGE);
@@ -920,7 +748,12 @@ pub async fn runtime_call(
                 whole,
             )
             .await;
-            anyhow::ensure!(response.status().is_success(), "File not found.");
+            if !response.status().is_success() {
+                if let Some(refused) = response.extensions().get::<crate::refusal::Refusal>() {
+                    return Err(refused.clone().into());
+                }
+                anyhow::bail!("File not found.");
+            }
             let result = download_body(state, principal, response.into_body()).await;
             if let (Ok(_), Some(id)) = (&result, app) {
                 if counted(state, id, headers).await {
@@ -980,10 +813,6 @@ pub async fn runtime_call(
 }
 
 
-/// True when the request Host is one this installation answers on: the public
-/// origin, an own origin, a generated app hostname under `host_suffix`, or a
-/// local development name. Custom domains and the path host are checked beside
-/// this at the runtime door.
 pub fn valid_host(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return false;
@@ -1011,8 +840,12 @@ pub fn valid_host(state: &AppState, headers: &HeaderMap) -> bool {
 }
 
 
+pub fn configured_request_origin(state: &AppState) -> Option<&str> {
+    state.own_origins.first().map(String::as_str)
+}
+
 pub fn origin(state: &AppState, headers: &HeaderMap) -> String {
-    if let Some(origin) = state.own_origins.first() {
+    if let Some(origin) = configured_request_origin(state) {
         return origin.trim_end_matches('/').to_owned();
     }
     let scheme = if state.public_origin.starts_with("https://") {
@@ -1032,6 +865,19 @@ pub fn origin(state: &AppState, headers: &HeaderMap) -> String {
 mod tests {
     use axum::http::{header, HeaderMap};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn only_an_app_session_can_authorize_an_http_upload() {
+        use super::RuntimeCredential;
+        use axum::http::StatusCode;
+        let actor = crate::auth::AuthUser { user_id: "user".into(), name: "user@example.test".into(), entered_by: None };
+        let state = super::AppState::for_test(std::path::Path::new("."));
+        let identity_guard = crate::AppLock::Identity.acquire(&state, "app", false).await;
+        let grant = super::super::app_oauth::OAuthCaller { actor: actor.clone(), scopes: Default::default(), identity_guard };
+        assert_eq!(RuntimeCredential::Visitor.upload_actor().unwrap_err().status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(RuntimeCredential::AppMcp(grant).upload_actor().unwrap_err().status(), StatusCode::FORBIDDEN);
+        assert_eq!(RuntimeCredential::Session(actor).upload_actor().unwrap().user_id, "user");
+    }
 
     #[tokio::test]
     async fn direct_upload_runs_over_loopback_and_reads_only_after_indexing() {
@@ -1261,6 +1107,30 @@ mod tests {
         let files = call(21, "files_list", json!({})).await;
         assert_eq!(files.as_array().unwrap().iter().filter(|file| file["name"] == "retry.jpg").count(), 1);
 
+        let missing: serde_json::Value = client.post(&endpoint)
+            .headers(base_headers())
+            .json(&tool_call(22, "files_read", json!({"fileId": uuid::Uuid::new_v4().to_string()})))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(missing["result"]["content"][0]["text"], "File not found.");
+        assert!(missing["result"].get("structuredContent").is_none());
+
+        state.deployments.write().await.get_mut(&deployment.hostname).unwrap().modules.get_mut("files").unwrap()["on"] = json!(false);
+        let file_id = first["result"]["id"].as_str().unwrap();
+        let http = client.get(format!("http://{address}/_konae/files/{file_id}"))
+            .headers(base_headers()).send().await.unwrap();
+        assert_eq!(http.status(), reqwest::StatusCode::BAD_REQUEST);
+        let http: serde_json::Value = http.json().await.unwrap();
+        let mcp: serde_json::Value = client.post(&endpoint)
+            .headers(base_headers())
+            .json(&tool_call(23, "files_read", json!({"fileId":file_id})))
+            .send().await.unwrap().json().await.unwrap();
+        let refused = &mcp["result"]["structuredContent"]["error"];
+        assert_eq!(refused["code"], "module.off");
+        assert_eq!(refused["code"], http["code"]);
+        assert_eq!(refused["message"], http["error"]);
+        assert_eq!(refused["hint"], http["hint"]);
+        assert_eq!(mcp["result"]["content"][0]["text"], refused["message"]);
+
         serving.abort();
         let _ = tokio::fs::remove_dir_all(root).await;
     }
@@ -1308,6 +1178,10 @@ mod tests {
         assert_eq!(tools[0]["name"], "notes.mine");
         assert_eq!(tools[0]["description"], "List my notes.");
         assert_eq!(tools[0]["inputSchema"]["additionalProperties"], false);
+
+        let mut blank = deployment.clone();
+        blank.actions = blank.actions.replace("List my notes.", "  ");
+        assert!(super::published_mcp_tools(&blank).is_empty());
 
         let mut opted_out = deployment.clone();
         opted_out.modules.get_mut("mcp").unwrap()["on"] = json!(false);

@@ -13,16 +13,11 @@ use crate::{
     schema_change, AppState, BuildArtifact, DeployInput, Deployment, Installed, ProjectInput, Settings,
 };
 
-/// The variable that confirms a schema change that loses data, as
-/// `release_plan`'s confirmation does in Konae.
 pub const CONFIRM_SCHEMA: &str = "KONAE_CONFIRM_SCHEMA";
 
 #[derive(Clone, Copy)]
 pub enum ModuleSource { Installed, Folder }
 
-/// Opens every folder under `apps/` and answers, for each, the app or why
-/// the Kernel does not serve it. One folder that fails leaves the others
-/// served.
 pub async fn open_all(state: &AppState, confirmation: Option<&str>) -> Result<Vec<(String, Result<Deployment>)>> {
     if state.app_recovery.protects("installation") {
         return Ok(state.deployments.read().await.values().cloned().map(|app| (app.id.clone(), Ok(app))).collect());
@@ -49,9 +44,6 @@ pub async fn open_all(state: &AppState, confirmation: Option<&str>) -> Result<Ve
     Ok(opened)
 }
 
-/// Opens one app folder and serves it. The record keeps the address an
-/// earlier start gave the app; a folder without one gets `<slug>.<suffix>`,
-/// or a random address when another app holds that one.
 pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Result<Deployment> {
     if state.app_recovery.protects("installation") {
         state.app_recovery.verify_available(id).await?;
@@ -96,6 +88,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     let rebuilt = server_changed || released.as_ref().and_then(|snapshot| snapshot.artifact_digest.as_deref()).is_some_and(|digest| digest != dist_digest);
     let candidate_sources = state.execution_mode.is_test();
     let actions_enabled = crate::modules::is_on(&settings.modules, "actions");
+    let auth_enabled = crate::modules::is_on(&settings.modules, "auth");
     let source_actions = || async { tokio::fs::read_to_string(sources.join("actions.json")).await.unwrap_or_else(|_| r#"{"version":1,"actions":{}}"#.to_owned()) };
     let source_schema = || async { tokio::fs::read_to_string(sources.join("schema.sql")).await.unwrap_or_default() };
     let source_transforms = || async { optional_text(&sources.join("schema-transforms.json")).await };
@@ -201,7 +194,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     let program: crate::ActionProgram = serde_json::from_str(&actions)?;
     let _database = crate::database_lock(state, id).await;
     let database = layout::database(root, id);
-    if actions_enabled || server.is_some() {
+    if actions_enabled || auth_enabled || server.is_some() {
         tokio::fs::create_dir_all(layout::data(root, id)).await?;
     }
     if actions_enabled && !database.exists() {
@@ -243,7 +236,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         manifest: input.project.manifest.clone(), hostname, actions, artifact_version, signup_policy: policy,
         sign_in_methods, contact_email: input.contact_email.clone(), modules: settings.modules.clone(), released_schema: schema, server,
     };
-    if crate::modules::is_on(&deployment.modules, "auth") { open_auth(state, &deployment)?; }
+    if auth_enabled { open_auth(state, &deployment)?; }
     if rebuilt { persist_release(state, &deployment, &dist_digest, &settings.directories, schema_transforms.as_deref(), None).await?; }
     else if candidate_sources || fresh_sources { crate::persist_folder_snapshot_with_transforms(state, &deployment, &dist_digest, schema_transforms.as_deref()).await?; }
     else { crate::persist_folder_snapshot(state, &deployment, &dist_digest).await?; }
@@ -254,7 +247,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     state.functions.retain_prepared(id, prepared);
     crate::http::routes_published(&deployment);
     state.functions.release_changed(id, &deployment.artifact_version).await;
-    crate::modules::wake_durable_work(state, id).await;
+    crate::modules::wake_durable_work(state, id);
     Ok(deployment)
 }
 
@@ -333,10 +326,6 @@ fn plan(state: &AppState, database: &Path, schema: &str, program: &crate::Action
     result
 }
 
-/// Hostname for a first publish or a bare-folder open: `<slug>.<suffix>` when
-/// free, otherwise `<slug>-<code>.<suffix>`. A republish keeps the address it
-/// already has; this only runs when none is stored yet. Hold the second value
-/// until the Deployment serves on the name.
 pub async fn free_hostname(state: &AppState, slug: &str, id: &str) -> (String, crate::hostname::Taking) {
     crate::hostname::choose(state, slug, id).await
 }
@@ -372,8 +361,6 @@ pub(crate) fn version_of(files: &HashMap<String, Vec<u8>>) -> String {
     crate::digest(&all)
 }
 
-/// Re-reads an app's settings when its `konae.json` changes, so an
-/// operator command run beside the Kernel reaches the app it serves.
 pub fn follow_settings(state: AppState) {
     if state.app_recovery.protects("installation") { return; }
     tokio::spawn(async move {

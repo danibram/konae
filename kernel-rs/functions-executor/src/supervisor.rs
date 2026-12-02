@@ -1,5 +1,6 @@
 use crate::{
     ExecutionBudget, Input, MemoryPolicy, Output, WorkerLimits,
+    budget::AbortRegistration,
     containment::Containment,
     protocol::{self, Capability, ChildMessage, ParentMessage},
 };
@@ -173,7 +174,8 @@ fn child_spawner() -> std::io::Result<&'static mpsc::Sender<SpawnRequest>> {
         .map_err(|_| std::io::Error::other("worker_spawner_failed"))
 }
 
-fn spawn_child(command: Command) -> std::io::Result<Child> {
+fn spawn_child(mut command: Command) -> std::io::Result<Child> {
+    command.process_group(0);
     let (reply, result) = mpsc::sync_channel(1);
     child_spawner()?
         .send(SpawnRequest { command, reply })
@@ -181,6 +183,41 @@ fn spawn_child(command: Command) -> std::io::Result<Child> {
     result
         .recv()
         .map_err(|_| std::io::Error::other("worker_spawner_failed"))?
+}
+
+fn kill_worker_group(pid: u32) {
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+}
+
+fn set_nonblocking(fd: RawFd) -> std::io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn reset_worker_oom_score() -> std::io::Result<()> {
+    let fd = unsafe {
+        libc::open(
+            c"/proc/self/oom_score_adj".as_ptr(),
+            libc::O_WRONLY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let written = unsafe { libc::write(fd, b"0".as_ptr().cast(), 1) };
+    let result = if written == 1 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    };
+    unsafe { libc::close(fd) };
+    result
 }
 
 pub struct Worker {
@@ -329,8 +366,7 @@ impl Worker {
             .current_dir("/")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0);
+            .stderr(Stdio::piped());
         if let WorkerInit::Prepared(components) = &init {
             let mut inherited: Vec<RawFd> = components.values().map(AsRawFd::as_raw_fd).collect();
             inherited.sort_unstable();
@@ -397,16 +433,7 @@ impl Worker {
             let network_filter = wasm_linux.then(crate::sandbox::network_filter);
             unsafe {
                 child_command.pre_exec(move || {
-                    let oom_path = b"/proc/self/oom_score_adj\0";
-                    let oom_fd =
-                        libc::open(oom_path.as_ptr().cast(), libc::O_WRONLY | libc::O_CLOEXEC);
-                    if oom_fd < 0 || libc::write(oom_fd, b"0".as_ptr().cast(), 1) != 1 {
-                        if oom_fd >= 0 {
-                            libc::close(oom_fd);
-                        }
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    libc::close(oom_fd);
+                    reset_worker_oom_score()?;
                     if let Some(network_filter) = &network_filter {
                         if libc::setgroups(0, std::ptr::null()) != 0
                             || libc::setresgid(gid, gid, gid) != 0
@@ -465,12 +492,7 @@ impl Worker {
         }
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr_pipe = child.stderr.take().unwrap();
-        // El pipe no bloqueante permite aplicar el deadline también al envío.
-        let flags = unsafe { libc::fcntl(input.as_raw_fd(), libc::F_GETFL) };
-        if flags < 0
-            || unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) }
-                < 0
-        {
+        if set_nonblocking(input.as_raw_fd()).is_err() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(fail("worker_pipe_failed"));
@@ -779,18 +801,15 @@ impl Worker {
         }
         self.busy = true;
         self.synchronized = false;
-        if let Some(pid) = self.pid() {
+        let abort = self.pid().map(|pid| {
             let kill_containment = self.containment.kill_handle();
-            budget.register_abort_handler(Arc::new(move || {
-                if !kill_containment() {
-                    return;
+            AbortRegistration::new(budget, move || {
+                if kill_containment() {
+                    kill_worker_group(pid);
+                    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
                 }
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
-                    libc::kill(pid as i32, libc::SIGKILL);
-                }
-            }));
-        }
+            })
+        });
         let mut can_resynchronize = false;
         let result = (|| {
             self.send(&message, budget)?;
@@ -917,48 +936,43 @@ impl Worker {
                 }
             }
         })();
-        if result.is_err() {
-            let code = error_code(result.as_ref().err().unwrap());
+        let should_stop = if let Err(error) = &result {
+            let code = error_code(error);
             let interrupted = matches!(code, "deadline_exceeded" | "cancelled");
             let reusable_handler_error = code == "handler_error" && self.synchronized;
             if interrupted && can_resynchronize && !self.synchronized {
-                let grace = Until(Instant::now() + CANCEL_GRACE);
-                if self
-                    .send(
-                        &ParentMessage::Cancel {
-                            capability: capability.clone(),
-                        },
-                        &grace,
-                    )
-                    .is_ok()
-                {
-                    if let Ok(message) = self.receive(&grace) {
-                        match message {
-                            ChildMessage::Failure {
-                                capability: Some(received),
-                                ..
-                            } if received == capability => self.synchronized = true,
-                            ChildMessage::Reply {
-                                capability: received,
-                                output,
-                            } if received == capability
-                                && validate_output(&output, &self.limits).is_ok() =>
-                            {
-                                self.synchronized = true;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                self.synchronized = self.cancel_and_resynchronize(capability);
             }
-            if (!interrupted && !reusable_handler_error) || !self.synchronized {
-                self.stop();
-            }
+            (!interrupted && !reusable_handler_error) || !self.synchronized
+        } else {
+            false
+        };
+        drop(abort);
+        if should_stop {
+            self.stop();
         }
-        // The worker is either answering again or already stopped; a later abort has nothing to kill.
-        budget.clear_abort_handler();
         self.busy = false;
         result
+    }
+    fn cancel_and_resynchronize(&mut self, capability: Capability) -> bool {
+        let grace = Until(Instant::now() + CANCEL_GRACE);
+        let message = ParentMessage::Cancel {
+            capability: capability.clone(),
+        };
+        if self.send(&message, &grace).is_err() {
+            return false;
+        }
+        match self.receive(&grace) {
+            Ok(ChildMessage::Failure {
+                capability: Some(received),
+                ..
+            }) => received == capability,
+            Ok(ChildMessage::Reply {
+                capability: received,
+                output,
+            }) => received == capability && validate_output(&output, &self.limits).is_ok(),
+            _ => false,
+        }
     }
     pub fn shutdown(&mut self) -> Result<()> {
         if self.child.is_none() {
@@ -978,10 +992,7 @@ impl Worker {
         self.synchronized = false;
         self.containment.kill();
         if let Some(mut child) = self.child.take() {
-            // El hijo pertenece al grupo que creó este supervisor.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
+            kill_worker_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1116,12 +1127,7 @@ mod tests {
         let mut descriptors = [-1; 2];
         assert_eq!(unsafe { libc::pipe(descriptors.as_mut_ptr()) }, 0);
         let (read_fd, write_fd) = (descriptors[0], descriptors[1]);
-        let flags = unsafe { libc::fcntl(write_fd, libc::F_GETFL) };
-        assert!(flags >= 0);
-        assert_eq!(
-            unsafe { libc::fcntl(write_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) },
-            0
-        );
+        set_nonblocking(write_fd).unwrap();
 
         let bytes = [0u8; 8192];
         loop {

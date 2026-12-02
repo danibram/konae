@@ -13,6 +13,7 @@ case "$KONAE_FUNCTIONS_RUNNER_KIND" in
     ;;
 esac
 if [ "$(id -u)" = 0 ]; then
+  mkdir -p "$data/apps"
   owner="$(stat -c %u:%g "$data"/apps/*/ 2>/dev/null | head -n 1 || true)"
   case "$owner" in ""|0:*) owner=10001:10001 ;; esac
   chown "$owner" "$data" "$data/apps"
@@ -29,16 +30,14 @@ if [ "$(id -u)" = 0 ]; then
   if [ -n "${KONAE_FUNCTIONS_RUNNER:-}" ] && [ "${KONAE_FUNCTIONS_DEVELOPMENT:-0}" != "1" ]; then
     if [ "$KONAE_FUNCTIONS_RUNNER_KIND" = deno ] && [ -z "${KONAE_FUNCTIONS_CGROUP:-}" ]; then
       cgroup_mount=/sys/fs/cgroup
-      # A private cgroup namespace puts this process at the namespace root. Docker mounts that
-      # root read-only; with CAP_SYS_ADMIN the entrypoint remounts it writable, and setpriv drops
-      # the capability before the Kernel starts.
       if grep -qx "$$" "$cgroup_mount/cgroup.procs" 2>/dev/null; then
         cgroup_root=$cgroup_mount
-        if ! touch "$cgroup_mount/.konae-write-check" 2>/dev/null; then
-          mount -o remount,rw "$cgroup_mount" || { echo "Konae functions need a writable cgroup v2 root: grant CAP_SYS_ADMIN for the entrypoint (cap_add: SYS_ADMIN) and allow mounts (security_opt: apparmor=unconfined), or mount a writable delegated subtree" >&2; exit 1; }
-        else
-          rm -f "$cgroup_mount/.konae-write-check"
-        fi
+        mount_options=$(findmnt -n -o VFS-OPTIONS --mountpoint "$cgroup_mount")
+        case ",$mount_options," in
+          *,ro,*)
+            mount -o remount,rw "$cgroup_mount" || { echo "Konae functions need a writable cgroup v2 root: grant CAP_SYS_ADMIN for the entrypoint (cap_add: SYS_ADMIN) and allow mounts (security_opt: apparmor=unconfined), or mount a writable delegated subtree" >&2; exit 1; }
+            ;;
+        esac
       else
         cgroup_root=
         for group in "$cgroup_mount"/*; do

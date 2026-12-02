@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    AppState, Deployment, auth, database_lock, find_project_deployment, is_private,
+    AppLock, AppState, Deployment, auth, find_project_deployment, is_private,
     persist_deployment,
 };
 
@@ -22,8 +22,6 @@ pub fn default_sign_in_methods() -> Vec<SignInMethod> {
 
 pub const PASSWORD_REQUIRED: &str = "Password sign-in cannot be turned off, so every account keeps a way back in.";
 
-/// Builds the methods from owner input: password first, each method once.
-/// Password cannot be turned off in this version.
 pub fn sign_in_methods_from_input(methods: &[SignInMethod]) -> std::result::Result<Vec<SignInMethod>, String> {
     if !methods.contains(&SignInMethod::Password) {
         return Err(PASSWORD_REQUIRED.into());
@@ -59,9 +57,6 @@ pub const MAX_ALLOWLIST_ENTRIES: usize = 100;
 pub const SIGNUP_REFUSED: &str = "This app is not accepting new accounts for this email address.";
 
 impl SignupPolicy {
-    /// Public apps start open. Private apps start closed until the owner
-    /// chooses who may join.
-    /// Open only for a Deployment that says it is public; any other value is closed.
     pub fn initial(visibility: &str) -> Self {
         Self {
             mode: if visibility == "public" {
@@ -73,9 +68,6 @@ impl SignupPolicy {
         }
     }
 
-    /// The policy a redeploy keeps. Turning a public app private closes an
-    /// open signup, since strangers who could join the public app should not
-    /// get into the private one. Any other choice the owner made carries over.
     pub fn for_republish(&self, was_private: bool, visibility: &str) -> Self {
         if !was_private && visibility == "private" && self.mode == SignupMode::Open {
             Self {
@@ -87,7 +79,6 @@ impl SignupPolicy {
         }
     }
 
-    /// Builds a policy from owner input, normalizing and deduplicating entries.
     pub fn from_input(mode: SignupMode, entries: &[String]) -> std::result::Result<Self, String> {
         if entries.len() > MAX_ALLOWLIST_ENTRIES {
             return Err(format!(
@@ -124,8 +115,6 @@ impl SignupPolicy {
         Ok(Self { mode, allowlist })
     }
 
-    /// Decides whether this email may create an account. Domain entries match
-    /// the exact domain after the `@`, never a subdomain.
     pub fn allows(&self, email: &str) -> bool {
         match self.mode {
             SignupMode::Open => true,
@@ -142,36 +131,62 @@ impl SignupPolicy {
             }
         }
     }
+
+    pub fn allows_invitation(&self, email: &str) -> bool {
+        self.mode != SignupMode::Allowlist || self.allows(email)
+    }
 }
 
-/// The Signup Policy as `project_inspect.deployment.signupPolicy` returns it.
 pub fn signup_policy_value(deployment: &Deployment) -> Value {
     json!({"deploymentId":deployment.id,"visibility":if is_private(deployment) { "private" } else { "public" },"mode":deployment.signup_policy.mode,"allowlist":deployment.signup_policy.allowlist})
 }
 
-/// Sets who may create an account in the app `id`, as Konae's
-/// `module_set` on auth and the `kernel` binary's `signup-policy` both do.
-/// The entries stay as they are when `entries` is `None`. The change lands
-/// in `konae.json`, which a running `kernel` binary follows, and the answer
-/// is `signup_policy_value` with `previousMode`.
 pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, entries: Option<Vec<String>>) -> Result<Value> {
     state.app_recovery.allow_store_change(id, "change the app signup policy")?;
     let served = |deployments: &HashMap<String, Deployment>| {
         find_project_deployment(deployments, id).ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))
     };
     let current = served(&*state.deployments.read().await)?;
-    let entries = entries.unwrap_or_else(|| current.signup_policy.allowlist.clone());
-    let policy = SignupPolicy::from_input(mode, &entries).map_err(anyhow::Error::msg)?;
-
-
-    let _guard = database_lock(state, &format!("project:{}", current.project_id)).await;
-    let _publication = crate::named_lock(state, &format!("publish:{}", current.id), true).await;
+    let _project = AppLock::Project.acquire(state, &current.project_id, true).await;
+    let _publication = AppLock::Publication.acquire(state, &current.id, true).await;
     let mut updated = served(&*state.deployments.read().await)?;
     let previous = updated.signup_policy.mode;
-    updated.signup_policy = policy;
+    let entries = entries.as_deref().unwrap_or(&updated.signup_policy.allowlist);
+    updated.signup_policy = SignupPolicy::from_input(mode, entries).map_err(anyhow::Error::msg)?;
     persist_deployment(state, &updated).await?;
     state.deployments.write().await.insert(updated.hostname.clone(), updated.clone());
     let mut value = signup_policy_value(&updated);
     value["previousMode"] = json!(previous);
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn changing_only_the_mode_preserves_the_allowlist_read_under_the_project_lock() -> Result<()> {
+        let fixture = crate::accounts::tests::fixture(auth::Verification::Local, false);
+        let state = &fixture.state;
+        let mut deployment = fixture.app(crate::accounts::tests::APP_HOST).await;
+        deployment.signup_policy = SignupPolicy::from_input(SignupMode::Allowlist, &["@old.example".into()])
+            .map_err(anyhow::Error::msg)?;
+        state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+        let project = crate::AppLock::Project.acquire(state, &deployment.project_id, true).await;
+        let change = set_signup_policy(state, &deployment.id, SignupMode::Closed, None);
+        tokio::pin!(change);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(25), &mut change).await.is_err());
+
+        deployment.signup_policy.allowlist = vec!["@new.example".into()];
+        state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+        drop(project);
+        let saved = change.await?;
+        assert_eq!(saved["previousMode"], "allowlist");
+        assert_eq!(saved["mode"], "closed");
+        assert_eq!(saved["allowlist"], json!(["@new.example"]));
+        let settings = crate::Settings::read(&state.data_root, &deployment.id)?;
+        assert_eq!(settings.signup_policy.mode, SignupMode::Closed);
+        assert_eq!(settings.signup_policy.allowlist, ["@new.example"]);
+        Ok(())
+    }
 }

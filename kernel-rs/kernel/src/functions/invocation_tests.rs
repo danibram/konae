@@ -1,4 +1,5 @@
 use super::*;
+use rusqlite::Connection;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -577,6 +578,12 @@ fn forged_receipt_schema_and_attached_trigger_are_rejected() {
     db.execute_batch("CREATE TABLE __konae_function_receipts(secret TEXT)")
         .unwrap();
     assert_eq!(
+        lookup_receipt(&fixture.path, Some("alice"), "orders", "forged", &budget())
+            .unwrap_err()
+            .code,
+        "function.receipts-invalid"
+    );
+    assert_eq!(
         admit(fixture.config("POST", "forged"), budget())
             .err()
             .unwrap()
@@ -588,6 +595,12 @@ fn forged_receipt_schema_and_attached_trigger_are_rejected() {
     let invocation = fixture.run("schema");
     invocation.finish(output(200)).unwrap();
     db.execute_batch("CREATE TRIGGER leak_receipt AFTER INSERT ON __konae_function_receipts BEGIN INSERT INTO leaked(secret) SELECT response_json FROM __konae_function_receipts; END").unwrap();
+    assert_eq!(
+        lookup_receipt(&fixture.path, Some("alice"), "orders", "schema", &budget())
+            .unwrap_err()
+            .code,
+        "function.receipts-invalid"
+    );
     assert_eq!(
         admit(fixture.config("POST", "trigger"), budget())
             .err()

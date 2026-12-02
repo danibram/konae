@@ -7,14 +7,12 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    remove_staged_dist, remove_stale_dist, stage_local_artifact, staged_server, switch_dist,
+    remove_staged_dist, remove_stale_dist, stage_local_artifact, staged_server,
 };
 use crate::{
     AppState, DeployInput, Deployment, Installed, Settings, artifact, functions, layout, sources,
 };
 
-/// Reuses a verified local build when recovery restores the same publication.
-/// Both paths name app folders. The previous folder remains available for rollback.
 pub async fn retain_recovered_build(previous: &Path, recovered: &Path, id: &str) -> Result<bool> {
     let pending = Path::new(".konae").join(crate::installation::source_objects::REBUILD_PENDING);
     if previous.join(&pending).exists() || recovered.join("dist").exists() {
@@ -176,7 +174,6 @@ fn reusable_build(
     ))
 }
 
-/// Restores a missing build without publishing sources or changing app data.
 pub async fn rebuild_deployment(state: &AppState, id: &str, input: DeployInput) -> Result<()> {
     ensure!(
         crate::runtime::valid_app_id(id) && input.project.id == id,
@@ -243,14 +240,14 @@ async fn install_rebuilt_build(
     metadata: BuildMetadata,
 ) -> Result<()> {
     let prepared = functions::prepare_artifact(state, build.server.as_ref()).await?;
-    let _serve = crate::named_lock(state, &format!("serve:{id}"), true).await;
+    let _serve = crate::AppLock::Serving.acquire(state, id, true).await;
     state.app_recovery.verify_available(id).await?;
     let version = &deployment.artifact_version;
     remove_staged_dist(state, id, version).await;
     let staged = async {
         stage_local_artifact(state, id, version, &build.files).await?;
         functions::stage(&staged_server(state, id, version), build.server.as_ref()).await?;
-        switch_dist(state, id, version).await?;
+        super::release::switch_release_artifacts(state, id, version).await?;
         Ok::<(), anyhow::Error>(())
     }
     .await;
@@ -352,14 +349,7 @@ fn checked_build(
     }
     artifact::check_routing(&deployment.manifest).map_err(anyhow::Error::msg)?;
     let files = artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
-    let sizes = files
-        .iter()
-        .map(|(path, bytes)| (path.as_str(), bytes.len()));
-    ensure!(
-        sizes.clone().map(|(_, size)| size).sum::<usize>() <= crate::size::ARTIFACT_BYTES,
-        "{}",
-        crate::size::artifact_refused(sizes)
-    );
+    crate::size::check_decoded_artifact(&files).map_err(anyhow::Error::msg)?;
     let manifest = functions::read_sources(
         input
             .project
@@ -400,7 +390,6 @@ fn checked_build(
     Ok((files, server))
 }
 
-/// Reads a compiled folder exported from the published sources.
 pub async fn rebuild_from_folder(state: &AppState, id: &str, folder: &Path) -> Result<()> {
     let settings: Settings =
         serde_json::from_slice(&tokio::fs::read(folder.join("konae.json")).await?)?;
@@ -454,7 +443,7 @@ fn read_build_tree(
     let limit = if source {
         sources::MAX_BYTES
     } else {
-        crate::size::ARTIFACT_BYTES
+        crate::size::MAX_DECODED_ARTIFACT_BYTES
     } as u64;
     while let Some(directory) = pending.pop() {
         for entry in std::fs::read_dir(directory)? {

@@ -9,6 +9,7 @@ use aws_sdk_s3::Client as S3Client;
 use anyhow::{bail, ensure};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub enum Source {
     Directory(PathBuf),
@@ -16,8 +17,6 @@ pub enum Source {
     S3 { client: S3Client, bucket: String, prefix: String },
 }
 
-// Directory copies store regular files and hard links. Resolve each component
-// inside the selected repository before opening manifest or payload bytes.
 pub(crate) fn directory_file(root: &Path, copy: &str, relative: &str) -> Result<PathBuf> {
     ensure!(safe_relative_path(relative) && safe_relative_path(copy) && !copy.contains('/'), "Invalid copy path.");
     let mut path = root.join(copy);
@@ -66,12 +65,9 @@ impl Source {
     async fn read_manifest_bytes(&self, copy: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Source::Directory(root) => {
-                use tokio::io::AsyncReadExt;
                 let file = tokio::fs::File::open(directory_file(root, copy, MANIFEST)?).await?;
                 if file.metadata().await?.len() > MAX_MANIFEST_BYTES { return Ok(None); }
-                let mut bytes = Vec::new();
-                file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).await?;
-                Ok((bytes.len() as u64 <= MAX_MANIFEST_BYTES).then_some(bytes))
+                read_bounded_manifest(file).await
             }
             #[cfg(feature = "s3")]
             Source::S3 { client, bucket, prefix } => {
@@ -79,16 +75,17 @@ impl Source {
                 if object.content_length().is_some_and(|length| length > MAX_MANIFEST_BYTES as i64) {
                     return Ok(None);
                 }
-                let mut body = object.body;
-                let mut bytes = Vec::new();
-                while let Some(chunk) = body.try_next().await? {
-                    if bytes.len().saturating_add(chunk.len()) as u64 > MAX_MANIFEST_BYTES { return Ok(None); }
-                    bytes.extend_from_slice(&chunk);
-                }
-                Ok(Some(bytes))
+                read_bounded_manifest(object.body.into_async_read()).await
             }
         }
     }
+}
+
+async fn read_bounded_manifest(reader: impl AsyncRead) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    tokio::pin!(reader);
+    reader.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes).await?;
+    Ok((bytes.len() as u64 <= MAX_MANIFEST_BYTES).then_some(bytes))
 }
 
 pub async fn read_manifest(source: &Source, copy: &str) -> Result<std::result::Result<Manifest, String>> {
@@ -213,7 +210,6 @@ impl std::fmt::Display for UnencryptedS3Copy {
 
 impl std::error::Error for UnencryptedS3Copy {}
 
-/// Checks the manifest at open and verifies each file before returning its bytes.
 pub struct CopyReader<'a> {
     source: &'a Source,
     id: String,
@@ -257,7 +253,6 @@ impl<'a> CopyReader<'a> {
         Ok(())
     }
 
-    /// Create a fresh directory and remove it if a file fails verification.
     pub async fn restore(&self, staging: &Path) -> Result<()> {
         tokio::fs::create_dir(staging).await?;
         let result = self.write_files(staging).await;
@@ -274,6 +269,19 @@ impl<'a> CopyReader<'a> {
             tokio::fs::create_dir_all(target.parent().expect("file has a parent")).await?;
             tokio::fs::write(target, bytes).await?;
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_manifest_stream_must_end_within_the_byte_limit() -> Result<()> {
+        let exactly = tokio::io::repeat(0).take(MAX_MANIFEST_BYTES);
+        assert_eq!(read_bounded_manifest(exactly).await?.unwrap().len() as u64, MAX_MANIFEST_BYTES);
+        assert!(read_bounded_manifest(tokio::io::repeat(0)).await?.is_none());
         Ok(())
     }
 }

@@ -3,7 +3,6 @@ use serde_json::{Value, json};
 
 pub(crate) const QUERY_RESULT_TOO_LARGE: &str = "Query result exceeds 2 MiB or 1000 rows.";
 
-/// What an oversized action result answers when a column is read.
 #[derive(Debug)]
 pub(crate) struct ResultTooLarge;
 
@@ -15,7 +14,6 @@ impl std::fmt::Display for ResultTooLarge {
 
 impl std::error::Error for ResultTooLarge {}
 
-/// What a result has cost as JSON so far, counted as its columns are read.
 pub struct ResultBudget {
     bytes: usize,
     rows: usize,
@@ -53,7 +51,6 @@ impl ResultBudget {
         self.bytes <= 2 * 1024 * 1024
     }
 
-    /// Adds the serialized cost of a value without an object key.
     pub fn spend(&mut self, value: rusqlite::types::ValueRef<'_>) -> bool {
         self.spend_value(value)
     }
@@ -117,10 +114,15 @@ pub(crate) fn browse_column_json_cost(column: &Value) -> usize {
         .saturating_add(69)
 }
 
-/// A row as a JSON object, or `None` once `budget` is spent. The columns
-/// after the one that spent it are not read: SQLite expands a `zeroblob`
-/// only when its column is read.
 pub fn bounded_row(row: &rusqlite::Row<'_>, names: &[String], budget: &mut ResultBudget) -> rusqlite::Result<Option<Value>> {
+    Ok(bounded_object(row, names, budget)?.map(Value::Object))
+}
+
+pub(super) fn bounded_object(
+    row: &rusqlite::Row<'_>,
+    names: &[String],
+    budget: &mut ResultBudget,
+) -> rusqlite::Result<Option<serde_json::Map<String, Value>>> {
     let mut object = serde_json::Map::new();
     if !budget.begin_row(2) {
         return Ok(None);
@@ -132,7 +134,7 @@ pub fn bounded_row(row: &rusqlite::Row<'_>, names: &[String], budget: &mut Resul
         }
         object.insert(name.clone(), sql_json(value));
     }
-    Ok(Some(Value::Object(object)))
+    Ok(Some(object))
 }
 
 impl Default for ResultBudget {
@@ -155,8 +157,6 @@ pub fn bounded_rows(rows: impl Iterator<Item = rusqlite::Result<Value>>) -> Resu
 
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
-    /// Columns this thread has turned into JSON, so a test can see where a
-    /// result stopped being read.
     pub static COLUMNS_CONVERTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 

@@ -6,8 +6,8 @@ import { buildSystemPrompt } from "../agent/system-prompt";
 import { cloneStarter } from "../lib/starter";
 import { checkModuleChange } from "../lib/module-state";
 import { runtimeClient } from "../runtime/preview";
-import { contractCalls, sdkContract, type SdkContract, type SdkError } from "./contract";
-import { renderAll, renderedPaths, renderPromptSection } from "./render";
+import { internalKernelModules, sdkContract, type SdkContract, type SdkError } from "./contract";
+import { renderAll, renderedPaths, renderPromptSection, renderSdkReferences } from "./render";
 
 const root = path.resolve(import.meta.dir, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -20,8 +20,12 @@ function exposedCalls(source: string): string[] {
     Object.entries(calls).filter(([call, value]) => typeof value === "function" || module === "page" && call === "params" && Boolean(value && typeof value === "object")).map(([call]) => `${module}.${call}`));
 }
 
+function contractCallNames(contract: SdkContract = sdkContract) {
+  return contract.modules.flatMap((module) => module.calls.map((call) => `${module.name}.${call.name}`));
+}
+
 function drift(named: string[], contract: SdkContract = sdkContract) {
-  const listed = contractCalls(contract);
+  const listed = contractCallNames(contract);
   return {
     notInContract: [...new Set(named)].filter((call) => !listed.includes(call)).sort(),
     missing: listed.filter((call) => !named.includes(call)).sort(),
@@ -81,7 +85,7 @@ describe("the SDK contract", () => {
   });
 
   test("lists each module and call once, with a signature and an example that name it", () => {
-    const calls = contractCalls();
+    const calls = contractCallNames();
     expect(new Set(calls).size).toBe(calls.length);
     expect(calls).toEqual(["auth.session", "auth.signIn", "auth.signInWithGoogle", "auth.signOut", "actions.call", "page.params", "page.url", "files.list", "files.upload", "files.url", "files.update", "files.delete"]);
     for (const module of sdkContract.modules) {
@@ -174,12 +178,65 @@ describe("every documented message is one the code returns", () => {
 });
 
 describe("the rendered readers", () => {
-  test("the checked-in prompt section, platform_guide topic and docs/sdk.md are the current rendering", () => {
+  test("all four checked-in files match the current rendering", () => {
     const rendered = renderAll();
-    expect(Object.keys(rendered).sort()).toEqual(Object.values(renderedPaths).sort());
+    expect(Object.keys(rendered).sort()).toEqual([
+      "docs/sdk.md",
+      "kernel-rs/kernel/src/modules.json",
+      "kernel-rs/konae/src/sdk-guide.json",
+      "src/agent/sdk-section.generated.ts",
+    ]);
     for (const [file, contents] of Object.entries(rendered)) {
       expect({ file, contents: read(file) }).toEqual({ file, contents });
     }
+  });
+
+  test("module names are unique across the SDK and internal Kernel modules", () => {
+    const names = sdkContract.modules.map((module) => module.name);
+    const allNames = [...names, ...Object.keys(internalKernelModules)];
+    expect(new Set(allNames).size).toBe(allNames.length);
+    const rendered = renderAll();
+    const manifest = JSON.parse(rendered[renderedPaths.modules]);
+    const guide = JSON.parse(rendered[renderedPaths.guide]);
+    const referencePaths = names.map((name) => `/reference/sdk/${name}.md`);
+    expect(Object.keys(manifest.modules)).toEqual(allNames);
+    expect(guide.modules.map((module: { name: string }) => module.name)).toEqual(names);
+    expect(Object.keys(renderSdkReferences())).toEqual(referencePaths);
+    expect([...renderPromptSection().matchAll(/^(\/reference\/sdk\/\S+\.md): /gm)].map(([, file]) => file)).toEqual(referencePaths);
+  });
+
+  test("preview notes and example comments stay in the module reference and docs", () => {
+    const callNote = "A preview-specific call note.";
+    const errorNote = "A preview-specific refusal.";
+    const exampleNote = "An annotated example.";
+    const withPreview = (error: SdkError) => ({ ...error, preview: [errorNote] });
+    const changed: SdkContract = {
+      ...sdkContract,
+      errors: sdkContract.errors.map(withPreview),
+      modules: sdkContract.modules.map((module) => ({
+        ...module,
+        declarations: module.declarations.map((declaration) => "errors" in declaration
+          ? { ...declaration, errors: declaration.errors.map(withPreview) }
+          : declaration),
+        calls: module.calls.map((call) => ({
+          ...call,
+          preview: callNote,
+          errors: call.errors.map(withPreview),
+          examples: call.examples.map((example) => ({ ...example, comment: exampleNote })),
+        })),
+      })),
+    };
+    const before = renderAll();
+    const after = renderAll(changed);
+    expect(after[renderedPaths.guide]).toBe(before[renderedPaths.guide]);
+    expect(after[renderedPaths.modules]).toBe(before[renderedPaths.modules]);
+    expect(renderPromptSection(changed)).toBe(renderPromptSection());
+    const authReference = renderSdkReferences(changed)["/reference/sdk/auth.md"];
+    expect(authReference).toContain(callNote);
+    expect(authReference).toContain(exampleNote);
+    expect(after[renderedPaths.docs]).toContain(callNote);
+    expect(after[renderedPaths.docs]).toContain(errorNote);
+    expect(after[renderedPaths.docs]).toContain(exampleNote);
   });
 
   test("editing the contract changes every reader", () => {

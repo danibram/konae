@@ -7,7 +7,7 @@ import { registerStorageConformance } from "@earendil-works/pi-durable/testing";
 import { openDurableStorage, readDurableBlob, requestDurableStop } from "./durable-storage";
 import { nativePrefixThrough } from "./durable-engine";
 
-function nativeApi(options: { loseAck?: boolean; refuse?: string; changeAfterClaim?: boolean } = {}) {
+function nativeApi(options: { loseAck?: boolean; refuse?: string; changeAfterClaim?: boolean; failBoundary?: boolean; failBlobOnce?: boolean; fenceCommit?: boolean } = {}) {
   const batches: Array<{ sequence: number; writes: StorageWrite[] }> = [];
   const checkpoints: Array<{ checkpointId: string; sequence: number; payload: Record<string, unknown>; createdAt: number }> = [];
   const blobs = new Map<string, Uint8Array>();
@@ -19,13 +19,17 @@ function nativeApi(options: { loseAck?: boolean; refuse?: string; changeAfterCla
   let highWater = 0;
   let loseAck = options.loseAck ?? false;
   let refuse = options.refuse;
+  let failBlob = options.failBlobOnce ?? false;
   const fetcher: typeof fetch = async (input, init = {}) => {
     const url = String(input);
     const method = init.method ?? "GET";
     const body = typeof init.body === "string" ? init.body : undefined;
     const headers = new Headers(init.headers);
     requests.push({ url, method, body, headers });
-    if (/\/conversations\/[^/]+$/.test(new URL(url, "http://local").pathname)) return Response.json({ lastSeq: batches.at(-1)?.sequence ?? 0 });
+    if (/\/conversations\/[^/]+$/.test(new URL(url, "http://local").pathname)) {
+      if (options.failBoundary && leaseLive) return new Response("Boundary unavailable", { status: 503 });
+      return Response.json({ lastSeq: batches.at(-1)?.sequence ?? 0 });
+    }
     if (url.includes("/batches?")) return Response.json({ batches: [...batches].filter((batch) => batch.sequence > Number(new URL(url, "http://local").searchParams.get("after"))).sort((a, b) => a.sequence - b.sequence), nextCursor: batches.at(-1)?.sequence ?? null });
     if (url.endsWith("/claim")) {
       const claim = JSON.parse(body!) as { executorId?: string; continueExplicitly?: boolean };
@@ -39,6 +43,7 @@ function nativeApi(options: { loseAck?: boolean; refuse?: string; changeAfterCla
     if (url.endsWith("/stop")) { stopRequested = true; return Response.json({ requested: true, requestId: JSON.parse(body!).requestId, executorId: "fixture-executor", generation }); }
     if (url.endsWith("/release")) { leaseLive = false; return Response.json({ generation, released: true }); }
     if (url.endsWith("/commit")) {
+      if (options.fenceCommit) return new Response("Batch fenced", { status: 409 });
       if (refuse) return Response.json({ error: refuse }, { status: 422 });
       const value = JSON.parse(body!) as { requestId: string; expectedSeq: number; writes: StorageWrite[][] };
       const sequences = value.writes.map((writes, index) => {
@@ -65,6 +70,10 @@ function nativeApi(options: { loseAck?: boolean; refuse?: string; changeAfterCla
     if (url.endsWith("/checkpoints")) return Response.json({ items: checkpoints });
     const blobMatch = url.match(/\/blobs\/([a-f0-9]{64})$/);
     if (blobMatch && method === "PUT") {
+      if (failBlob) {
+        failBlob = false;
+        return new Response(null, { status: 503 });
+      }
       const bytes = new Uint8Array(await new Response(init.body).arrayBuffer());
       blobs.set(blobMatch[1], bytes);
       return Response.json({ stored: true });
@@ -91,11 +100,11 @@ describe("authenticated native Durable Storage bridge", () => {
 
   test("requires explicit Continue, renews with the stable executor, and cooperatively releases", async () => {
     const api = nativeApi();
-    const storage = await openDurableStorage({ projectId: "lease-project", conversationId: "lease-conversation", executorId: "stable-device", fetch: api.fetcher });
+    const storage = await openDurableStorage({ projectId: "lease-project", conversationId: "lease-conversation", executorId: "default-device", fetch: api.fetcher });
     await expect((storage as any).claimWriter(0)).rejects.toThrow("Explicit Continue");
     await (storage as any).claimWriter(0, "stable-device", true);
     await (storage as any).assertLease();
-    expect(api.requests.filter(({ url }) => url.endsWith("/renew"))).toHaveLength(1);
+    expect(api.requests.filter(({ url }) => url.endsWith("/renew")).map(({ body }) => JSON.parse(body!))).toEqual([{ generation: 1, executorId: "stable-device" }]);
     await storage.close(BACKGROUND_CONTEXT);
     expect(api.requests.find(({ url }) => url.endsWith("/release"))?.body).toContain("stable-device");
   });
@@ -144,10 +153,47 @@ describe("authenticated native Durable Storage bridge", () => {
     expect(api.requests.filter((request) => request.url.endsWith("/commit"))).toHaveLength(1);
   });
 
-  test("refuses writer activation when the history advances after claim", async () => {
-    const api = nativeApi({ changeAfterClaim: true });
+  test.each([
+    [{ changeAfterClaim: true }, "Conversation history changed while claiming"],
+    [{ failBoundary: true }, "Boundary unavailable"],
+  ] as const)("releases the claimed writer when the boundary cannot be verified (%j)", async (fault, message) => {
+    const api = nativeApi(fault);
     const storage = await openDurableStorage({ projectId: "p", conversationId: "c", fetch: api.fetcher });
-    await expect((storage as any).claimWriter(0, "fixture-executor", true)).rejects.toThrow("Conversation history changed while claiming");
+    await expect((storage as any).claimWriter(0, "fixture-executor", true)).rejects.toThrow(message);
+    await expect((storage as any).assertLease()).rejects.toThrow("Shared project execution is no longer active.");
+    await storage.close(BACKGROUND_CONTEXT);
+    expect(api.requests.filter(({ url }) => url.endsWith("/release")).map(({ body }) => JSON.parse(body!)))
+      .toEqual([{ generation: 1, executorId: "fixture-executor" }]);
+    expect(api.requests.some(({ url }) => url.endsWith("/renew") || url.endsWith("/commit"))).toBe(false);
+  });
+
+  test("retries a failed checkpoint blob upload without publishing a partial batch", async () => {
+    const api = nativeApi({ failBlobOnce: true });
+    const storage = await openDurableStorage({
+      projectId: "p", conversationId: "c", fetch: api.fetcher,
+      checkpoint: async () => ({ payload: {}, blobs: [{ key: "scratch:app.js", bytes: new Uint8Array([1, 2, 3]) }] }),
+    });
+    await (storage as any).claimWriter(0, "fixture-executor", true);
+    try {
+      await expect(storage.commit([initialConversation], () => {}, BACKGROUND_CONTEXT)).rejects.toThrow("Could not store immutable conversation file");
+      expect(api.batches).toEqual([]);
+      expect((await storage.commit([initialConversation], () => {}, BACKGROUND_CONTEXT)).stored).toBe(1);
+      expect(api.requests.filter(({ method }) => method === "PUT")).toHaveLength(2);
+      expect(api.checkpoints).toHaveLength(1);
+    } finally {
+      await storage.close(BACKGROUND_CONTEXT);
+    }
+  });
+
+  test("normal close releases the writer once after a failed commit closes the view", async () => {
+    const api = nativeApi({ fenceCommit: true });
+    const storage = await openDurableStorage({ projectId: "p", conversationId: "c", fetch: api.fetcher });
+    await (storage as any).claimWriter(0, "fixture-executor", true);
+    await expect(storage.commit([initialConversation], () => {}, BACKGROUND_CONTEXT)).rejects.toThrow("Batch fenced");
+    await expect((storage as any).assertLease()).rejects.toThrow("Shared project execution is no longer active.");
+    await Promise.all([storage.close(BACKGROUND_CONTEXT), storage.close(BACKGROUND_CONTEXT)]);
+    expect(api.requests.filter(({ url }) => url.endsWith("/release")).map(({ body }) => JSON.parse(body!)))
+      .toEqual([{ generation: 1, executorId: "fixture-executor" }]);
   });
 
   test("round-trips compaction summary, head provenance and reason through the authenticated batch log", async () => {

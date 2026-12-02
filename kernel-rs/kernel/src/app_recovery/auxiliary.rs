@@ -14,7 +14,7 @@ pub enum Kind {
     Secrets,
 }
 
-const KINDS: [Kind; 3] = [Kind::Identity, Kind::Usage, Kind::Secrets];
+pub(super) const KINDS: [Kind; 3] = [Kind::Identity, Kind::Usage, Kind::Secrets];
 
 impl Kind {
     pub fn name(self) -> &'static str {
@@ -50,7 +50,6 @@ pub fn path(root: &Path, app_id: &str, kind: Kind) -> Result<PathBuf> {
     })
 }
 
-/// The returned connection owns this database's exclusive durable writer fence.
 pub fn acquire_write(root: &Path, app_id: &str, kind: Kind) -> Result<ProtectedConnection> {
     open_auxiliary(root, app_id, kind, OpenFlags::SQLITE_OPEN_READ_WRITE)
 }
@@ -110,15 +109,17 @@ fn record(root: &Path, app_id: &str, kind: Kind, state: &str) -> Result<()> {
     connection.verify_read()
 }
 
-/// Reports whether an auxiliary enrollment was started for this app.
 pub fn has_enrollment(root: &Path, app_id: &str) -> Result<bool> {
     identity(app_id, Kind::Identity)?;
-    for kind in KINDS {
-        if catalog_state(root, app_id, kind)?.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let connection = crate::installation::database::open(root)?;
+    install_catalog(&connection)?;
+    let has_enrollment = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM installation_storage_auxiliary WHERE app_id=?1)",
+        [app_id],
+        |row| row.get(0),
+    )?;
+    connection.verify_read()?;
+    Ok(has_enrollment)
 }
 
 fn begin_enrollment(root: &Path, app_id: &str) -> Result<()> {
@@ -146,25 +147,28 @@ fn group(stores: &AppRecovery, app_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Run after main database and app-cut installation, under the exclusive app lock.
-/// No auxiliary connection or worker may exist until all three stores have been registered.
 pub async fn enroll_app(
     root: &Path,
     stores: &AppRecovery,
     config: &StorageConfig,
     app_id: &str,
 ) -> Result<()> {
-    start_app(root, stores, config, app_id, true).await
+    start_app(root, stores, config, app_id, Start::Enroll).await
 }
 
-/// Install the main app cut first. Independent auxiliary heads replace its compatibility snapshots.
 pub async fn recover_app(
     root: &Path,
     stores: &AppRecovery,
     config: &StorageConfig,
     app_id: &str,
 ) -> Result<()> {
-    start_app(root, stores, config, app_id, false).await
+    start_app(root, stores, config, app_id, Start::Recover).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Enroll,
+    Recover,
 }
 
 async fn start_app(
@@ -172,11 +176,15 @@ async fn start_app(
     stores: &AppRecovery,
     config: &StorageConfig,
     app_id: &str,
-    enrolling: bool,
+    start: Start,
 ) -> Result<()> {
     group(stores, app_id)?;
     let result = async {
-        if enrolling {
+        ensure!(
+            stores.database(app_id).is_some(),
+            "App {app_id} has no registered main database."
+        );
+        if start == Start::Enroll {
             for kind in KINDS {
                 if catalog_state(root, app_id, kind)?.is_none() {
                     ensure!(
@@ -191,7 +199,7 @@ async fn start_app(
             begin_enrollment(root, app_id)?;
         }
         for kind in KINDS {
-            start_one(root, stores, config, app_id, kind, enrolling).await?;
+            start_one(root, stores, config, app_id, kind, start).await?;
         }
         if !crate::import::has_pending(root, app_id)? {
             super::repository::verify_file_owners_against_identity(root, app_id)?;
@@ -212,7 +220,7 @@ async fn start_one(
     config: &StorageConfig,
     app_id: &str,
     kind: Kind,
-    enrolling: bool,
+    start: Start,
 ) -> Result<()> {
     let id = identity(app_id, kind)?;
     let destination = path(root, app_id, kind)?;
@@ -222,7 +230,7 @@ async fn start_one(
     );
     let state = catalog_state(root, app_id, kind)?;
     ensure!(
-        enrolling || state.is_some(),
+        start == Start::Enroll || state.is_some(),
         "App {app_id} has no auxiliary enrollment for {}. Enroll it explicitly before serving it.",
         kind.name()
     );
@@ -249,7 +257,7 @@ async fn start_one(
     } else {
         if !destination.is_file() {
             ensure!(
-                enrolling,
+                start == Start::Enroll,
                 "Pending auxiliary database has no head or local seed. Recovery cannot invent its data."
             );
             fs::create_dir_all(
@@ -288,7 +296,7 @@ async fn start_one(
     recovery.relocate_database(&destination)?;
     let database = Database::open_recovered(recovery).await?;
     stores.install_database(id, destination, repository, database)?;
-    if !enrolling {
+    if start == Start::Recover {
         invalidate_recovered_credentials(root, app_id, kind)?;
     }
     record(root, app_id, kind, "confirmed")?;
@@ -400,6 +408,11 @@ mod tests {
         let repository = config.repository(app_id)?;
         let database = Database::create(repository.clone(), seed, main_path.clone()).await?;
         let stores = AppRecovery::default();
+        assert_eq!(
+            enroll_app(&original, &stores, &config, app_id).await.unwrap_err().to_string(),
+            format!("App {app_id} has no registered main database."),
+        );
+        assert!(!has_enrollment(&original, app_id)?);
         stores.install_database(app_id.into(), main_path, repository, database)?;
         assert!(stores.allow_store_change(app_id, "write account").is_err());
         enroll_app(&original, &stores, &config, app_id).await?;

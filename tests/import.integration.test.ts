@@ -1,10 +1,11 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { encodeBase64, type Transfer } from "../src/mcp/client";
+import { McpClient, encodeBase64, type Transfer } from "../src/mcp/client";
 import type { PackageManifest } from "../src/lib/portable-package";
-import { account, buildKernel, release, runtime, startKernel, type Kernel } from "./kernel-harness";
+import { account, appFetch, buildKernel, release, runtime, startKernel, type Kernel } from "./kernel-harness";
 
 let root: string;
 let kernel: Kernel;
@@ -80,9 +81,16 @@ test("an import replaces data, sources or both after a backup, keeps sessions, a
   const plain = payload(id, slimmer, "v2");
   const dropping = { ...plain, project: { ...plain.project, files: { ...plain.project.files, "public/logo.png": encodeBase64(logo) }, encodings: { "public/logo.png": "base64" } } };
   const upload = await kernel.owner.upload(new TextEncoder().encode(JSON.stringify(dropping)), id);
+  const inspect = () => kernel.owner.call("project_inspect", { projectId: id });
+  const listBackups = () => kernel.owner.call("database_execute", { projectId: id, operation: "list-backups" });
+  const journal = path.join(root, "data", ".copy-operations");
+  const [beforeInspect, beforeBackups, beforeJournal] = await Promise.all([inspect(), listBackups(), readdir(journal)]);
   const asked = await kernel.owner.call<{ imported: boolean; schema: { confirmation: string; losses: unknown[] } }>("project_import", { projectId: id, replace: "sources", transferId: upload.transferId });
   expect(asked.imported).toBe(false);
   expect(asked.schema.losses).toHaveLength(1);
+  expect(await inspect()).toEqual(beforeInspect);
+  expect(await listBackups()).toEqual(beforeBackups);
+  expect(await readdir(journal)).toEqual(beforeJournal);
   expect(await titles()).toEqual(["first", "second"]);
   const sources = await kernel.owner.call<{ imported: boolean; backup: { holds: string[] } }>("project_import", { projectId: id, replace: "sources", transferId: upload.transferId, confirmSchema: asked.schema.confirmation });
   await kernel.owner.cancel(upload.transferId);
@@ -104,18 +112,80 @@ test("an import replaces data, sources or both after a backup, keeps sessions, a
   };
   const { files, ...project } = releasePayload.project;
   const bothUpload = await kernel.owner.upload(new TextEncoder().encode(JSON.stringify({ ...releasePayload, project })), id);
-  const sourceUpload = await kernel.owner.upload(new TextEncoder().encode(JSON.stringify({ files })), id);
+  const sourceUpload = await kernel.owner.upload(new TextEncoder().encode(JSON.stringify({ files, directories: ["empty"] })), id);
   const artifactUpload = await kernel.owner.upload(new TextEncoder().encode(JSON.stringify(artifact)), id);
-  const replaced = await kernel.owner.call<{ imported: boolean; backup: { holds: string[] } }>("project_import", { projectId: id, replace: "both", transferId: bothUpload.transferId, sourcesTransferId: sourceUpload.transferId, artifactTransferId: artifactUpload.transferId, package: again });
+  const args = { projectId: id, replace: "both", transferId: bothUpload.transferId, sourcesTransferId: sourceUpload.transferId, artifactTransferId: artifactUpload.transferId, package: again };
+  await ana.call("actions_invoke", { name: "notes.add", input: { title: "added after export" } });
+  const newCookie = await account(kernel, receipt.hostname, "signup", "after-export@import.test");
+  const afterExport = runtime(kernel, receipt.hostname, newCookie);
+  const beforeImport = await inspect();
+  const catalogue = new Database(path.join(kernel.data, "konae.sqlite"));
+  try {
+    catalogue.exec(`CREATE TRIGGER refuse_import_update BEFORE UPDATE OF revision ON projects
+      WHEN OLD.id = 'import_app'
+      BEGIN SELECT RAISE(ABORT, 'fixture catalogue write refused'); END;`);
+    await expect(kernel.owner.call("project_import", args)).rejects.toThrow("fixture catalogue write refused");
+    expect(await inspect()).toEqual(beforeImport);
+    expect(await titles()).toEqual(["first", "second", "added after export"]);
+    expect(await afterExport.call("actions_invoke", { name: "notes.all" })).toHaveLength(3);
+    expect(await (await appFetch(kernel, receipt.hostname, "/")).text()).toContain("<main>v2</main>");
+    expect(await readdir(journal)).toEqual(beforeJournal);
+  } finally {
+    catalogue.exec("DROP TRIGGER IF EXISTS refuse_import_update");
+    catalogue.close();
+  }
+  await kernel.stop();
+  await kernel.start();
+  expect(await titles()).toEqual(["first", "second", "added after export"]);
+  expect(await (await appFetch(kernel, receipt.hostname, "/")).text()).toContain("<main>v2</main>");
+  const replaced = await kernel.owner.call<{ imported: boolean; backup: { holds: string[] } }>("project_import", args);
   for (const transferId of [bothUpload.transferId, sourceUpload.transferId, artifactUpload.transferId]) await kernel.owner.cancel(transferId);
   for (const transferId of Object.values(again.components)) await kernel.owner.cancel(transferId).catch(() => {});
   expect(replaced).toMatchObject({ imported: true, backup: { holds: ["data", "sources"] } });
+  expect(await readdir(path.join(root, "data", "apps", id, "app", "empty"))).toEqual([]);
   expect(new Uint8Array(await readFile(path.join(root, "data", "apps", id, "dist", "public", "logo.png")))).toEqual(logo);
   await ana.call("actions_invoke", { name: "notes.add", input: { title: "third" } });
   expect(await titles()).toEqual(["first", "second", "third"]);
 
   await expect(kernel.owner.call("project_import", { projectId: id, replace: "data" })).rejects.toThrow("Pass package exactly when replace is data or both.");
 }, 180_000);
+
+test("a refused publication import removes the new Files index when the app never had one", async () => {
+  const source = "import_files_source";
+  const destination = "import_files_destination";
+  const deploy = async (id: string) => {
+    await kernel.owner.call("project_create", { projectId: id, name: "Files import" });
+    const request = payload(id, schema, "previous");
+    return (await release(kernel.owner, { ...request, initialModules: { auth: { on: true }, files: { on: true } } }, id)).receipt;
+  };
+  const from = await deploy(source);
+  const to = await deploy(destination);
+  const writer = runtime(kernel, from.hostname, await account(kernel, from.hostname, "signup", "files@import.test"));
+  const content = await writer.upload(new TextEncoder().encode("File from the source app"));
+  try {
+    await writer.call("files_upload", { transferId: content.transferId, name: "import.txt", type: "text/plain", visibility: "public" });
+  } finally {
+    await writer.cancel(content.transferId);
+  }
+  const backup = await exportedPackage(from.id, destination);
+  const upload = await kernel.owner.upload(new TextEncoder().encode(JSON.stringify(payload(destination, schema, "candidate"))), destination);
+  const index = Bun.file(path.join(kernel.data, "apps", destination, "data", "files", "index.json"));
+  const catalogue = new Database(path.join(kernel.data, "konae.sqlite"));
+  try {
+    expect(await index.exists()).toBe(false);
+    catalogue.exec(`CREATE TRIGGER refuse_import_files BEFORE UPDATE OF revision ON projects
+      WHEN OLD.id = 'import_files_destination' BEGIN SELECT RAISE(ABORT, 'fixture catalogue refusal'); END;`);
+    await expect(kernel.owner.call("project_import", { projectId: destination, replace: "both", transferId: upload.transferId, package: backup }))
+      .rejects.toThrow("fixture catalogue refusal");
+    expect(await index.exists()).toBe(false);
+    expect(await runtime(kernel, to.hostname).call("files_list")).toEqual([]);
+    expect(await (await appFetch(kernel, to.hostname, "/")).text()).toContain("<main>previous</main>");
+  } finally {
+    catalogue.exec("DROP TRIGGER IF EXISTS refuse_import_files");
+    catalogue.close();
+    for (const id of [upload.transferId, ...Object.values(backup.components)]) await kernel.owner.cancel(id).catch(() => {});
+  }
+}, 120_000);
 
 test("invalid release settings refuse before a both import changes live rows or files", async () => {
   const id = "import_invalid_contact";
@@ -153,3 +223,24 @@ test("invalid release settings refuse before a both import changes live rows or 
   expect(await kernel.owner.call("project_inspect", { projectId: id })).toMatchObject(beforeProject);
   expect(await kernel.owner.call("contact_email_read", { projectId: id })).toEqual(beforeContact);
 }, 120_000);
+
+
+test("release_read proves the named publication after the next release", async () => {
+  const projectId = "release_receipt_read";
+  await kernel.owner.call("project_create", { projectId, name: "Release receipt" });
+  const first = await release(kernel.owner, payload(projectId, schema, "first release"), projectId);
+  const next = await release(kernel.owner, payload(projectId, schema, "next release"), projectId);
+  expect(next.receipt).not.toEqual(first.receipt);
+  const before = await kernel.owner.call("project_inspect", { projectId });
+  expect(await kernel.owner.call("release_read", { projectId, planId: first.plan.planId })).toMatchObject({
+    receipt: first.receipt, planId: first.plan.planId, projectId, sourcesRevision: 1,
+  });
+  await expect(kernel.owner.call("release_read", { projectId: "import_app", planId: first.plan.planId })).rejects.toThrow("Release plan not found");
+  const grant = await kernel.owner.call<{ token: string; tokenId: string }>("token_create", { scopes: ["read"], projectIds: [projectId], ttlSeconds: 300 });
+  const reader = new McpClient(new URL("/mcp", kernel.url).href, { token: grant.token });
+  const args = { projectId, planId: first.plan.planId };
+  expect(await reader.call("release_read", args)).toMatchObject({ receipt: first.receipt });
+  await kernel.owner.call("token_revoke", { tokenId: grant.tokenId });
+  await expect(reader.call("release_read", args)).rejects.toThrow();
+  expect(await kernel.owner.call("project_inspect", { projectId })).toEqual(before);
+});

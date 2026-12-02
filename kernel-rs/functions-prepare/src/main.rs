@@ -26,8 +26,7 @@ const ABI: &str = "konae-functions-wasm/1";
 const INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 const SCRATCH_LIMIT: u64 = 256 * 1024 * 1024;
-const WIZER_MEMORY_LIMIT: u64 = 1536 * 1024 * 1024;
-// Wasmtime reserves 4 GiB plus guards for the StarlingMonkey linear memory.
+const WIZER_RSS_LIMIT: u64 = 1536 * 1024 * 1024;
 #[cfg(target_os = "linux")]
 const WIZER_ADDRESS_SPACE_LIMIT: u64 = 6 * 1024 * 1024 * 1024;
 const STDOUT_LIMIT: usize = 8 * 1024;
@@ -47,23 +46,36 @@ struct Identity<'a> {
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Manifest<'a> {
-    abi: &'a str,
+struct Manifest {
+    abi: &'static str,
     input_sha256: String,
     component_sha256: String,
 }
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Reply<'a> {
+enum Reply {
     Ok {
-        status: &'a str,
-        manifest: Manifest<'a>,
+        status: &'static str,
+        manifest: Manifest,
     },
     Refusal {
-        status: &'a str,
+        status: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         diagnostic: Option<String>,
     },
+}
+
+impl Reply {
+    fn refused(status: &'static str, diagnostic: Option<String>) -> Self {
+        Self::Refusal { status, diagnostic }
+    }
+
+    fn scratch_limit() -> Self {
+        Self::refused(
+            "build_limit",
+            Some("preparation scratch space exceeds the configured byte limit".into()),
+        )
+    }
 }
 
 fn main() {
@@ -89,19 +101,8 @@ fn run(args: Vec<String>) -> Result<()> {
         [prepare, input_flag, input, output_flag, output]
             if prepare == "prepare" && input_flag == "--input" && output_flag == "--output" =>
         {
-            let (status, manifest, diagnostic) =
-                prepare_bundle(Path::new(input), Path::new(output))?;
-            if let Some(manifest) = manifest {
-                println!(
-                    "{}",
-                    serde_json::to_string(&Reply::Ok { status, manifest })?
-                );
-            } else {
-                println!(
-                    "{}",
-                    serde_json::to_string(&Reply::Refusal { status, diagnostic })?
-                );
-            }
+            let reply = prepare_bundle(Path::new(input), Path::new(output))?;
+            println!("{}", serde_json::to_string(&reply)?);
         }
         _ => bail!(
             "Usage: konae-functions-prepare identity | prepare --input <path> --output <path>"
@@ -110,18 +111,11 @@ fn run(args: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn prepare_bundle(
-    input: &Path,
-    output: &Path,
-) -> Result<(&'static str, Option<Manifest<'static>>, Option<String>)> {
+fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
     macro_rules! write_scratch {
         ($root:expr, $path:expr, $bytes:expr) => {
             if !write_scratch_file($root, $path, $bytes, SCRATCH_LIMIT)? {
-                return Ok((
-                    "build_limit",
-                    None,
-                    Some("preparation scratch space exceeds the configured byte limit".into()),
-                ));
+                return Ok(Reply::scratch_limit());
             }
         };
     }
@@ -133,18 +127,16 @@ fn prepare_bundle(
     }
     let file = fs::File::open(input).with_context(|| format!("read input {}", input.display()))?;
     if file.metadata()?.len() > INPUT_LIMIT {
-        return Ok((
+        return Ok(Reply::refused(
             "build_limit",
-            None,
             Some("input exceeds the configured byte limit".into()),
         ));
     }
     let mut bytes = Vec::new();
     file.take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > INPUT_LIMIT {
-        return Ok((
+        return Ok(Reply::refused(
             "build_limit",
-            None,
             Some("input exceeds the configured byte limit".into()),
         ));
     }
@@ -153,8 +145,11 @@ fn prepare_bundle(
         .prefix("konae-prepare-")
         .tempdir()?;
     let dir = scratch.path();
-    let Some(source) = std::str::from_utf8(&bytes).ok().and_then(guard_imports) else {
-        return Ok(("bundle_contract", None, None));
+    let Some(source) = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(refuse_import_loading)
+    else {
+        return Ok(Reply::refused("bundle_contract", None));
     };
     let app = dir.join("app.mjs");
     let adapter_file = dir.join("adapter.mjs");
@@ -193,11 +188,7 @@ fn prepare_bundle(
     let wizer_path = dir.join("wizer");
     write_scratch!(dir, &wizer_path, WIZER);
     if scratch_exceeds(dir, SCRATCH_LIMIT)? {
-        return Ok((
-            "build_limit",
-            None,
-            Some("preparation scratch space exceeds the configured byte limit".into()),
-        ));
+        return Ok(Reply::scratch_limit());
     }
     #[cfg(unix)]
     {
@@ -277,22 +268,21 @@ fn prepare_bundle(
         dir.display()
     )?;
     loop {
-        let limit = exceeded_limit(child.id(), dir, SCRATCH_LIMIT, WIZER_MEMORY_LIMIT);
+        let limit = exceeded_limit(child.id(), dir, SCRATCH_LIMIT, WIZER_RSS_LIMIT);
         if !matches!(limit, Ok(None)) {
             let _ = child.kill();
             let _ = child.wait();
             let _ = out_reader.join();
             let _ = err_reader.join();
-            return Ok(("build_limit", None, limit?.map(str::to_owned)));
+            return Ok(Reply::refused("build_limit", limit?.map(str::to_owned)));
         }
         if start.elapsed() > DEADLINE {
             let _ = child.kill();
             let _ = child.wait();
             let _ = out_reader.join();
             let _ = err_reader.join();
-            return Ok((
+            return Ok(Reply::refused(
                 "build_limit",
-                None,
                 Some("Wizer exceeded its preparation deadline".into()),
             ));
         }
@@ -304,9 +294,8 @@ fn prepare_bundle(
                 .join()
                 .map_err(|_| anyhow::anyhow!("stderr reader failed"))??;
             if stdout_overflow || stderr_overflow {
-                return Ok((
+                return Ok(Reply::refused(
                     "build_limit",
-                    None,
                     Some("Wizer diagnostics exceeded the configured byte limit".into()),
                 ));
             }
@@ -326,30 +315,22 @@ fn prepare_bundle(
                 } else {
                     "init_failed"
                 };
-                return Ok((refusal, None, Some(detail)));
+                return Ok(Reply::refused(refusal, Some(detail)));
             }
             break;
         }
         thread::sleep(Duration::from_millis(10));
     }
     if scratch_exceeds(dir, SCRATCH_LIMIT)? {
-        return Ok((
-            "build_limit",
-            None,
-            Some("preparation scratch space exceeds the configured byte limit".into()),
-        ));
+        return Ok(Reply::scratch_limit());
     }
     let snapshot_bytes = fs::read(&snapshot).context("Wizer produced no snapshot")?;
     let check_status = check_init(&snapshot_bytes).context("check initialized Wizer snapshot")?;
-    match check_status {
-        1 => {
-            return Ok((
-                "init_pending",
-                None,
-                Some("Initialization did not settle".into()),
-            ));
-        }
-        _ => (),
+    if check_status == 1 {
+        return Ok(Reply::refused(
+            "init_pending",
+            Some("Initialization did not settle".into()),
+        ));
     }
     let core = stub_wasi(
         snapshot_bytes,
@@ -360,7 +341,7 @@ fn prepare_bundle(
     )
     .map_err(|error| anyhow::anyhow!("WASI adapter failed: {error}"))?;
     let core = streaming::forward_random(&core)?;
-    let core = streaming::bound_allocations(&core)?;
+    let core = streaming::bound_streaming_allocations(&core)?;
     let component = ComponentEncoder::default()
         .merge_imports_based_on_semver(false)
         .validate(true)
@@ -380,17 +361,22 @@ fn prepare_bundle(
         input_sha256,
         component_sha256: hex(Sha256::digest(&component).as_slice()),
     };
-    Ok(("ok", Some(manifest), None))
+    Ok(Reply::Ok {
+        status: "ok",
+        manifest,
+    })
 }
 
-fn guard_imports(source: &str) -> Option<String> {
+fn refuse_import_loading(source: &str) -> Option<String> {
+    const REJECT_DYNAMIC_IMPORT: &str =
+        "((..._) => Promise.reject(new TypeError('function_import_forbidden')))";
+
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
     if !parsed.errors.is_empty() || !parsed.module_record.requested_modules.is_empty() {
         return None;
     }
 
-    // Preserve evaluation of the specifier while refusing to load a module.
     let mut offsets = parsed
         .module_record
         .dynamic_imports
@@ -398,13 +384,14 @@ fn guard_imports(source: &str) -> Option<String> {
         .map(|import| import.span.start as usize)
         .collect::<Vec<_>>();
     offsets.sort_unstable();
-    let mut guarded = source.to_owned();
-    for offset in offsets.into_iter().rev() {
-        guarded.replace_range(
-            offset..offset + "import".len(),
-            "((..._) => Promise.reject(new TypeError('function_import_forbidden')))",
-        );
+    let mut guarded = String::with_capacity(source.len());
+    let mut start = 0;
+    for offset in offsets {
+        guarded.push_str(&source[start..offset]);
+        guarded.push_str(REJECT_DYNAMIC_IMPORT);
+        start = offset + "import".len();
     }
+    guarded.push_str(&source[start..]);
     Some(guarded)
 }
 

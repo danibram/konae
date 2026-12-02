@@ -45,6 +45,7 @@ export const platformToolPolicy: Readonly<Record<string, Policy>> = {
   session_inspect: "read",
   platform_guide: "read",
   project_inspect: "read",
+  release_read: "read",
   database_execute: "read",
   usage_summary: "read",
   notices_read: "read",
@@ -181,9 +182,6 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
   const { binding, projectId } = context;
   let readBackMap: Record<string,string> = {};
   if (context.refreshSession) {
-    // This bootstrap runs while Durable is hydrating and before openStorage
-    // claims the project lease. These are authenticated reads; the execution
-    // identity is attached to every later agent operation.
     await binding.call("session_inspect", {}, signal);
     const guide = await binding.call("platform_guide", { topic: "rules" }, signal) as { readBack?: { map?: Record<string, unknown> } };
     readBackMap = Object.fromEntries(Object.entries(guide.readBack?.map ?? {}).filter((entry): entry is [string,string] => typeof entry[1] === "string"));

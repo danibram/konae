@@ -3,40 +3,22 @@ use crate::*;
 use rusqlite::params;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-/// The largest block of an app user's transfer. The runtime endpoint reads a
-/// request of at most 200 KB, and the SDK built into every published app
-/// refuses a larger read block.
 pub const CHUNK: usize = 64 * 1024;
-/// The largest block of an owner's transfer: a 26 MB release in at most seven
-/// writes and a 256 MiB database export in 64 reads. One write holds about
-/// five copies of its block in memory (body, parsed JSON, arguments, decoded
-/// bytes and the check's re-encoding), about 27 MB at this size.
 pub const ADMIN_CHUNK: usize = 4 * 1024 * 1024;
-/// The largest request the owner's MCP reads: one `transfer_write` of
-/// [`ADMIN_CHUNK`] bytes in base64 plus its JSON-RPC envelope.
 pub const ADMIN_MCP_BODY_BYTES: usize = ADMIN_CHUNK.div_ceil(3) * 4 + 64 * 1024;
 
-/// The block size a transfer of `principal` moves in: [`CHUNK`] for an app
-/// user or visitor, [`ADMIN_CHUNK`] for an owner.
 pub fn chunk_bytes(principal: &str) -> usize {
     if principal.starts_with("runtime:") { CHUNK } else { ADMIN_CHUNK }
 }
-pub const MAX_TRANSFER: usize = crate::size::UPLOAD_BYTES;
-/// Active transfers every principal outside the runtime shares.
+pub const MAX_TRANSFER: usize = crate::size::MAX_OWNER_UPLOAD_BYTES;
 pub const MAX_ADMIN_TRANSFERS: usize = 128;
 pub const MAX_DEPLOYMENT_TRANSFERS: usize = 32;
-/// Active transfers the signed-out visitors of one Deployment share, apart
-/// from the signed-in users' pool.
 pub const MAX_VISITOR_TRANSFERS: usize = 16;
-/// Active transfers one administrative principal may hold.
 pub const MAX_ADMIN_PRINCIPAL_TRANSFERS: usize = 8;
-/// Active transfers one app user may hold. Files are at most 2 MiB, so an app
-/// needs one upload or download at a time; two allows a retry.
 pub const MAX_RUNTIME_PRINCIPAL_TRANSFERS: usize = 2;
 pub const ADMIN_TRANSFER_TTL_MS: u64 = 60 * 60 * 1000;
 pub const RUNTIME_TRANSFER_TTL_MS: u64 = 10 * 60 * 1000;
 
-/// The database of transfers and file upload receipts, under the data root.
 pub const TRANSFERS_DATABASE: &str = crate::installation::database::FILE;
 
 pub fn store(state: &AppState) -> Result<crate::installation::database::ProtectedConnection> {
@@ -53,17 +35,10 @@ pub fn transfer_path(state: &AppState, id: &str) -> Result<PathBuf> {
     Ok(state.data_root.join("transfers").join(id))
 }
 
-/// Whether a completed owner upload remains available for post-commit cleanup.
-/// Missing uploads are already consumed, so callers can safely retry cleanup.
 pub fn completed_upload(state: &AppState, principal: &str, id: &str) -> Result<bool> {
-    match transfer(state, principal, &json!({"transferId": id})) {
-        Ok(upload) => {
-            anyhow::ensure!(upload["direction"] == "upload" && upload["complete"] == true, "Completed upload required.");
-            Ok(true)
-        }
-        Err(error_value) if error_value.to_string().contains("Transfer not found or expired") => Ok(false),
-        Err(error_value) => Err(error_value),
-    }
+    let Some(upload) = owned_transfer(state, principal, &json!({"transferId": id}))? else { return Ok(false) };
+    anyhow::ensure!(upload["direction"] == "upload" && upload["complete"] == true, "Completed upload required.");
+    Ok(true)
 }
 
 
@@ -125,9 +100,27 @@ async fn cleanup_transfers(state: &AppState) -> Result<()> {
 }
 
 
+enum Payload<'a> {
+    Empty,
+    DirectUpload,
+    Download(&'a Path),
+}
+
 pub async fn new_transfer(state: &AppState, principal: &str, value: Value) -> Result<Value> {
+    let payload = if value["directUpload"] == true { Payload::DirectUpload } else { Payload::Empty };
+    publish_transfer(state, principal, value, payload).await
+}
+
+pub(crate) async fn publish_download(state: &AppState, principal: &str, mut value: Value, bytes: &Path) -> Result<Value> {
+    value["direction"] = json!("download");
+    value["complete"] = json!(true);
+    publish_transfer(state, principal, value, Payload::Download(bytes)).await
+}
+
+async fn publish_transfer(state: &AppState, principal: &str, value: Value, payload: Payload<'_>) -> Result<Value> {
     cleanup_transfers(state).await?;
     let _guard = database_lock(state, "transfer-quota").await;
+    tokio::fs::create_dir_all(state.data_root.join("transfers")).await?;
     let db = store(state)?;
     let count: usize = db.query_row(
         "SELECT COUNT(*) FROM transfers WHERE principal=?1",
@@ -158,14 +151,25 @@ pub async fn new_transfer(state: &AppState, principal: &str, value: Value) -> Re
     );
     let id = Uuid::new_v4().to_string();
     let expires = now_ms() + ttl;
-    tokio::fs::create_dir_all(state.data_root.join("transfers")).await?;
-    if value["directUpload"] != true {
-        tokio::fs::write(transfer_path(state, &id)?, []).await?;
-    }
-    db.execute(
+    let path = transfer_path(state, &id)?;
+    let materialized = match payload {
+        Payload::Empty => {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+            true
+        }
+        Payload::Download(source) => {
+            std::fs::rename(source, &path)?;
+            true
+        }
+        Payload::DirectUpload => false,
+    };
+    if let Err(failure) = db.execute(
         "INSERT INTO transfers(id,principal,body,expires) VALUES(?1,?2,?3,?4)",
         params![id, principal, value.to_string(), expires],
-    )?;
+    ) {
+        if materialized { let _ = std::fs::remove_file(&path); }
+        return Err(failure.into());
+    }
     Ok(
         json!({"transferId":id,"size":value["size"],"sha256":value["sha256"],"chunkBytes":chunk_bytes(principal),"expiresAt":expires}),
     )
@@ -182,58 +186,54 @@ pub async fn download(
         bytes.len() <= MAX_TRANSFER,
         "Download exceeds transfer limit."
     );
-    let result=new_transfer(state,principal,json!({"direction":"download","size":bytes.len(),"sha256":digest(bytes),"complete":true,"projectId":project})).await?;
-    tokio::fs::write(
-        transfer_path(state, result["transferId"].as_str().unwrap())?,
-        bytes,
-    )
-    .await?;
-    Ok(result)
+    let (scratch, mut file) = ScratchDownload::create(state).await?;
+    file.write_all(bytes).await?;
+    file.flush().await?;
+    drop(file);
+    publish_download(state, principal, json!({
+        "size":bytes.len(),"sha256":digest(bytes),"projectId":project
+    }), &scratch.0).await
 }
 
+struct ScratchDownload(PathBuf);
 
-/// Streams a response body into a new download transfer, hashing it on the
-/// way, so a file is never held in memory whole.
+impl ScratchDownload {
+    async fn create(state: &AppState) -> Result<(Self, tokio::fs::File)> {
+        let directory = state.data_root.join("transfers");
+        tokio::fs::create_dir_all(&directory).await?;
+        let path = directory.join(format!(".download-{}", Uuid::new_v4()));
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+        Ok((Self(path), tokio::fs::File::from_std(file)))
+    }
+}
+
+impl Drop for ScratchDownload {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub async fn download_body(state: &AppState, principal: &str, body: Body) -> Result<Value> {
     use futures_util::StreamExt;
-    use tokio::io::AsyncWriteExt;
-    let directory = state.data_root.join("transfers");
-    tokio::fs::create_dir_all(&directory).await?;
-    let scratch = directory.join(format!(".download-{}", Uuid::new_v4()));
-    let written = async {
-        let mut output = tokio::fs::File::create(&scratch).await?;
-        let mut hasher = sha2::Sha256::default();
-        let mut size = 0u64;
-        let mut stream = body.into_data_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            sha2::Digest::update(&mut hasher, &chunk);
-            output.write_all(&chunk).await?;
-            size += chunk.len() as u64;
-        }
-        output.flush().await?;
-        Ok::<_, anyhow::Error>((size, hex::encode(sha2::Digest::finalize(hasher))))
+    use sha2::Digest;
+    let (scratch, mut output) = ScratchDownload::create(state).await?;
+    let mut hasher = sha2::Sha256::new();
+    let mut size = 0u64;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        hasher.update(&chunk);
+        output.write_all(&chunk).await?;
+        size += chunk.len() as u64;
     }
-    .await;
-    let created = match written {
-        Ok((size, sha256)) => new_transfer(state, principal, json!({"direction":"download","size":size,"sha256":sha256,"complete":true,"projectId":null})).await,
-        Err(error_value) => Err(error_value),
-    };
-    let moved = match created {
-        Ok(created) => match tokio::fs::rename(&scratch, transfer_path(state, created["transferId"].as_str().unwrap_or_default())?).await {
-            Ok(()) => return Ok(created),
-            Err(error_value) => Err(error_value.into()),
-        },
-        Err(error_value) => Err(error_value),
-    };
-    let _ = tokio::fs::remove_file(&scratch).await;
-    moved
+    output.flush().await?;
+    drop(output);
+    publish_download(state, principal, json!({
+        "size":size,"sha256":hex::encode(hasher.finalize()),"projectId":null
+    }), &scratch.0).await
 }
 
 
-/// Writes a request body as the whole of an open upload transfer and
-/// completes it. A body longer than the transfer's size stops at the first
-/// byte past it. A retry after a broken request starts over from byte 0.
 pub async fn receive_body(state: &AppState, principal: &str, id: &str, body: Body) -> Result<Value> {
     use futures_util::StreamExt;
     use sha2::Digest;
@@ -287,18 +287,19 @@ pub async fn transfer_call(
         let size = a["size"].as_u64().unwrap_or(0);
         let hash = a["sha256"].as_str().unwrap_or("");
         let component = a["component"].as_str().filter(|_| !runtime);
-        let limit = match component {
-            _ if runtime => state.files.limits.max_file_bytes,
-            Some(component) => crate::package::component_limit(component, &state.files.limits)?,
-            None => MAX_TRANSFER as u64,
-        };
         match component {
-            Some(component) => anyhow::ensure!(
-                size > 0 && size <= limit,
-                "Transfer size is outside the limit of {limit} bytes for the {component} component."
+            Some(component) => {
+                let limit = crate::package::component_limit(component, &state.files.limits)?;
+                anyhow::ensure!(
+                    (1..=limit).contains(&size),
+                    "Transfer size is outside the limit of {limit} bytes for the {component} component."
+                );
+            }
+            None if runtime => anyhow::ensure!(
+                (1..=state.files.limits.max_file_bytes).contains(&size),
+                "{}", state.files.limits.file_size_refused()
             ),
-            None if runtime => anyhow::ensure!(size > 0 && size <= limit, "{}", state.files.limits.file_size_refused()),
-            None => anyhow::ensure!(size > 0 && size <= limit, "{}", crate::size::upload_refused(size as usize)),
+            None => crate::size::check_owner_upload_bytes(size).map_err(anyhow::Error::msg)?,
         }
         anyhow::ensure!(
             hash.len() == 64
@@ -425,6 +426,38 @@ pub async fn transfer_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_download_publishes_only_complete_payloads_and_cleans_up_a_failed_insert() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-transfer-download-{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&root).await?;
+        let state = AppState::for_test(&root);
+        let principal = "owner:alice";
+        let bytes = b"completed payload";
+        let body = json!({"size":bytes.len(),"sha256":digest(bytes)});
+        let missing = root.join("missing");
+        assert!(publish_download(&state, principal, body, &missing).await.is_err());
+
+        let db = store(&state)?;
+        let count = || db.query_row("SELECT count(*) FROM transfers", [], |row| row.get::<_, usize>(0));
+        assert_eq!(count()?, 0);
+        db.execute_batch("CREATE TRIGGER reject_download BEFORE INSERT ON transfers BEGIN SELECT RAISE(ABORT, 'fixture'); END;")?;
+        assert!(download(&state, principal, bytes, None).await.is_err());
+        assert_eq!(count()?, 0);
+        assert!(std::fs::read_dir(root.join("transfers"))?.next().is_none());
+
+        db.execute_batch("DROP TRIGGER reject_download")?;
+        let download = download_body(&state, principal, Body::from(bytes.as_slice())).await?;
+        let id = download["transferId"].as_str().unwrap();
+        let completed = transfer(&state, principal, &json!({"transferId":id}))?;
+        assert_eq!(completed["complete"], true);
+        assert_eq!(completed["sha256"], digest(bytes));
+        assert_eq!(std::fs::read(transfer_path(&state, id)?)?, bytes);
+        assert_eq!(std::fs::read_dir(root.join("transfers"))?.count(), 1);
+        drop(db);
+        tokio::fs::remove_dir_all(root).await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn owner_cancel_keeps_retry_state_when_unlink_fails_and_isolated_for_other_principals() {

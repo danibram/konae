@@ -18,7 +18,6 @@ import type { MiniAppProject } from "../lib/types";
 import type { AgentProposal } from "../agent/contracts";
 import "./local-first-run.css";
 
-/** Credential-free browser entry. Deliberately owns no platform/session/source API. */
 export function LocalFirstRun() {
   const [project, setProject] = useState(() => ({ ...cloneStarter(), id: `local-${crypto.randomUUID()}` }));
   const [previewProject, setPreviewProject] = useState(project);
@@ -32,7 +31,7 @@ export function LocalFirstRun() {
   const [keyVersion, setKeyVersion] = useState(0);
   const [buildStatus, setBuildStatus] = useState("Build runs in this browser when a proposal is ready.");
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
-  const keyStore = useMemo(() => createAgentKeyStore(localStorage), []);
+  const keyStore = useMemo(() => createAgentKeyStore(), []);
   const hostRef = useRef<ProposalHostLifecycle | null>(null);
   if (!hostRef.current || hostRef.current.appliedHost && project.id !== previewProject.id) hostRef.current = new ProposalHostLifecycle(project.id, { schema: project.files["schema.sql"], actions: project.files["actions.json"], fileAccess: project.modules?.files?.fileAccess as "app-users" | undefined });
   const lifecycle = hostRef.current;

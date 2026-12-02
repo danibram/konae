@@ -193,9 +193,6 @@ export function WorkbenchLayout({ layout, compact = false, onLayoutChange, panel
           {actions && <div className="group-actions">{actions}</div>}
         </div>
         <div className="group-body">
-          {/* Every tab of the group stays mounted and the inactive ones are hidden:
-              unmounting a body would restart whatever it is running — the preview
-              iframe reloads the mini-app and loses its state on a tab switch. */}
           {members.map((panel) => {
             const view = byId.get(panel);
             if (!view) return null;

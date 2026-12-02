@@ -785,7 +785,7 @@ async fn a_guarded_external_commit_cannot_be_snapshotted_or_read_before_publicat
         external.execute("INSERT INTO large(payload) VALUES (zeroblob(128))", [])?;
         followup.push(EXTERNAL_COMMIT_FRAMES.get());
     }
-    assert_eq!(database.confirm_external_commits(followup).await?, 4);
+    assert_eq!(guard.confirm_commits(followup).await?, 4);
     drop(external);
     guard.finish();
     assert_eq!(sequence, 2);
@@ -858,6 +858,10 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
     };
     drop(external);
     drop(database);
+    assert_eq!(
+        guard.confirm_commits(vec![]).await.unwrap_err().to_string(),
+        "Durable database is unavailable."
+    );
 
     let listed = client
         .list_objects_v2()

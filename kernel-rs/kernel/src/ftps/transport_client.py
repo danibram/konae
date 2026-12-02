@@ -90,6 +90,8 @@ if settings["tls"]:
         refused(client, "EPSV", 534)
         client.voidcmd("PBSZ 0")
         refused(client, "PROT C", 534)
+        client.prot_p()
+        upload(client, "legacy.txt")
     with connect(True) as client:
         client.login(a["username"], a["password"])
         client.prot_p()

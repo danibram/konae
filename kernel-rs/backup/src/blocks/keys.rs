@@ -36,7 +36,6 @@ impl Keys {
     }
 
     pub fn seal_block(&self, id: &str, plain: Vec<u8>) -> Result<Vec<u8>> {
-        // Each address derives a separate AES key for one distinct plaintext.
         seal(&self.block, id, [0; 12], plain)
     }
 

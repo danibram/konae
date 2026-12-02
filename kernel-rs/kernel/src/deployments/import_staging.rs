@@ -81,7 +81,6 @@ pub(crate) async fn stage_import_release(
     functions::stage(&layout::server(root, id), artifact).await?;
     let sources = candidate.stage_sources(root).await?;
     candidate.record(root).await?;
-    sources.swap().await?;
-    sources.finish().await;
+    sources.swap().await?.finish().await;
     Ok(())
 }

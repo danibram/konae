@@ -21,6 +21,9 @@ on:
       - scripts/build-functions-runner.sh
       - scripts/build-functions-images.sh
       - ops/kernel-entrypoint.sh
+      - ops/konae-entrypoint.sh
+      - ops/install-functions-tools.sh
+      - ops/install-typst.sh
       - Dockerfile.functions-runner
       - Dockerfile.kernel
       - Dockerfile.konae
@@ -154,18 +157,25 @@ jobs:
       - name: Build the runner for this Linux architecture
         run: cargo build --release --locked --manifest-path kernel-rs/functions-runner/Cargo.toml
       - name: Build the Kernel test binary
-        run: cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --no-run
+        id: kernel-tests
+        shell: bash
+        run: |
+          binary=$(
+            cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib --no-run --message-format=json |
+              jq -ser '[.[] | select(.reason == "compiler-artifact" and .target.name == "kernel" and .target.kind == ["lib"] and .profile.test and .executable != null) | .executable]
+                | if length == 1 then .[0] else error("Expected one Kernel library test executable") end'
+          )
+          test -x "$binary"
+          printf 'binary=%s\n' "$binary" >> "$GITHUB_OUTPUT"
       - name: Run ignored real-worker tests under a delegated cgroup v2 scope
-        # systemd-run with Delegate=yes gives this step its own cgroup v2 subtree, the same route
-        # docs/operate.md names for a systemd-managed service. The Kernel identity is the runner user
-        # with CAP_SETUID and CAP_SETGID; workers drop to the nobody identity.
+        env:
+          TEST_BINARY: ${{ steps.kernel-tests.outputs.binary }}
         run: |
           mkdir -p "$RUNNER_TEMP/functions-runner"
           install -m 755 kernel-rs/functions-runner/target/release/konae-functions-runner "$RUNNER_TEMP/functions-runner/konae-functions-runner"
-          test_binary=$(find kernel-rs/target/debug/deps -maxdepth 1 -type f -name "kernel-*" -perm -111 | head -n 1)
-          test -n "$test_binary"
+          test -x "$TEST_BINARY"
           uname -srmo
-          sudo env KERNEL_UID="$(id -u)" KERNEL_GID="$(id -g)" TEST_BINARY="$PWD/$test_binary" \
+          sudo env KERNEL_UID="$(id -u)" KERNEL_GID="$(id -g)" TEST_BINARY="$TEST_BINARY" \
             RUNNER_BIN="$RUNNER_TEMP/functions-runner/konae-functions-runner" \
             systemd-run --scope --quiet --collect --property=Delegate=yes --unit="konae-functions-strict-$$" sh -ec '
               cg=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)

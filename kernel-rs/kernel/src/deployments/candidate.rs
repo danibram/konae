@@ -1,7 +1,7 @@
 use std::{collections::HashMap, path::Path};
 
 use anyhow::Result;
-use serde_json::{Value, json};
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     ActionProgram, DeployInput, Deployment, ProjectInput, Settings, SignupPolicy,
-    default_sign_in_methods, folder, functions, is_private, now_ms, refusal, runtime,
+    default_sign_in_methods, folder, is_private, now_ms, refusal, runtime,
     sign_in_methods_from_input, sources,
 };
 
@@ -36,17 +36,16 @@ pub(super) fn prepare_candidate(
         Ok(files) => files,
         Err(message) => return failed(FailureKind::Invalid, &message),
     };
+    let digest_sources = || {
+        sources::digest(
+            release_sources
+                .iter()
+                .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+        )
+    };
     if require_published_sources
         && input.initial_released.as_ref().is_some_and(|released| {
-            released.source_digest.as_deref()
-                != Some(
-                    sources::digest(
-                        release_sources
-                            .iter()
-                            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-                    )
-                    .as_str(),
-                )
+            released.source_digest.as_deref() != Some(digest_sources().as_str())
         })
     {
         return failed(
@@ -128,11 +127,6 @@ pub(super) fn prepare_candidate(
     };
 
     let id = input.project.id.clone();
-    let server = functions::validate_artifact(
-        input.server_artifact.as_ref().map(|a| &a.manifest),
-        input.server_artifact.as_ref(),
-    )
-    .map_err(ReleaseFailure::Refused)?;
     let released_schema = input
         .project
         .files
@@ -166,15 +160,9 @@ pub(super) fn prepare_candidate(
         url,
         created_at: existing.map(|item| item.created_at).unwrap_or_else(now_ms),
         released_at: now_ms(),
-        source_digest: imported_snapshot
-            .and_then(|s| s.source_digest.clone())
-            .or_else(|| {
-                Some(sources::digest(
-                    release_sources
-                        .iter()
-                        .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-                ))
-            }),
+        source_digest: Some(imported_snapshot
+            .and_then(|snapshot| snapshot.source_digest.clone())
+            .unwrap_or_else(digest_sources)),
         manifest,
         hostname,
         actions,
@@ -194,7 +182,7 @@ pub(super) fn prepare_candidate(
         modules: validated.modules,
         contact_email: input.contact_email.clone(),
         released_schema,
-        server,
+        server: validated.server,
     };
     Ok(Candidate {
         input,
@@ -212,7 +200,7 @@ impl Candidate {
             root,
             &self.deployment.id,
             &self.release_sources,
-            &json!({"directories": self.input.project.directories}),
+            self.input.project.directories.iter().map(String::as_str),
         )
         .await
     }

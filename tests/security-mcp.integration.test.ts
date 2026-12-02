@@ -60,7 +60,7 @@ afterAll(async () => {
   if (root) await rm(root, { recursive: true, force: true });
 });
 
-const database = () => new Database(path.join(root, "mcp.sqlite"));
+const database = () => new Database(path.join(root, "konae.sqlite"), { readwrite: true });
 
 describe("MCP security controls", () => {
   test("denied scoped read requests keep bounded Unicode-safe audit targets", async () => {

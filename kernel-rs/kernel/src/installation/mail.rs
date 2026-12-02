@@ -1,5 +1,5 @@
 
-use std::{future::Future, net::IpAddr, pin::Pin, sync::Mutex as SyncMutex, time::Duration};
+use std::{net::IpAddr, sync::Mutex as SyncMutex, time::Duration};
 
 use ring::{
     aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
@@ -11,7 +11,9 @@ use rusqlite::params;
 use sha2::Digest;
 
 use crate::*;
-use accounts::{AccountMail, AccountMessage, DevelopmentMailbox};
+use accounts::AccountMessage;
+#[cfg(test)]
+use accounts::DevelopmentMailbox;
 use auth::{AuthError, ChallengeOutbox, IssuedChallenge, Purpose};
 
 pub const MAIL_DATABASE: &str = crate::installation::database::FILE;
@@ -21,15 +23,21 @@ const MAX_ATTEMPTS: i64 = 9;
 const FIRST_BACKOFF_MS: i64 = 30_000;
 const MAX_BACKOFF_MS: i64 = 60 * 60 * 1000;
 const COMMIT_GRACE_MS: i64 = 60_000;
+const PAUSED_APP_RETRY_MS: i64 = 60_000;
 const BATCH: i64 = 20;
 const NOTICE_SYNC_BATCH: i64 = 50;
 const NOTICE_SYNC_RETRY_MS: i64 = 60_000;
 const WEBHOOK_TOLERANCE_SECONDS: i64 = 5 * 60;
 const PREFLIGHT_RETRY_MS: i64 = 10 * 60 * 1000;
-const DEFAULT_RESEND_API: &str = "https://api.resend.com";
 const DAY_MS: i64 = 86_400_000;
 
-type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+mod transport;
+
+pub use transport::{LOCAL_MAILBOX, MAILBOX_FILE, OutgoingEmail, PreflightResult, ResendTransport,
+    SendOutcome, SmtpTls, SmtpTransport, TEST_MAILBOX_FILE, Transport};
+use transport::transport_from_env;
+#[cfg(test)]
+use transport::{BoxFuture, DevelopmentTransport, webhook_key};
 
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -41,11 +49,8 @@ pub struct Limits {
     pub app_per_day: u32,
     pub installation_per_day: u32,
     pub client_per_hour: u32,
-    /// Notices (`notify`, ADR-0012) count apart from account email, so a
-    /// busy app never uses up the allowance that signup and recovery need.
     pub notify_app_per_day: u32,
     pub notify_owner_per_day: u32,
-    /// Notices one address receives from one app in a day.
     pub notify_recipient_per_day: u32,
 }
 
@@ -152,404 +157,6 @@ pub(crate) fn validate_migration_key(connection: &Connection, secret: &str) -> R
 }
 
 
-#[derive(Clone, Debug)]
-pub struct OutgoingEmail {
-    pub id: String,
-    pub from: String,
-    pub to: String,
-    /// `creator` or `deployment:<id>`.
-    pub scope: String,
-    pub subject: String,
-    pub text: String,
-    pub html: String,
-    /// The challenge an account email carries. None for a notice.
-    pub account: Option<AccountMessage>,
-    /// The action that queued a notice, for the development mailbox.
-    pub action: Option<String>,
-}
-
-#[derive(Serialize)]
-struct NoticeLine<'a> {
-    to: &'a str,
-    purpose: &'static str,
-    scope: &'a str,
-    action: &'a str,
-    subject: &'a str,
-    text: &'a str,
-}
-
-/// What a transport did with one email.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SendOutcome {
-    /// The provider took the message. `delivered` is true when the transport
-    /// is itself the inbox, as the development mailbox is.
-    Accepted { provider_id: Option<String>, delivered: bool },
-    /// Try again later: the provider is down, busy or rate limited.
-    Retry(String),
-    /// SMTP may have accepted the message before the connection failed.
-    Uncertain(String),
-    /// The provider refused this message; retrying sends the same refusal.
-    Rejected(String),
-    /// The provider refused the sender or the credentials. Sending stops for
-    /// every job until a preflight passes again.
-    SenderRefused(String),
-}
-
-/// The result of checking that a transport may send as its sender.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PreflightResult {
-    Ready,
-    Refused(String),
-}
-
-pub trait Transport: Send + Sync {
-    fn name(&self) -> &'static str;
-    fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome>;
-    fn preflight<'a>(&'a self, sender: &'a str) -> BoxFuture<'a, PreflightResult>;
-    fn webhook_secret(&self) -> Option<&[u8]> {
-        None
-    }
-}
-
-/// The file in the data directory the development transport writes.
-pub const MAILBOX_FILE: &str = "mailbox.jsonl";
-pub const TEST_MAILBOX_FILE: &str = "mail-testbox.jsonl";
-
-/// What health and `mail_status` say while the development transport runs.
-pub const LOCAL_MAILBOX: &str = "With KONAE_MAIL_TRANSPORT=development no email leaves this server. The Kernel writes every message, account links included, to mailbox.jsonl in its data directory. Set KONAE_MAIL_TRANSPORT to resend or smtp to send email.";
-
-struct DevelopmentTransport(DevelopmentMailbox);
-
-impl Transport for DevelopmentTransport {
-    fn name(&self) -> &'static str {
-        "development"
-    }
-
-    fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome> {
-        Box::pin(async move {
-            let written = match &email.account {
-                Some(account) => self.0.deliver(account),
-                None => self.0.append(&NoticeLine {
-                    to: &email.to,
-                    purpose: NOTIFY,
-                    scope: &email.scope,
-                    action: email.action.as_deref().unwrap_or_default(),
-                    subject: &email.subject,
-                    text: &email.text,
-                }),
-            };
-            match written {
-                Ok(()) => SendOutcome::Accepted { provider_id: None, delivered: true },
-                Err(error_value) => SendOutcome::Retry(format!("mailbox write failed: {error_value}")),
-            }
-        })
-    }
-
-    fn preflight<'a>(&'a self, _sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async { PreflightResult::Ready })
-    }
-}
-
-/// Resend's HTTP API: `POST /emails` with an `Idempotency-Key` header, and
-/// `GET /domains` for the preflight.
-/// <https://resend.com/docs/api-reference/emails/send-email>
-pub struct ResendTransport {
-    client: reqwest::Client,
-    api_url: String,
-    api_key: String,
-    domains_key: Option<String>,
-    webhook_secret: Option<Vec<u8>>,
-}
-
-impl ResendTransport {
-    pub fn new(api_url: &str, api_key: &str, domains_key: Option<String>, webhook_secret: Option<Vec<u8>>) -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        Ok(Self {
-            client,
-            api_url: api_url.trim_end_matches('/').to_owned(),
-            api_key: api_key.to_owned(),
-            domains_key,
-            webhook_secret,
-        })
-    }
-}
-
-fn resend_error(body: &str) -> (String, String) {
-    let value: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let text = |key: &str| value[key].as_str().unwrap_or("").chars().take(200).collect::<String>();
-    (text("name"), text("message"))
-}
-
-impl Transport for ResendTransport {
-    fn name(&self) -> &'static str {
-        "resend"
-    }
-
-    fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome> {
-        Box::pin(async move {
-            let body = json!({
-                "from": email.from,
-                "to": [email.to],
-                "subject": email.subject,
-                "text": email.text,
-                "html": email.html,
-            });
-            let response = match self
-                .client
-                .post(format!("{}/emails", self.api_url))
-                .bearer_auth(&self.api_key)
-                .header("Idempotency-Key", &email.id)
-                .json(&body)
-                .send()
-                .await
-            {
-                Ok(response) => response,
-                Err(error_value) => return SendOutcome::Retry(format!("Resend unreachable: {}", error_value.without_url())),
-            };
-            let status = response.status().as_u16();
-            let text = response.text().await.unwrap_or_default();
-            if (200..300).contains(&status) {
-                let id = serde_json::from_str::<Value>(&text).ok().and_then(|value| value["id"].as_str().map(str::to_owned));
-                return match id {
-                    Some(id) => SendOutcome::Accepted { provider_id: Some(id), delivered: false },
-                    None => SendOutcome::Retry("Resend answered without an email ID".into()),
-                };
-            }
-            let (name, message) = resend_error(&text);
-            match (status, name.as_str()) {
-                (401, _) => SendOutcome::SenderRefused(format!("Resend refused the API key ({name})")),
-                // An unverified domain answers 403 validation_error.
-                // https://resend.com/docs/api-reference/errors
-                (403, _) => SendOutcome::SenderRefused(format!("Resend refused the sender: {message}")),
-                (409, "concurrent_idempotent_requests") | (429, _) => SendOutcome::Retry(format!("Resend {status} {name}")),
-                (status, _) if status >= 500 => SendOutcome::Retry(format!("Resend {status} {name}")),
-                _ => SendOutcome::Rejected(format!("Resend {status} {name}")),
-            }
-        })
-    }
-
-    /// Passes when the sender's domain is `verified` in this Resend account.
-    fn preflight<'a>(&'a self, sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async move {
-            let Some(domain) = sender_domain(sender) else {
-                return PreflightResult::Refused("KONAE_MAIL_FROM has no domain.".into());
-            };
-            let key = self.domains_key.as_deref().unwrap_or(&self.api_key);
-            let response = match self.client.get(format!("{}/domains", self.api_url)).bearer_auth(key).send().await {
-                Ok(response) => response,
-                Err(error_value) => {
-                    return PreflightResult::Refused(format!(
-                        "Resend could not be reached to check the sender domain: {}",
-                        error_value.without_url()
-                    ));
-                }
-            };
-            let status = response.status().as_u16();
-            let text = response.text().await.unwrap_or_default();
-            if status == 401 || status == 403 {
-                return PreflightResult::Refused(
-                    "The Resend key cannot read domains, so the sender domain cannot be checked. Set KONAE_RESEND_DOMAINS_KEY to a full-access key.".into(),
-                );
-            }
-            if !(200..300).contains(&status) {
-                return PreflightResult::Refused(format!("Resend answered {status} when listing domains."));
-            }
-            let listed: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let found = listed["data"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| item["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&domain)));
-            match found.and_then(|item| item["status"].as_str()) {
-                Some("verified") => PreflightResult::Ready,
-                Some(status) => PreflightResult::Refused(format!(
-                    "The sender domain {domain} is {status} in Resend. Verify it there, then check again."
-                )),
-                None => PreflightResult::Refused(format!("The sender domain {domain} is not a domain of this Resend account.")),
-            }
-        })
-    }
-
-    fn webhook_secret(&self) -> Option<&[u8]> {
-        self.webhook_secret.as_deref()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SmtpTls {
-    StartTls,
-    Implicit,
-    None,
-}
-
-/// SMTP through `lettre`. The server receives a stable `Message-ID` per job.
-/// SMTP has no idempotency key, so a Kernel stopped between the server's
-/// answer and the queue's record sends that one message twice.
-pub struct SmtpTransport {
-    mailer: lettre::AsyncSmtpTransport<lettre::Tokio1Executor>,
-}
-
-impl SmtpTransport {
-    pub fn new(host: &str, port: u16, tls: SmtpTls, credentials: Option<(String, String)>) -> Result<Self> {
-        use lettre::{AsyncSmtpTransport, Tokio1Executor, transport::smtp::authentication::Credentials};
-        let mut builder = match tls {
-            SmtpTls::StartTls => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)?,
-            SmtpTls::Implicit => AsyncSmtpTransport::<Tokio1Executor>::relay(host)?,
-            SmtpTls::None => {
-                anyhow::ensure!(
-                    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
-                    "KONAE_SMTP_TLS=none is only accepted for a loopback host."
-                );
-                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(host)
-            }
-        };
-        builder = builder.port(port).timeout(Some(Duration::from_secs(30)));
-        if let Some((user, password)) = credentials {
-            builder = builder.credentials(Credentials::new(user, password));
-        }
-        Ok(Self { mailer: builder.build() })
-    }
-}
-
-impl Transport for SmtpTransport {
-    fn name(&self) -> &'static str {
-        "smtp"
-    }
-
-    fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome> {
-        use lettre::{AsyncTransport, Message, message::MultiPart};
-        Box::pin(async move {
-            let domain = sender_domain(&email.from).unwrap_or_else(|| "konae.invalid".into());
-            let (Ok(from), Ok(to)) = (email.from.parse(), email.to.parse()) else {
-                return SendOutcome::Rejected("an address is not valid for SMTP".into());
-            };
-            let message = match Message::builder()
-                .from(from)
-                .to(to)
-                .subject(&email.subject)
-                .message_id(Some(format!("<{}@{domain}>", email.id)))
-                .multipart(MultiPart::alternative_plain_html(email.text.clone(), email.html.clone()))
-            {
-                Ok(message) => message,
-                Err(error_value) => return SendOutcome::Rejected(format!("message could not be built: {error_value}")),
-            };
-            match self.mailer.send(message).await {
-                Ok(response) => SendOutcome::Accepted {
-                    provider_id: response.first_line().map(|line| line.chars().take(200).collect()),
-                    delivered: false,
-                },
-                Err(error_value) => {
-                    let code = error_value.status().map(|code| code.to_string()).unwrap_or_default();
-                    if code == "530" || code == "535" {
-                        SendOutcome::SenderRefused(format!("the SMTP server refused the credentials ({code})"))
-                    } else if error_value.is_permanent() {
-                        SendOutcome::Rejected(format!("SMTP {code}"))
-                    } else if code.is_empty() {
-                        SendOutcome::Uncertain("SMTP ended without an acknowledgement".into())
-                    } else {
-                        SendOutcome::Retry(format!("SMTP {}", if code.is_empty() { "connection failed".into() } else { code }))
-                    }
-                }
-            }
-        })
-    }
-
-    /// Connects, negotiates TLS and authenticates. Whether the server lets
-    /// this account send as the sender address is the provider's rule; a
-    fn preflight<'a>(&'a self, _sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async move {
-            match self.mailer.test_connection().await {
-                Ok(true) => PreflightResult::Ready,
-                Ok(false) => PreflightResult::Refused("The SMTP server did not answer the connection check.".into()),
-                Err(error_value) => PreflightResult::Refused(format!("The SMTP connection check failed: {error_value}")),
-            }
-        })
-    }
-}
-
-fn sender_domain(sender: &str) -> Option<String> {
-    let address = sender.rsplit_once('<').map_or(sender, |(_, rest)| rest.trim_end_matches('>'));
-    let domain = address.trim().rsplit_once('@')?.1.trim().to_ascii_lowercase();
-    (!domain.is_empty()).then_some(domain)
-}
-
-fn transport_from_env(data_root: &Path, force_local: bool) -> Result<Option<(Arc<dyn Transport>, String)>> {
-    let required = |name: &str| -> Result<String> {
-        std::env::var(name)
-            .ok()
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("{name} is required for this mail transport."))
-    };
-    let optional = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    if force_local {
-        let transport: Arc<dyn Transport> = Arc::new(DevelopmentTransport(DevelopmentMailbox::new(data_root.join(TEST_MAILBOX_FILE))));
-        return Ok(Some((transport, "Konae <konae@localhost>".into())));
-    }
-    let transport: Arc<dyn Transport> = match std::env::var("KONAE_MAIL_TRANSPORT").as_deref() {
-        Err(_) | Ok("") => return Ok(None),
-        Ok("development") => Arc::new(DevelopmentTransport(DevelopmentMailbox::new(data_root.join(MAILBOX_FILE)))),
-        Ok("resend") => {
-            let secret = match optional("KONAE_RESEND_WEBHOOK_SECRET") {
-                Some(value) => Some(webhook_key(&value)?),
-                None => None,
-            };
-            Arc::new(ResendTransport::new(
-                &optional("KONAE_RESEND_API_URL").unwrap_or_else(|| DEFAULT_RESEND_API.into()),
-                &required("KONAE_RESEND_API_KEY")?,
-                optional("KONAE_RESEND_DOMAINS_KEY"),
-                secret,
-            )?)
-        }
-        Ok("smtp") => {
-            let tls = match optional("KONAE_SMTP_TLS").as_deref() {
-                None | Some("starttls") => SmtpTls::StartTls,
-                Some("implicit") => SmtpTls::Implicit,
-                Some("none") => SmtpTls::None,
-                Some(other) => anyhow::bail!("KONAE_SMTP_TLS={other} is not valid. Use starttls or implicit."),
-            };
-            let default_port = match tls {
-                SmtpTls::Implicit => "465",
-                SmtpTls::StartTls => "587",
-                SmtpTls::None => "25",
-            };
-            let port = optional("KONAE_SMTP_PORT").unwrap_or_else(|| default_port.into()).parse::<u16>()?;
-            let credentials = match (optional("KONAE_SMTP_USERNAME"), optional("KONAE_SMTP_PASSWORD")) {
-                (Some(user), Some(password)) => Some((user, password)),
-                (None, None) => None,
-                _ => anyhow::bail!("Set both KONAE_SMTP_USERNAME and KONAE_SMTP_PASSWORD, or neither."),
-            };
-            Arc::new(SmtpTransport::new(&required("KONAE_SMTP_HOST")?, port, tls, credentials)?)
-        }
-        Ok(other) => anyhow::bail!("KONAE_MAIL_TRANSPORT={other} is not a known transport. Use resend, smtp or development."),
-    };
-    let from = match transport.name() {
-        "development" => optional("KONAE_MAIL_FROM").unwrap_or_else(|| "Konae <konae@localhost>".into()),
-        _ => required("KONAE_MAIL_FROM")?,
-    };
-    anyhow::ensure!(
-        sender_domain(&from).is_some() && !from.contains(['\r', '\n']),
-        "KONAE_MAIL_FROM must be an address such as 'Konae <no-reply@example.com>'."
-    );
-    Ok(Some((transport, from)))
-}
-
-fn webhook_key(secret: &str) -> Result<Vec<u8>> {
-    use base64::Engine;
-    let encoded = secret.strip_prefix("whsec_").unwrap_or(secret);
-    base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .map_err(|_| anyhow::anyhow!("KONAE_RESEND_WEBHOOK_SECRET is not a whsec_ signing secret."))
-}
-
-
-/// Subject, plain text and HTML for one account email. Only the app name,
-/// the inviter and the link vary. The app name is the Deployment's and the
-/// inviter is the inviting owner's account email, both escaped for HTML and
-/// stripped of line breaks; the link is built by the Kernel from the
-/// Deployment's validated origin. No agent-supplied text reaches a message.
 pub fn render(purpose: Purpose, app_name: &str, inviter: Option<&str>, link: &str) -> (String, String, String) {
     let name = one_line(app_name, 80);
     let name = if name.is_empty() { "Konae".to_owned() } else { name };
@@ -595,9 +202,6 @@ pub fn render(purpose: Purpose, app_name: &str, inviter: Option<&str>, link: &st
     (subject, text, html)
 }
 
-/// Control characters become spaces, runs of white space become one, and
-/// the result keeps at most `max` characters, so a value cannot break a
-/// header line.
 pub fn one_line(value: &str, max: usize) -> String {
     value
         .chars()
@@ -635,11 +239,8 @@ pub struct Preflight {
     pub checked_at: Option<i64>,
 }
 
-/// One notice to record: the recipient the Kernel resolved, never an
-/// address from the input, and the text rendered from the declaration.
 pub struct Notice<'a> {
     pub recipient: &'a str,
-    /// `deployment:<id>`.
     pub scope: &'a str,
     pub creator: &'a str,
     pub app_name: &'a str,
@@ -647,9 +248,7 @@ pub struct Notice<'a> {
     pub subject: &'a str,
     pub text: &'a str,
     pub html: &'a str,
-    /// App account ID for actor or column recipients. The worker rechecks it before sending.
     pub account_id: Option<&'a str>,
-    /// Stable ID of the portable app intent. None for the compatibility API.
     pub intent_id: Option<&'a str>,
 }
 
@@ -659,20 +258,12 @@ pub enum NoticeOutcome {
     Refused(&'static str),
 }
 
-/// How long a notice waits to be sent before it fails as `notice-expired`.
 const NOTICE_TTL_MS: i64 = DAY_MS;
 
-/// Who an email is for and who asks for it, checked before a challenge is
-/// issued so a refusal stores nothing.
 pub struct Admission<'a> {
-    /// The normalized recipient address.
     pub recipient: &'a str,
-    /// The address that asked, for public routes. Owner tools pass `None`;
-    /// the creator, app and installation budgets still apply to them.
     pub client: Option<IpAddr>,
-    /// `creator` or `deployment:<id>`.
     pub scope: &'a str,
-    /// The creator who owns the app, when the email belongs to an app.
     pub creator: Option<&'a str>,
 }
 
@@ -686,11 +277,9 @@ pub struct MailQueue {
     preflight: SyncMutex<Preflight>,
     wake: tokio::sync::Notify,
     interval: Duration,
-    /// The account databases at the data root, by the scope of their challenges.
     pub accounts: Vec<crate::installation::AccountDatabase>,
 }
 
-/// A job claimed by the worker.
 struct Claimed {
     id: String,
     purpose: String,
@@ -704,12 +293,9 @@ struct Claimed {
     link_expires_at: i64,
     attempts: i64,
     created_at: i64,
-    /// The action that queued a notice.
     action: Option<String>,
 }
 
-/// A notice's rendered text, sealed in the job's link columns until the
-/// provider accepts it, because it carries values from the app's input.
 #[derive(Serialize, Deserialize)]
 struct SealedNotice {
     subject: String,
@@ -725,7 +311,6 @@ struct NoticeReceiptSync {
     result: String,
 }
 
-/// The purpose of a notice job (`notify` on a mutation, ADR-0012).
 pub const NOTIFY: &str = "notify";
 
 fn now() -> i64 {
@@ -750,8 +335,6 @@ fn storage(error_value: rusqlite::Error) -> AuthError {
 }
 
 impl MailQueue {
-    /// Builds the queue from the environment, or None when no transport is
-    /// configured.
     pub fn from_env(data_root: &Path, key: &str, installation: &crate::installation::Installation, force_local: bool) -> Result<Option<Arc<Self>>> {
         let Some((transport, from)) = transport_from_env(data_root, force_local)? else {
             return Ok(None);
@@ -813,8 +396,6 @@ impl MailQueue {
         self.preflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// The mailbox file mail goes to instead of leaving the server, when the
-    /// transport is the development one.
     pub fn local_mailbox(&self) -> Option<PathBuf> {
         (self.transport.name() == "development").then(|| {
             let name = if self.path.file_name().is_some_and(|name| name == TEST_MAIL_DATABASE) { TEST_MAILBOX_FILE } else { MAILBOX_FILE };
@@ -843,7 +424,6 @@ impl MailQueue {
         *self.preflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
     }
 
-    /// Checks the sender with the transport and records the result.
     pub async fn run_preflight(&self) -> Preflight {
         let result = self.transport.preflight(&self.from).await;
         let ready = result == PreflightResult::Ready;
@@ -858,10 +438,6 @@ impl MailQueue {
         self.wake.notify_one();
     }
 
-    /// Records one notice. Within its budgets it becomes a job: pending
-    /// while the sender preflight is ready, otherwise failed with
-    /// `sender-not-ready`, so nothing is sent and the owner can read why. A
-    /// notice over a budget stores nothing and returns the budget's kind.
     pub fn record_notice(&self, notice: &Notice<'_>) -> Result<NoticeOutcome> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -910,7 +486,6 @@ impl MailQueue {
         }
     }
 
-    /// Transfers a portable intent into the installation queue once per intent and recipient.
     pub fn record_notice_intent(&self, notice: &Notice<'_>) -> Result<NoticeOutcome> {
         let intent_id = notice.intent_id.ok_or_else(|| anyhow::anyhow!("Notify intent ID is missing."))?;
         let mut connection = self.connection()?;
@@ -960,7 +535,6 @@ impl MailQueue {
         Ok(outcome)
     }
 
-    /// Synchronizes an app's receipts and refuses transfer while any notice can still send.
     pub(crate) fn prepare_app_transfer(&self, scope: &str) -> Result<()> {
         self.sync_notice_results_for_scope(scope)?;
         let connection = self.connection()?;
@@ -973,11 +547,6 @@ impl MailQueue {
         Ok(())
     }
 
-    /// Refuses a request that would exceed a limit, or that this
-    /// installation cannot send now. On success it counts the request
-    /// against the recipient and the client address, whether or not a
-    /// message follows, so the answer never depends on whether an account
-    /// exists. The creator, app and installation limits count jobs.
     pub fn admit(&self, admission: &Admission<'_>) -> Result<(), AuthError> {
         let preflight = self.preflight();
         if preflight.state != "ready" {
@@ -1027,10 +596,6 @@ impl MailQueue {
         transaction.commit().map_err(storage)
     }
 
-    /// The outbox that records one challenge's job in the identity
-    /// transaction. `page` is the account page the link opens, built from
-    /// the Deployment's validated origin or the editor's. `inviter` is the
-    /// inviting owner's account email, for an invitation.
     pub fn outbox<'a>(
         &'a self,
         scope: &'a str,
@@ -1043,7 +608,6 @@ impl MailQueue {
     }
 
 
-    /// Sends the jobs that are due. Returns how many reached the provider.
     pub async fn run_once(&self) -> Result<usize> {
         self.run_once_excluding(&[]).await
     }
@@ -1140,7 +704,7 @@ impl MailQueue {
 
     async fn process(&self, job: Claimed) -> Result<bool> {
         if crate::maintenance::holds_mail(&self.data_root, &job.scope) {
-            self.release(&job.id, crate::maintenance::MAIL_HOLD_MS, false, None)?;
+            self.release(&job.id, PAUSED_APP_RETRY_MS, false, None)?;
             return Ok(false);
         }
         if job.purpose == NOTIFY {
@@ -1457,8 +1021,6 @@ impl MailQueue {
         }))
     }
 
-    /// The unauthenticated summary on `/_konae/health`: no address, no
-    /// provider text.
     pub fn health(&self) -> Value {
         let preflight = self.preflight();
         let queue = self.counts().unwrap_or_else(|_| json!({"depth": null}));
@@ -1476,7 +1038,6 @@ impl MailQueue {
         health
     }
 
-    /// The operator's view for the `mail_status` tool.
     pub fn status(&self) -> Result<Value> {
         let preflight = self.preflight();
         let queue = self.counts()?;
@@ -1498,8 +1059,6 @@ impl MailQueue {
     }
 }
 
-/// The `mail_status` admin tool. Without a transport it says so and how to
-/// configure one.
 pub async fn status_tool(state: &AppState, refresh: bool) -> Result<Value> {
     let Some(queue) = state.accounts.queue.clone() else {
         return Ok(json!({
@@ -1773,7 +1332,6 @@ fn notice_outcome(value: &str) -> NoticeOutcome {
     NoticeOutcome::Refused(kind)
 }
 
-/// Records one challenge's job inside the identity transaction.
 pub struct JobOutbox<'a> {
     queue: &'a MailQueue,
     scope: &'a str,
@@ -1832,8 +1390,6 @@ impl ChallengeOutbox for JobOutbox<'_> {
     }
 }
 
-/// Runs the worker on its interval and whenever a job is enqueued. Sending
-/// happens on this task, never in a request handler.
 pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatus>, state: crate::AppState) {
     tokio::spawn(async move {
         queue.run_preflight().await;
@@ -1857,8 +1413,17 @@ pub fn spawn_worker(queue: Arc<MailQueue>, _copies: Arc<crate::copies::CopyStatu
     });
 }
 
-/// Ends the pending jobs of a restored copy: their links belong to
-/// challenges the restore invalidates. Returns how many it ended.
+pub(super) fn retire_inflight_after_recovery(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    if crate::table_exists(tx, "jobs")? {
+        tx.execute(
+            "UPDATE jobs SET state='failed', error_kind='delivery-uncertain', link_nonce=NULL,
+                link_sealed=NULL, leased_until=NULL WHERE state='pending' AND leased_until IS NOT NULL",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 pub fn end_pending_after_restore(path: &Path) -> Result<usize> {
     let connection = crate::installation::database::open_path(path)?;
     let exists: bool = connection.query_row(
@@ -1877,7 +1442,6 @@ pub fn end_pending_after_restore(path: &Path) -> Result<usize> {
     )?)
 }
 
-/// Retires this app's undelivered email while its local Kernel is stopped for a data reset.
 pub fn end_pending_for_local_reset(path: &Path, app_id: &str) -> Result<usize> {
     if !path.exists() {
         return Ok(0);
@@ -1904,9 +1468,6 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/_konae/mail/resend-events", post(resend_events))
 }
 
-/// Checks a Svix signature: HMAC-SHA256 over `{id}.{timestamp}.{body}` with
-/// the decoded secret, compared in constant time against each `v1,`
-/// signature in the header, with the timestamp within five minutes.
 pub fn verify_svix(secret: &[u8], id: &str, timestamp: &str, signatures: &str, body: &[u8], now_seconds: i64) -> bool {
     use base64::Engine;
     let Ok(sent) = timestamp.parse::<i64>() else {
@@ -2989,9 +2550,9 @@ mod tests {
         let transport = Scripted::new();
         let mut fixture = fixture(transport.clone()).await;
         fixture.app.actions = json!({"version":1,"actions":{
-            "alerts.raise":{"kind":"mutation","access":"anonymous","statement":"INSERT INTO alerts (title) VALUES (?1)",
-                "bindings":[{"source":"input","key":"title","type":"string"}],
-                "notify":{"to":"owner","subject":"Alert: {input.title}","body":"Raised: {input.title}"}}
+            "alerts.raise":{"kind":"mutation","access":"anonymous","statement":"INSERT INTO alerts (title, detail) VALUES (?1, ?2)",
+                "bindings":[{"source":"input","key":"title","type":"string"},{"source":"input","key":"detail","type":"string","nullable":true}],
+                "notify":{"to":"owner","subject":"Alert: {input.title}","body":"Raised: {input.title}{input.detail}"}}
         }}).to_string();
         fixture.state.deployments.write().await.insert(fixture.app.hostname.clone(), fixture.app.clone());
         let database = crate::layout::database(&fixture.root, &fixture.app.id);
@@ -3001,13 +2562,14 @@ mod tests {
                state TEXT NOT NULL CHECK(state IN ('pending','handed_off')), created_at INTEGER NOT NULL);",
         ).unwrap();
         let payload = json!({"app": fixture.app.id, "release":"v1", "action":"alerts.raise",
-            "declaration": json!({"to":"owner","subject":"Alert: {input.title}","body":"Raised: {input.title}"}), "input":{"title":"Recovered"},
+            "declaration": json!({"to":"owner","subject":"Alert: {input.title}","body":"Raised: {input.title}{input.detail}"}), "input":{"title":"Recovered"},
             "account":null, "actor_id":null, "count":1, "rows":[], "at":1});
         app_db.execute("INSERT INTO __konae_notify_intents VALUES ('intent-recovery', ?1, 'pending', 1)", [payload.to_string()]).unwrap();
         drop(app_db);
         crate::notify::wake_pending(&fixture.state).await;
         assert_eq!(fixture.state.dispatcher.next(crate::execution::WorkResource::Notices).await, fixture.app.id);
         let newer_release = crate::Deployment { artifact_version: "release-b".into(), ..fixture.app.clone() };
+        fixture.state.deployments.write().await.insert(newer_release.hostname.clone(), newer_release.clone());
         assert!(fixture.state.accounts.queue.is_some());
         crate::maintenance::set(&fixture.root, &fixture.app.id, true).unwrap();
         crate::notify::handle_intent(&fixture.state, &newer_release, "intent-recovery").await;
@@ -3016,13 +2578,88 @@ mod tests {
         ).unwrap(), "pending");
         assert_eq!(fixture.db().query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0)).unwrap(), 0);
         crate::maintenance::set(&fixture.root, &fixture.app.id, false).unwrap();
-        crate::notify::handle_intent(&fixture.state, &newer_release, "intent-recovery").await;
+        let publication = crate::AppLock::Publication.acquire(&fixture.state, &fixture.app.id, true).await;
+        let delivery = crate::notify::handle_intent(&fixture.state, &newer_release, "intent-recovery");
+        tokio::pin!(delivery);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(25), &mut delivery).await.is_err());
+        crate::notify::set_contact_email(&fixture.state, &newer_release, Some("updated@example.test")).await.unwrap();
+        drop(publication);
+        delivery.await;
         crate::notify::handle_intent(&fixture.state, &newer_release, "intent-recovery").await;
         assert_eq!(fixture.db().query_row("SELECT COUNT(*) FROM jobs WHERE purpose='notify'", [], |row| row.get::<_, i64>(0)).unwrap(), 1);
         assert_eq!(Connection::open(&database).unwrap().query_row("SELECT state FROM __konae_notify_intents WHERE id='intent-recovery'", [], |row| row.get::<_, String>(0)).unwrap(), "handed_off");
         fixture.queue().run_once().await.unwrap();
         assert_eq!(transport.sent().len(), 1);
+        assert_eq!(transport.sent()[0].to, "updated@example.test");
         assert!(transport.sent()[0].subject.contains("Recovered"));
+        assert!(transport.sent()[0].text.starts_with("Raised: Recovered\n"));
+    }
+
+    #[tokio::test]
+    async fn a_busy_publication_leaves_the_notice_turn_available_to_another_app() {
+        let transport = Scripted::new();
+        let fixture = fixture(transport).await;
+        let resource = crate::execution::WorkResource::Notices;
+        for app in [&fixture.app, &fixture.other] {
+            let path = crate::layout::database(&fixture.root, &app.id);
+            let db = Connection::open(path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
+                  state TEXT NOT NULL, created_at INTEGER NOT NULL);",
+            ).unwrap();
+            let payload = json!({"app":app.id,"release":"v1","action":"alerts.raise",
+                "declaration":{"to":"owner","subject":"Notice","body":"A row changed."},
+                "input":{},"account":null,"actor_id":null,"count":1,"rows":[],"at":1});
+            db.execute("INSERT INTO __konae_notify_intents VALUES (?1, ?2, 'pending', 1)", params![app.id, payload.to_string()]).unwrap();
+            fixture.state.dispatcher.wake(resource, app.id.clone());
+        }
+        let blocked = crate::AppLock::Publication.acquire(&fixture.state, &fixture.app.id, true).await;
+        crate::notify::spawn_worker(fixture.state.clone());
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let expected = crate::auth::deployment_scope(&fixture.other.id);
+            loop {
+                let ready: bool = fixture.db().query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE scope=?1)", [&expected], |row| row.get(0)).unwrap();
+                if ready { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(fixture.jobs().len(), 1);
+        drop(blocked);
+    }
+
+    #[tokio::test]
+    async fn a_notice_retries_an_unreadable_identity_store_without_refusing_its_recipient() {
+        let transport = Scripted::new();
+        let fixture = fixture(transport.clone()).await;
+        notice_accounts(&fixture);
+        let identity = crate::layout::identity(&fixture.root, &fixture.app.id);
+        let saved_identity = identity.with_extension("saved");
+        std::fs::rename(&identity, &saved_identity).unwrap();
+        std::fs::write(&identity, b"unreadable identity fixture").unwrap();
+        let path = crate::layout::database(&fixture.root, &fixture.app.id);
+        let app_db = Connection::open(&path).unwrap();
+        app_db.execute_batch(
+            "CREATE TABLE __konae_notify_intents (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL,
+              state TEXT NOT NULL CHECK(state IN ('pending','handed_off')), created_at INTEGER NOT NULL);",
+        ).unwrap();
+        let payload = json!({"app":fixture.app.id,"release":"v1","action":"bookings.create",
+            "declaration":{"to":"actor","subject":"Booking confirmed","body":"Your booking is ready."},
+            "input":{},"account":"ana","actor_id":"ana","count":1,"rows":[],"at":1});
+        app_db.execute("INSERT INTO __konae_notify_intents VALUES ('retry-identity', ?1, 'pending', 1)", [payload.to_string()]).unwrap();
+        crate::notify::handle_intent(&fixture.state, &fixture.app, "retry-identity").await;
+        let saved: (String, String) = app_db.query_row(
+            "SELECT state,payload_json FROM __konae_notify_intents WHERE id='retry-identity'", [], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(saved, ("pending".to_owned(), payload.to_string()));
+        assert!(fixture.jobs().is_empty());
+
+        std::fs::rename(saved_identity, identity).unwrap();
+        crate::notify::handle_intent(&fixture.state, &fixture.app, "retry-identity").await;
+        crate::notify::handle_intent(&fixture.state, &fixture.app, "retry-identity").await;
+        assert_eq!(fixture.jobs().len(), 1);
+        fixture.queue().run_once().await.unwrap();
+        assert_eq!(transport.sent().len(), 1);
+        assert_eq!(transport.sent()[0].to, "ana@example.test");
     }
 
     #[tokio::test]
@@ -3097,7 +2734,9 @@ mod tests {
         assert!(blocked.to_string().contains("remain pending in mail.sqlite"), "{blocked}");
         let stale_package = fixture.root.join("stale-package.sqlite");
         std::fs::copy(&database, &stale_package).unwrap();
-        let stale = crate::notify::validate_imported_intents(&stale_package).unwrap_err();
+        let stale = crate::notify::validate_imported_intents(&stale_package, &fixture.app.id).unwrap_err();
+        assert!(stale.to_string().contains("unconfirmed mail receipt"), "{stale}");
+        let stale = crate::notify::resume_imported_intents(&stale_package, &fixture.app.id).unwrap_err();
         assert!(stale.to_string().contains("unconfirmed mail receipt"), "{stale}");
 
         fixture.queue().run_once().await.unwrap();
@@ -3119,11 +2758,11 @@ mod tests {
             Arc::new(crate::file_store::LocalFolder::new(&fixture.root)), &fixture.app.id,
         );
         crate::app_folders::package::snapshot(&live, &snapshot, &blobs, &fixture.app.modules).unwrap();
-        crate::notify::validate_imported_intents(&snapshot.join("database.sqlite")).unwrap();
+        crate::notify::validate_imported_intents(&snapshot.join("database.sqlite"), &fixture.app.id).unwrap();
         let restored = fixture.root.join("restored-app").join("database.sqlite");
         std::fs::create_dir_all(restored.parent().unwrap()).unwrap();
         std::fs::copy(snapshot.join("database.sqlite"), &restored).unwrap();
-        crate::notify::resume_imported_intents(&restored).unwrap();
+        crate::notify::resume_imported_intents(&restored, &fixture.app.id).unwrap();
 
         let restored_db = Connection::open(&restored).unwrap();
         let (state, payload): (String, String) = restored_db.query_row(

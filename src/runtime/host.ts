@@ -232,11 +232,7 @@ export class MiniAppRuntimeHost {
     }
     this.appliedSchema = schema;
     if (schema === this.requestedSchema) this.setDiagnostics({ schemaError: null });
-    try {
-      this.persist(db);
-    } catch {
-      // The schema only adds structure, and it runs again on the next open.
-    }
+    try { this.persist(db); } catch {}
   }
 
   private recordSchemaFailure(schema: string, error: unknown) {
@@ -280,28 +276,30 @@ export class MiniAppRuntimeHost {
     return (await this.dbPromise).export();
   }
 
+  static openFreshProposal(appId: string, schema: string, actions: string, fileAccess?: "app-users") {
+    const host = new MiniAppRuntimeHost(appId, schema, actions, { fileAccess, storage: new MemoryRuntimeStorage() });
+    return host.openedProposal();
+  }
+
   async cloneForProposal(appId: string, schema: string, actions?: string, fileAccess?: "app-users") {
     const db = await this.dbPromise;
-    const database = db.export();
-    const files = this.getFiles();
     const backups = this.storage.getItem(this.databaseBackupsKey);
-    const databaseKey = `konae:database:${appId}`;
-    const filesKey = `konae:files:${appId}`;
-    const backupsKey = `konae:database-backups:${appId}`;
     const storage = new MemoryRuntimeStorage();
-    let clone: MiniAppRuntimeHost | null = null;
-    try {
-      storage.setItem(databaseKey, bytesToBase64(database));
-      storage.setItem(filesKey, JSON.stringify(files));
-      if (backups !== null) storage.setItem(backupsKey, backups);
+    storage.setItem(`konae:database:${appId}`, bytesToBase64(db.export()));
+    storage.setItem(`konae:files:${appId}`, JSON.stringify(this.getFiles()));
+    if (backups !== null) storage.setItem(`konae:database-backups:${appId}`, backups);
 
-      clone = new MiniAppRuntimeHost(appId, schema, actions, { fileAccess, actorAppId: this.actorAppId, storage });
-      clone.setPreviewActor(this.previewActor);
-      await clone.exportDatabase();
-      return clone;
+    const clone = new MiniAppRuntimeHost(appId, schema, actions, { fileAccess, actorAppId: this.actorAppId, storage });
+    clone.setPreviewActor(this.previewActor);
+    return clone.openedProposal();
+  }
+
+  private async openedProposal() {
+    try {
+      await this.dbPromise;
+      return this;
     } catch (error) {
-      if (clone) await clone.dispose(true);
-      else for (const key of [databaseKey, filesKey, backupsKey]) storage.removeItem(key);
+      await this.dispose(true);
       throw error;
     }
   }
@@ -542,7 +540,7 @@ export class MiniAppRuntimeHost {
     db?.close();
     if (!removeStoredState) return;
     for (const key of [this.databaseKey, this.filesKey, this.databaseBackupsKey]) {
-      try { this.storage.removeItem(key); } catch { /* Storage may be unavailable in a restricted preview. */ }
+      try { this.storage.removeItem(key); } catch {}
     }
     this.sessionListeners.clear();
     this.fileListeners.clear();

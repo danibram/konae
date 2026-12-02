@@ -219,21 +219,20 @@ struct PreparedRun {
     body_pump: Option<BodyPump>,
 }
 
-fn acquire_action_resources(
-    state: &AppState,
-    deployment: &str,
-    method: &str,
-    budget: &Budget,
-    trace: &TraceBuffer,
-) -> Result<(crate::limits::StatementPermit, crate::ActionLock), &'static str> {
-    let deadline = tokio::time::Instant::from_std(budget.deadline());
-    tokio::runtime::Handle::current().block_on(async {
-        tokio::time::timeout_at(deadline, async {
-            let slot = {
-                let _phase = trace.phase("konae.function.statement_wait");
-                state.guards.statement_permit(deployment).await
-                    .map_err(|_| "function.capacity")?
-            };
+struct ActionResources {
+    _slot: crate::limits::StatementPermit,
+    _lock: crate::ActionLock,
+}
+
+impl ActionResources {
+    async fn acquire(
+        state: &AppState,
+        deployment: &str,
+        method: &str,
+        budget: &Budget,
+        trace: &TraceBuffer,
+    ) -> Result<Self, &'static str> {
+        tokio::time::timeout_at(tokio::time::Instant::from_std(budget.deadline()), async {
             let lock = {
                 let _phase = trace.phase("konae.function.action_lock_wait");
                 crate::action_lock(
@@ -242,11 +241,33 @@ fn acquire_action_resources(
                     if method == "GET" { "query" } else { "mutation" },
                 ).await
             };
-            Ok((slot, lock))
+            let slot = {
+                let _phase = trace.phase("konae.function.statement_wait");
+                state.guards.statement_permit(deployment).await
+                    .map_err(|_| "function.capacity")?
+            };
+            Ok(Self { _slot: slot, _lock: lock })
         })
         .await
         .map_err(|_| "deadline_exceeded")?
-    })
+    }
+
+    fn in_worker(
+        state: &AppState,
+        deployment: &str,
+        method: &str,
+        budget: &Budget,
+        trace: &TraceBuffer,
+    ) -> Result<Self, &'static str> {
+        tokio::runtime::Handle::current()
+            .block_on(Self::acquire(state, deployment, method, budget, trace))
+    }
+}
+
+struct InvocationLocks {
+    _publication: crate::NamedLockGuard,
+    _generation: tokio::sync::OwnedRwLockReadGuard<()>,
+    _operation: Option<Operation>,
 }
 enum Prepared {
     Replay(Timed),
@@ -307,6 +328,7 @@ impl Timed {
 
 async fn prelookup_receipt(
     database: &PathBuf,
+    locks: Option<Arc<InvocationLocks>>,
     actor: Option<&str>,
     function_name: &str,
     key: &str,
@@ -323,6 +345,7 @@ async fn prelookup_receipt(
     let key = key.to_owned();
     let lookup_budget = budget.clone();
     let candidate = tokio::task::spawn_blocking(move || {
+        let _locks = locks;
         function_data::lookup_receipt(&database, actor.as_deref(), &function_name, &key, &lookup_budget)
     })
     .await
@@ -335,13 +358,6 @@ async fn prelookup_receipt(
     let fingerprint =
         function_data::request_fingerprint_v3(method, path, body_len, &body_digest, headers)
             .map_err(|error| failure(error.status, error.code, &error.message))?;
-    if !stored_fingerprint.starts_with("v3:") {
-        return Err(failure(
-            409,
-            "idempotency_conflict",
-            "Idempotency-Key was already used with a different request.",
-        ));
-    }
     if fingerprint != stored_fingerprint {
         return Err(failure(
             409,
@@ -425,15 +441,11 @@ fn outcome(code: &str) -> FunctionOutcome {
     }
 }
 
-/// After the deadline the executor gets this long to bring the worker back cooperatively
-/// (its own cancel handshake) before the Kernel kills the worker process from outside.
-const ABORT_GRACE: Duration = Duration::from_millis(200);
+const COOPERATIVE_CANCEL_GRACE: Duration = Duration::from_millis(200);
 
-/// Kills the request's worker if its invocation is still running once the grace has passed.
-/// An invocation that ended in time cleared its abort handler, so a warm worker survives.
-fn schedule_abort(budget: Budget) {
+fn abort_after_cancel_grace(budget: Budget) {
     tokio::spawn(async move {
-        tokio::time::sleep(ABORT_GRACE).await;
+        tokio::time::sleep(COOPERATIVE_CANCEL_GRACE).await;
         budget.abort();
     });
 }
@@ -634,7 +646,6 @@ pub(super) enum Trigger<'a> {
 #[derive(Clone)]
 pub(super) struct CronSkipped;
 
-/// A function request holds the publication lease until native work and its receipt finish.
 pub(crate) async fn dispatch(state: &AppState, observed: &Deployment, mut request: Request) -> Result<Response, Request> {
     let Some((observed_name, function)) = declaration(observed, request.uri().path()) else {
         return Err(request);
@@ -698,11 +709,17 @@ pub(super) async fn invoke(
         None
     };
     let skip_cron = || (StatusCode::NO_CONTENT, axum::Extension(CronSkipped)).into_response();
-    let (generation, held, deployment) = match tokio::time::timeout_at(deadline, async {
+    let operation = request.extensions().get::<Operation>().cloned();
+    let (locks, deployment) = match tokio::time::timeout_at(deadline, async {
         let generation = state.copies.generations.clone().read_owned().await;
-        let held = crate::named_lock(state, &format!("publish:{}", observed.id), false).await;
+        let publication = crate::AppLock::Publication.acquire(state, &observed.id, false).await;
         let deployment = crate::deployment_by_id(state, &observed.id).await;
-        (generation, held, deployment)
+        let locks = InvocationLocks {
+            _publication: publication,
+            _generation: generation,
+            _operation: operation,
+        };
+        (Arc::new(locks), deployment)
     })
     .await
     {
@@ -763,16 +780,12 @@ pub(super) async fn invoke(
                 .expect("published metadata serializes")
         )
     );
-    let operation = request
-        .extensions()
-        .get::<Operation>()
-        .map(|operation| operation.0.clone());
     if let Trigger::Cron { id, at, manual: false } = trigger {
         let folder = crate::layout::data(&state.data_root, &deployment.id);
         let name = super::cron::run_name(id);
-        let operation = operation.clone();
+        let locks = locks.clone();
         let task = tokio::task::spawn_blocking(move || {
-            let _operation = operation;
+            let _locks = locks;
             crate::usage::claim_cron(&folder, &name, super::cron::slot(at))
         });
         match task.await {
@@ -858,6 +871,7 @@ pub(super) async fn invoke(
             let database = crate::layout::database(&state.data_root, &deployment.id);
             match prelookup_receipt(
                 &database,
+                Some(locks.clone()),
                 actor_id.as_deref(),
                 &name,
                 key,
@@ -969,11 +983,8 @@ pub(super) async fn invoke(
                 worker_trace.record_phase("konae.function.blocking_wait", blocking_queued);
                 let _native_trace_completion = NativeTraceCompletion(worker_trace.clone());
                 let budget = worker_budget;
-                let _operation = operation;
-                let _generation = generation;
-                let _held = held;
-                let mut sql_slot = None;
-                let mut sql_guard = None;
+                let _locks = locks;
+                let mut action_resources = None;
                 let prepare_started = Instant::now();
                 let bundles_result = pinned_bundle(&state, &deployment, &name);
                 let prepare_us = prepare_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
@@ -1061,11 +1072,8 @@ pub(super) async fn invoke(
                             }
                         };
                         if config.database.is_some() {
-                            match acquire_action_resources(&state, &deployment.id, &config.method, &budget, &action_trace) {
-                                Ok((slot, lock)) => {
-                                    sql_slot = Some(slot);
-                                    sql_guard = Some(lock);
-                                }
+                            match ActionResources::in_worker(&state, &deployment.id, &config.method, &budget, &action_trace) {
+                                Ok(resources) => action_resources = Some(resources),
                                 Err(code) => {
                                     let error = function_data::Failure {
                                         code,
@@ -1264,17 +1272,14 @@ pub(super) async fn invoke(
                         }
                     };
                     if config.database.is_some() {
-                        match acquire_action_resources(
+                        match ActionResources::in_worker(
                             &state,
                             &deployment.id,
                             &config.method,
                             &budget,
                             &worker_trace,
                         ) {
-                            Ok((slot, lock)) => {
-                                sql_slot = Some(slot);
-                                sql_guard = Some(lock);
-                            }
+                            Ok(resources) => action_resources = Some(resources),
                             Err(code) => {
                                 return Timed::refusal(executor_failure(code), started.elapsed());
                             }
@@ -1350,7 +1355,7 @@ pub(super) async fn invoke(
                         }
                     }
                 };
-                drop((sql_slot, sql_guard));
+                drop(action_resources);
                 Timed {
                     response,
                     queue,
@@ -1370,7 +1375,7 @@ pub(super) async fn invoke(
                 }
                 _ => {
                     let progress = progress.lock().unwrap_or_else(|error| error.into_inner());
-                    schedule_abort(budget.clone());
+                    abort_after_cancel_grace(budget.clone());
                     interrupted(&budget, "deadline_exceeded", started, &progress)
                 }
             }

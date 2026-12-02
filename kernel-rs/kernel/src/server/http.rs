@@ -16,7 +16,6 @@ use crate::{
     serve_root, signup,
 };
 
-/// Binds the port and serves the Kernel, with `extra` beside its routes.
 pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>, name: &str) -> Result<()> {
     let listener = bind(startup).await?;
     println!("{name} listening on {}", startup.port);
@@ -24,7 +23,6 @@ pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>,
     Ok(())
 }
 
-/// Serves the Kernel, and `extra` beside its own routes, on a bound listener.
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState, extra: Router<AppState>) -> std::io::Result<()> {
     let exporter = state.otlp.clone();
     axum::serve(listener, ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(stack(state, extra)))
@@ -48,11 +46,6 @@ pub async fn shutdown_signal() {
     { let _ = tokio::signal::ctrl_c().await; }
 }
 
-/// The Kernel's whole stack. The isolation headers and the path router wrap
-/// the routes, so a path address is rewritten before routing and the headers
-/// cover every response, the redirects included.
-/// `extra` holds the routes of whoever starts the Kernel; they answer
-/// before the Kernel's catch-all and inside the same layers.
 pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneSyncService<Request, axum::response::Response, std::convert::Infallible> {
     let routes = Router::new()
         .route("/_konae/health", get(health))
@@ -99,16 +92,25 @@ pub(crate) struct DatabaseReadResponse;
 
 async fn logical_request(State(state): State<AppState>, mut request: Request, next: axum::middleware::Next) -> Response {
     let installation = crate::app_recovery::storage::INSTALLATION_ID;
-    if let Err(failure) = state.app_recovery.verify_available(installation).await {
-        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+    let host = request.headers().get(header::HOST).cloned();
+    let available = async {
+        state.app_recovery.verify_available(installation).await?;
+        let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
+        request.extensions_mut().insert(operation);
+        let response = next.run(request).await;
+        state.app_recovery.verify_available(installation).await?;
+        Ok::<_, anyhow::Error>(response)
+    }.await;
+    match available {
+        Ok(response) => response,
+        Err(failure) => {
+            let mut request_host = HeaderMap::new();
+            if let Some(host) = host { request_host.insert(header::HOST, host); }
+            let mut response = security::platform_error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+            security::isolate_response(response.headers_mut(), security::hsts(&state, &request_host), true);
+            response
+        }
     }
-    let operation = Operation(Arc::new(state.copies.operations.clone().read_owned().await));
-    request.extensions_mut().insert(operation);
-    let response = next.run(request).await;
-    if let Err(failure) = state.app_recovery.verify_available(installation).await {
-        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
-    }
-    response
 }
 
 async fn logical_route(State(state): State<AppState>, request: Request, next: axum::middleware::Next) -> Response {
@@ -147,7 +149,6 @@ async fn serve_non_function(
     next: axum::middleware::Next,
     app_id: Option<&str>,
 ) -> Response {
-    // The legacy handlers join their SQLite work before releasing the copy gate.
     let operation = request.extensions().get::<Operation>().cloned();
     let cancellation = app_id.map(|_| CancellationToken::new());
     let _cancel_on_drop = cancellation.clone().map(CancellationToken::drop_guard);
@@ -208,5 +209,33 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
         }),
         (Some(_), None) => false,
         (None, _) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn installation_rejections_carry_isolation_headers_before_and_after_a_handler() {
+        let root = std::env::temp_dir().join(format!("konae-availability-{}", uuid::Uuid::new_v4()));
+        let installation = crate::app_recovery::storage::INSTALLATION_ID;
+        for unavailable_at_entry in [true, false] {
+            let state = AppState { public_origin: "https://editor.example".into(), ..AppState::for_test(&root) };
+            if unavailable_at_entry { state.app_recovery.mark_unavailable(installation); }
+            let extra = Router::new().route("/_konae/probe", get(move |State(state): State<AppState>| async move {
+                state.app_recovery.mark_unavailable(installation);
+                StatusCode::OK
+            }));
+            let request = Request::builder().uri("/_konae/probe").header(header::HOST, "editor.example")
+                .body(axum::body::Body::empty()).unwrap();
+            let response = tower::ServiceExt::oneshot(stack(state, extra), request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+            assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(response.headers()[header::STRICT_TRANSPORT_SECURITY], security::HSTS);
+            assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], security::PLATFORM_POLICY);
+            assert_eq!(response.headers()["x-robots-tag"], "noindex");
+        }
     }
 }

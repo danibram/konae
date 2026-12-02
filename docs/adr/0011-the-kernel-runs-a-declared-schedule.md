@@ -28,7 +28,7 @@ Some work must happen when nobody is looking: a hold that lapses, a day that clo
 
 ## Consequences
 
-- An app can release, close, expire and tidy without a caller. Because the slot travels in `usage.sqlite`, a restart, a copy and an export resume where the app was, and a daily job that ran today does not run again today on the new machine.
+- An app can release, close, expire and tidy without a caller. The slot stays in `usage.sqlite` across a restart and travels with an app export. Restoring an installation copy clears the slots and keeps the run history. The timer marks the current slot for each schedule on its first check.
 - A busy Kernel runs a schedule up to a minute late. A Deployment with many slow scheduled actions delays only its own next look.
-- The slot is recorded before the notice is queued, so a restart between the two can lose that notice.
-- The editor preview runs no schedule. `konae dev` and a published Deployment do.
+- When a mutation changes rows and declares a notice, the mutation and the Notify intent commit together. Schedule wakes the notice worker after that commit, before it records the run in Usage.
+- A published Deployment runs schedules automatically. The editor preview has no timer. Local test mode pauses the timer and records manual runs without advancing the automatic slot.

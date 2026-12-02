@@ -45,48 +45,56 @@ pub fn usage() -> &'static str {
   kernel import <folder> [--confirm-schema <confirmation>]   replaces the app's data with the data/ of an exported folder, after a backup"
 }
 
-/// The file in the data directory that holds the key the Kernel alone seals
-/// queued links with.
 pub const MAIL_KEY_FILE: &str = "mail-key";
 
-/// The key that seals queued links when `KONAE_MAIL_SECRET` is unset. A
-/// Kernel without Konae has no setup key, and the development default is
-/// public, so the first start writes a random key into the data directory,
-/// readable by its owner alone. The Kernel and its commands read the same file.
 pub fn mail_key(data_root: &std::path::Path) -> Result<String> {
     use std::io::Write;
     let path = data_root.join(MAIL_KEY_FILE);
+    if let Some(key) = read_mail_key(&path)? {
+        return Ok(key);
+    }
     std::fs::create_dir_all(data_root)?;
     let key = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let staging = data_root.join(format!(".{MAIL_KEY_FILE}-{}", Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    match options.open(&path) {
-        Ok(mut file) => {
-            file.write_all(key.as_bytes())?;
-            file.sync_all()?;
-            Ok(key)
+    let mut file = options.open(&staging).with_context(|| format!("Could not write {}", path.display()))?;
+    let published = (|| -> Result<String> {
+        file.write_all(key.as_bytes())?;
+        file.sync_all()?;
+        match std::fs::hard_link(&staging, &path) {
+            Ok(()) => {
+                #[cfg(unix)]
+                std::fs::File::open(data_root)?.sync_all()?;
+                Ok(key)
+            }
+            Err(error_value) if error_value.kind() == std::io::ErrorKind::AlreadyExists => {
+                read_mail_key(&path)?.with_context(|| format!("{} cannot be read", path.display()))
+            }
+            Err(error_value) => Err(anyhow::Error::from(error_value).context(format!("Could not write {}", path.display()))),
         }
-        Err(error_value) if error_value.kind() == std::io::ErrorKind::AlreadyExists => {
-            let kept = std::fs::read_to_string(&path)
-                .with_context(|| format!("{} cannot be read", path.display()))?;
-            ensure!(
-                kept.len() >= 32,
-                "{} holds no key. Remove it, and the next start writes a new one; queued links sealed with the old key stop working.",
-                path.display()
-            );
-            Ok(kept)
-        }
-        Err(error_value) => {
-            Err(anyhow::Error::from(error_value)
-                .context(format!("Could not write {}", path.display())))
-        }
-    }
+    })();
+    drop(file);
+    let _ = std::fs::remove_file(staging);
+    published
 }
 
-/// Runs the command the process was started with, and answers false when
-/// it names none of these.
+fn read_mail_key(path: &std::path::Path) -> Result<Option<String>> {
+    let kept = match std::fs::read_to_string(path) {
+        Ok(key) => key,
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(failure) => return Err(anyhow::Error::from(failure).context(format!("{} cannot be read", path.display()))),
+    };
+    ensure!(
+        kept.len() >= 32,
+        "{} holds no key. Remove it, and the next start writes a new one; queued links sealed with the old key stop working.",
+        path.display()
+    );
+    Ok(Some(kept))
+}
+
 pub async fn command(installation: &Installation) -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|name| name == "capabilities") {
@@ -187,7 +195,7 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         }
         let file = file.expect("one rebuild input was checked");
         let bytes = std::fs::read(file)?;
-        ensure!(bytes.len() <= crate::size::RELEASE_BYTES, "Rebuild payload exceeds the release limit.");
+        ensure!(bytes.len() <= crate::size::MAX_RELEASE_JSON_BYTES, "Rebuild payload exceeds the release limit.");
         let input = crate::functions::parse_deploy_input(serde_json::from_slice(&bytes)?)?;
         crate::deployments::rebuild_deployment(&state, &id, input).await?;
         println!("{}", json!({"appId":id,"rebuilt":true}));
@@ -258,7 +266,6 @@ async fn test_command(state: &AppState, id: &str, words: &mut Arguments) -> Resu
             let delivery_key = words.option("delivery-key")?;
             ensure!(words.rest().is_empty(), "{}", usage());
             let deployment = served(state, id).await?;
-            ensure!(crate::modules::is_on(&deployment.modules, "file-intake"), "Turn on the file-intake module before accepting files.");
             let accepted = crate::file_intake::accept_staged(state, &deployment, &source, std::path::Path::new(&staged), &relative_path, delivery_key.as_deref()).await?;
             Ok(serde_json::to_value(accepted)?)
         }
@@ -452,7 +459,6 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
         "invite" => {
             let emails = words.rest();
             ensure!(!emails.is_empty(), "Name at least one email to invite.");
-            // A serving Kernel checks its sender at startup; this process checks it before it queues.
             if let Some(queue) = state.accounts.queue.as_ref() {
                 queue.run_preflight().await;
             }
@@ -499,8 +505,6 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 words.rest().is_empty() && ["on", "off"].contains(&value.as_str()),
                 "kernel module <name> on|off"
             );
-            let _project = crate::database_lock(state, &format!("project:{}", deployment.project_id)).await;
-            let _release_guard = crate::named_lock(state, &format!("publish:{}", deployment.id), true).await;
             let result = crate::modules::set_for_app(
                 state,
                 &deployment.id,
@@ -522,15 +526,13 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
             let _publication = crate::named_lock(state, &format!("publish:{id}"), true).await;
             let result = crate::maintenance::set_for_app(state, id, on).await?;
             if !on {
-                crate::modules::wake_durable_work(state, id).await;
+                crate::modules::wake_durable_work(state, id);
             }
             Ok(result)
         }
         "enter" => {
             let email = words.required("the account's email")?;
             let user = account_with_email(state, id, &email)?;
-            // The person at the machine is the operator; their login name, when
-            // the shell has one, says which one.
             let who = std::env::var("USER")
                 .ok()
                 .filter(|name| !name.trim().is_empty())
@@ -583,7 +585,6 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
     }
 }
 
-/// `module_set` on `auth` as Konae's tool runs it. The entries stay when none are given.
 async fn signup_policy(
     state: &AppState,
     deployment: Deployment,
@@ -765,6 +766,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn concurrent_mail_key_creation_keeps_one_complete_private_key() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-mail-key-{}", Uuid::new_v4()));
+        let start = std::sync::Barrier::new(4);
+        let keys = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4).map(|_| scope.spawn(|| {
+                start.wait();
+                mail_key(&root)
+            })).collect();
+            workers.into_iter().map(|worker| worker.join().unwrap()).collect::<Result<Vec<_>>>()
+        })?;
+        let path = root.join(MAIL_KEY_FILE);
+        let saved = std::fs::read_to_string(&path)?;
+        assert_eq!(saved.len(), 64);
+        assert!(keys.iter().all(|key| key == &saved));
+        assert_eq!(std::fs::read_dir(&root)?.count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::write(&path, "invalid")?;
+        assert!(mail_key(&root).unwrap_err().to_string().contains("holds no key"));
+        assert_eq!(std::fs::read_to_string(&path)?, "invalid");
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn test_reply_requires_one_bounded_outcome() {
         let (number, outcome) =
             read_test_reply(br#"{"responseNumber":2,"status":200,"body":{"ok":true}}"#.as_slice())
@@ -815,8 +844,6 @@ mod tests {
     }
 }
 
-/// Runs the operator commands both binaries answer: `restore`, the file
-/// store commands and `reconcile`. Returns whether one ran.
 pub async fn operator_command(installation: &Installation) -> Result<bool> {
     if std::env::args().nth(1).as_deref() == Some("storage-config-save") {
         ensure!(std::env::args().len() == 2, "storage-config-save takes no arguments.");
