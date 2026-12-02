@@ -5,8 +5,6 @@ use super::{sql_tokens, ActionDefinition, SqlTok, SqlTokKind};
 const MUTATION_WORDS: [&str; 4] = ["INSERT", "UPDATE", "DELETE", "REPLACE"];
 const STRUCTURE_WORDS: [&str; 3] = ["CREATE", "ALTER", "DROP"];
 
-/// The first keyword, one statement, and no RETURNING on a mutation. A
-/// signal action has no statement and is not checked here.
 pub fn check_statement(name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
     let tokens = sql_tokens(&action.statement);
     let first = tokens
@@ -56,12 +54,6 @@ fn returns_rows(tokens: &[SqlTok]) -> bool {
     })
 }
 
-/// The statements of `schema.sql` the Kernel will not apply, named as the
-/// Gate names them: a CREATE of something other than a table or an index, a
-/// TEMP table or index, `CREATE TABLE ... AS`, the first word of a statement
-/// that is not a CREATE, and each refused function it calls. The schema
-/// authorizer refuses the same forms; this reading names them first, so both
-/// doors answer with one code and sentence.
 pub fn refused_schema_statements(schema: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let mut add = |refused: String| {
@@ -131,7 +123,6 @@ fn refused_create(tokens: &[SqlTok], words: &[String]) -> Option<String> {
     None
 }
 
-/// The refusal for a schema with statements the Kernel will not apply.
 pub fn schema_refusal(schema: &str) -> Option<Refusal> {
     let refused = refused_schema_statements(schema);
     (!refused.is_empty())
@@ -176,11 +167,6 @@ fn is_trigger(tokens: &[SqlTok]) -> bool {
     words.first().is_some_and(|word| word.is_word("CREATE")) && words.iter().skip(1).take(3).any(|word| word.is_word("TRIGGER"))
 }
 
-/// The refusal for a database file that arrives holding a trigger or a view,
-/// in an import, an initial database or a package. `what` names the file in
-/// the sentence. schema.sql cannot create either, so one in a file came from
-/// somewhere the Gate never read. SQLite reads `type` without regard to case,
-/// so the match does the same.
 pub fn stored_trigger_or_view(db: &rusqlite::Connection, what: &str) -> rusqlite::Result<Option<String>> {
     use rusqlite::OptionalExtension;
     db.query_row(
@@ -191,35 +177,25 @@ pub fn stored_trigger_or_view(db: &rusqlite::Connection, what: &str) -> rusqlite
     .optional()
 }
 
-/// The refusal for a database file that arrives holding a virtual table. The
-/// bundled SQLite compiles FTS3, FTS5, RTREE and DBSTAT, the Kernel creates no
-/// virtual table in any of its files, and schema.sql cannot declare one.
-///
-/// A table row is accepted only when it has a b-tree of its own (`rootpage`
-/// above 0) and its sql begins with the words `CREATE TABLE`, which is how
-/// SQLite stores every ordinary table, `sqlite_sequence` and `sqlite_stat1`
-/// among them, read both as raw text and as tokens. Anything else is refused, so a spelling the tokenizer here and
-/// SQLite's read differently, such as a byte-order mark, hides nothing. The
-/// check reads `sqlite_master` only: listing tables with `pragma_table_list`
-/// would make SQLite connect each virtual table and run its module code.
 pub fn stored_virtual_table(db: &rusqlite::Connection, what: &str) -> rusqlite::Result<Option<String>> {
     let mut statement = db.prepare("SELECT name, rootpage, sql FROM sqlite_master WHERE lower(type) = 'table' ORDER BY name")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         let (name, rootpage, sql): (String, Option<i64>, Option<String>) = (row.get(0)?, row.get(1)?, row.get(2)?);
         let sql = sql.unwrap_or_default();
-        let words: Vec<String> = sql_tokens(&sql)
-            .into_iter()
-            .filter(|token| token.kind == SqlTokKind::Word)
-            .take(3)
-            .map(|token| token.text.to_ascii_uppercase())
-            .collect();
+        let tokens = sql_tokens(&sql);
+        let mut words = tokens.iter().filter(|token| token.kind == SqlTokKind::Word);
+        let create = words.next().is_some_and(|word| word.is_word("CREATE"));
+        let kind = words.next();
         let plain_prefix = sql.get(..12).is_some_and(|prefix| prefix.eq_ignore_ascii_case("create table")) && sql[12..].starts_with(|c: char| c.is_ascii_whitespace());
-        let is_table = rootpage.is_some_and(|page| page != 0) && plain_prefix && words.starts_with(&["CREATE".to_owned(), "TABLE".to_owned()]);
+        let is_table = rootpage.is_some_and(|page| page != 0) && plain_prefix
+            && create && kind.is_some_and(|word| word.is_word("TABLE"));
         if is_table {
             continue;
         }
-        let virtual_table = rootpage == Some(0) || words == ["CREATE", "VIRTUAL", "TABLE"];
+        let virtual_table = rootpage == Some(0) || (create
+            && kind.is_some_and(|word| word.is_word("VIRTUAL"))
+            && words.next().is_some_and(|word| word.is_word("TABLE")));
         return Ok(Some(if virtual_table {
             format!("The {what} holds CREATE VIRTUAL TABLE {name}, and Konae runs no virtual tables. Drop it before importing.")
         } else {

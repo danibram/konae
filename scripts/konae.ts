@@ -14,7 +14,7 @@ import {
   DATA_FOLDER, DIST_FOLDER, KERNEL_VERSION, SETTINGS_FILE, SOURCES_FOLDER, dataEntries, generatedFiles, gitignore,
   type AppSettings, type FolderEntry,
 } from "../src/lib/app-folder";
-import { describeSchemaChange, publishProject, type ConfirmSchema } from "../src/deployments/release";
+import { describeSchemaChange, planProject, publishProject, readRelease, ReleaseOutcomeUnknown, type ConfirmSchema, type ReleasePlan } from "../src/deployments/release";
 import { type ProjectTemplates } from "./project-templates";
 import type { AppEvent, ReadRecord } from "./events";
 import { localResetSummary, readReplyFile, readReplyInput, resolveScenarioPath, runScenario, ScenarioRefusal, testCalls, testControls, testReply, testSchedule } from "./local-test";
@@ -28,8 +28,7 @@ import {
 import { checkHostname, type DomainRules } from "../src/lib/domain-name";
 import { appEntry, assembleStaticArtifact, entryNeverRunsMessage } from "../src/lib/static-artifact.js";
 import { sdkRequired, sourcesUseCalls, sourcesUseHttp } from "../src/lib/module-use";
-import { sourceFilesFrom, textFiles, type SourceFiles } from "../src/lib/source-files";
-import { sourceDigest } from "../src/deployments/source-digest";
+import { sourceContents, textFiles } from "../src/lib/source-files";
 import { checkSourceFiles, skippedName } from "../src/lib/source-rules";
 import { checkArtifact, checkRelease } from "../src/lib/size";
 import { ACTION_TYPES_FILE, renderActionTypes, renderFunctionContextTypes } from "../src/lib/action-types";
@@ -43,6 +42,7 @@ import { buildProjectEntries } from "../src/lib/build-project";
 import { buildProjectEntriesFromDisk } from "../src/lib/build-project-disk";
 import { settingsDigest } from "./settings-digest";
 import { matchesSourceRevisionScope, sourceRevisionScope } from "./source-revision";
+import { fingerprintSourceTree, readSourceTree } from "./source-tree";
 import { requireTestKernel } from "./test-kernel";
 import { importWithLocalKernel, rehearsePulledSnapshot } from "./rehearse";
 
@@ -54,7 +54,7 @@ let shutdownSignalCode: number | undefined;
 type Project = { id: string; name: string; slug: string; manifest: Record<string, unknown>; files?: Record<string, string> };
 
 
-type Config = { url?: string; project: Project; contactEmail?: string; modules?: AppSettings["modules"] };
+type Config = { url?: string; project: Project; contactEmail?: string; modules?: AppSettings["modules"]; settings?: AppSettings };
 type SignupMode = "open" | "invitation" | "closed" | "allowlist";
 export type SignupPolicy = { mode: SignupMode; allowlist: string[] };
 
@@ -81,11 +81,6 @@ function describePolicy(policy: SignupPolicy) {
   return policy.mode === "allowlist" ? `Allowlist (${policy.allowlist.join(", ") || "empty"})` : MODE_LABELS[policy.mode];
 }
 
-/**
- * The warning a republish prints when konae.json names another policy
- * than the Deployment has. A publish never changes who may join an app that
- * exists (docs/reference/accounts.md, "Signup policy"), so the file and the app can differ.
- */
 export function signupPolicyWarning(wanted: SignupPolicy, current: SignupPolicy): string | undefined {
   const entries = (policy: SignupPolicy) => policy.allowlist.map((entry) => entry.trim().toLowerCase()).filter(Boolean).sort().join("\n");
   if (wanted.mode === current.mode && (wanted.mode !== "allowlist" || entries(wanted) === entries(current))) return undefined;
@@ -119,7 +114,6 @@ export function serverCommandMessage(command: string) {
   return `${command} is a command of the konae server binary, not of this CLI. Run KONAE_DATA_DIR=data/kernel-local kernel-rs/target/debug/konae ${command} for bun run dev:local, or docker compose exec --user konae kernel konae ${command} under Compose.`;
 }
 
-/** What `konae help` prints: every command with its options, in the order a project meets them. */
 export const HELP = `Usage: konae <command> [options]
 
 login     --dir <folder> --url <installation URL> [--browser [--no-open]] [--manage-users] [--export-data]
@@ -272,14 +266,8 @@ async function verifyFromMailbox(url: string, file: string, email: string, passw
   throw Error(`No verification link for ${email} reached ${file} within 15 seconds. Check that this is the mailbox of the Kernel at ${url}, which writes one when KONAE_MAIL_TRANSPORT=development.`);
 }
 
-/** The address `dev` invites to try an app whose Signup Policy is not open. */
 export const TEST_ACCOUNT_EMAIL = "test@example.com";
 
-/**
- * The newest invitation link for `email` among the development mailbox's
- * lines past the first `seen`. Lines for owners, other addresses and other
- * purposes are skipped.
- */
 export function invitationLink(mailbox: string, email: string, seen = 0): string | undefined {
   return mailbox.split("\n").filter(Boolean).slice(seen)
     .map((line) => { try { return JSON.parse(line) as { to?: string; scope?: string; purpose?: string; link?: string }; } catch { return {}; } })
@@ -287,18 +275,11 @@ export function invitationLink(mailbox: string, email: string, seen = 0): string
     .at(-1)?.link;
 }
 
-/** Whether the local app holds an account, invited or active, as `kernel users` lists them. */
 export async function holdsAppAccounts(kernel: Pick<LocalKernel, "run">) {
   const listed = JSON.parse(await kernel.run(["users"])) as { users?: unknown[] };
   return (listed.users?.length ?? 0) > 0;
 }
 
-/**
- * Invites the test account when the local app holds no account yet, waits for
- * the link to reach the mailbox, and returns the line that says where to open
- * it. It returns nothing when accounts exist, and the reason when the
- * invitation or its link did not come.
- */
 export async function inviteTestAccount(kernel: Pick<LocalKernel, "run">, mailbox: string, seconds = 15): Promise<{ line?: string; failed?: string }> {
   if (await holdsAppAccounts(kernel)) return {};
   const seen = await mailboxLines(mailbox);
@@ -309,7 +290,6 @@ export async function inviteTestAccount(kernel: Pick<LocalKernel, "run">, mailbo
     : { failed: `The invitation for ${TEST_ACCOUNT_EMAIL} did not reach ${mailbox} within ${seconds} seconds.` };
 }
 
-/** Signs in, or creates the account with an invitation code or, for the first owner, the setup key. */
 async function login(url: string, email: string, password: string, admission: { code?: string; setupKey?: string } = {}, scopes = ["read", "write", "publish"], verifyFrom?: string): Promise<string> {
   if (verifyFrom && !isLoopbackUrl(url)) throw Error(`--verify-from reads a development mailbox on this machine, so it works only with a Kernel on localhost or 127.0.0.1, not ${new URL(url).host}.`);
   let response = await fetch(new URL("/_konae/owner/login", url), {
@@ -333,25 +313,17 @@ async function login(url: string, email: string, password: string, admission: { 
   return token.token;
 }
 
-/** How long `login --browser` waits for the owner to finish in the browser. */
 export const BROWSER_LOGIN_TIMEOUT_MS = 5 * 60_000;
 
 function base64url(bytes: Uint8Array) {
   return Buffer.from(bytes).toString("base64url");
 }
 
-/** Opens `url` in the system browser. Failing to is fine: the URL is printed too. */
 function openBrowser(url: string) {
   const command = process.platform === "darwin" ? ["open", url] : process.platform === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
-  try { Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited.catch(() => {}); } catch { /* printed below */ }
+  try { Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited.catch(() => {}); } catch {  }
 }
 
-/**
- * Signs the owner in through the browser: the installation's OAuth code flow
- * with PKCE, redirected to a port on 127.0.0.1 that this process listens on
- * (RFC 8252). A loopback client's token lasts as long as one from password
- * login. The code and the token never reach the terminal.
- */
 export async function browserLogin(url: string, scopes: string[], options: { open?: boolean; timeoutMs?: number; print?: (line: string) => void; openUrl?: (url: string) => void } = {}): Promise<{ token: string; expiresIn: number }> {
   const print = options.print ?? console.log;
   const timeoutMs = options.timeoutMs ?? BROWSER_LOGIN_TIMEOUT_MS;
@@ -371,7 +343,6 @@ export async function browserLogin(url: string, scopes: string[], options: { ope
     fetch(request) {
       const callback = new URL(request.url);
       if (callback.pathname !== "/callback") return page(404, "Nothing here.");
-      // A request without this login's state is a stray one, so the login keeps waiting.
       if (callback.searchParams.get("state") !== state) return page(400, "This sign-in does not belong to the konae login waiting in the terminal. Start the sign-in from the address that login printed.");
       const iss = callback.searchParams.get("iss");
       if (iss && iss !== metadata.issuer) return page(400, `This answer came from ${iss}, not ${metadata.issuer}, so login ignored it.`);
@@ -417,18 +388,12 @@ export async function browserLogin(url: string, scopes: string[], options: { ope
   }
 }
 
-/** The uses secret_set takes. A Google client half defaults to google, any other name to route. */
 export const SECRET_USES = ["route", "call", "google"] as const;
 
-/** A secret's value from piped stdin, without the one line break `echo` or a file ends with. */
 export function pipedSecret(text: string) {
   return text.replace(/\r?\n$/, "");
 }
 
-/**
- * Sets a project's secret through secret_set, then reads the names back
- * through secrets_list. The value is never printed and never returned.
- */
 export async function setSecret(client: Pick<McpClient, "call">, projectId: string, name: string, value: string, use?: string) {
   await client.call("secret_set", { projectId, name, value, ...(use ? { use } : {}) });
   const listed = await client.call<{ secrets: { name: string; use: string; updatedAt: number }[] }>("secrets_list", { projectId });
@@ -437,48 +402,24 @@ export async function setSecret(client: Pick<McpClient, "call">, projectId: stri
   return `Set ${name} on ${projectId} for use ${secret.use} at ${new Date(secret.updatedAt).toISOString()}. secrets_list lists it and never returns its value.`;
 }
 
-/** "24-hour" or "1-hour", from a token's lifetime in seconds. */
 function lifetimeLabel(seconds: number) {
   return seconds % 3600 === 0 ? `${seconds / 3600}-hour` : `${Math.round(seconds / 60)}-minute`;
 }
 
-async function credentials(root: string) {
-  if (process.env.KONAE_MCP_TOKEN) return process.env.KONAE_MCP_TOKEN;
-  return (await json<{ token: string }>(path.join(root, ".konae/credentials.json"))).token;
+async function installationCredentials(root: string, requestedUrl?: string): Promise<{ url: string; token: string }> {
+  const saved = await json<{ token?: string; url?: string }>(path.join(root, ".konae/credentials.json")).catch(() => undefined);
+  const url = requestedUrl ?? saved?.url;
+  if (!url) throw Error(NO_INSTALLATION);
+  const explicitToken = process.env.KONAE_MCP_TOKEN;
+  if (explicitToken) return { url, token: explicitToken };
+  if (!saved?.token || !saved.url || endpoint(saved.url) !== endpoint(url)) {
+    throw Error("No saved credential for this installation. Run konae login --browser with its --url, or set KONAE_MCP_TOKEN for that installation.");
+  }
+  return { url, token: saved.token };
 }
 
-/** The folder's sources: `app/`. */
 export function appDir(root: string) { return path.join(root, SOURCES_FOLDER); }
 
-/** Every file of `app/`, which a release carries as the project's files, as text or as base64 that `encodings` names. */
-async function sources(root: string): Promise<SourceFiles> {
-  const paths = await capsulePaths(root);
-  return sourceFilesFrom(await Promise.all(paths.map(async (relative) => [relative, new Uint8Array(await readFile(path.join(appDir(root), relative)))] as const)));
-}
-
-/** Every file of `app/` the build may publish, text or binary. Dot folders and node_modules are skipped at any depth. */
-async function capsulePaths(root: string, prefix = ""): Promise<string[]> {
-  const result: string[] = [];
-  for (const entry of await readdir(path.join(appDir(root), prefix), { withFileTypes: true })) {
-    if (skippedName(entry.name)) continue;
-    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) result.push(...await capsulePaths(root, relative));
-    else if (entry.isFile()) result.push(relative);
-  }
-  return result;
-}
-
-async function appDirectories(root: string, prefix = ""): Promise<string[]> {
-  const result: string[] = [];
-  for (const entry of await readdir(path.join(appDir(root), prefix), { withFileTypes: true })) {
-    if (skippedName(entry.name) || !entry.isDirectory()) continue;
-    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
-    result.push(relative, ...await appDirectories(root, relative));
-  }
-  return result;
-}
-
-/** Reads konae.json. */
 export async function readSettings(root: string): Promise<AppSettings> {
   try { return await json<AppSettings>(path.join(root, SETTINGS_FILE)); }
   catch (error) {
@@ -487,23 +428,16 @@ export async function readSettings(root: string): Promise<AppSettings> {
   }
 }
 
-/** The project a release names, from konae.json. The Signup Policy rides in the manifest until the release reads it. */
 export function configOf(settings: AppSettings, url?: string): Config {
   return {
     ...(url ? { url } : {}),
+    settings,
     ...(settings.contactEmail ? { contactEmail: settings.contactEmail } : {}),
     modules: defaultModuleStates(settings.modules),
     project: { id: settings.id, name: settings.name, slug: settings.slug, manifest: { ...settings.manifest, visibility: settings.visibility, signupPolicy: settings.signupPolicy } },
   };
 }
 
-/** A file as text when it is UTF-8, else as bytes, which the artifact carries as base64. */
-async function readCapsuleFile(root: string, relative: string): Promise<string | Uint8Array> {
-  const bytes = new Uint8Array(await readFile(path.join(appDir(root), relative)));
-  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return bytes; }
-}
-
-/** True when the app folder's package.json names a build script that writes dist/ and its packages are installed. */
 async function hasPackageBuild(root: string) {
   try {
     const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8")) as { scripts?: Record<string, string> };
@@ -515,8 +449,10 @@ async function hasPackageBuild(root: string) {
   return (await stat(path.join(root, "node_modules")).catch(() => undefined))?.isDirectory() ?? false;
 }
 
-async function refreshPageBuilder(root: string, sdk: boolean, authored: ReadonlySet<string> = new Set()) {
-  const generated = await folderFiles(root, await readSettings(root));
+type LocalBuildOptions = { development?: boolean; customBuild?: boolean; settings?: AppSettings };
+
+async function refreshPageBuilder(root: string, sdk: boolean, authored: ReadonlySet<string>, settings?: AppSettings) {
+  const generated = await folderFiles(root, settings ?? await readSettings(root));
   const resources = generated.filter((entry) => entry.path === "scripts/build.mjs" || entry.path === "scripts/local-builder.mjs"
     || entry.path === "scripts/typecheck-app.mjs"
     || entry.path === "scripts/node-compat.js" || entry.path === "scripts/node-compat-providers.js"
@@ -531,7 +467,6 @@ async function refreshPageBuilder(root: string, sdk: boolean, authored: Readonly
   }
 }
 
-/** Packs an existing dist/ into the artifact shape a release uploads. */
 async function artifactFromDist(root: string, prefix = ""): Promise<{ files: Record<string, string>; encodings: Record<string, string> }> {
   const files: Record<string, string> = {};
   const encodings: Record<string, string> = {};
@@ -556,10 +491,6 @@ async function artifactFromDist(root: string, prefix = ""): Promise<{ files: Rec
   return { files, encodings };
 }
 
-/**
- * Runs an npm command in the app folder and shows its output only when it
- * fails, so a command's answer, such as the published URL, is all it prints.
- */
 async function quietly(command: string[], cwd: string) {
   const child = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
@@ -567,23 +498,13 @@ async function quietly(command: string[], cwd: string) {
   return code === 0;
 }
 
-/**
- * Builds `app/` into `dist/` by the static publishing contract in
- * src/lib/static-artifact.js, the rules the editor's build runs too.
- * When the folder has package.json with a build script (from init) and a
- * node_modules folder, that script writes dist/ and this packs it. Otherwise
- * the built-in bundler runs, so a folder nobody ran npm install in builds too.
- * `development` asks that script for an unminified build, which `dev` serves.
- * Answers the artifact, `source`, every file of `app/` as a release carries
- * it, and `files`, the text files of `app/` by path.
- */
-export async function buildLocal(root: string, options: { development?: boolean; customBuild?: boolean } = {}) {
-  const source = await sources(root);
+export async function buildLocal(root: string, options: LocalBuildOptions = {}) {
+  const source = await readSourceTree(appDir(root));
   const files = textFiles(source);
   const buildProject = buildProjectEntries(source);
   await writeEntries(root, buildProject);
   const authoredBuildFiles = new Set(buildProject.map((entry) => entry.path));
-  const settings = await readSettings(root).catch(() => undefined);
+  const settings = options.settings ?? await readSettings(root).catch(() => undefined);
   const functions = parseFunctionSources(files["functions.json"], files["crons.json"]);
   const actions = JSON.parse(files["actions.json"] ?? '{"actions":{}}').actions ?? {};
   const functionsContext = { files: Object.keys(files), modules: withCronModules(functions, settings?.modules, actions), actions };
@@ -601,15 +522,13 @@ export async function buildLocal(root: string, options: { development?: boolean;
   };
   const sdkEnabled = sdkRequired(functionsContext.modules, files, settings?.visibility ?? "private");
   await refreshActionTypes(root);
-  const paths = await capsulePaths(root);
+  const paths = Object.keys(source.files);
   const functionEntries = Object.values(functions?.functions ?? {}).map(({ entry }) => entry);
   if (needsTypeCheck(paths, functionEntries)) typecheckApp(root, functionEntries);
   if (await hasPackageBuild(root)) {
-    await refreshPageBuilder(root, sdkEnabled, authoredBuildFiles);
-    // A folder's own scripts/static-artifact.mjs may predate this refusal, so it runs here too.
+    await refreshPageBuilder(root, sdkEnabled, authoredBuildFiles, settings);
     const neverRuns = entryNeverRunsMessage(Object.keys(source.files), files, sdkEnabled);
     if (neverRuns) throw Error(neverRuns);
-    // The script type-checks against actions.d.ts, so it reads the actions.json of this build.
     if (options.customBuild === false) {
       if (!existsSync(path.join(root, DIST_FOLDER, "index.html"))) throw Error("The app has no dist/index.html. Run `konae build` to run its local build before publishing.");
     } else if (!(await quietly(["npm", "run", "build", ...(options.development ? ["--", "--dev"] : [])], root))) throw Error("npm run build failed.");
@@ -623,7 +542,7 @@ export async function buildLocal(root: string, options: { development?: boolean;
   const entry = appEntry(Object.keys(files)) ?? "app.js";
   const artifact = await assembleStaticArtifact({
     paths,
-    read: (relative) => readCapsuleFile(root, relative),
+    read: async (relative) => sourceContents(source, relative),
     compile: async () => {
       const { script, styles } = await bundleModule(appDir(root), entry, options.development);
       return { script, styles: [files["styles.css"] ?? "", styles].filter(Boolean).join("\n") };
@@ -651,11 +570,6 @@ function typecheckApp(root: string, functionEntries: string[]) {
   }
 }
 
-/**
- * Builds and publishes. On a first release `project.manifest.signupPolicy`
- * goes as `initialSignupPolicy`; on a later one the Kernel keeps the app's
- * policy and `warn` gets one line when konae.json names another.
- */
 async function productionRequirements(root: string, confirmation?: string | null) {
   const requirements = confirmation ? [`Pass --confirm-schema ${confirmation} when applying this database change.`] : [];
   try {
@@ -666,91 +580,102 @@ async function productionRequirements(root: string, confirmation?: string | null
       if (action.auth?.secret) secrets.add(action.auth.secret);
     }
     for (const name of [...secrets].sort()) requirements.push(`Set signing secret ${name} on the production app before its signed route or call runs.`);
-  } catch { /* An invalid Capsule already fails the existing build and release checks. */ }
+  } catch {  }
   return requirements;
 }
 
 export async function publishLocal(root: string, config: Config, token: string, warn: (message: string) => void = console.warn, confirm: ConfirmSchema = keepData, planOnly = false) {
-  if (!config.url) throw Error(NO_INSTALLATION);
+  const installation = config.url;
+  if (!installation) throw Error(NO_INSTALLATION);
   const initialModules = config.modules ?? defaultModuleStates();
-  const client = new McpClient(endpoint(config.url), { token });
+  const client = new McpClient(endpoint(installation), { token });
   const wanted = manifestSignupPolicy(config.project.manifest);
-  // The policy is not part of the Capsule manifest, so the Kernel's project record never holds an allowlist.
   const { signupPolicy: _, runtime: _runtime, ...manifest } = config.project.manifest;
   const project = { ...config.project, manifest };
-  const prepared = await buildLocal(root, { customBuild: false });
-  const sourcePayload = {
-    files: prepared.source.files,
-    ...(prepared.source.encodings && Object.keys(prepared.source.encodings).length ? { encodings: prepared.source.encodings } : {}),
-    directories: await appDirectories(root),
-  };
+  const publishedSettingsDigest = config.settings && settingsDigest(config.settings);
+  const marker = await json<{ sourcesRevision: number; installation?: string; projectId?: string }>(path.join(root, ".konae/source-revision.json")).catch(() => undefined);
+  const scopedMarker = matchesSourceRevisionScope(marker, installation, project.id) ? marker : undefined;
+  const prepared = await buildLocal(root, { customBuild: false, settings: config.settings });
+  const sourcePayload = prepared.source;
   checkSourceFiles(sourcePayload);
   checkArtifact(prepared.artifact);
   const identity = { id: project.id, name: project.name, slug: project.slug, manifest: project.manifest };
   const initialSignupPolicy = wanted ? { mode: wanted.mode, allowlist: wanted.allowlist } : undefined;
   checkRelease(new TextEncoder().encode(JSON.stringify({ project: identity, visibility: manifest.visibility ?? "private", artifact: prepared.artifact, ...(prepared.serverArtifact ? { serverArtifact: prepared.serverArtifact } : {}), ...(initialSignupPolicy ? { initialSignupPolicy } : {}), ...(config.contactEmail ? { contactEmail: config.contactEmail } : {}), initialModules })));
   let first = false;
-  let observedSourcesRevision: number | undefined;
-  let publishedSourceDigest = "";
-  publishedSourceDigest = await sourceDigest(prepared.source);
+  const fingerprint = await fingerprintSourceTree(sourcePayload);
+  const request = {
+    project,
+    prepare: async () => {
+      const remote = await client.call<{ deployment?: { id: string } | null; sourcesRevision: number }>("project_inspect", { projectId: project.id });
+      first = !remote.deployment;
+      return {
+        sources: sourcePayload, visibility: manifest.visibility ?? "private", artifact: prepared.artifact, serverArtifact: prepared.serverArtifact,
+        initialSignupPolicy: first ? wanted : undefined, contactEmail: first ? config.contactEmail : undefined,
+        initialModules: first ? initialModules : undefined,
+        observedSourcesRevision: scopedMarker?.sourcesRevision ?? (first && remote.sourcesRevision === 0 ? 0 : undefined),
+      };
+    },
+    onCancelFailed: (error: unknown) => warn(`Could not release the upload: ${error instanceof Error ? error.message : error}`),
+    onPlan: (plan: ReleasePlan) => {
+      if (plan.firstRelease && plan.url) warn(firstReleaseAddress(plan.url, project.id));
+    },
+  };
   if (planOnly) {
+    const report = {
+      target: { projectId: project.id, projectName: project.name, installation },
+      sourceDigest: fingerprint.sourceDigest,
+      artifactDigest: createHash("sha256").update(JSON.stringify(prepared.serverArtifact ? { artifact: prepared.artifact, serverArtifact: prepared.serverArtifact } : prepared.artifact)).digest("hex"),
+    };
     const listed = await client.call<{ projects: { project: { id: string } }[] }>("projects_list", {});
     if (!listed.projects.some(({ project: remoteProject }) => remoteProject.id === project.id)) {
       return {
-        target: { projectId: project.id, projectName: project.name, installation: config.url },
+        ...report,
         sourceRevision: { observed: null, planned: null },
-        sourceDigest: publishedSourceDigest,
-        artifactDigest: createHash("sha256").update(JSON.stringify(prepared.serverArtifact ? { artifact: prepared.artifact, serverArtifact: prepared.serverArtifact } : prepared.artifact)).digest("hex"),
         plan: { mode: "local-first-release" },
         expiresAt: null,
         productionRequirements: ["This project is not registered on the installation. A normal publish will register it and create its first Deployment.", ...await productionRequirements(root)],
       };
     }
-  }
-  const result = await publishProject<{ id: string; url: string }>(client, project, async () => {
-    // project_inspect needs the project that project_create registers on a first publish.
-    const remote = await client.call<{ deployment?: { id: string } | null; sourcesRevision: number }>("project_inspect", { projectId: project.id });
-    first = !remote.deployment;
-    const marker = await json<{ sourcesRevision: number; installation?: string; projectId?: string }>(path.join(root, ".konae/source-revision.json")).catch(() => undefined);
-    const scopedMarker = matchesSourceRevisionScope(marker, config.url!, project.id) ? marker : undefined;
-    observedSourcesRevision = scopedMarker?.sourcesRevision ?? (!remote.deployment && remote.sourcesRevision === 0 ? 0 : undefined);
-    const { artifact, serverArtifact, source } = prepared;
+    const { plan, observedSourcesRevision } = await planProject(client, request);
     return {
-      project: { ...project, ...source }, visibility: manifest.visibility ?? "private", artifact, ...(serverArtifact ? { serverArtifact } : {}),
-      initialSignupPolicy: first ? wanted : undefined, contactEmail: first ? config.contactEmail : undefined,
-      initialModules: first ? initialModules : undefined,
-    };
-  }, confirm, (error) => warn(`Could not release the upload: ${error instanceof Error ? error.message : error}`), (plan) => {
-    if (plan.firstRelease && plan.url) warn(firstReleaseAddress(plan.url, project.id));
-  }, () => observedSourcesRevision, !planOnly, !planOnly);
-  const { plan } = result;
-  if (planOnly) {
-    return {
-      target: { projectId: project.id, projectName: project.name, installation: config.url },
+      ...report,
       sourceRevision: { observed: observedSourcesRevision ?? null, planned: plan.expectedSourcesRevision },
-      sourceDigest: publishedSourceDigest,
-      artifactDigest: createHash("sha256").update(JSON.stringify(prepared.serverArtifact ? { artifact: prepared.artifact, serverArtifact: prepared.serverArtifact } : prepared.artifact)).digest("hex"),
       plan,
       expiresAt: new Date(plan.expiresAt).toISOString(),
       productionRequirements: await productionRequirements(root, plan.schema?.confirmation),
     };
   }
-  const receipt = result.receipt!;
-  await mkdir(path.join(root, ".konae"), { recursive: true });
-  let publishedSettings: unknown;
-  try { publishedSettings = JSON.parse(await readFile(path.join(root, SETTINGS_FILE), "utf8")); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    publishedSettings = { project: config.project, contactEmail: config.contactEmail };
+  const stateDir = path.join(root, ".konae");
+  const published = await publishProject<{ id: string; url: string }>(client, {
+    ...request, confirm,
+    async onApplying(plan) {
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(path.join(stateDir, "release-plan.json"), JSON.stringify(plan, null, 2), { mode: 0o600 });
+    },
+  });
+  const { plan } = published;
+  const observed = published.sourcesRevision === null
+    ? await readRelease<{ id: string; url: string }>(client, plan)
+      .catch((cause) => { throw new ReleaseOutcomeUnknown(plan, cause); })
+    : { receipt: published.receipt, sourcesRevision: published.sourcesRevision };
+  if (!observed) throw new ReleaseOutcomeUnknown(plan, "Konae has no confirmed receipt for this plan yet.");
+  const { receipt, sourcesRevision } = observed;
+  try {
+    await mkdir(stateDir, { recursive: true });
+    const marker = {
+      ...sourceRevisionScope(installation, project.id), sourcesRevision, ...fingerprint,
+      settingsDigest: publishedSettingsDigest,
+    };
+    await writeFile(path.join(stateDir, "source-revision.json"), JSON.stringify(marker, null, 2), { mode: 0o600 });
+    await writeFile(path.join(stateDir, "published.json"), JSON.stringify(receipt, null, 2));
+  } catch (error) {
+    warn(`Konae returned a release receipt for ${receipt.url}, but the local release records in ${stateDir} could not be saved: ${error instanceof Error ? error.message : error}`);
   }
-  await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({ ...sourceRevisionScope(config.url, project.id), sourcesRevision: plan.expectedSourcesRevision + 1, sourceDigest: publishedSourceDigest, settingsDigest: settingsDigest(publishedSettings) }, null, 2), { mode: 0o600 });
-  await writeFile(path.join(root, ".konae/release-plan.json"), JSON.stringify(plan, null, 2));
-  await writeFile(path.join(root, ".konae/published.json"), JSON.stringify(receipt, null, 2));
   if (!first && Object.keys(config.modules ?? {}).length > 0) {
     warn("konae.json modules apply only to the first publish. This release keeps the Deployment's module state. Read it with modules_read and change it with module_set.");
   }
   if (!first && wanted) {
-    // Reading the policy needs only read. A Kernel that cannot answer leaves the publish as it is.
     const inspected = await client.call<{ deployment?: { signupPolicy?: { mode: SignupMode; allowlist?: string[] } } | null }>("project_inspect", { projectId: project.id }).catch(() => undefined);
     const current = inspected?.deployment?.signupPolicy;
     const warning = current?.mode && signupPolicyWarning(wanted, { mode: current.mode, allowlist: current.allowlist ?? [] });
@@ -772,7 +697,6 @@ export async function publishLocal(root: string, config: Config, token: string, 
 export const firstReleaseAddress = (url: string, id: string) =>
   `This first release names the app ${url}, and every later release keeps that name. To use another name under the same suffix, run konae hostname --deployment ${id} --set <name> before you register Google sign-in or share links.`;
 
-/** hostname_set, or domain_read without `set`. The Kernel checks the name, and its refusal reaches the caller unchanged. Returns the lines to print. */
 export async function hostnameLocal(client: Pick<McpClient, "call">, deploymentId: string, set?: string): Promise<string[]> {
   if (set === undefined) {
     const { generatedUrl } = await client.call<{ generatedUrl: string }>("domain_read", { projectId: deploymentId });
@@ -787,14 +711,8 @@ export async function hostnameLocal(client: Pick<McpClient, "call">, deploymentI
   ];
 }
 
-/** Keeps the data, so a schema change that loses some is not applied. */
 async function keepData() { return false; }
 
-/**
- * Asks on the terminal before a schema change that loses data. The plan is
- * printed with its confirmation; `--confirm-schema <confirmation>` answers
- * yes to that plan only, and without a terminal the answer is no.
- */
 export function confirmOnTerminal(accepted?: string): ConfirmSchema {
   return async (change) => {
     for (const line of describeSchemaChange(change)) console.log(line);
@@ -808,16 +726,11 @@ export function confirmOnTerminal(accepted?: string): ConfirmSchema {
   };
 }
 
-/** The part of a terminal input stream the password prompt uses, so a test can stand in for it. */
 export type PromptInput = {
   isTTY?: boolean; setRawMode?(on: boolean): unknown; resume(): unknown; pause(): unknown; setEncoding?(encoding: string): unknown;
   on(event: "data", listener: (chunk: string) => void): unknown; off(event: "data", listener: (chunk: string) => void): unknown;
 };
 
-/**
- * Reads a line with the typed characters not echoed: the input goes into raw
- * mode, which is restored on Enter and on Ctrl-C, where the promise rejects.
- */
 export function readSecret(question: string, input: PromptInput = process.stdin, output: { write(text: string): unknown } = process.stdout): Promise<string> {
   return new Promise((resolve, reject) => {
     let typed = "";
@@ -844,18 +757,12 @@ export function readSecret(question: string, input: PromptInput = process.stdin,
   });
 }
 
-/** Reads one line from the terminal, echoing it unless `secret`. */
 export async function askOnTerminal(question: string, secret: boolean): Promise<string> {
   if (secret) return readSecret(question);
   const prompt = createInterface({ input: process.stdin, output: process.stdout });
   try { return await prompt.question(question); } finally { prompt.close(); }
 }
 
-/**
- * The email and password `login` signs in with: the variables when set,
- * otherwise a prompt when there is a terminal, so a script without one fails
- * as before. The password is not echoed.
- */
 export async function loginCredentials(env: Record<string, string | undefined>, terminal: { isTTY?: boolean }, ask: (question: string, secret: boolean) => Promise<string> = askOnTerminal) {
   let email = env.KONAE_EMAIL; let password = env.KONAE_PASSWORD;
   if (terminal.isTTY) {
@@ -866,7 +773,6 @@ export async function loginCredentials(env: Record<string, string | undefined>, 
   return { email, password };
 }
 
-/** Replaces `dist/` with the built artifact's files. */
 async function writeDist(root: string, artifact: { files: Record<string, string>; encodings?: Record<string, string> }) {
   const dist = path.join(root, DIST_FOLDER);
   await rm(dist, { recursive: true, force: true });
@@ -877,7 +783,6 @@ async function writeDist(root: string, artifact: { files: Record<string, string>
   }
 }
 
-/** The files beside app/, dist/ and data/ that every app folder carries. */
 async function folderFiles(root: string, settings: AppSettings) {
   const read = (file: string) => readFile(path.join(appDir(root), file), "utf8").catch(() => "");
   const publishedServer = await readFile(path.join(root, "server/manifest.json"), "utf8").catch(() => "");
@@ -910,11 +815,6 @@ async function writeEntries(root: string, entries: FolderEntry[]) {
   }
 }
 
-/**
- * Exporta fuentes y artefactos a una carpeta vacía. Una publicación conserva
- * sus bundles aunque las fuentes hayan cambiado. Con credencial export_data,
- * project_export aporta la carpeta publicada y sus datos.
- */
 export async function exportLocal(root: string, output: string, remote?: { url: string; token: string }) {
   await assertEmptyFolder(output);
   const settings = await readSettings(root);
@@ -956,11 +856,6 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
   return { output, data: false };
 }
 
-/**
- * Writes the Action Contract of the Capsule in `root` into `out`: the JSON,
- * its schema and the Markdown. The project's ID and name come from
- * konae.json when there is one.
- */
 export async function writeContract(root: string, out = root) {
   const read = async (file: string) => readFile(path.join(appDir(root), file), "utf8");
   let project: { id: string; name: string } | undefined;
@@ -982,17 +877,12 @@ export async function writeContract(root: string, out = root) {
   return { contract, warnings, file: path.join(out, ACTION_CONTRACT_FILE) };
 }
 
-/** Writes actions.d.ts into `out` when its text changed, so a watcher that sees the file sees a real change. */
 export async function writeActionTypes(out: string, contract: ActionContract) {
   const file = path.join(out, ACTION_TYPES_FILE);
   const text = renderActionTypes(contract);
   if (await readFile(file, "utf8").catch(() => undefined) !== text) await writeFile(file, text);
 }
 
-/**
- * Writes actions.d.ts beside konae.json from app/actions.json and
- * app/schema.sql, as dev does on each start and change. When they do not parse, the last one stays.
- */
 async function refreshActionTypes(root: string) {
   const actionsSource = await readFile(path.join(appDir(root), "actions.json"), "utf8").catch(() => undefined);
   const functionsSource = await readFile(path.join(appDir(root), "functions.json"), "utf8").catch(() => undefined);
@@ -1021,7 +911,6 @@ async function refreshActionTypes(root: string) {
   }
 }
 
-/** Add each entry to .gitignore unless a line already names it. */
 export async function ignoreInGit(root: string, entries: string[]) {
   const file = path.join(root, ".gitignore");
   let current = "";
@@ -1037,14 +926,7 @@ function slugOf(name: string) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "app";
 }
 
-/**
- * Writes a new app folder without a Kernel: the template in app/, konae.json
- * and the files every app folder carries. The app's ID is made here; the
- * first publish registers it on the installation with project_create, which
- * takes an ID the caller chose.
- */
 export async function initLocal(root: string, options: { name?: string; template?: string } = {}) {
-  // The file project_create answers from, so a folder starts the same through the CLI and through MCP.
   const templates = embeddedResources?.templates ?? await readFile(path.join(toolRoot!, "kernel-rs/konae/src/project-templates.json"), "utf8");
   const all = JSON.parse(templates) as ProjectTemplates;
   const born = all.templates[options.template ?? all.default];
@@ -1057,7 +939,6 @@ export async function initLocal(root: string, options: { name?: string; template
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, source, { flag: "wx" });
   }
-  // The template says who may open the app. Only people the owner invites can create an account.
   const modules = defaultModuleStates();
   if (Object.values(born.files).some((source) => /miniapp\s*\.\s*files/.test(source))) modules.files = { on: true, fileAccess: null };
   if (sourcesUseHttp(born.files)) modules.http = { on: true };
@@ -1072,21 +953,14 @@ export async function initLocal(root: string, options: { name?: string; template
   return settings;
 }
 
-/** The Kernel `dev` runs on the folder, and the commands `sql`, `events` and `dev` give it. */
 export type LocalKernel = { binary: string; env: Record<string, string | undefined>; data: string; mailbox: string; run(args: string[], input?: string): Promise<string> };
 
 async function localStateSummary(root: string) {
   return localResetSummary(await json<unknown>(path.join(root, ".konae/local-state.json")).catch(() => undefined));
 }
 
-/**
- * 1 TiB, the quota a local Kernel holds unless KONAE_FILES_QUOTA_BYTES names another.
- * `kernel import` checks pulled files against the quota and the per-file limit, and
- * a published app's files can exceed the 20 MiB default quota, so `dev --reset` needs room.
- */
 const LOCAL_FILES_QUOTA = String(1024 ** 4);
 
-/** Locates a compatible Kernel without creating an app runtime. */
 async function resolveLocalKernel(options: { build?: boolean } = {}) {
   let binary = process.env.KONAE_KERNEL_BIN ? path.resolve(process.env.KONAE_KERNEL_BIN) : toolRoot ? path.join(toolRoot, "kernel-rs/target/debug/kernel") : "";
   if (!process.env.KONAE_KERNEL_BIN && toolRoot && options.build !== false && !existsSync(binary)) {
@@ -1100,7 +974,6 @@ async function resolveLocalKernel(options: { build?: boolean } = {}) {
   return { binary, capabilities };
 }
 
-/** Reads the source schema or local data structure without opening an app runtime. */
 export async function fingerprintLocal(root: string, data = false): Promise<string> {
   const { binary, capabilities } = await resolveLocalKernel();
   if (capabilities.schemaTransforms !== 1) throw Error("This Kernel does not support schema fingerprints. Update the Kernel or set KONAE_KERNEL_BIN to a compatible binary.");
@@ -1113,13 +986,6 @@ export async function fingerprintLocal(root: string, data = false): Promise<stri
   return answer.fingerprint;
 }
 
-/**
- * The `kernel` binary on this machine and the environment that points it at
- * the folder. Its data directory is `.konae/kernel`, where `apps/<id>` links
- * back to the folder, so the Kernel reads `konae.json`, `app/`, `dist/` and
- * `data/` where they are. KONAE_KERNEL_BIN names a built `kernel` binary to
- * run instead of compiling one.
- */
 export async function localKernel(root: string, settings: AppSettings, options: { port?: string; confirmSchema?: string; build?: boolean } = {}): Promise<LocalKernel> {
   const { binary } = await resolveLocalKernel(options);
   const data = path.join(root, ".konae/kernel");
@@ -1185,7 +1051,6 @@ export async function localKernel(root: string, settings: AppSettings, options: 
 
 const KERNEL_RELEASE = "https://github.com/danibram/konae/releases/download";
 
-/** Downloads this CLI release's Kernel and checks its published SHA-256. */
 export async function downloadKernel(version: string): Promise<string> {
   const os = process.platform === "darwin" ? "darwin" : process.platform === "linux" ? "linux" : undefined;
   const arch = process.arch === "arm64" ? "arm64" : process.arch === "x64" ? "x64" : undefined;
@@ -1226,12 +1091,6 @@ export async function downloadKernel(version: string): Promise<string> {
   return binary;
 }
 
-/**
- * Sets a local value for each signing secret actions.json names that the
- * local app does not hold yet, and returns one line for each secret it set.
- * The Kernel does not serve an app whose route signs with an unset secret,
- * and the published app's values never leave its installation.
- */
 export async function setDevSecrets(root: string, kernel: Pick<LocalKernel, "run">) {
   let actions: Record<string, { http?: { signature?: { secret?: string } }; auth?: { secret?: string } }>;
   try { actions = JSON.parse(await readFile(path.join(appDir(root), "actions.json"), "utf8")).actions ?? {}; } catch { return []; }
@@ -1245,7 +1104,6 @@ export async function setDevSecrets(root: string, kernel: Pick<LocalKernel, "run
   const lines: string[] = [];
   for (const [name, use] of wanted) {
     if (held.has(name)) continue;
-    // whsec_ and base64, so a svix route takes it too.
     const value = `whsec_${Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64")}`;
     await kernel.run(["secret", "set", name, "--use", use], value);
     lines.push(`Set the secret ${name} of the local app to ${value}. Sign local requests with it; the published app keeps its own.`);
@@ -1253,53 +1111,37 @@ export async function setDevSecrets(root: string, kernel: Pick<LocalKernel, "run
   return lines;
 }
 
-/** The local app's record of a range, from one run of the kernel binary's events command. */
 export function kernelRecord(kernel: Pick<LocalKernel, "run">): ReadRecord {
   return async ({ from, to }) => JSON.parse(await kernel.run(["events", "--from", from, "--to", to]));
 }
 
-/**
- * Replaces data/ with the data `pull` exported into .konae/pull, through
- * the kernel binary's import, or empties it when there is none. `dev
- * --reset` runs it after the build and before the Kernel starts.
- */
-export async function acquireLocalLifecycleLock(root: string): Promise<() => Promise<void>> {
-  const file = path.join(root, ".konae/lifecycle.lock");
-  await mkdir(path.dirname(file), { recursive: true });
-  try {
-    const handle = await open(file, "wx", 0o600);
-    await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }));
-    await handle.close();
-    return async () => { await rm(file, { force: true }); };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const owner = await json<{ pid?: number }>(file).catch(() => undefined);
-    if (owner?.pid && processExists(owner.pid)) throw Error(`A local Kernel process (pid ${owner.pid}) holds ${file}. Stop it before resetting app data.`);
-    throw Error(`A local lifecycle lock at ${file} needs operator recovery. Check that no konae dev process is running, then remove the stale lock.`);
-  }
+export function acquireLocalLifecycleLock(root: string) {
+  return acquireLocalLock(path.join(root, ".konae/lifecycle.lock"), (file, pid) => pid
+    ? `A local Kernel process (pid ${pid}) holds ${file}. Stop it before resetting app data.`
+    : `A local lifecycle lock at ${file} needs operator recovery. Check that no konae dev process is running, then remove the stale lock.`);
 }
 
-/** Serializes test replies and schedules with local data replacement. */
-export async function acquireLocalControlLock(root: string): Promise<() => Promise<void>> {
-  const file = path.join(root, ".konae/control.lock");
+export function acquireLocalControlLock(root: string) {
+  return acquireLocalLock(path.join(root, ".konae/control.lock"), (file, pid) => pid
+    ? `A local test control or reset (pid ${pid}) holds ${file}. Wait for it to finish before running another test control or reset.`
+    : `A local control lock at ${file} needs operator recovery. Check that no local test control or reset is running, then remove the stale lock.`);
+}
+
+async function acquireLocalLock(file: string, ownerMessage: (file: string, pid?: number) => string) {
   await mkdir(path.dirname(file), { recursive: true });
-  let created = false;
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    handle = await open(file, "wx", 0o600);
-    created = true;
-    await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() }));
-    await handle.close();
-    handle = undefined;
-    return async () => { await rm(file, { force: true }); };
-  } catch (error) {
-    await handle?.close().catch(() => {});
-    if (created) await rm(file, { force: true }).catch(() => {});
+  const handle = await open(file, "wx", 0o600).catch(async (error: unknown) => {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     const owner = await json<{ pid?: number }>(file).catch(() => undefined);
-    if (owner?.pid && processExists(owner.pid)) throw Error(`A local test control or reset (pid ${owner.pid}) holds ${file}. Wait for it to finish before running another test control or reset.`);
-    throw Error(`A local control lock at ${file} needs operator recovery. Check that no local test control or reset is running, then remove the stale lock.`);
+    throw Error(ownerMessage(file, owner?.pid && processExists(owner.pid) ? owner.pid : undefined));
+  });
+  try {
+    try { await handle.writeFile(JSON.stringify({ pid: process.pid, at: Date.now() })); }
+    finally { await handle.close(); }
+  } catch (error) {
+    await rm(file, { force: true }).catch(() => {});
+    throw error;
   }
+  return () => rm(file, { force: true });
 }
 
 function processExists(pid: number) {
@@ -1405,10 +1247,8 @@ async function emptyReset(root: string) {
 
 async function exists(file: string) { try { await stat(file); return true; } catch { return false; } }
 
-/** Which export of the published app's data `dev --reset` last put in data/. */
 const IMPORTED_MARKER = ".konae/pull-imported.json";
 
-/** Returns the current pull until dev imports the same package into data/. */
 export async function pendingPull(root: string): Promise<Pulled | undefined> {
   const pulled = await readPulled(root);
   if (!pulled) return undefined;
@@ -1416,7 +1256,6 @@ export async function pendingPull(root: string): Promise<Pulled | undefined> {
   return imported?.packageId === pulled.manifest.packageId ? undefined : pulled;
 }
 
-/** init and export write a whole app folder, so the target must hold nothing but dotfiles (.git, .konae, .gitignore). */
 async function assertEmptyFolder(root: string) {
   let entries: string[] = [];
   try { entries = await readdir(root); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -1429,7 +1268,6 @@ type DomainView = {
   record?: { type: "TXT"; name: string; value: string }; dns?: string; rules?: DomainRules;
 };
 
-/** domain_read, domain_set or domain_clear, with the hostname checked by the Kernel's rules first. Returns the lines to print. */
 export async function domainLocal(client: Pick<McpClient, "call">, deploymentId: string, request: { set?: string; clear?: boolean }): Promise<string[]> {
   if (request.clear) {
     const cleared = await client.call<{ cleared: string | null; generatedUrl: string }>("domain_clear", { projectId: deploymentId });
@@ -1535,16 +1373,12 @@ export async function main() {
     process.exitCode = await conformFromCli(args);
     return;
   }
-  // The installation every remote command talks to: --url, then the one login saved beside the token it would send.
-  const installation = async () => {
-    const url = option("url") ?? (await json<{ url?: string }>(path.join(root, ".konae/credentials.json")).catch(() => undefined))?.url;
-    if (!url) throw Error(NO_INSTALLATION);
-    return url;
+  const connection = () => installationCredentials(root, option("url"));
+  const ownerClient = async () => {
+    const { url, token } = await connection();
+    return new McpClient(endpoint(url), { token });
   };
-  // The owner's MCP on that installation, with KONAE_MCP_TOKEN or the token login saved.
-  const ownerClient = async () => new McpClient(endpoint(await installation()), { token: await credentials(root) });
   if (command === "domain" || command === "hostname") {
-    // konae.json's id is the Deployment's ID, so a folder names the Deployment without --deployment.
     const deploymentId = option("deployment") ?? (args.includes("--dir") ? (await readSettings(root)).id : undefined);
     if (!deploymentId) throw Error(DOMAIN_NEEDS_DEPLOYMENT);
     const client = await ownerClient();
@@ -1553,7 +1387,6 @@ export async function main() {
     return;
   }
   if (command === "tool") {
-    // The name and the JSON are the two words that are neither a flag nor a flag's value.
     const [name, text] = args.filter((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--stdin"].includes(args[i - 1]));
     if (!name) throw Error("Name the tool: tool <name> ['<json arguments>']. docs/mcp-tools.md lists the tools, and tool session_inspect shows what this credential may call.");
     const key = option("stdin");
@@ -1566,14 +1399,14 @@ export async function main() {
     const out = option("out");
     if (!out) throw Error("Name an empty folder for the export with --out <folder>.");
     const withData = args.includes("--with-data");
-    const exported = await exportLocal(root, path.resolve(out), withData ? { url: await installation(), token: await credentials(root) } : undefined);
+    const exported = await exportLocal(root, path.resolve(out), withData ? await connection() : undefined);
     console.log(`Exported the app folder to ${exported.output}${exported.data ? ", with the published app's data in data/" : ""}. Its secrets stay where they are set.`);
     return;
   }
   if (command === "publish") {
-    const url = await installation();
+    const { url, token } = await connection();
     const planned = args.includes("--plan");
-    const result = await publishLocal(root, { ...config, url }, await credentials(root), console.warn, confirmOnTerminal(option("confirm-schema")), planned);
+    const result = await publishLocal(root, { ...config, url }, token, console.warn, confirmOnTerminal(option("confirm-schema")), planned);
     if (planned) {
       if (args.includes("--json")) console.log(JSON.stringify(result, null, 2));
       else {
@@ -1592,25 +1425,22 @@ export async function main() {
   if (command === "secret") {
     const [action, ...rest] = args;
     const projectId = config.project.id;
-    const client = async () => new McpClient(endpoint(await installation()), { token: await credentials(root) });
     if (action === "list") {
-      const listed = await (await client()).call<{ secrets: { name: string; use: string; updatedAt: number }[] }>("secrets_list", { projectId });
+      const listed = await (await ownerClient()).call<{ secrets: { name: string; use: string; updatedAt: number }[] }>("secrets_list", { projectId });
       if (!listed.secrets.length) console.log(`${projectId} has no secrets.`);
       for (const secret of listed.secrets) console.log(`${secret.name}  use ${secret.use}  set ${new Date(secret.updatedAt).toISOString()}`);
       return;
     }
     if (action !== "set") throw Error("Use secret set <name> or secret list.");
-    // The name is the one argument that is neither a flag nor a flag's value. The value never comes through argv.
     const name = rest.find((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--use"].includes(rest[i - 1]));
     if (!name) throw Error("Name the secret: secret set <name>, then give its value on stdin.");
     const use = option("use");
     if (use && !(SECRET_USES as readonly string[]).includes(use)) throw Error(`--use takes ${SECRET_USES.join(", ")}.`);
     const value = process.stdin.isTTY ? await readSecret(`Value for ${name} (not shown): `, process.stdin, process.stderr) : pipedSecret(await Bun.stdin.text());
     if (!value) throw Error(`No value for ${name}, so nothing was set. Type it at the prompt, or pipe it in: <command that prints it> | konae secret set ${name}`);
-    console.log(await setSecret(await client(), projectId, name, value, use));
+    console.log(await setSecret(await ownerClient(), projectId, name, value, use));
     return;
   }
-  // sql and events read the local app through the Kernel's commands, and the published Deployment only with --prod.
   const target = async (): Promise<{ deploymentId: string; feed?: string } & ({ local: LocalKernel; client?: undefined } | { client: McpClient; local?: undefined })> => {
     if (!args.includes("--prod")) {
       const settings = await readSettings(root);
@@ -1625,7 +1455,6 @@ export async function main() {
   };
   if (command === "sql") {
     const file = option("file");
-    // The statement is the one argument that is neither a flag nor a flag's value.
     const inline = args.find((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--file"].includes(args[i - 1]));
     const sql = file ? await readFile(path.resolve(file), "utf8") : inline;
     if (!sql?.trim()) throw Error("Give the statement in quotes or with --file <file.sql>.");
@@ -1683,8 +1512,6 @@ export async function main() {
     const seen = new Map<number, number>();
     const printed = new Set<string>();
     const read = async () => {
-      // Only the local Kernel has a mailbox this machine can read.
-      // dev's events page stamps each mail when it is written, so its answer is preferred to a read from here.
       const served = feed ? await (async () => {
         const feedUrl = new URL(feed);
         const token = new URLSearchParams(feedUrl.hash.slice(1)).get("control") ?? "";
@@ -1695,7 +1522,6 @@ export async function main() {
       })() : undefined;
       const events = served ?? await readEvents(record, deploymentId, { days, seen, mailbox: local?.mailbox });
       for (const event of events) {
-        // A notice or a call changes state, so the same event prints again when its outcome does.
         const key = `${event.id}:${event.outcome}`;
         if (printed.has(key)) continue;
         printed.add(key);
@@ -1710,8 +1536,8 @@ export async function main() {
     for (;;) { await Bun.sleep(1000); await read().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exit(1); }); }
   }
   if (command === "pull") {
-    const url = await installation();
-    const pulled = await pullLocal(root, new McpClient(endpoint(url), { token: await credentials(root) }), url, config.project.id, { dataOnly: args.includes("--data-only") });
+    const { url, token } = await connection();
+    const pulled = await pullLocal(root, new McpClient(endpoint(url), { token }), url, config.project.id, { dataOnly: args.includes("--data-only") });
     console.log(`${pulled.dataOnly ? "Exported data" : "Exported app/, dist/ and data"} ${describePulled(pulled)} to ${path.join(root, PULL_DIRECTORY)}. It holds the app's accounts and rows, so keep .konae out of Git.`);
     if (!pulled.dataOnly && !pulled.sourcesInstalled) console.log(`Local app/ or konae.json has edits or no recorded base, so pull kept both. Their saved copies are staged in ${path.join(root, PULL_DIRECTORY)}. Copy app/ and konae.json from there into the folder when you are ready, then run pull again to record the new source revision.`);
     console.log(`Import it into the local app with: konae dev --dir ${root} --reset`);
@@ -1720,7 +1546,7 @@ export async function main() {
   if (command === "push") {
     if (await pendingPull(root)) throw Error(`Exported data waits in ${path.join(root, PULL_DIRECTORY)}. Run dev --reset before push so the folder's data includes that import.`);
     const settings = await readSettings(root);
-    const pushed = await pushData(root, new McpClient(endpoint(await installation()), { token: await credentials(root) }), { id: settings.id, name: settings.name, visibility: settings.visibility },
+    const pushed = await pushData(root, await ownerClient(), { id: settings.id, name: settings.name, visibility: settings.visibility },
       { yes: args.includes("--yes"), confirmSchema: option("confirm-schema") });
     console.log(`Pushed. To undo it, restore backup ${pushed.backupId} with database_execute { projectId: "${pushed.deploymentId}", operation: "restore-backup", input: { backupId: "${pushed.backupId}" } }.`);
     return;
@@ -1743,7 +1569,6 @@ export async function main() {
     let restartTask: Promise<void> | undefined;
     let queueRestart = false;
     let timer: ReturnType<typeof setTimeout>;
-    // Builds dist/, sets the local secrets, imports the pulled data on the first start with --reset, and starts the Kernel, which opens the folder as a release.
     const start = async (): Promise<string | undefined> => {
       if (shuttingDown) return undefined;
       try {
@@ -1773,7 +1598,6 @@ export async function main() {
         for await (const block of started.stderr as ReadableStream<Uint8Array>) { const text = decoder.decode(block); output += text; process.stderr.write(text); }
       })();
       const functionCount = Object.keys(serverArtifact?.bundles ?? {}).length;
-      // Preparation and native compilation each have a 90 second deadline.
       const startupDeadline = performance.now() + 15_000 + 180_000 * functionCount;
       while (performance.now() < startupDeadline && !/listening on/.test(output) && !shuttingDown) {
         if (started.exitCode !== null) break;
@@ -1816,7 +1640,6 @@ export async function main() {
       const servedUrl = await start();
       if (!servedUrl || shuttingDown) return;
       console.log(servedUrl);
-      // The events page answers on the next port, on this machine only. A taken port leaves the command, which reads the Kernel itself.
       const { serveEvents } = await import("./events");
       if (shuttingDown) return;
       const eventsPort = Number(option("events-port", String(Number(port) + 1)));
@@ -1827,7 +1650,6 @@ export async function main() {
       if (shuttingDown) return;
       const policy = settings.signupPolicy.mode;
       if (policy !== "open") {
-        // The Kernel's own settings, so a command run by hand seals and addresses its links as the Kernel does.
         const envFile = path.join(root, ".konae/kernel.env");
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         const mailbox = kernel.mailbox;

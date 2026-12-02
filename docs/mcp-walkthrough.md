@@ -208,7 +208,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
       "write": "project_create, project_sources_save, project_delete and database_execute changes"
     },
     "projectScope": "A project-scoped credential can act only on the existing project IDs it names, within the permissions it holds. It cannot create a project. Create projects from the owner's browser session or publish a folder with konae.",
-    "refusals": "A tool this credential may not call answers 'Unknown tool or insufficient permission.' and names the permission it needs. A delegated token cannot create tokens or add permissions to itself, so run login again with the flag. session_inspect lists scopes and can for what the current credential holds. An expired token answers 401 with its expiry time and offers the recovery steps for that credential; use konae login for a new CLI credential, reconnect the MCP client, or sign in as the owner.",
+    "refusals": "A tool outside this credential's list answers 'Unknown tool or insufficient permission.' and includes a remedy when available. Run konae login --browser --url <installation URL> --dir <folder> with any scope flags the operation needs. KONAE_MCP_TOKEN takes precedence over the saved CLI credential. Use session_inspect.can and projectIds from the client that will make the call. An expired token answers 401 with its expiry time and offers recovery steps for that credential.",
     "secrets": "bun run konae -- secret set <name> --dir <folder> [--use route|call|google] reads the value from stdin, so it stays out of the agent's context and argv. The owner pipes it in or types it at the hidden prompt. It reads the name back with secrets_list. secret list prints names and uses, never values. Prefer it to secret_set with the value as an argument."
   }
 }
@@ -730,7 +730,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
 
 ```json
 {
-  "error": "Unknown tool or insufficient permission. app_invitations_create needs a credential with manage_users. Run konae login with --manage-users, or use a token from token_create that includes it."
+  "error": "Unknown tool or insufficient permission. app_invitations_create needs a credential with manage_users. Run konae login --browser --manage-users --url <installation URL> --dir <folder>, or use a token from token_create that includes it."
 }
 ```
 <!-- /walkthrough:invite-refused -->
@@ -1440,7 +1440,7 @@ Exporting needs `export_data`, which OAuth does not grant, so the OAuth token fr
 
 ```json
 {
-  "error": "Unknown tool or insufficient permission. project_export needs a credential with export_data. Run konae login with --export-data, or use a token from token_create that includes it."
+  "error": "Unknown tool or insufficient permission. project_export needs a credential with export_data. Run konae login --browser --export-data --url <installation URL> --dir <folder>, or use a token from token_create that includes it."
 }
 ```
 <!-- /walkthrough:export-refused -->
@@ -1550,7 +1550,10 @@ Exporting needs `export_data`, which OAuth does not grant, so the OAuth token fr
           "signInMethods": [
             "password"
           ],
-          "signupPolicy": null
+          "signupPolicy": {
+            "allowlist": [],
+            "mode": "invitation"
+          }
         },
         "calls": {
           "on": false

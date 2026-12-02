@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -9,6 +9,13 @@ use crate::{ActionProgram, Deployment};
 pub(crate) struct CachedProgram {
     pub(crate) program: ActionProgram,
     pub(crate) raw: serde_json::Value,
+    direct_continuations: BTreeMap<String, String>,
+}
+
+impl CachedProgram {
+    pub(super) fn continuation_owner(&self, action: &str) -> Option<&str> {
+        self.direct_continuations.get(action).map(String::as_str)
+    }
 }
 
 const MAX_ENTRIES: usize = 64;
@@ -61,7 +68,13 @@ pub(crate) fn get(
     } else {
         serde_json::Value::Null
     };
-    let program = Arc::new(CachedProgram { program, raw });
+    let mut continuations = crate::calls::continuations(&program).collect::<Vec<_>>();
+    continuations.sort_unstable_by_key(|(name, _)| *name);
+    let mut direct_continuations = BTreeMap::new();
+    for (name, action) in continuations {
+        direct_continuations.entry(action).or_insert_with(|| name.to_owned());
+    }
+    let program = Arc::new(CachedProgram { program, raw, direct_continuations });
     if deployment.actions.len() <= MAX_PROGRAM_BYTES {
         let mut cache = cache()
             .lock()
@@ -164,23 +177,32 @@ mod tests {
         assert!(get(root_a, &duplicate).is_err());
     }
 
+    const STARTER_ACTIONS: &str = include_str!("../../../../examples/showcase/starter/actions.json");
+
     #[test]
-    fn starter_parse_and_cache_hit_measurement() {
-        let source = include_str!("../../../../examples/showcase/starter/actions.json");
-        let deployment = deployment("starter-benchmark", "starter-fixture", source.into());
+    fn resolves_the_starter_continuation_owner() {
+        let deployment = deployment("starter", "starter-fixture", STARTER_ACTIONS.into());
+        let root = Path::new("/cache-test/installation");
+        let parsed = get(root, &deployment).unwrap();
+        assert_eq!(
+            parsed.continuation_owner("status.escalated"),
+            Some("status.escalate")
+        );
+    }
+
+    #[test]
+    #[ignore = "manual benchmark, run with --release and --nocapture"]
+    fn bench_starter_parse_and_cache_hit() {
+        let deployment = deployment("starter-benchmark", "starter-fixture", STARTER_ACTIONS.into());
         let root = Path::new("/cache-benchmark/installation");
         let parse_iterations = 400;
         let hit_iterations = 40_000;
-
-        let parsed = get(root, &deployment).unwrap();
-        assert_eq!(
-            crate::calls::then_of(&parsed.program, "status.escalated").as_deref(),
-            Some("status.escalate")
-        );
+        get(root, &deployment).unwrap();
 
         let start = Instant::now();
         for _ in 0..parse_iterations {
-            let _: crate::ActionProgram = serde_json::from_str(source).unwrap();
+            let source = std::hint::black_box(STARTER_ACTIONS);
+            std::hint::black_box(serde_json::from_str::<crate::ActionProgram>(source).unwrap());
         }
         let parse_elapsed = start.elapsed();
 
@@ -190,13 +212,10 @@ mod tests {
         }
         let hit_elapsed = start.elapsed();
         eprintln!(
-            "starter actions ({} bytes): parse={} ns/op, cached lookup={} ns/op, ratio={:.2}x",
-            source.len(),
+            "starter actions ({} bytes): parse={} ns/op, cached lookup={} ns/op",
+            STARTER_ACTIONS.len(),
             parse_elapsed.as_nanos() / parse_iterations,
             hit_elapsed.as_nanos() / hit_iterations,
-            parse_elapsed.as_nanos() as f64
-                / parse_iterations as f64
-                / (hit_elapsed.as_nanos() as f64 / hit_iterations as f64),
         );
     }
 }

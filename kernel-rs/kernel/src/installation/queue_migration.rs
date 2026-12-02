@@ -22,7 +22,6 @@ pub struct Preflight {
     pub notes: Vec<String>,
 }
 
-/// Reads installed releases without upgrading app settings during preflight.
 pub(crate) fn deployments(data_root: &Path, public_origin: &str) -> Result<Vec<Deployment>> {
     let apps = crate::layout::apps(data_root);
     if !apps.is_dir() {
@@ -203,7 +202,6 @@ pub fn rollback(data_root: &Path, backup: &Path) -> Result<()> {
     );
     let manifest: Vec<(String, Option<String>)> =
         serde_json::from_slice(&std::fs::read(backup.join("manifest.json"))?)?;
-    // Validate the whole backup before replacing any live database.
     for (relative, expected) in &manifest {
         ensure!(
             !relative.is_empty()

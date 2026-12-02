@@ -182,7 +182,7 @@ pub(super) async fn record_restore(source: &Source, directory: &Path, copy_id: &
     let path = match source {
         Source::Directory(root) => {
             let target = if super::blocks::source_identity(source).is_some() {
-                Target::BlocksDirectory(super::blocks::effective(root)?)
+                Target::BlocksDirectory(super::blocks::resolve_existing_ancestors(root)?)
             } else {
                 let root = if root.join(super::MANIFEST).is_file() { root.parent().unwrap_or(Path::new(".")) } else { root };
                 Target::Directory(root.to_owned())

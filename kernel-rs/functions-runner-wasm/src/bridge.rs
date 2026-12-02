@@ -19,14 +19,29 @@ use wasmtime::StoreLimits;
 #[cfg(feature = "quickjs-runner")]
 use wasmtime::{Caller, Linker, Memory};
 
+const RUNNER_WATCHDOG: Duration = Duration::from_secs(300);
+
 pub struct Request {
     pub capability: Capability,
-    pub cancelled: AtomicBool,
+    cancelled: AtomicBool,
+}
+
+impl Request {
+    pub fn new(capability: Capability) -> Self {
+        Self {
+            capability,
+            cancelled: AtomicBool::new(false),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
 }
 
 pub struct Bridge {
     pub limits: StoreLimits,
-    pub deadline: Instant,
+    watchdog_deadline: Instant,
     clock_origin: Instant,
     wall_origin: SystemTime,
     next_pollable: u32,
@@ -49,16 +64,16 @@ pub struct Bridge {
 impl Bridge {
     pub fn new(
         limits: StoreLimits,
-        deadline: Instant,
         request: Option<Arc<Request>>,
         replies: Arc<Receiver<ParentMessage>>,
         max_operations: usize,
         response_limit: usize,
     ) -> Self {
+        let clock_origin = Instant::now();
         Self {
             limits,
-            deadline,
-            clock_origin: Instant::now(),
+            watchdog_deadline: clock_origin + RUNNER_WATCHDOG,
+            clock_origin,
             wall_origin: SystemTime::now(),
             next_pollable: 1,
             pollables: HashMap::new(),
@@ -86,7 +101,7 @@ impl Bridge {
         {
             return Err(konae_functions_executor::WorkerError::new("cancelled").into());
         }
-        if Instant::now() >= self.deadline {
+        if Instant::now() >= self.watchdog_deadline {
             return Err(konae_functions_executor::WorkerError::new("deadline_exceeded").into());
         }
         Ok(())
@@ -340,12 +355,12 @@ pub fn link(linker: &mut Linker<Bridge>) -> Result<()> {
             Ok(())
         },
     )?;
-    link_libc(linker)
+    link_clock_and_refuse_file_descriptors(linker)
 }
 
-// The SDK reactor imports a clock and libc stubs. The guest receives no descriptors.
 #[cfg(feature = "quickjs-runner")]
-fn link_libc(linker: &mut Linker<Bridge>) -> Result<()> {
+fn link_clock_and_refuse_file_descriptors(linker: &mut Linker<Bridge>) -> Result<()> {
+    const WASI_BADF: i32 = 8;
     let wasi = "wasi_snapshot_preview1";
     linker.func_wrap(
         wasi,
@@ -362,17 +377,19 @@ fn link_libc(linker: &mut Linker<Bridge>) -> Result<()> {
             Ok(0)
         },
     )?;
-    linker.func_wrap(wasi, "fd_close", |_fd: u32| -> i32 { 8 })?;
-    linker.func_wrap(wasi, "fd_fdstat_get", |_fd: u32, _out: u32| -> i32 { 8 })?;
+    linker.func_wrap(wasi, "fd_close", |_fd: u32| -> i32 { WASI_BADF })?;
+    linker.func_wrap(wasi, "fd_fdstat_get", |_fd: u32, _out: u32| -> i32 {
+        WASI_BADF
+    })?;
     linker.func_wrap(
         wasi,
         "fd_seek",
-        |_fd: u32, _offset: i64, _whence: i32, _out: u32| -> i32 { 8 },
+        |_fd: u32, _offset: i64, _whence: i32, _out: u32| -> i32 { WASI_BADF },
     )?;
     linker.func_wrap(
         wasi,
         "fd_write",
-        |_fd: u32, _iov: u32, _len: u32, _out: u32| -> i32 { 8 },
+        |_fd: u32, _iov: u32, _len: u32, _out: u32| -> i32 { WASI_BADF },
     )?;
     Ok(())
 }

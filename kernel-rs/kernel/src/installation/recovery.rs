@@ -10,7 +10,6 @@ use crate::*;
 
 pub const LEDGER_DIR: &str = "revocations";
 pub const LEDGER_START: &str = "started.json";
-/// In the data directory: the restore could not apply the record.
 pub const HOLD_FILE: &str = "recovery-hold.json";
 
 fn reconcile_usage() -> String {
@@ -22,13 +21,10 @@ fn reconcile_usage() -> String {
 pub struct Entry {
     pub id: String,
     pub at: u64,
-    /// `app-user`, `api-key`, or the kind of an account database the
-    /// installation lists.
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deployment_id: Option<String>,
     pub subject: String,
-    /// `suspended` or `revoked`.
     pub state: String,
 }
 
@@ -57,7 +53,6 @@ impl Entry {
 
 static HOLDS: LazyLock<SyncRwLock<HashMap<PathBuf, Option<String>>>> = LazyLock::new(Default::default);
 
-/// The message every paused request gets while a restore is unreconciled.
 pub fn hold(data_root: &Path) -> Option<String> {
     let path = data_root.join(HOLD_FILE);
     if let Some(found) = HOLDS.read().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&path) {
@@ -98,9 +93,6 @@ fn clear_hold(data_root: &Path) -> Result<()> {
 }
 
 
-/// Writes `entry` to every copy target. With no target configured there is
-/// no copy to restore and nothing to record.
-/// With a key, an entry sent to S3 carries a `mac` bound to its file name.
 pub async fn write(targets: &[Target], s3: Option<&S3Client>, bucket: &str, entry: &Entry, key: Option<&CopyKey>) -> Result<()> {
     let bytes = serde_json::to_vec(entry)?;
     for target in targets {
@@ -145,9 +137,6 @@ fn write_file(directory: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Records a change made by a running Kernel. The change already holds on
-/// this volume; an error means it is not yet safe from a restore, and the
-/// caller reports that instead of success.
 pub async fn record(state: &AppState, entry: Entry) -> Result<()> {
     let targets = state.copies.ledger_targets();
     if targets.is_empty() {
@@ -160,8 +149,6 @@ pub async fn record(state: &AppState, entry: Entry) -> Result<()> {
     })
 }
 
-/// Records a change made by an operator command, which runs without a
-/// Kernel. Reads the copy settings from the environment.
 pub fn record_offline(data_root: &Path, entry: Entry) -> Result<()> {
     let read = |name: &str| std::env::var(name).ok().filter(|value| !value.trim().is_empty());
     if ["KONAE_COPY_DIR", "KONAE_COPY_S3", "KONAE_COPY_V3_DIR", "KONAE_COPY_V3_S3", "KONAE_STORAGE_S3_BUCKET"].iter().all(|name| read(name).is_none()) {
@@ -188,7 +175,6 @@ async fn append_record(target: &Target, s3: Option<&S3Client>, bucket: &str, key
     konae_backup::blocks::append_record(&source, LEDGER_DIR, name, &serde_json::to_vec(&value)?).await
 }
 
-/// Marks a target as keeping a revocation record.
 pub async fn start(target: &Target, s3: Option<&S3Client>, bucket: &str) -> Result<()> {
     let key = if matches!(target, Target::BlocksDirectory(_) | Target::BlocksS3 { .. }) {
         CopyKey::from_env()?
@@ -220,8 +206,6 @@ pub(crate) async fn start_with_key(target: &Target, s3: Option<&S3Client>, bucke
 }
 
 
-/// Parses the record's files. `None` when a file does not parse, because a
-/// record with a hole cannot prove an account was not suspended.
 pub fn parse(files: &[Vec<u8>]) -> Result<Vec<Entry>> {
     files
         .iter()
@@ -229,8 +213,6 @@ pub fn parse(files: &[Vec<u8>]) -> Result<Vec<Entry>> {
         .collect()
 }
 
-/// Checks one S3 entry file against its MAC. An entry without a MAC, or with
-/// one that does not verify, is refused.
 pub fn check_signed(key: &CopyKey, name: &str, bytes: &[u8]) -> Result<()> {
     let value: Value = serde_json::from_slice(bytes).with_context(|| format!("The revocation record file {name} does not parse."))?;
     let entry: Entry = serde_json::from_value(value.clone()).with_context(|| format!("The revocation record file {name} does not parse."))?;
@@ -264,8 +246,6 @@ fn revocation_store(installation: &Installation, entry: &Entry) -> Option<Revoca
     }
 }
 
-/// The custodian supplies the hash of one entry recorded after the cut.
-/// Read the same subject before and after applying the verified record.
 pub(crate) fn prove_revocation(
     root: &Path, installation: &Installation, record: Result<Option<Vec<Vec<u8>>>>, hash: &str, cut: u64,
 ) -> Result<usize> {
@@ -286,10 +266,6 @@ pub(crate) fn prove_revocation(
     Ok(changed)
 }
 
-/// Applies the record to a data directory that is not serving. Only the
-/// newest entry for each account or key counts, and only a suspension or a
-/// revocation changes anything: a restore never lifts a suspension.
-/// Returns how many rows changed.
 pub fn reconcile(root: &Path, installation: &Installation, entries: &[Entry]) -> Result<usize> {
     let mut latest: HashMap<(String, Option<String>, String), &Entry> = HashMap::new();
     for entry in entries {
@@ -321,8 +297,6 @@ pub fn reconcile(root: &Path, installation: &Installation, entries: &[Entry]) ->
     Ok(changed)
 }
 
-/// Applies the record read from a copy source, or holds the installation.
-/// Returns how many rows changed, or the reason it held.
 pub fn apply_or_hold(root: &Path, installation: &Installation, record: Result<Option<Vec<Vec<u8>>>>) -> Result<std::result::Result<usize, String>> {
     apply_or_hold_for_key(root, installation, record, None)
 }
@@ -341,7 +315,6 @@ pub(crate) fn apply_or_hold_for_key(root: &Path, installation: &Installation, re
     Ok(Err(reason))
 }
 
-/// Load a restored installation and exercise its health route in process.
 pub async fn drill_check(installation: &Installation) -> Result<bool> {
     if std::env::args().nth(1).as_deref() != Some("drill-check") {
         return Ok(false);
@@ -365,7 +338,6 @@ pub async fn drill_check(installation: &Installation) -> Result<bool> {
     Ok(true)
 }
 
-/// The `reconcile` command. Returns false for any other command.
 pub async fn operator_command(installation: &Installation) -> Result<bool> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) != Some("reconcile") {

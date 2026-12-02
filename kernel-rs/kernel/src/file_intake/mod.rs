@@ -2,6 +2,7 @@ mod accept;
 mod worker;
 
 pub use accept::DECLARATION_FILE;
+pub(crate) use accept::accept_legacy_ftps_staged;
 pub use accept::{
     AcceptOutcome, accept_ftps_staged, accept_staged, validate_consumers, validate_declaration,
 };
@@ -19,10 +20,12 @@ pub(crate) fn pin_declaration(
 }
 
 pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String, u64)>> {
-    if !database.is_file() {
+    use anyhow::Context;
+    if !crate::app_db::database_entry_present(database)? {
         return Ok(Vec::new());
     }
-    let connection = crate::app_recovery::open_read_only(database)?;
+    let connection = crate::app_recovery::open_read_only(database)
+        .with_context(|| format!("Could not read file intake references from {}.", database.display()))?;
     let exists = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_versions')",
         [], |row| row.get::<_, bool>(0),

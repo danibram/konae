@@ -186,7 +186,6 @@ export async function runConformance(contract: ActionContract, target: Conforman
         const { [input.key]: _, ...rest } = valid;
         const omitted = await invoke(name, rest, caller);
         if (omitted.ok) record(name, `answers without the nullable ${input.key}`, checkOutput(action, omitted.result) ? "fail" : "pass", checkOutput(action, omitted.result) ?? "Answered.");
-        // The bindings accepted the call and the app's rule refused it, as for a caller without the role.
         else if (action.guard && omitted.message === action.guard) record(name, `answers without the nullable ${input.key}`, "pass", `Refused with its guard, "${omitted.message}": the bindings accepted the call without ${input.key}.`);
         else record(name, `answers without the nullable ${input.key}`, "fail", `Refused with "${omitted.message}" where the contract makes ${input.key} optional.`);
       }
@@ -198,11 +197,9 @@ export async function runConformance(contract: ActionContract, target: Conforman
       await expectRefusal(action, "refuses a caller without an ID", ["This action requires an authenticated actor.", "Sign in to use Konae MCP."], () => invoke(name, valid, "visitor"));
     }
 
-    if (runtimeClosed) {
-      // Probed on the route below.
-    } else if (!caller) {
+    if (!runtimeClosed && !caller) {
       record(name, "refuses bad input", "skip", "Needs a signed-in person; pass --token.");
-    } else {
+    } else if (!runtimeClosed && caller) {
       await expectRefusal(action, "refuses an undeclared input", [`Unexpected action input: ${UNEXPECTED_KEY}`], () => invoke(name, { ...valid, [UNEXPECTED_KEY]: 1 }, caller));
       for (const input of action.inputs) {
         if (input.required) {

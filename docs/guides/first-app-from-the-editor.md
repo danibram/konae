@@ -26,7 +26,7 @@ Check the app through the same door you used to change it, before you tell anyon
 
 - On the project list, the card moves under **Published** and shows the app's address. Open it and use one feature that reads or writes a row.
 - In the editor's top bar, **Changes not deployed** appears while your files, a rule in Access, or who can open the app differ from the published app. A deploy clears it.
-- Over MCP, `project_inspect` reads back what `release_apply` did. It returns the live Deployment and its URL.
+- Over MCP, `release_read` returns the receipt for the `projectId` and `planId` you applied. Use `project_inspect` for the live Deployment and its URL.
 - `project_sources_read` reads back what `project_sources_save` did to the files.
 
 ## Sign in to the editor

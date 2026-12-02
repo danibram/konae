@@ -1,3 +1,4 @@
+use crate::ExecutionBudget;
 use std::{
     fmt,
     sync::{
@@ -28,6 +29,7 @@ impl fmt::Display for BudgetError {
 impl std::error::Error for BudgetError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum MutationOutcomeState {
     Clean,
     Committing,
@@ -43,12 +45,46 @@ impl MutationOutcomeState {
 struct Shared {
     deadline: Instant,
     cancelled: AtomicBool,
-    abort_requested: AtomicBool,
     mutation: AtomicU8,
-    abort: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    abort: Mutex<AbortState>,
     wait: Mutex<()>,
     wake: Condvar,
 }
+enum AbortState {
+    Idle,
+    Armed(Arc<dyn Fn() + Send + Sync>),
+    Requested,
+}
+
+pub(super) struct AbortRegistration<'a, B: ExecutionBudget> {
+    budget: &'a B,
+    active: Arc<Mutex<bool>>,
+}
+
+impl<'a, B: ExecutionBudget> AbortRegistration<'a, B> {
+    pub(super) fn new(budget: &'a B, terminate: impl Fn() + Send + Sync + 'static) -> Self {
+        let active = Arc::new(Mutex::new(true));
+        let registration = Self {
+            budget,
+            active: active.clone(),
+        };
+        budget.register_abort_handler(Arc::new(move || {
+            let active = active.lock().unwrap();
+            if *active {
+                terminate();
+            }
+        }));
+        registration
+    }
+}
+
+impl<B: ExecutionBudget> Drop for AbortRegistration<'_, B> {
+    fn drop(&mut self) {
+        *self.active.lock().unwrap() = false;
+        self.budget.clear_abort_handler();
+    }
+}
+
 #[derive(Clone)]
 pub struct Budget {
     shared: Arc<Shared>,
@@ -62,9 +98,8 @@ impl Budget {
             shared: Arc::new(Shared {
                 deadline,
                 cancelled: AtomicBool::new(false),
-                abort_requested: AtomicBool::new(false),
-                mutation: AtomicU8::new(0),
-                abort: Mutex::new(None),
+                mutation: AtomicU8::new(MutationOutcomeState::Clean as u8),
+                abort: Mutex::new(AbortState::Idle),
                 wait: Mutex::new(()),
                 wake: Condvar::new(),
             }),
@@ -103,39 +138,39 @@ impl Budget {
     pub fn abort(&self) -> MutationOutcomeState {
         let handler = {
             let mut abort = self.shared.abort.lock().unwrap();
-            self.shared.abort_requested.store(true, Ordering::SeqCst);
-            abort.take()
+            std::mem::replace(&mut *abort, AbortState::Requested)
         };
         let outcome = self.cancel();
-        if let Some(handler) = handler {
+        if let AbortState::Armed(handler) = handler {
             handler();
         }
         outcome
     }
-    /// Forgets the abort handler. The executor calls it when an invocation ends with the worker
-    /// back in a known state, so a later abort does not kill a worker that already answered.
     pub fn clear_abort_handler(&self) {
-        *self.shared.abort.lock().unwrap() = None;
+        let mut abort = self.shared.abort.lock().unwrap();
+        if let AbortState::Armed(_) = *abort {
+            *abort = AbortState::Idle;
+        }
     }
     pub fn register_abort_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
-        let invoke_now = {
+        {
             let mut abort = self.shared.abort.lock().unwrap();
-            if self.shared.abort_requested.load(Ordering::SeqCst) {
-                true
-            } else {
-                *abort = Some(handler.clone());
-                false
+            if !matches!(*abort, AbortState::Requested) {
+                *abort = AbortState::Armed(handler);
+                return;
             }
-        };
-        if invoke_now {
-            handler();
         }
+        handler();
     }
     pub fn mutation_outcome(&self) -> MutationOutcomeState {
         match self.shared.mutation.load(Ordering::SeqCst) {
-            0 => MutationOutcomeState::Clean,
-            1 => MutationOutcomeState::Committing,
-            2 => MutationOutcomeState::Committed,
+            state if state == MutationOutcomeState::Clean as u8 => MutationOutcomeState::Clean,
+            state if state == MutationOutcomeState::Committing as u8 => {
+                MutationOutcomeState::Committing
+            }
+            state if state == MutationOutcomeState::Committed as u8 => {
+                MutationOutcomeState::Committed
+            }
             _ => MutationOutcomeState::Uncertain,
         }
     }
@@ -154,26 +189,39 @@ impl Budget {
         let _guard = self.shared.wake.wait_timeout(guard, wait).unwrap();
         self.check()
     }
-    pub fn begin_commit(&self) -> Result<(), BudgetError> {
-        // El supervisor ve la fase antes de decidir si cancelar implica ausencia de efectos.
-        let _ = self
-            .shared
+    pub fn commit<T, E: From<BudgetError>>(
+        &self,
+        commit: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.transition_mutation(
+            MutationOutcomeState::Clean,
+            MutationOutcomeState::Committing,
+        );
+        self.check()?;
+        let value = commit()?;
+        self.shared
             .mutation
-            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
-        self.check()
-    }
-    pub fn committed(&self) {
-        self.shared.mutation.store(2, Ordering::SeqCst);
+            .store(MutationOutcomeState::Committed as u8, Ordering::SeqCst);
+        Ok(value)
     }
     pub fn rolled_back(&self) {
-        // Un rollback posterior no borra un commit anterior de esta petición.
-        let _ = self
-            .shared
-            .mutation
-            .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst);
+        self.transition_mutation(
+            MutationOutcomeState::Committing,
+            MutationOutcomeState::Clean,
+        );
     }
     pub fn uncertain(&self) {
-        self.shared.mutation.store(3, Ordering::SeqCst);
+        self.shared
+            .mutation
+            .store(MutationOutcomeState::Uncertain as u8, Ordering::SeqCst);
+    }
+    fn transition_mutation(&self, from: MutationOutcomeState, to: MutationOutcomeState) {
+        let _ = self.shared.mutation.compare_exchange(
+            from as u8,
+            to as u8,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
     }
 }
 
@@ -235,5 +283,33 @@ mod tests {
             observed.fetch_add(1, Ordering::SeqCst);
         }));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn finished_invocation_disarms_an_abort_already_taken_from_the_budget() {
+        let budget = Budget::new(Duration::from_secs(1));
+        let registration = AbortRegistration::new(&budget, || panic!("invocation already ended"));
+        let previous = std::mem::replace(
+            &mut *budget.shared.abort.lock().unwrap(),
+            AbortState::Requested,
+        );
+        let AbortState::Armed(handler) = previous else {
+            panic!("expected an armed abort");
+        };
+        drop(registration);
+        handler();
+        assert!(matches!(
+            *budget.shared.abort.lock().unwrap(),
+            AbortState::Requested
+        ));
+    }
+
+    #[test]
+    fn rollback_preserves_an_earlier_commit() {
+        let budget = Budget::new(Duration::from_secs(1));
+        budget.commit(|| Ok::<_, BudgetError>(())).unwrap();
+        budget.rolled_back();
+        assert_eq!(budget.cancel(), MutationOutcomeState::Committed);
+        assert_eq!(budget.failure_code(), Some("mutation_outcome_unknown"));
     }
 }

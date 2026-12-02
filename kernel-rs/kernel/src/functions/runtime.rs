@@ -31,10 +31,13 @@ struct Config {
 }
 
 struct Slot {
-    worker: Arc<AsyncMutex<Option<Worker>>>,
+    allocation: Arc<AsyncMutex<WorkerAllocation>>,
     pins: AtomicUsize,
     last_used: Mutex<Instant>,
-    // El permiso se libera después de destruir el worker.
+}
+
+struct WorkerAllocation {
+    worker: Option<Worker>,
     _allocation: OwnedSemaphorePermit,
 }
 
@@ -83,8 +86,7 @@ pub struct RunResult {
 }
 
 pub struct Lease {
-    // El guard se suelta antes de que pins permita retirar la instancia.
-    worker: OwnedMutexGuard<Option<Worker>>,
+    allocation: OwnedMutexGuard<WorkerAllocation>,
     _reservation: Reservation,
     active: Option<OwnedSemaphorePermit>,
     active_limit: Arc<Semaphore>,
@@ -176,7 +178,6 @@ impl Runtime {
             .insert(reference.to_owned(), None);
     }
 
-    /// Test diagnostics: every slot with its pins and whether a worker is present, plus permits.
     #[cfg(test)]
     pub(crate) fn debug_state(&self) -> String {
         let state = self.state.lock().unwrap();
@@ -184,8 +185,9 @@ impl Runtime {
             .slots
             .iter()
             .map(|(key, slot)| {
-                let worker = match slot.worker.try_lock() {
+                let worker = match slot.allocation.try_lock() {
                     Ok(guard) => guard
+                        .worker
                         .as_ref()
                         .map(|worker| {
                             format!(
@@ -274,10 +276,10 @@ impl Runtime {
         };
         let reservation = self.reserve(key, budget).await?;
         self.start_reaper();
-        let worker = wait(budget, reservation.0.worker.clone().lock_owned()).await?;
+        let allocation = wait(budget, reservation.0.allocation.clone().lock_owned()).await?;
         check(budget)?;
         Ok(Lease {
-            worker,
+            allocation,
             _reservation: reservation,
             active: None,
             active_limit: self.active.clone(),
@@ -372,10 +374,12 @@ impl Runtime {
                         format!("{key}#{index}")
                     };
                     let slot = Arc::new(Slot {
-                        worker: Arc::new(AsyncMutex::new(None)),
+                        allocation: Arc::new(AsyncMutex::new(WorkerAllocation {
+                            worker: None,
+                            _allocation: allocation,
+                        })),
                         pins: AtomicUsize::new(1),
                         last_used: Mutex::new(Instant::now()),
-                        _allocation: allocation,
                     });
                     state.slots.insert(slot_key, slot.clone());
                     return Ok(Reservation(slot));
@@ -395,7 +399,6 @@ impl Runtime {
                 wait(budget, tokio::time::sleep(Duration::from_millis(5))).await?;
                 continue;
             };
-            // La destrucción continúa aunque el solicitante abandone esta espera.
             wait(budget, tokio::task::spawn_blocking(move || retire(retired)))
                 .await?
                 .map_err(|_| "worker_failed")?;
@@ -459,7 +462,7 @@ impl Runtime {
 impl Drop for Lease {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.worker.take();
+            self.allocation.worker.take();
         }
     }
 }
@@ -470,7 +473,7 @@ impl Lease {
     }
 
     pub fn is_cold(&self) -> bool {
-        self.worker.is_none()
+        self.allocation.worker.is_none()
     }
 
     pub fn progress(&self) -> Arc<Mutex<RunProgress>> {
@@ -518,7 +521,7 @@ impl Lease {
         budget: &Budget,
         callback: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
     ) -> RunResult {
-        let cold = self.worker.is_none();
+        let cold = self.is_cold();
         let mut initialization = Duration::ZERO;
         let mut execution = Duration::ZERO;
         let output = (|| {
@@ -530,7 +533,7 @@ impl Lease {
                 }
             }
             check(budget).map_err(WorkerError::new)?;
-            if self.worker.is_none() && self.protocol_failure.load(Ordering::SeqCst) {
+            if cold && self.protocol_failure.load(Ordering::SeqCst) {
                 return Err(WorkerError::new("worker_protocol_mismatch").into());
             }
             if cold {
@@ -561,7 +564,7 @@ impl Lease {
                 };
                 initialization = started.elapsed();
                 match spawned {
-                    Ok(worker) => *self.worker = Some(worker),
+                    Ok(worker) => self.allocation.worker = Some(worker),
                     Err(error) => {
                         if konae_functions_executor::error_code(&error)
                             == "worker_protocol_mismatch"
@@ -575,7 +578,7 @@ impl Lease {
             check(budget).map_err(WorkerError::new)?;
             let started = Instant::now();
             self.progress.lock().unwrap().execution_started = Some(started);
-            let worker = self.worker.as_mut().unwrap();
+            let worker = self.allocation.worker.as_mut().unwrap();
             let result = match body {
                 Some(body) => worker.invoke_with_body(function, input, body, budget, callback),
                 None => worker.invoke_with(function, input, budget, callback),
@@ -588,7 +591,7 @@ impl Lease {
         self.progress.lock().unwrap().finished = Some(Instant::now());
         let reusable_failure = output.as_ref().is_err_and(|error| {
             let code = konae_functions_executor::error_code(error);
-            let worker_is_synchronized = self.worker.as_ref().is_some_and(Worker::is_synchronized);
+            let worker_is_synchronized = self.allocation.worker.as_ref().is_some_and(Worker::is_synchronized);
             let terminal = matches!(
                 code,
                 "worker_failed"
@@ -606,7 +609,7 @@ impl Lease {
             worker_is_synchronized && !terminal
         });
         if output.is_err() && !reusable_failure {
-            if let Some(mut worker) = self.worker.take() {
+            if let Some(mut worker) = self.allocation.worker.take() {
                 let _ = worker.shutdown();
             }
         }
@@ -639,7 +642,7 @@ fn env_capacity_result(name: &str, default: usize) -> anyhow::Result<usize> {
 }
 
 fn retire(slot: Arc<Slot>) {
-    if let Some(mut worker) = slot.worker.blocking_lock().take() {
+    if let Some(mut worker) = slot.allocation.blocking_lock().worker.take() {
         let _ = worker.shutdown();
     }
 }
@@ -941,7 +944,7 @@ mod tests {
             konae_functions_executor::error_code(result.output.as_ref().unwrap_err()),
             "worker_protocol_mismatch"
         );
-        assert!(lease.worker.is_none());
+        assert!(lease.is_cold());
         drop(lease);
         assert_eq!(
             runtime.admit("a", &budget()).unwrap_err(),
@@ -1002,7 +1005,7 @@ mod tests {
                 .slots
                 .contains_key("other:orders")
         );
-        assert!(first.worker.is_none() && second.worker.is_none());
+        assert!(first.is_cold() && second.is_cold());
     }
 
     #[tokio::test]
@@ -1054,8 +1057,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(runtime.state.lock().unwrap().slots.len(), 2);
-        assert!(second.worker.is_none());
-        assert!(third.worker.is_none());
+        assert!(second.is_cold());
+        assert!(third.is_cold());
     }
 
     #[tokio::test]
@@ -1116,7 +1119,7 @@ mod tests {
         assert!(runtime.state.lock().unwrap().slots.is_empty());
         let again = runtime.lease("a".into(), &budget()).await.unwrap();
         assert!(runtime.state.lock().unwrap().reaper_running);
-        assert!(again.worker.is_none());
+        assert!(again.is_cold());
     }
 
     #[tokio::test]
@@ -1132,7 +1135,7 @@ mod tests {
                 &budget(),
                 &mut |_, _| panic!("unexpected native callback"),
             );
-            assert!(lease.worker.is_none());
+            assert!(lease.is_cold());
             result
         })
         .await
@@ -1215,7 +1218,7 @@ export function handle(request, context) {
             let result = lease.run("example", &directory, input, &budget, &mut |_, _| {
                 panic!("unexpected native callback")
             });
-            let pid = lease.worker.as_ref().and_then(Worker::pid);
+            let pid = lease.allocation.worker.as_ref().and_then(Worker::pid);
             (result, pid)
         })
         .await

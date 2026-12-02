@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { McpClient, checksum, encodeBase64, type Transfer } from "../src/mcp/client";
@@ -303,7 +303,48 @@ describe("chunked package", () => {
 
     await owner.call("project_create", { projectId: "pkg_target", name: "Imported" });
     const components = await uploadPackage(owner, manifest, files, "pkg_target");
-    const first = await release(owner, { ...payload("pkg_target"), initialPackage: { manifest, components } }, "pkg_target");
+    const request = { ...payload("pkg_target"), initialPackage: { manifest, components } };
+    const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(request)), "pkg_target");
+    const planArguments = { transferId: upload.transferId, observedSourcesRevision: 0 };
+    const plan = await owner.call<{ planId: string }>("release_plan", planArguments);
+    const secondUpload = await owner.upload(new TextEncoder().encode(JSON.stringify(request)), "pkg_target");
+    const second = await owner.call<{ planId: string }>("release_plan", { ...planArguments, transferId: secondUpload.transferId });
+    expect(second.planId).not.toBe(plan.planId);
+
+    const receipt = await owner.call<{ id: string; hostname: string; signupPolicy: unknown }>("release_apply", { planId: plan.planId });
+    const first = { planId: plan.planId, receipt };
+    await expect(owner.call("release_apply", { planId: second.planId })).rejects.toThrow("Project revision changed");
+    expect(await owner.call("transfer_status", { transferId: secondUpload.transferId })).toMatchObject({ complete: true });
+    const catalogue = new Database(path.join(root, "data", "konae.sqlite"), { readwrite: true });
+    try {
+      expect(catalogue.query("SELECT receipt FROM plans WHERE id=?1").get(second.planId)).toEqual({ receipt: null });
+      expect(catalogue.query("SELECT revision, sources FROM projects WHERE id=?1").get("pkg_target")).toEqual({ revision: 1, sources: 1 });
+    } finally {
+      catalogue.close();
+    }
+
+    const replayArgs = { transferId: secondUpload.transferId, observedSourcesRevision: 0 };
+    try {
+      const wrongProject = await delegate(["publish"], [source.id]);
+      await expect(wrongProject.call("release_plan", replayArgs)).rejects.toThrow("Project is outside this token's grants");
+      const readOnly = await delegate(["read"], ["pkg_target"]);
+      await expect(readOnly.call("release_plan", replayArgs)).rejects.toThrow("insufficient permission");
+      expect(await owner.call("release_plan", replayArgs)).toEqual({
+        planId: plan.planId, projectId: "pkg_target", applied: true, packageId: manifest.packageId, receipt,
+      });
+    } finally {
+      await owner.cancel(secondUpload.transferId);
+    }
+
+    const otherManifest = { ...manifest, packageId: crypto.randomUUID() };
+    const otherRequest = { ...request, initialPackage: { manifest: otherManifest, components } };
+    const otherUpload = await owner.upload(new TextEncoder().encode(JSON.stringify(otherRequest)), "pkg_target");
+    try {
+      await expect(owner.call("release_plan", { transferId: otherUpload.transferId, observedSourcesRevision: 0 }))
+        .rejects.toThrow("Sources changed since revision 0");
+    } finally {
+      await owner.cancel(otherUpload.transferId);
+    }
     expect(first.receipt.signupPolicy).toEqual(manifest.signupPolicy);
     expect(await owner.call("release_apply", { planId: first.planId })).toEqual(first.receipt);
     for (const transferId of Object.values(components)) {
@@ -356,15 +397,25 @@ describe("chunked package", () => {
     const releaseUpload = await owner.upload(new TextEncoder().encode(JSON.stringify(request)), targetId);
     const plan = await owner.call<{ planId: string }>("release_plan", { transferId: releaseUpload.transferId, observedSourcesRevision: 0 });
     const held = components.database;
-    const transfersDb = new Database(path.join(root, "data", "transfers.sqlite"));
+    const transfersDb = new Database(path.join(root, "data", "konae.sqlite"), { readwrite: true });
     try {
       transfersDb.exec(`CREATE TRIGGER refuse_component_cleanup BEFORE DELETE ON transfers WHEN OLD.id='${held}' BEGIN SELECT RAISE(ABORT, 'injected component cleanup failure'); END;`);
-      await expect(owner.call("release_apply", { planId: plan.planId })).rejects.toThrow("injected component cleanup failure");
+      const receipt = await owner.call("release_apply", { planId: plan.planId });
+      expect(transfersDb.query("SELECT COUNT(*) AS n FROM transfers WHERE id=?1").get(held)).toEqual({ n: 1 });
+      expect((await owner.call<{ deployment: { id: string } }>("project_inspect", { projectId: targetId })).deployment.id).toBe(targetId);
       for (const transferId of [releaseUpload.transferId, ...Object.values(components)]) await owner.cancel(transferId).catch(() => {});
       transfersDb.exec("DROP TRIGGER refuse_component_cleanup");
 
-      const receipt = await owner.call("release_apply", { planId: plan.planId });
+      const blockedPath = path.join(root, "data", "transfers", held);
+      await mkdir(blockedPath);
+      try {
+        expect(await owner.call("release_apply", { planId: plan.planId })).toEqual(receipt);
+        expect(transfersDb.query("SELECT COUNT(*) AS n FROM transfers WHERE id=?1").get(held)).toEqual({ n: 1 });
+      } finally {
+        await rm(blockedPath, { recursive: true, force: true });
+      }
       expect(await owner.call("release_apply", { planId: plan.planId })).toEqual(receipt);
+      expect(transfersDb.query("SELECT revision FROM projects WHERE id=?1").get(targetId)).toEqual({ revision: 1 });
       for (const transferId of [releaseUpload.transferId, ...Object.values(components)]) {
         await expect(owner.call("transfer_status", { transferId })).rejects.toThrow("not found or expired");
         expect(await Bun.file(path.join(root, "data", "transfers", transferId)).exists()).toBe(false);
@@ -451,7 +502,7 @@ describe("chunked package", () => {
     }
     const directory = await mkdtemp(path.join(root, "export-"));
     await download(owner, exported, directory);
-    const db = new Database(path.join(root, "data", "mcp.sqlite"));
+    const db = new Database(path.join(root, "data", "konae.sqlite"), { readwrite: true });
     try {
       const rows = db.query("SELECT detail,ok FROM audit WHERE tool='package_download' AND target=?1 ORDER BY id").all(source.id) as { detail: string; ok: number }[];
       const details = (ok: number) => rows.filter((row) => row.ok === ok).map((row) => row.detail).sort();

@@ -234,7 +234,6 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
         .app_recovery
         .database(app)
         .context("The app has no S3 writer.")?;
-    let mut external = None;
     let mut connection = None;
     let mut frames = Vec::with_capacity(jobs.len());
     let mut outcomes = Vec::with_capacity(jobs.len());
@@ -257,16 +256,14 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
         }
         state.app_recovery.ensure_available(app)?;
         if connection.is_none() {
-            external = Some(runtime.block_on(database.begin_external_commit())?);
-            connection = Some(BatchConnection::open(&crate::layout::database(
-                &state.data_root,
-                app,
-            ))?);
+            let external = runtime.block_on(database.begin_external_commit())?;
+            let sqlite = BatchConnection::open(&crate::layout::database(&state.data_root, app))?;
+            connection = Some((sqlite, external));
         }
         let outcome = if job.cancelled() {
             Outcome::Cancelled
         } else {
-            let connection = connection.as_mut().expect("group connection is open");
+            let (connection, _) = connection.as_mut().expect("group connection is open");
             Outcome::Sql(connection.transaction(
                 &mut frames,
                 &job.action,
@@ -277,11 +274,14 @@ fn execute_batch(state: &AppState, app: &str, batch: &mut Batch) -> Result<Vec<O
         outcomes.push(outcome);
     }
 
-    if let Some(external) = external {
-        if !frames.is_empty() {
-            runtime.block_on(database.confirm_external_commits(frames))?;
-        }
+    if let Some((connection, external)) = connection {
+        let confirmation = if frames.is_empty() {
+            Ok(())
+        } else {
+            runtime.block_on(external.confirm_commits(frames)).map(|_| ())
+        };
         drop(connection);
+        confirmation?;
         runtime.block_on(database.verify_reader())?;
         state.app_recovery.ensure_available(app)?;
         external.finish();
@@ -317,6 +317,7 @@ impl BatchConnection {
     fn open(path: &Path) -> Result<Self> {
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        connection.pragma_update(None, "wal_autocheckpoint", 0)?;
         let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         ensure!(
             mode.eq_ignore_ascii_case("wal"),
@@ -325,7 +326,6 @@ impl BatchConnection {
         crate::app_data::restrict_app_database(&connection, Default::default())?;
 
         let capture = Rc::new(WalCapture::default());
-        // Installing the hook disables SQLite's automatic checkpoint on this connection.
         unsafe {
             ffi::sqlite3_wal_hook(
                 connection.handle(),

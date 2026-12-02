@@ -1,15 +1,14 @@
 export type SqlToken = (
   | { kind: "word"; text: string; depth: number }
-  /** A quoted identifier ("x", `x` or [x]), without its quotes. */
   | { kind: "identifier"; text: string; depth: number }
-  /** A string literal. Its contents are never read. */
   | { kind: "string"; depth: number }
-  /** Any other character that is not whitespace: `(`, `=`, `,`, `;` and so on. */
   | { kind: "symbol"; text: string; depth: number }
 ) & {
   start: number;
   end: number;
 };
+
+const asciiWhitespace = /^[ \t\n\r\f\v]$/;
 
 export function sqlTokens(sql: string): SqlToken[] {
   const tokens: SqlToken[] = [];
@@ -44,9 +43,6 @@ export function sqlTokens(sql: string): SqlToken[] {
       tokens.push(char === "'" ? { kind: "string", depth, ...span } : { kind: "identifier", text, depth, ...span });
       index = end + 1;
     } else if (/[A-Za-z_\u0080-\uffff]/.test(char)) {
-      // SQLite reads every character at or above U+0080 as part of an
-      // identifier, so `éwhere` or `t\u00a0WHERE` is one name, never a WHERE.
-      // This branch comes before the whitespace one for that reason.
       const match = /^[A-Za-z_\u0080-\uffff][A-Za-z0-9_$\u0080-\uffff]*/.exec(sql.slice(index))![0];
       tokens.push({ kind: "word", text: match, depth, start: index, end: index + match.length });
       index += match.length;
@@ -54,7 +50,7 @@ export function sqlTokens(sql: string): SqlToken[] {
       const match = /^[0-9][0-9A-Za-z_.]*/.exec(sql.slice(index))![0];
       tokens.push({ kind: "symbol", text: match, depth, start: index, end: index + match.length });
       index += match.length;
-    } else if (/\s/.test(char)) {
+    } else if (asciiWhitespace.test(char)) {
       index += 1;
     } else {
       if (char === ")") depth = Math.max(0, depth - 1);

@@ -26,27 +26,9 @@ impl PublicationHeaders {
     }
 }
 
-/// The policy for a response from an app host, given the hash sources of its
-/// inline scripts.
-///
-/// Styles allow `'unsafe-inline'` because apps write `style="..."` attributes
-/// through `innerHTML` and inline a `<style>` block; a hash cannot cover a
-/// generated attribute. The starter templates load their fonts from Google
-/// Fonts, so those two hosts are the only foreign origins. Images and media
-/// accept `blob:` and `data:` so a page can show bytes it built itself, such
-/// as a preview before upload, and apps keep small inline copies of images. `connects` are the
-/// origins the manifest's `connects` adds to connect-src (ADR-0013).
 pub fn app_policy(script_hashes: &[String], connects: &[String]) -> String {
-    let mut script = String::from("'self'");
-    for hash in script_hashes {
-        script.push(' ');
-        script.push_str(hash);
-    }
-    let mut connect = String::from("'self'");
-    for origin in connects {
-        connect.push(' ');
-        connect.push_str(origin);
-    }
+    let script = same_origin_sources(script_hashes);
+    let connect = same_origin_sources(connects);
     format!(
         "default-src 'self'; script-src {script}; \
          style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
@@ -57,14 +39,8 @@ pub fn app_policy(script_hashes: &[String], connects: &[String]) -> String {
     )
 }
 
-/// The policy for an HTML page the Kernel serves on the editor host, such as
-/// owner sign-in.
 pub fn platform_page_policy(script_hashes: &[String]) -> String {
-    let mut script = String::from("'self'");
-    for hash in script_hashes {
-        script.push(' ');
-        script.push_str(hash);
-    }
+    let script = same_origin_sources(script_hashes);
     format!(
         "default-src 'self'; script-src {script}; style-src 'self' 'unsafe-inline'; \
          img-src 'self' data:; connect-src 'self'; form-action 'self'; \
@@ -72,27 +48,30 @@ pub fn platform_page_policy(script_hashes: &[String]) -> String {
     )
 }
 
-/// The policy for anything else on the editor host: JSON, errors and
-/// discovery documents load nothing and may not be framed.
-pub const PLATFORM_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
-
-/// The HSTS value. `includeSubDomains` makes a browser that visited the
-/// installation's own host use HTTPS for app hosts under it before their
-/// first visit. There is no `preload`, which is the operator's decision.
-pub const HSTS: &str = "max-age=31536000; includeSubDomains";
-
-/// The HSTS value on a custom domain. The owner's other names under it are
-/// not the installation's to put on HTTPS, so it has no `includeSubDomains`.
-pub const HSTS_ALIAS: &str = "max-age=31536000";
-
-/// Whether the installation is served over HTTPS, by the same rule that picks
-/// the `__Host-` cookie names.
-pub fn https(state: &AppState) -> bool {
-    state.public_origin.starts_with("https://")
-        || state.own_origins.iter().any(|origin| origin.starts_with("https://"))
+fn same_origin_sources(additional: &[String]) -> String {
+    let mut sources = String::from("'self'");
+    for source in additional {
+        sources.push(' ');
+        sources.push_str(source);
+    }
+    sources
 }
 
-/// The HSTS value for a request, or none over plain HTTP.
+pub const PLATFORM_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
+
+pub const HSTS: &str = "max-age=31536000; includeSubDomains";
+
+pub const HSTS_ALIAS: &str = "max-age=31536000";
+
+pub fn https(state: &AppState) -> bool {
+    uses_https(&state.public_origin, state.own_origins.iter().map(String::as_str))
+}
+
+pub fn uses_https<'a>(public_origin: &str, additional_origins: impl IntoIterator<Item = &'a str>) -> bool {
+    public_origin.starts_with("https://")
+        || additional_origins.into_iter().any(|origin| origin.starts_with("https://"))
+}
+
 pub fn hsts(state: &AppState, headers: &HeaderMap) -> Option<&'static str> {
     if !https(state) {
         return None;
@@ -100,14 +79,6 @@ pub fn hsts(state: &AppState, headers: &HeaderMap) -> Option<&'static str> {
     Some(if crate::domain::is_alias_request(state, headers) { HSTS_ALIAS } else { HSTS })
 }
 
-/// The CSP hash source of every inline `<script>` in an HTML document.
-///
-/// The scan follows the HTML tokenizer closely enough for documents the
-/// Kernel serves: a script element starts at `<script` followed by a space,
-/// `/` or `>`, its start tag ends at the first `>` outside a quoted attribute
-/// value, and its text ends at the next `</script`. The browser hashes the
-/// text after it turns CRLF and lone CR into LF, so the scan does the same.
-/// A script with `src` has no text and adds nothing.
 pub fn inline_script_hashes(html: &[u8]) -> Vec<String> {
     let mut hashes = Vec::new();
     let mut cursor = 0;
@@ -174,11 +145,6 @@ fn normalize_newlines(text: &[u8]) -> Vec<u8> {
     output
 }
 
-/// Whether a request's `Origin` belongs to an app rather than to the editor
-/// host. A deployment hostname always counts. Any other host under the app
-/// suffix counts too unless it is the installation's public or MCP host, or a
-/// local editor name on a local installation, so a deleted app's cached page
-/// gains nothing either.
 pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     let Some(origin) = headers.get(header::ORIGIN).and_then(|value| value.to_str().ok()) else {
         return false;
@@ -189,7 +155,6 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     let configured = |value: &str| url::Url::parse(value).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
     let public = configured(&state.public_origin);
     let own = state.own_origins.iter().filter_map(|origin| configured(origin)).any(|own| own == host);
-    // A stored record on an installation host does not make that host an app.
     let installation = public.as_deref() == Some(host.as_str()) || own;
     if installation {
         return false;
@@ -197,9 +162,6 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     if state.deployments.read().await.contains_key(&host) || crate::domain::claimed(state, &host) {
         return true;
     }
-    // The path host is `<domain>`, which holds the path addresses and the home.
-    // With `KONAE_DOMAIN=localhost` it is the bare `localhost`, so it is
-    // an app origin before the local-editor names below are checked.
     if crate::path::path_host(state).as_deref() == Some(host.as_str()) {
         return true;
     }
@@ -211,61 +173,64 @@ pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
     !suffix.is_empty() && host.ends_with(&format!(".{suffix}"))
 }
 
-/// Adds the isolation headers to every response.
 pub async fn headers(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let deployment = deployment_for_request(&state, request.headers(), request.uri().path()).await;
-    let mut app = deployment.is_some();
-    let mut private = deployment.as_ref().is_some_and(crate::is_private);
-    let mut seo_off = deployment.as_ref().is_some_and(|deployment| !crate::modules::is_on(&deployment.modules, "seo"));
-    if state.execution_mode.is_test() && app {
+    let publication = deployment_for_request(&state, request.headers(), request.uri().path()).await
+        .map(|deployment| PublicationHeaders::from_deployment(&state, &deployment));
+    if state.execution_mode.is_test() && publication.is_some() {
         request.headers_mut().remove(header::IF_NONE_MATCH);
     }
-    let mut connects = if state.execution_mode.is_test() { Vec::new() } else { deployment.map(|deployment| crate::calls::connects(&deployment.manifest)).unwrap_or_default() };
     let hsts = hsts(&state, request.headers());
-    let response = next.run(request).await;
-    let (mut parts, body) = response.into_parts();
-    if let Some(snapshot) = parts.extensions.remove::<PublicationHeaders>() {
-        app = true;
-        private = snapshot.private;
-        seo_off = snapshot.seo_off;
-        connects = snapshot.connects;
+    let mut response = next.run(request).await;
+    let publication = response.extensions_mut().remove::<PublicationHeaders>().or(publication);
+    let noindex = publication.as_ref().is_none_or(|snapshot| snapshot.private || snapshot.seo_off);
+    let (mut response, noindex) = match content_policy(response, publication.as_ref()).await {
+        Ok(response) => (response, noindex),
+        Err(_) => (platform_error(StatusCode::INTERNAL_SERVER_ERROR, "Page is too large to serve."), true),
+    };
+    isolate_response(response.headers_mut(), hsts, noindex);
+    response
+}
+
+pub(super) fn platform_error(status: StatusCode, message: &str) -> Response {
+    let mut response = error(status, message);
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(PLATFORM_POLICY));
+    response
+}
+
+pub(super) fn isolate_response(headers: &mut HeaderMap, hsts: Option<&'static str>, noindex: bool) {
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if noindex {
+        headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
+    if let Some(hsts) = hsts {
+        headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static(hsts));
+    }
+}
+
+async fn content_policy(response: Response, publication: Option<&PublicationHeaders>) -> Result<Response, axum::Error> {
+    if response.headers().contains_key(header::CONTENT_SECURITY_POLICY) || response.status() == StatusCode::NOT_MODIFIED {
+        return Ok(response);
+    }
+    let (mut parts, body) = response.into_parts();
     let html = parts
         .headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.to_ascii_lowercase().starts_with("text/html"));
-    // A 304 has no body to hash, and a browser replaces the stored headers
-    // with the ones a 304 sends, so a policy here would drop the page's
-    // inline-script hashes. The page keeps the policy it arrived with.
-    let body = if parts.headers.contains_key(header::CONTENT_SECURITY_POLICY) || parts.status == StatusCode::NOT_MODIFIED {
-        body
-    } else if html {
-        let (hashes, body) = match axum::body::to_bytes(body, MAX_HASHED_HTML).await {
-            Ok(bytes) => (inline_script_hashes(&bytes), Body::from(bytes)),
-            Err(_) => {
-                let mut response = error(StatusCode::INTERNAL_SERVER_ERROR, "Page is too large to serve.");
-                response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
-                return response;
-            }
-        };
-        let policy = if app { app_policy(&hashes, &connects) } else { platform_page_policy(&hashes) };
-        parts.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&policy).unwrap());
-        body
+    let (hashes, body) = if html {
+        let bytes = axum::body::to_bytes(body, MAX_HASHED_HTML).await?;
+        (inline_script_hashes(&bytes), Body::from(bytes))
     } else {
-        let policy = if app { app_policy(&[], &connects) } else { PLATFORM_POLICY.to_owned() };
-        parts.headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&policy).unwrap());
-        body
+        (Vec::new(), body)
     };
-    parts.headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    parts.headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    if !app || private || (app && seo_off) {
-        parts.headers.insert("x-robots-tag", HeaderValue::from_static("noindex"));
-    }
-    if let Some(hsts) = hsts {
-        parts.headers.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static(hsts));
-    }
-    Response::from_parts(parts, body)
+    let policy = match publication {
+        Some(snapshot) => HeaderValue::from_str(&app_policy(&hashes, &snapshot.connects)).unwrap(),
+        None if html => HeaderValue::from_str(&platform_page_policy(&hashes)).unwrap(),
+        None => HeaderValue::from_static(PLATFORM_POLICY),
+    };
+    parts.headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    Ok(Response::from_parts(parts, body))
 }
 
 #[cfg(test)]
@@ -275,7 +240,7 @@ mod tests {
     #[tokio::test]
     async fn an_oversized_html_error_is_not_indexed_for_a_public_response() {
         let root = std::env::temp_dir().join(format!("konae-security-large-{}", uuid::Uuid::new_v4()));
-        let state = AppState::for_test(&root);
+        let state = AppState { public_origin: "https://public.example".into(), ..AppState::for_test(&root) };
         let app = axum::Router::new().route("/large", axum::routing::get(|| async {
             ([(header::CONTENT_TYPE, "text/html")], Body::from(vec![b'x'; MAX_HASHED_HTML + 1]))
         })).layer(axum::middleware::from_fn_with_state(state.clone(), headers)).with_state(state);
@@ -284,6 +249,10 @@ mod tests {
         let response = app.oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(response.headers()["x-robots-tag"], "noindex");
+        assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], PLATFORM_POLICY);
+        assert_eq!(response.headers()[header::STRICT_TRANSPORT_SECURITY], HSTS);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

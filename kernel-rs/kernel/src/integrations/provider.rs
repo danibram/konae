@@ -4,10 +4,7 @@ use crate::*;
 use base64::Engine;
 use ring::hmac;
 
-/// How long a delivery that carries no timestamp, or a Svix id, is remembered.
-/// Providers that retry with the same body stop within this time.
 pub const DELIVERY_MEMORY_SECONDS: u64 = 72 * 60 * 60;
-/// The Svix timestamp window, as Svix's own libraries use.
 pub const SVIX_WINDOW_SECONDS: u64 = 300;
 const MAX_WINDOW_SECONDS: u64 = 3600;
 const MAX_PROVIDER_TAGS: usize = 4;
@@ -36,6 +33,13 @@ pub enum Scheme {
     Svix,
 }
 
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignatureBinding {
+    pub header: String,
+    pub secret: String,
+    pub scheme: Scheme,
+}
 
 fn scheme_keys(scheme: &str) -> &'static [&'static str] {
     match scheme {
@@ -96,11 +100,7 @@ fn quoted_choices(keys: &[&str]) -> String {
     }
 }
 
-/// Parses a route's `signature`. A `provider` names a row of the preset table
-/// and takes only a `secret` beside it; it then parses as the long form that
-/// row spells. Returns the header the scheme reads its MAC from, the secret's
-/// name and the scheme.
-pub fn signature(name: &str, method: &str, value: &Value) -> Result<(String, String, Scheme), Refusal> {
+pub fn signature(name: &str, method: &str, value: &Value) -> Result<SignatureBinding, Refusal> {
     let record = value.as_object().ok_or_else(|| refuse("route.invalid", format!("Action {name} has an invalid http binding.")))?;
     let Some(provider) = record.get("provider") else { return long_form(name, method, record) };
     let table = presets();
@@ -125,7 +125,7 @@ pub fn signature(name: &str, method: &str, value: &Value) -> Result<(String, Str
     long_form(name, method, &expanded)
 }
 
-fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) -> Result<(String, String, Scheme), Refusal> {
+fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) -> Result<SignatureBinding, Refusal> {
     let scheme = match record.get("scheme") {
         None => "konae",
         Some(Value::String(scheme)) if ["konae", "hmac-body", "timestamped", "svix"].contains(&scheme.as_str()) => scheme.as_str(),
@@ -145,7 +145,7 @@ fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) 
         problems.push(refuse("signature.provider-on-get", format!(
             "Action {name} binds GET, so its signature must use the konae scheme. A provider's scheme signs a POST body."
         )));
-        return Err(Refusal::join(problems));
+        return Err(Refusal::join(problems).expect("GET with a provider signature has a refusal"));
     }
     let header = if scheme == "svix" {
         Some("svix-signature")
@@ -223,10 +223,13 @@ fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) 
         "svix" => Some(Scheme::Svix),
         _ => Some(Scheme::Konae),
     };
-    match (header, secret, parsed) {
-        (Some(header), Some(secret), Some(parsed)) if problems.is_empty() => Ok((header.to_owned(), secret.to_owned(), parsed)),
-        _ => Err(Refusal::join(problems)),
+    if let Some(refusal) = Refusal::join(problems) {
+        return Err(refusal);
     }
+    let (Some(header), Some(secret), Some(scheme)) = (header, secret, parsed) else {
+        unreachable!("Incomplete signature bindings have a refusal")
+    };
+    Ok(SignatureBinding { header: header.to_owned(), secret: secret.to_owned(), scheme })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -235,8 +238,6 @@ pub enum Step {
     Index(usize),
 }
 
-/// `$` and then one to 16 steps, each `.name` with letters, digits, `_` and
-/// `-`, or `[index]` with a number below 1000 written without leading zeros.
 pub fn json_path(path: &str) -> Option<Vec<Step>> {
     if path.len() > MAX_PATH_LENGTH {
         return None;
@@ -267,8 +268,6 @@ pub fn json_path(path: &str) -> Option<Vec<Step>> {
     (!steps.is_empty() && steps.len() <= MAX_PATH_STEPS).then_some(steps)
 }
 
-/// Parses a route's `fields`: input keys in sorted order, each an input
-/// binding of the action, each mapped to a JSON path.
 pub fn fields(name: &str, method: &str, action: &ActionDefinition, value: &Value) -> Result<Vec<(String, Vec<Step>)>, Refusal> {
     if method == "GET" {
         return Err(refuse("route.fields-on-get", format!("Action {name} binds GET, so it cannot declare fields. Fields read a POST body.")));
@@ -300,10 +299,6 @@ fn at<'a>(body: &'a Value, steps: &[Step]) -> Option<&'a Value> {
     })
 }
 
-/// The action input a route with `fields` reads from a POST body: each input
-/// binding takes the value at its path when `fields` names it, else the body's
-/// key of its name. Every other key of the body is left out. A body that is
-/// not an object goes on as it is, for the binding check to refuse.
 pub fn project(fields: &[(String, Vec<Step>)], action: &ActionDefinition, body: &Value) -> Value {
     let Some(object) = body.as_object() else { return body.clone() };
     let mut input = serde_json::Map::new();
@@ -327,7 +322,6 @@ pub enum Delivery {
     Stale,
 }
 
-/// The HMAC key of a Svix signing secret: the base64 after `whsec_`.
 pub fn svix_key(secret: &str) -> Option<Vec<u8>> {
     let encoded = secret.strip_prefix("whsec_").unwrap_or(secret);
     base64::engine::general_purpose::STANDARD.decode(encoded).ok().filter(|key| !key.is_empty())
@@ -341,8 +335,6 @@ fn first_match(key: &hmac::Key, message: &[u8], tags: &[Vec<u8>]) -> Option<Stri
     tags.iter().find(|tag| hmac::verify(key, message, tag).is_ok()).map(hex::encode)
 }
 
-/// Checks a provider's signature on a POST body. `header` reads one request
-/// header by its lowercase name. `now` is in Unix seconds.
 pub fn verify(scheme: &Scheme, signature_header: &str, secret: &str, header: &dyn Fn(&str) -> Option<String>, body: &[u8], now: u64) -> Delivery {
     match scheme {
         Scheme::Konae => Delivery::Invalid,
@@ -437,8 +429,6 @@ fn deliveries_table(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Records a delivery on `path`. `false` when it is already recorded and has
-/// not expired, which is a replay. Expired entries are pruned on the way.
 pub fn claim(db: &Connection, path: &str, key: &str, expires: u64, now: u64) -> Result<bool> {
     deliveries_table(db)?;
     db.execute("DELETE FROM route_deliveries WHERE expires_at < ?1", [now as i64])?;
@@ -449,8 +439,6 @@ pub fn claim(db: &Connection, path: &str, key: &str, expires: u64, now: u64) -> 
     Ok(inserted == 1)
 }
 
-/// Forgets a delivery whose action did not succeed, so the provider's retry
-/// of the same delivery runs instead of answering `replayed-signature`.
 pub fn release(db: &Connection, path: &str, key: &str) -> Result<()> {
     deliveries_table(db)?;
     db.execute("DELETE FROM route_deliveries WHERE path=?1 AND key=?2", rusqlite::params![path, key])?;
@@ -466,7 +454,7 @@ mod tests {
     }
 
     fn scheme_of(declaration: &Value) -> (String, Scheme) {
-        let (header, _, scheme) = signature("hooks.receive", "POST", declaration).unwrap();
+        let SignatureBinding { header, scheme, .. } = signature("hooks.receive", "POST", declaration).unwrap();
         (header, scheme)
     }
 

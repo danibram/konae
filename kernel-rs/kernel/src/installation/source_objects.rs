@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,12 +34,7 @@ pub(super) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     Ok(())
 }
 
-/// The caller commits this reference in the same transaction as its revision.
-/// Only references returned after a completed upload may enter this table.
-pub fn set_reference(db: &Connection, id: &str, kind: &str, reference: Option<&str>) -> Result<()> {
-    let Some(reference) = reference else {
-        return Ok(());
-    };
+fn set_reference(db: &Transaction<'_>, id: &str, kind: &str, reference: &str) -> Result<()> {
     ensure!(
         crate::runtime::valid_app_id(id),
         "Invalid source version app ID."
@@ -80,6 +75,18 @@ async fn capture_version(root: &Path, id: &str) -> Result<Version> {
         "Invalid source version app ID."
     );
     let source = sources::read(root, id).await?;
+    let (settings, installed) = capture_metadata(root, id).await?;
+    let version = Version {
+        version: 1,
+        settings,
+        source,
+        installed,
+    };
+    validate(&version, id)?;
+    Ok(version)
+}
+
+async fn capture_metadata(root: &Path, id: &str) -> Result<(Settings, Option<Installed>)> {
     let settings = sources::settings_for_export(root, id).await?;
     let installed = match tokio::fs::read(layout::record(root, id)).await {
         Ok(bytes) => {
@@ -90,14 +97,7 @@ async fn capture_version(root: &Path, id: &str) -> Result<Version> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    let version = Version {
-        version: 1,
-        settings,
-        source,
-        installed,
-    };
-    validate(&version, id)?;
-    Ok(version)
+    Ok((settings, installed))
 }
 
 fn validate(version: &Version, id: &str) -> Result<()> {
@@ -127,13 +127,47 @@ fn validate(version: &Version, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Uploads all source bytes and settings before the caller confirms any revision.
-/// Local installations keep their existing folder write path.
-pub async fn capture(root: &Path, id: &str) -> Result<Option<String>> {
+pub struct CapturedSource {
+    app: String,
+    reference: String,
+}
+
+impl CapturedSource {
+    pub(crate) fn into_reference(self) -> String {
+        self.reference
+    }
+}
+
+pub async fn capture(root: &Path, id: &str) -> Result<Option<CapturedSource>> {
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(None);
     };
-    Ok(Some(capture_configured(root, id, &config).await?))
+    Ok(Some(CapturedSource {
+        app: id.to_owned(),
+        reference: capture_configured(root, id, &config).await?,
+    }))
+}
+
+pub fn record_draft(tx: &Transaction<'_>, source: Option<&CapturedSource>) -> Result<()> {
+    if let Some(source) = source {
+        set_reference(tx, &source.app, "draft", &source.reference)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn record_versions(
+    tx: &Transaction<'_>,
+    id: &str,
+    draft: Option<&str>,
+    released: Option<&str>,
+) -> Result<()> {
+    if let Some(draft) = draft {
+        set_reference(tx, id, "draft", draft)?;
+    }
+    if let Some(released) = released {
+        set_reference(tx, id, "released", released)?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn capture_configured(root: &Path, id: &str, config: &StorageConfig) -> Result<String> {
@@ -141,15 +175,13 @@ pub(crate) async fn capture_configured(root: &Path, id: &str, config: &StorageCo
     config.repository("installation")?.put_source_object(&serde_json::to_vec(&version)?).await
 }
 
-/// Preserves settings changes without changing the last published source reference.
-/// The caller holds the project's write lock through capture and confirmation.
 pub async fn preserve(root: &Path, id: &str) -> Result<()> {
     let Some(reference) = capture(root, id).await? else {
         return Ok(());
     };
     let mut db = database::open(root)?;
     let tx = db.transaction()?;
-    set_reference(&tx, id, "draft", Some(&reference))?;
+    record_draft(&tx, Some(&reference))?;
     tx.commit()?;
     Ok(())
 }
@@ -159,7 +191,6 @@ pub struct ConfigurationReferences {
     pub(crate) released: Option<String>,
 }
 
-/// Uploads configuration with each version's own source bytes before its app cut.
 pub async fn capture_configuration(
     root: &Path,
     id: &str,
@@ -196,13 +227,12 @@ fn configured_release(draft: &Version, previous: Option<Version>) -> Result<Vers
         source: previous
             .map(|version| version.source)
             .unwrap_or_else(|| draft.source.clone()),
-        installed: serde_json::from_value(serde_json::to_value(&draft.installed)?)?,
+        installed: draft.installed.clone(),
     };
     released_document(&released)?;
     Ok(released)
 }
 
-/// Commits both references after the app cut has confirmed its configuration.
 pub fn confirm_configuration(
     root: &Path,
     id: &str,
@@ -213,8 +243,7 @@ pub fn confirm_configuration(
     };
     let mut db = database::open(root)?;
     let tx = db.transaction()?;
-    set_reference(&tx, id, "draft", Some(&references.draft))?;
-    set_reference(&tx, id, "released", references.released.as_deref())?;
+    record_versions(&tx, id, Some(&references.draft), references.released.as_deref())?;
     tx.commit()?;
     Ok(())
 }
@@ -228,6 +257,64 @@ async fn load(config: &StorageConfig, id: &str, reference: &str) -> Result<Versi
         serde_json::from_slice(&bytes).context("Saved source version is malformed.")?;
     validate(&version, id)?;
     Ok(version)
+}
+
+pub(crate) async fn verify_publication(
+    config: &StorageConfig,
+    candidate_root: &Path,
+    id: &str,
+    sources_digest: &str,
+    draft: &str,
+    released: &str,
+) -> Result<()> {
+    let (settings, installed) = capture_metadata(candidate_root, id).await?;
+    let draft_version = load(config, id, draft).await?;
+    check_candidate(&settings, installed.as_ref(), &draft_version)?;
+    let source = draft_version.source.as_ref().context("Saved draft source files are unavailable.")?;
+    let directories = source["directories"].as_array().context("Invalid source directories.")?;
+    ensure!(
+        source_digest(source)? == sources_digest
+            && settings.directories.iter().all(|path|
+                directories.iter().any(|entry| entry.as_str() == Some(path.as_str()))
+            ),
+        "Saved draft sources do not match the confirmed app cut."
+    );
+    if draft == released {
+        released_document(&draft_version)?;
+    } else {
+        let released_version = load(config, id, released).await?;
+        check_candidate(&settings, installed.as_ref(), &released_version)?;
+        released_document(&released_version)?;
+    }
+    Ok(())
+}
+
+fn check_candidate(settings: &Settings, installed: Option<&Installed>, version: &Version) -> Result<()> {
+    let mut observed_settings = version.settings.clone();
+    let mut observed_installed = version.installed.clone();
+    if settings.released.as_ref().is_some_and(|release| release.artifact_digest.is_none()) {
+        if let Some(release) = observed_settings.released.as_mut() {
+            release.artifact_digest = None;
+        }
+        if let Some(release) = observed_installed.as_mut().and_then(|record| record.released.as_mut()) {
+            release.artifact_digest = None;
+        }
+    }
+    ensure!(
+        serde_json::to_value(settings)? == serde_json::to_value(observed_settings)?
+            && serde_json::to_value(installed)? == serde_json::to_value(observed_installed)?,
+        "Saved source version does not match the confirmed publication."
+    );
+    Ok(())
+}
+
+fn source_digest(document: &Value) -> Result<String> {
+    let files = sources::decode_document(document)?;
+    Ok(sources::digest(
+        files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+    ))
 }
 
 fn draft_settings_with_recovered_publication(
@@ -299,8 +386,6 @@ async fn restore(root: &Path, id: &str, version: &Version) -> Result<()> {
     sources::materialize_version(root, id, version.source.as_ref(), &settings, installed).await
 }
 
-/// Materializes the confirmed draft before an editor reads or changes its files.
-/// This does not select the draft as a release or apply its schema.
 pub async fn materialize(root: &Path, id: &str) -> Result<()> {
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(());
@@ -328,8 +413,6 @@ pub async fn materialize(root: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Restores sources after app database recovery and before deployment loading.
-/// Every published reference is checked even when the editor opens a newer draft.
 pub async fn restore_all(root: &Path) -> Result<()> {
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(());
@@ -358,7 +441,6 @@ pub async fn restore_all(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Returns the published source document for rebuilding without replacing a draft.
 pub async fn read_released(root: &Path, id: &str) -> Result<Option<Value>> {
     load_released(root, id)
         .await?
@@ -382,8 +464,6 @@ async fn load_released(root: &Path, id: &str) -> Result<Option<Version>> {
     }
 }
 
-/// Writes published sources to a new build folder without changing the saved draft.
-/// The folder contains konae.json and app/, including declared package lockfiles.
 pub async fn write_released(root: &Path, id: &str, destination: &Path) -> Result<PathBuf> {
     let destination = export_destination(destination)?;
     let apps = root.canonicalize()?.join("apps");
@@ -429,6 +509,7 @@ async fn write_released_version(version: &Version, destination: &Path) -> Result
     settings.signup_policy = released.signup_policy.clone();
     settings.sign_in_methods = released.sign_in_methods.clone();
     settings.contact_email = released.contact_email.clone();
+    settings.directories = serde_json::from_value(source["directories"].clone())?;
     let destination = export_destination(destination)?;
     tokio::fs::create_dir(&destination).await.context("Choose a new directory for the published sources. Existing directories are never replaced.")?;
     let staging = destination.join(format!(".sources-{}", uuid::Uuid::new_v4()));
@@ -463,16 +544,12 @@ fn released_document(version: &Version) -> Result<Value> {
         .released
         .as_ref()
         .context("Source version has no published settings.")?;
-    let mut source = version
+    let source = version
         .source
-        .clone()
+        .as_ref()
         .context("Published source files are unavailable.")?;
-    let files = sources::decode_document(&source)?;
-    let digest = sources::digest(
-        files
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-    );
+    let mut source = sources::normalize_document(source)?;
+    let digest = source_digest(&source)?;
     ensure!(
         installed.source_digest.as_deref() == Some(digest.as_str()),
         "The saved source files do not match their published version."
@@ -484,8 +561,6 @@ fn released_document(version: &Version) -> Result<Value> {
     Ok(source)
 }
 
-/// Enrolls existing folders only when their published source bytes are available.
-/// A draft cannot stand in for the missing sources of a different release.
 pub async fn bootstrap_all(root: &Path) -> Result<()> {
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(());
@@ -503,10 +578,12 @@ pub(crate) async fn capture_conversion_draft(root: &Path, id: &str, config: &Sto
         install(&db)?;
         if reference(&db, id, "draft")?.is_some() { return Ok(()); }
     }
-    let bytes = serde_json::to_vec(&capture_version(root, id).await?)?;
-    let reference = config.repository("installation")?.put_source_object(&bytes).await?;
-    let db = database::open(root)?;
-    set_reference(&db, id, "draft", Some(&reference))
+    let reference = capture_configured(root, id, config).await?;
+    let mut db = database::open(root)?;
+    let tx = db.transaction()?;
+    set_reference(&tx, id, "draft", &reference)?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, recovered_app: Option<&str>) -> Result<()> {
@@ -531,12 +608,7 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
                 .source
                 .as_ref()
                 .context("Published app has no source files to enroll.")?;
-            let files = sources::decode_document(source)?;
-            let digest = sources::digest(
-                files
-                    .iter()
-                    .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
-            );
+            let digest = source_digest(source)?;
             ensure!(
                 installed.source_digest.as_deref() == Some(digest.as_str()),
                 "App {id} has a saved draft that differs from its published source version. Recover its published sources before enabling S3 storage."
@@ -565,17 +637,15 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
         };
         let mut db = database::open(root)?;
         let tx = db.transaction()?;
-        set_reference(&tx, &id, "draft", Some(&draft))?;
+        set_reference(&tx, &id, "draft", &draft)?;
         if published {
-            set_reference(&tx, &id, "released", Some(&released))?;
+            set_reference(&tx, &id, "released", &released)?;
         }
         tx.commit()?;
     }
     Ok(())
 }
 
-/// Completes source references in a staged historical restore before activation.
-/// Existing references retain their historical versions after object verification.
 pub async fn preserve_historical(root: &Path) -> Result<()> {
     let Some(config) = StorageConfig::from_env()? else {
         return Ok(());
@@ -622,10 +692,10 @@ pub async fn preserve_historical(root: &Path) -> Result<()> {
         let mut db = database::open(root)?;
         let tx = db.transaction()?;
         if draft.is_none() {
-            set_reference(&tx, &id, "draft", Some(&reference))?;
+            set_reference(&tx, &id, "draft", &reference)?;
         }
         if published && released.is_none() {
-            set_reference(&tx, &id, "released", Some(&reference))?;
+            set_reference(&tx, &id, "released", &reference)?;
         }
         tx.commit()?;
     }
@@ -826,17 +896,45 @@ mod tests {
         tokio::fs::remove_dir_all(recovered).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_source_save_captures_the_new_metadata_before_confirming_the_revision() {
+        let root = root();
+        let id = "app_legacy_source";
+        let mut next = seed(&root, id).await;
+        let legacy = layout::private(&root, id).join("sources.json");
+        tokio::fs::write(&legacy, br#"{"name":"Legacy draft","directories":["legacy-empty"]}"#)
+            .await
+            .unwrap();
+        next["name"] = json!("New draft");
+        next["files"]["index.html"] = json!("New bytes");
+
+        sources::write_with_confirmation(&root, id, &next, async {
+            let captured = capture_version(&root, id).await?;
+            assert_eq!(captured.settings.name, "New draft");
+            let source = captured.source.unwrap();
+            assert_eq!(source["name"], "New draft");
+            assert_eq!(source["files"]["index.html"], "New bytes");
+            assert_eq!(source["directories"], next["directories"]);
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(!legacy.exists());
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
     #[test]
     fn failed_revision_commit_keeps_both_references_and_rejects_stale_revision() {
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE projects(id TEXT PRIMARY KEY, sources INTEGER); INSERT INTO projects VALUES('app_refs',3);").unwrap();
         let old = "a".repeat(64);
-        let new = "b".repeat(64);
-        set_reference(&db, "app_refs", "draft", Some(&old)).unwrap();
-        set_reference(&db, "app_refs", "released", Some(&old)).unwrap();
+        let new = CapturedSource { app: "app_refs".into(), reference: "b".repeat(64) };
+        let tx = db.transaction().unwrap();
+        record_versions(&tx, "app_refs", Some(&old), Some(&old)).unwrap();
+        tx.commit().unwrap();
         {
             let tx = db.transaction().unwrap();
-            set_reference(&tx, "app_refs", "draft", Some(&new)).unwrap();
+            record_draft(&tx, Some(&new)).unwrap();
             assert_eq!(
                 tx.execute(
                     "UPDATE projects SET sources=4 WHERE id='app_refs' AND sources=2",
@@ -853,7 +951,7 @@ mod tests {
         db.execute_batch("CREATE TRIGGER refuse_revision BEFORE UPDATE ON projects BEGIN SELECT RAISE(ABORT,'injected revision failure'); END;").unwrap();
         {
             let tx = db.transaction().unwrap();
-            set_reference(&tx, "app_refs", "draft", Some(&new)).unwrap();
+            record_versions(&tx, &new.app, Some(&new.reference), Some(&new.reference)).unwrap();
             assert!(
                 tx.execute("UPDATE projects SET sources=4 WHERE id='app_refs'", [])
                     .is_err()
@@ -1054,6 +1152,7 @@ mod tests {
         let old = capture_version(&root, id).await.unwrap();
         source["files"]["index.html"] = json!("draft page");
         source["files"]["schema.sql"] = json!("DROP TABLE published;");
+        source["directories"] = json!(["draft-only"]);
         sources::write(&root, id, &source).await.unwrap();
         let settings = Settings::read(&root, id).unwrap();
         let installed =
@@ -1068,6 +1167,15 @@ mod tests {
         assert!(configured_release(&draft, None).is_err());
         let released = configured_release(&draft, Some(old)).unwrap();
         let document = released_document(&released).unwrap();
+        let output = root.join("rebuild");
+        write_released_version(&released, &output).await.unwrap();
+        let exported: Value = serde_json::from_slice(
+            &std::fs::read(output.join(layout::SETTINGS_FILE)).unwrap(),
+        ).unwrap();
+        assert_eq!(exported["directories"], document["directories"]);
+        assert!(output.join("app/empty/nested").is_dir());
+        assert!(!output.join("app/draft-only").exists());
+        assert_eq!(draft.settings.directories, ["draft-only"]);
         assert_eq!(document["files"]["index.html"], "released page");
         assert_eq!(
             document["files"]["schema.sql"],

@@ -39,11 +39,11 @@
       <div class="chapter-heading reveal">
         <p class="eyebrow">System architecture</p>
         <h2 id="modules-heading">All modules in one Kernel</h2>
-        <p>The map shows the running Kernel and proposed additions. Registered modules own their operations, data tables and access rules. Shared services handle app transactions, publication and background work.</p>
+        <p>The map shows how the running Kernel handles owner operations and serves apps. Registered modules own their operations, data tables and access rules. Shared services handle app transactions, publication and background work.</p>
       </div>
       <p><a href="kernel-architecture.svg" target="_blank" rel="noopener">Open the full diagram to zoom</a></p>
       <div class="complete-map" tabindex="0" role="region" aria-label="Complete architecture diagram, scroll horizontally to inspect">
-        <img src="kernel-architecture.svg" alt="Konae owner tools publish through the Gate and a module registry with data inventories. HTTP, MCP, Functions, cron and schedules enter a shared app and release context. The Kernel holds Auth, Actions, Page, HTTP, Calls, Files, Functions and SEO. Registered tables and export components pass through migration and app export. A bounded dispatcher recovers work and calls the Calls and Notify handlers. Documents, file intake, FTPS and Typst remain proposed. Each app keeps its own accounts, rows and access rules." />
+        <img src="kernel-architecture.svg" alt="The editor validates the Capsule in the Gate. The editor and CLI publish through Owner's MCP. The Kernel activates the Deployment, runs its modules and dispatches committed work. Each app keeps its own accounts, rows and rules." />
       </div>
       <div class="kernel-detail architecture-decisions">
         <article><h3>Module contract</h3><p>The registry names reserved tables, state versions, migrations and export components. Schema migration, SQL authorization and packages use that inventory.</p></article>
@@ -57,7 +57,7 @@
       <div class="chapter-heading reveal">
         <p class="eyebrow index">01</p>
         <h2>Two paths.<br>One way out.</h2>
-        <p>Describe a change, or edit the files. Both meet the same check. Export and Deploy take the accounts, the rows, and the rules.</p>
+        <p>Describe a change or edit the files. Both meet the same app checks. Export carries the app's accounts, rows and rules to another Kernel.</p>
       </div>
 
       <details class="editor-lanes reveal" data-lead="edit-files">

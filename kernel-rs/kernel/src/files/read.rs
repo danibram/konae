@@ -10,32 +10,53 @@ pub async fn serve_file(
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
-    if let Err(refused) = modules::require_on(&deployment.modules, "files") { return refusal_error(&refused); }
+    let files = match FileReads::open(&state, &deployment) {
+        Ok(files) => files,
+        Err(refused) => return refusal_error(&refused),
+    };
     let actor = match authenticate_deployment(&state, &deployment, &headers).await {
         Ok(actor) => actor,
         Err(response) => return response,
     };
-    let private_deployment = is_private(&deployment);
-    if private_deployment && actor.is_none() {
-        return error(StatusCode::UNAUTHORIZED, "authentication-required");
-    }
-    let _index = match super::index::lock_published_index(&state, &deployment.id).await {
-        Ok(guard) => guard,
-        Err(response) => return response,
-    };
-    let actor_id = actor.as_ref().map(|user| user.user_id.as_str());
-    let Some(metadata) = find_file_metadata(&state, &deployment.id, &id).await else {
-        return error(StatusCode::NOT_FOUND, "File not found.");
-    };
-    if !file_readable(&deployment, &metadata, actor_id) {
-        return error(StatusCode::NOT_FOUND, "File not found.");
-    }
-    file_response(&state, &deployment.id, &metadata, &headers).await
+    files.serve(FileReader::session(actor.as_ref()), &id, &headers).await
 }
 
-/// The one byte range a `Range` header asks for, as `start..end`. `None`
-/// for no header or one this path does not serve, which then gets the whole
-/// file; `Err` for a range that starts past the end.
+pub(crate) struct FileReads<'a> {
+    state: &'a AppState,
+    deployment: &'a Deployment,
+}
+
+impl<'a> FileReads<'a> {
+    pub(crate) fn open(
+        state: &'a AppState,
+        deployment: &'a Deployment,
+    ) -> Result<Self, crate::refusal::Refusal> {
+        modules::require_on(&deployment.modules, "files")?;
+        Ok(Self { state, deployment })
+    }
+
+    pub(crate) async fn serve(&self, reader: FileReader<'_>, id: &str, headers: &HeaderMap) -> Response {
+        if let Err(response) = reader.admit(self.deployment) {
+            return response;
+        }
+        let not_found = || error(StatusCode::NOT_FOUND, "File not found.");
+        if matches!(reader, FileReader::ApiKey(_)) && !valid_file_id(id) {
+            return not_found();
+        }
+        let _index = match super::index::lock_published_index(self.state, &self.deployment.id).await {
+            Ok(guard) => guard,
+            Err(response) => return response,
+        };
+        let Some(metadata) = find_file_metadata(self.state, &self.deployment.id, id).await else {
+            return not_found();
+        };
+        if !reader.can_read(self.deployment, &metadata) {
+            return not_found();
+        }
+        file_response(self.state, &self.deployment.id, &metadata, headers).await
+    }
+}
+
 pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops::Range<u64>>, ()> {
     let Some(value) = headers.get(header::RANGE).and_then(|value| value.to_str().ok()) else {
         return Ok(None);
@@ -56,14 +77,10 @@ pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops
     Ok(Some(range))
 }
 
-/// A stored file's bytes with its own type, streamed from the store. Raster
-/// images display inline; everything else downloads, and nothing in it may
-/// run. A single `Range` gets 206 with that part.
-pub async fn file_response(state: &AppState, deployment: &str, metadata: &Value, headers: &HeaderMap) -> Response {
+async fn file_response(state: &AppState, deployment: &str, metadata: &Value, headers: &HeaderMap) -> Response {
     let not_found = || error(StatusCode::NOT_FOUND, "File not found.");
     let Some(id) = metadata["id"].as_str() else { return not_found() };
     let size = metadata["size"].as_u64().unwrap_or(0);
-
 
     let Ok(etag) = HeaderValue::from_str(&format!("\"{id}-{size}\"")) else { return not_found() };
     if if_none_match(headers, &etag) {
@@ -174,11 +191,7 @@ pub async fn file_response(state: &AppState, deployment: &str, metadata: &Value,
     response
 }
 
-/// A browser may keep a file's bytes but asks the Kernel before each use,
-/// so a read still passes the caller's check and a deleted file or a lost
-/// right answers 404 at once. No shared cache keeps them.
 pub const FILE_CACHE_CONTROL: &str = "private, no-cache";
-
 
 fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
     let Some(value) = headers.get(header::IF_NONE_MATCH).and_then(|value| value.to_str().ok()) else { return false };
@@ -186,17 +199,6 @@ fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
     value.split(',').map(str::trim).any(|tag| tag == "*" || tag.trim_start_matches("W/") == etag)
 }
 
-
-/// The `Content-Type` the file read path sends for a stored type.
-///
-/// The uploader chooses the stored type. `Content-Disposition: attachment` and
-/// the file's own `sandbox` policy stop a file that is opened as a page, but a
-/// page on the app's origin may still load the file as a `<script>`, a module
-/// or a worker, and the app policy's `script-src 'self'` allows the path. A
-/// browser runs that only when the type is a JavaScript type, so a JavaScript
-/// type, and the HTML, XML and SVG types that can carry script, are sent as
-/// `application/octet-stream`. The stored type is kept, and `files_list` still
-/// reports it.
 pub fn served_type(stored: &str) -> &str {
     let essence = stored.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     let scriptable = ["javascript", "ecmascript", "jscript", "livescript", "html", "xml", "svg"]

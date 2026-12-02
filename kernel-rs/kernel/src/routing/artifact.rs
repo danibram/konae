@@ -18,27 +18,25 @@ pub enum Routing {
     Spa,
 }
 
-/// Refuses a `routing` other than "pages" or "spa" in a release's manifest.
-/// An absent value is "pages".
+impl Routing {
+    fn parse(manifest: &Value) -> Result<Self, String> {
+        match manifest.get("routing") {
+            None | Some(Value::Null) => Ok(Self::Pages),
+            Some(Value::String(mode)) if mode == "pages" => Ok(Self::Pages),
+            Some(Value::String(mode)) if mode == "spa" => Ok(Self::Spa),
+            Some(_) => Err(ROUTING_MESSAGE.to_owned()),
+        }
+    }
+}
+
 pub fn check_routing(manifest: &Value) -> Result<(), String> {
-    match manifest.get("routing") {
-        None | Some(Value::Null) => Ok(()),
-        Some(Value::String(mode)) if mode == "pages" || mode == "spa" => Ok(()),
-        Some(_) => Err(ROUTING_MESSAGE.to_owned()),
-    }
+    Routing::parse(manifest).map(|_| ())
 }
 
-/// The routing a published Deployment serves with.
 pub fn routing(manifest: &Value) -> Routing {
-    if manifest.get("routing").and_then(Value::as_str) == Some("spa") {
-        Routing::Spa
-    } else {
-        Routing::Pages
-    }
+    Routing::parse(manifest).unwrap_or(Routing::Pages)
 }
 
-/// The artifact's files as the bytes the Kernel stores and serves. A path the
-/// artifact names in `encodings` is base64; every other file is UTF-8 text.
 pub fn decode(artifact: &BuildArtifact) -> Result<HashMap<String, Vec<u8>>, String> {
     for (path, encoding) in &artifact.encodings {
         if !artifact.files.contains_key(path) {
@@ -64,14 +62,10 @@ pub fn decode(artifact: &BuildArtifact) -> Result<HashMap<String, Vec<u8>>, Stri
         .collect()
 }
 
-/// True for a path the Kernel keeps. No artifact file answers it.
 pub fn kernel_path(path: &str) -> bool {
     ["_konae", "server", "functions", ".konae"].iter().any(|prefix| path == *prefix || path.starts_with(&format!("{prefix}/")))
 }
 
-/// The artifact files that may answer `path`, in order. `path` has no leading
-/// slash. An exact file always comes first. Under "pages", `/x` with no
-/// extension also tries `x.html`, and `/x/` tries `x/index.html`.
 pub fn candidates(path: &str, routing: Routing) -> Vec<String> {
     if path.is_empty() {
         return vec!["index.html".into()];
@@ -90,11 +84,12 @@ pub fn candidates(path: &str, routing: Routing) -> Vec<String> {
     }
 }
 
-/// The Kernel's own answer for a page the artifact does not hold and has no
-/// `404.html` for. It is never the app's home page.
 pub fn not_found_page() -> Response {
-    let body = r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found</title><style>/*KERNEL_PAGE_CSS*/</style><link rel="icon" href="data:,"><main><h1>Page not found</h1><p>This app has no page at this address.</p><p><a href="/">Open the app's home page</a></p></main></html>"#;
-    let mut response = Response::new(Body::from(crate::own_page::style(body)));
+    let body = crate::own_page::inline_stylesheet!(
+        r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found</title>"#,
+        r#"<link rel="icon" href="data:,"><main><h1>Page not found</h1><p>This app has no page at this address.</p><p><a href="/">Open the app's home page</a></p></main></html>"#
+    );
+    let mut response = Response::new(Body::from(body));
     *response.status_mut() = StatusCode::NOT_FOUND;
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -114,12 +109,14 @@ mod tests {
     #[test]
     fn routing_takes_pages_or_spa_and_refuses_anything_else() {
         assert_eq!(check_routing(&json!({})), Ok(()));
+        assert_eq!(check_routing(&json!({"routing": null})), Ok(()));
         assert_eq!(check_routing(&json!({"routing": "pages"})), Ok(()));
         assert_eq!(check_routing(&json!({"routing": "spa"})), Ok(()));
         for value in [json!("SPA"), json!("history"), json!(true), json!(["spa"])] {
             assert_eq!(check_routing(&json!({"routing": value})), Err(ROUTING_MESSAGE.to_owned()));
         }
         assert_eq!(routing(&json!({})), Routing::Pages);
+        assert_eq!(routing(&json!({"routing": "older-setting"})), Routing::Pages);
         assert_eq!(routing(&json!({"routing": "spa"})), Routing::Spa);
     }
 

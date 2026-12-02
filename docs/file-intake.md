@@ -60,7 +60,7 @@ Verify each consumer's effect through an authorized query of the app rows.
 
 ## How a version is accepted
 
-The local command uses the same `accept_staged` operation that a trusted FTPS adapter calls. It runs under the local operator's OS account against the test data that `konae dev` prepares. The adapter resolves the current Deployment, authenticates its credential, binds that credential to one app and declared source, and then passes the completed staged file, normalized relative path and optional delivery key. The operation rechecks the current Deployment and pinned source declaration after it acquires the app write lock.
+The local command and the legacy FTPS adapter share the same write path. The local command runs under the operator's OS account in Kernel test mode against the data that `konae dev` prepares. The FTPS adapter authenticates its credential and binds it to one Deployment and declared source before it passes the staged file. File intake rechecks the current Deployment and pinned source declaration under the app write lock.
 
 With a delivery key, retries return the original version ID when source, key, path and SHA-256 match. Reusing a source key with another path or digest fails. Without a key, the Kernel compares the content hash with the current version at that source path.
 

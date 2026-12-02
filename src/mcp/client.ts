@@ -1,12 +1,27 @@
 import { UPLOAD_BYTES, uploadRefused } from "../lib/size";
+import type { RefusalHint } from "../kernel/refusal";
 
 export type Transfer = { transferId: string; size: number; sha256: string; chunkBytes: number };
 export type AgentExecution = { projectId: string; conversationId: string; executorId: string; generation: number; callId: string; observesCallId?: string };
 
-export type McpRefusal = { code: string; message: string; hint?: { fix: string; remedy: string; tool?: string } };
+export type McpRefusal = { code: string; message: string; hint?: RefusalHint };
+
+export function readMcpRefusal(value: unknown): McpRefusal | undefined {
+  if (!value || typeof value !== "object" || !("code" in value) || !("message" in value)) return undefined;
+  const { code, message } = value;
+  if (typeof code !== "string" || !code.trim() || typeof message !== "string" || !message.trim()) return undefined;
+  const hint = "hint" in value ? value.hint : undefined;
+  if (!hint || typeof hint !== "object" || !("fix" in hint) || !("remedy" in hint)) return { code, message };
+  const { fix, remedy } = hint;
+  if ((fix !== "capsule" && fix !== "owner" && fix !== "operator") || typeof remedy !== "string" || !remedy.trim()) {
+    return { code, message };
+  }
+  const tool = "tool" in hint && typeof hint.tool === "string" ? hint.tool : undefined;
+  return { code, message, hint: { fix, remedy, ...(tool === undefined ? {} : { tool }) } };
+}
 
 export class McpError extends Error {
-  constructor(message: string, readonly status?: number, readonly refusal?: McpRefusal) { super(message); }
+  constructor(message: string, readonly status?: number, readonly refusal?: McpRefusal, readonly toolFailure = false) { super(message); }
 }
 
 export class McpClient {
@@ -33,7 +48,7 @@ export class McpClient {
   async call<T = unknown>(name: string, args: object = {}, signal?: AbortSignal): Promise<T> {
     await this.connect();
     const result = await this.request("tools/call", { name, arguments: args }, false, signal);
-    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, result.structuredContent?.error);
+    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
     if (!result.structuredContent || !("result" in result.structuredContent)) throw new McpError("The MCP tool returned no structured result.");
     return result.structuredContent.result as T;
   }
@@ -48,7 +63,7 @@ export class McpClient {
       "x-konae-execution-call": execution.callId,
       ...(execution.observesCallId ? { "x-konae-execution-observes": execution.observesCallId } : {}),
     });
-    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, result.structuredContent?.error);
+    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
     if (!result.structuredContent || !("result" in result.structuredContent)) throw new McpError("The MCP tool returned no structured result.");
     return result.structuredContent.result as T;
   }

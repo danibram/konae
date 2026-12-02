@@ -96,7 +96,7 @@ pub fn forward_random(core: &[u8]) -> Result<Vec<u8>> {
     Ok(module.encode()?)
 }
 
-pub fn bound_allocations(core: &[u8]) -> Result<Vec<u8>> {
+pub fn bound_streaming_allocations(core: &[u8]) -> Result<Vec<u8>> {
     let mut module = Module::parse(core, false, false)?;
     let (read, read_call) = trampoline(&module, "op-worker-body-read")?;
     let (write, _) = trampoline(&module, "op-worker-response-chunk")?;
@@ -104,17 +104,17 @@ pub fn bound_allocations(core: &[u8]) -> Result<Vec<u8>> {
         .exports
         .get_func_by_name("cabi_realloc".into())
         .context("StarlingMonkey allocator changed")?;
-    let in_read = i32_global(&mut module);
-    let buffer = i32_global(&mut module);
-    let record = i32_global(&mut module);
+    let lowering_body_read = i32_global(&mut module);
+    let chunk_payload = i32_global(&mut module);
+    let pointer_length_record = i32_global(&mut module);
     let checkpoints = i32_global(&mut module);
-    let collect = collector(&module)?;
+    let collect = pinned_full_gc_instructions(&module)?;
     let checkpoint = gc_checkpoint(checkpoints, collect).finish_module(&mut module);
 
-    // The canonical ABI copies each host chunk into this buffer. The JS
-    // bindings take their own copy before the next read can reuse it.
     let mut allocate = FunctionBuilder::new(&[DataType::I32; 4], &[DataType::I32]);
-    allocate.global_get(in_read).if_stmt(BlockType::Empty);
+    allocate
+        .global_get(lowering_body_read)
+        .if_stmt(BlockType::Empty);
     allocate
         .local_get(LocalID(0))
         .local_get(LocalID(1))
@@ -130,8 +130,8 @@ pub fn bound_allocations(core: &[u8]) -> Result<Vec<u8>> {
         .if_stmt(BlockType::Empty)
         .unreachable()
         .end();
-    allocate_once(&mut allocate, buffer, realloc, 1, CHUNK_BYTES);
-    allocate.global_get(buffer).return_stmt().end();
+    push_reusable_pointer(&mut allocate, chunk_payload, realloc, 1, CHUNK_BYTES);
+    allocate.return_stmt().end();
     for parameter in 0..4 {
         allocate.local_get(LocalID(parameter));
     }
@@ -157,18 +157,17 @@ pub fn bound_allocations(core: &[u8]) -> Result<Vec<u8>> {
         .position(|window| window == allocation)
         .context("StarlingMonkey body record allocation changed")?;
     let mut reuse_record = FunctionBuilder::new(&[], &[]);
-    allocate_once(&mut reuse_record, record, realloc, 4, 8);
-    reuse_record.global_get(record);
+    push_reusable_pointer(&mut reuse_record, pointer_length_record, realloc, 4, 8);
     let after = [
         Operator::I32Const { value: 0 },
         Operator::GlobalSet {
-            global_index: *in_read,
+            global_index: *lowering_body_read,
         },
     ];
     let before = [
         Operator::I32Const { value: 1 },
         Operator::GlobalSet {
-            global_index: *in_read,
+            global_index: *lowering_body_read,
         },
     ];
     ensure!(
@@ -181,22 +180,15 @@ pub fn bound_allocations(core: &[u8]) -> Result<Vec<u8>> {
         start..start + allocation.len(),
         reuse_record.body.instructions.get_ops().iter().cloned(),
     );
-    instructions.insert(
-        0,
-        Operator::Call {
-            function_index: *checkpoint,
-        },
-    );
+    let checkpoint_call = Operator::Call {
+        function_index: *checkpoint,
+    };
+    instructions.insert(0, checkpoint_call.clone());
     read_function.body.num_instructions = instructions.len();
 
     let write_function = module.functions.get_mut(write).unwrap_local_mut()?;
     let instructions = write_function.body.instructions.get_ops_mut()?;
-    instructions.insert(
-        0,
-        Operator::Call {
-            function_index: *checkpoint,
-        },
-    );
+    instructions.insert(0, checkpoint_call);
     write_function.body.num_instructions = instructions.len();
 
     Ok(module.encode()?)
@@ -211,7 +203,7 @@ fn i32_global(module: &mut Module<'_>) -> GlobalID {
     )
 }
 
-fn allocate_once(
+fn push_reusable_pointer(
     function: &mut FunctionBuilder<'_>,
     pointer: GlobalID,
     realloc: FunctionID,
@@ -228,7 +220,8 @@ fn allocate_once(
         .i32_const(bytes)
         .call(realloc)
         .global_set(pointer)
-        .end();
+        .end()
+        .global_get(pointer);
 }
 
 fn trampoline(module: &Module<'_>, name: &str) -> Result<(FunctionID, usize)> {
@@ -262,9 +255,11 @@ fn trampoline(module: &Module<'_>, name: &str) -> Result<(FunctionID, usize)> {
     Ok(caller)
 }
 
-fn collector<'a>(module: &Module<'a>) -> Result<Vec<Operator<'a>>> {
-    // This sequence invokes SpiderMonkey's full GC. build.rs pins the engine
-    // digest. The offsets identify the sequence in that engine.
+fn pinned_full_gc_instructions<'a>(module: &Module<'a>) -> Result<Vec<Operator<'a>>> {
+    const AFTER_GC_STORE_OFFSET: u64 = 4632;
+    const GC_SETUP_ADDRESS: i32 = 2391180;
+    const GC_SETUP_BYTE_OFFSET: u64 = 3428;
+
     for function in module
         .functions
         .iter()
@@ -273,7 +268,9 @@ fn collector<'a>(module: &Module<'a>) -> Result<Vec<Operator<'a>>> {
         let ops = function.body.instructions.get_ops();
         let Some(marker) = ops
             .iter()
-            .position(|op| matches!(op, Operator::I32Store { memarg } if memarg.offset == 4632))
+            .position(|op| {
+                matches!(op, Operator::I32Store { memarg } if memarg.offset == AFTER_GC_STORE_OFFSET)
+            })
         else {
             continue;
         };
@@ -284,9 +281,9 @@ fn collector<'a>(module: &Module<'a>) -> Result<Vec<Operator<'a>>> {
         let start = (end.saturating_sub(180)..end)
             .rev()
             .find(|&i| {
-                matches!(ops[i], Operator::I32Const { value: 2391180 })
+                matches!(ops[i], Operator::I32Const { value: GC_SETUP_ADDRESS })
                     && ops[i..(i + 9).min(ops.len())].iter().any(
-                        |op| matches!(op, Operator::I32Store8 { memarg } if memarg.offset == 3428),
+                        |op| matches!(op, Operator::I32Store8 { memarg } if memarg.offset == GC_SETUP_BYTE_OFFSET),
                     )
             })
             .context("StarlingMonkey GC setup changed")?;

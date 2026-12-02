@@ -52,6 +52,20 @@ async fn app_users_policy_covers_existing_and_new_files() {
     assert_eq!(status_and_error(upload_file(State(state.clone()), alice.clone(), upload_body(2, Some("public"))).await).await, (StatusCode::BAD_REQUEST, json!(FIXED_VISIBILITY)));
     assert_eq!(response_json(upload_file(State(state.clone()), alice.clone(), upload_body(2, Some("app-users"))).await).await["result"]["visibility"], "app-users");
     assert_eq!(status_and_error(upload_file(State(state.clone()), visitor.clone(), upload_body(2, None)).await).await.0, StatusCode::UNAUTHORIZED);
+    let id = created["result"]["id"].as_str().unwrap();
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(id.to_owned()), bob.clone()).await.status(),
+        StatusCode::OK,
+    );
+    state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(id.to_owned()), bob).await.status(),
+        StatusCode::NOT_FOUND,
+    );
+    assert_eq!(
+        serve_file(State(state.clone()), AxumPath(id.to_owned()), alice).await.status(),
+        StatusCode::OK,
+    );
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
@@ -87,10 +101,22 @@ async fn published_policy_protects_existing_file_routes() {
         request
     };
     let read = |headers: HeaderMap, id: &str| crate::stack(state.clone(), Router::new()).oneshot(request(headers, id));
-    assert_eq!(read(visitor.clone(), &stored[0].0).await.unwrap().status(), StatusCode::OK);
+    let public = read(visitor.clone(), &stored[0].0).await.unwrap();
+    assert_eq!(public.status(), StatusCode::OK);
+    let key = crate::http::api_keys_call(&state, &app, "api_keys_create",
+        &json!({"name":"Public attachment reader","files":["public"]})).await.unwrap();
+    let mut key_headers = visitor.clone();
+    key_headers.insert(header::AUTHORIZATION, format!("Bearer {}", key["key"].as_str().unwrap()).parse().unwrap());
+    assert_eq!(read(key_headers.clone(), &stored[1].0).await.unwrap().status(), StatusCode::NOT_FOUND);
+    let mut cross_site = alice.clone();
+    cross_site.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+    assert_eq!(read(cross_site, &stored[1].0).await.unwrap().status(), StatusCode::NOT_FOUND);
+    key_headers.insert(header::IF_NONE_MATCH, public.headers()[header::ETAG].clone());
+    assert_eq!(read(key_headers.clone(), &stored[0].0).await.unwrap().status(), StatusCode::NOT_MODIFIED);
     let mut updated = app.clone();
     updated.modules.get_mut("files").unwrap()["fileAccess"] = json!("app-users");
     state.deployments.write().await.insert(updated.hostname.clone(), updated);
+    assert_eq!(read(key_headers, &stored[0].0).await.unwrap().status(), StatusCode::NOT_FOUND);
     let updated = state.deployments.read().await.values().find(|d| d.project_id == "attachments").unwrap().clone();
     assert_eq!(updated.id, app.id);
     assert_eq!(updated.modules["files"]["on"], true);
@@ -131,6 +157,81 @@ fn a_type_that_can_run_script_is_served_as_bytes() {
     for stored in ["image/png", "image/jpeg", "application/pdf", "text/plain", "text/csv", "application/json", "audio/mpeg"] {
         assert_eq!(served_type(stored), stored);
     }
+}
+
+#[tokio::test]
+async fn file_route_uses_safe_headers_and_keeps_the_stored_type_in_listing() {
+    let root = std::env::temp_dir().join(format!("konae-file-headers-{}", Uuid::new_v4()));
+    let (state, visitor) = login_on(&root, "public", false).await;
+    let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, _) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
+    for (stored_type, served, disposition) in [
+        ("text/javascript", "application/octet-stream", "attachment"),
+        ("image/svg+xml", "application/octet-stream", "attachment"),
+        ("image/png", "image/png", "inline"),
+    ] {
+        let payload = json!({
+            "name": "sample", "visibility": "public", "type": stored_type,
+            "dataUrl": encode_base64(b"sample"),
+        });
+        let request = Request::new(Body::from(payload.to_string()));
+        let uploaded = response_json(upload_file(State(state.clone()), alice.clone(), request).await).await;
+        let id = uploaded["result"]["id"].as_str().unwrap();
+        let listed = response_json(list_files(State(state.clone()), visitor.clone()).await).await;
+        assert_eq!(listed["result"][0]["id"], id);
+        assert_eq!(listed["result"][0]["type"], stored_type);
+
+        let response = serve_file(State(state.clone()), AxumPath(id.to_owned()), visitor.clone()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], served);
+        assert_eq!(response.headers()[header::CONTENT_DISPOSITION], disposition);
+        assert_eq!(response.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert_eq!(response.headers()[header::CONTENT_SECURITY_POLICY], "default-src 'none'; sandbox");
+        assert_eq!(axum::body::to_bytes(response.into_body(), 6).await.unwrap().as_ref(), b"sample");
+    }
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_streams_check_quota_again_before_publishing() {
+    use axum::body::Bytes;
+    use sha2::Digest;
+
+    let root = std::env::temp_dir().join(format!("konae-file-quota-race-{}", Uuid::new_v4()));
+    let (mut state, visitor) = login_on(&root, "public", false).await;
+    let bytes = b"one file";
+    let size = bytes.len() as u64;
+    state.files.limits.quota_bytes = size;
+    let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, _) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
+    let actor = authenticate_deployment(&state, &deployment, &alice).await.unwrap().unwrap();
+    let ready = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+    let checksum = hex::encode(sha2::Sha256::digest(bytes));
+    let send = |id| {
+        let ready = ready.clone();
+        let body = Body::from_stream(futures_util::stream::once(async move {
+            ready.wait().await;
+            Ok::<_, std::io::Error>(Bytes::from_static(bytes))
+        }));
+        let upload = Upload { name: Some("example"), content_type: None, visibility: None };
+        super::upload::upload_body(&state, &deployment, &actor, upload, body, (id, size, &checksum))
+    };
+    let first_id = Uuid::new_v4().to_string();
+    let second_id = Uuid::new_v4().to_string();
+    let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(send(&first_id), send(&second_id))
+    }).await.unwrap();
+    let (accepted, refused) = match (first, second) {
+        (Ok(accepted), Err(refused)) | (Err(refused), Ok(accepted)) => (accepted, refused),
+        pair => panic!("Expected one accepted file and one quota refusal, got {pair:?}"),
+    };
+    assert_eq!(
+        status_and_error(refused).await,
+        (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached())),
+    );
+    let files = response_json(list_files(State(state), alice).await).await;
+    assert_eq!(files["result"], json!([accepted]));
+    tokio::fs::remove_dir_all(root).await.unwrap();
 }
 
 fn upload_body(size: usize, visibility: Option<&str>) -> Request {
@@ -262,6 +363,29 @@ async fn a_deleted_file_frees_its_quota_and_reads_as_missing(s3: bool) {
     let again = upload_file(State(state.clone()), alice.clone(), upload_body(2 * 1024 * 1024, None)).await;
     assert_eq!(again.status(), StatusCode::OK);
     let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn a_failed_blob_delete_does_not_restore_the_index_entry() {
+    let root = std::env::temp_dir().join(format!("konae-file-delete-failure-{}", Uuid::new_v4()));
+    let (state, visitor) = login_on(&root, "public", false).await;
+    let deployment = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, _) = signed_in(&state, &deployment.id, &visitor, "alice@example.test");
+    let id = upload(&state, &alice, 2, Some("public")).await;
+    let before = serve_file(State(state.clone()), AxumPath(id.clone()), visitor.clone()).await;
+    assert_eq!(before.status(), StatusCode::OK);
+    let mut cached = visitor;
+    cached.insert(header::IF_NONE_MATCH, before.headers()[header::ETAG].clone());
+
+    let blob = crate::layout::files(&root, &deployment.id).join(format!("{id}.blob"));
+    let saved = blob.with_extension("saved");
+    tokio::fs::rename(&blob, &saved).await.unwrap();
+    tokio::fs::create_dir(&blob).await.unwrap();
+    assert_eq!(delete_file(&state, &alice, &id).await.status(), StatusCode::OK);
+    tokio::fs::remove_dir(&blob).await.unwrap();
+    tokio::fs::rename(&saved, &blob).await.unwrap();
+    assert_eq!(serve_file(State(state), AxumPath(id), cached).await.status(), StatusCode::NOT_FOUND);
+    tokio::fs::remove_dir_all(root).await.unwrap();
 }
 
 on_both_stores!(raised_limits_admit_a_file_the_defaults_refuse);
@@ -451,7 +575,10 @@ async fn ftps_journal_recovery(s3: bool) {
     index.retain(|file| file["id"] != file_id);
     tokio::fs::write(files_dir.join("index.json"), serde_json::to_vec(&index).unwrap()).await.unwrap();
     assert_eq!(ftps_upload_file_id(&root, &deployment.id, &owner_id, &upload_id).unwrap().as_deref(), Some(file_id.as_str()));
-    assert!(crate::file_store::file_index_references_in(&files_dir).unwrap().iter().any(|(id, size)| id == &file_id && *size == b"journal bytes".len() as u64));
+    let index = crate::modules::blob_references_in_files_dir(&files_dir).unwrap();
+    assert!(index.iter().all(|reference| reference.id != file_id));
+    let inventory = crate::modules::blob_references(&root, &deployment.id).unwrap();
+    assert!(inventory.iter().any(|reference| reference.id == file_id && reference.size == b"journal bytes".len() as u64));
     {
         let _guard = database_lock(&state, &deployment.id).await;
         reconcile_ftps_uploads(&state, &deployment).await.unwrap();

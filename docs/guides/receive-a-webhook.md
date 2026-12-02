@@ -55,7 +55,7 @@ An HTTP route on an action fits when each request becomes one SQL statement. Whe
 - Send one real or test request, then read the row it wrote through a query action. `actions_invoke` is its own read-back.
 - After `secret_set`, read the names back with `secrets_list`. It shows names, uses and update times, never values.
 - After `api_keys_create` or `api_keys_revoke`, read the keys back with `api_keys_list`.
-- After `release_apply`, read the Deployment back with `project_inspect`. Usage counts the route by method and path, and `usage_summary` reads it. On `konae dev`, `bun run konae -- events --dir <folder>` lists each route call.
+- After `release_apply`, read its receipt with `release_read` using the same `planId` and the `projectId`. Usage counts the route by method and path, and `usage_summary` reads it. On `konae dev`, `bun run konae -- events --dir <folder>` lists each route call.
 
 The editor preview has no HTTP routes. Try routes on `konae dev` or on a published Deployment.
 

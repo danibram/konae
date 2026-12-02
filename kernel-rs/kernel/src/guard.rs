@@ -5,7 +5,6 @@ use serde_json::Value;
 
 pub const MAX_GUARD_CHARS: usize = 200;
 
-/// Parses and checks one action's `guard` key. `Ok(None)` when it has none.
 pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<String>, Refusal> {
     let Some(value) = action.guard.as_ref() else { return Ok(None) };
     if action.kind == "query" {
@@ -25,15 +24,12 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Strin
     }
 }
 
-/// What a finished action means for its caller, Usage and its Signal.
 pub enum Outcome {
     Changed,
     Unchanged,
     Refused(String),
 }
 
-/// Reads a successful result: a query or a signal action always changed what
-/// it was asked to; a mutation changed something when `changes > 0`.
 pub fn outcome(name: &str, action: &ActionDefinition, result: &Value) -> Outcome {
     if action.kind != "mutation" || result["changes"].as_u64().unwrap_or(0) > 0 {
         return Outcome::Changed;

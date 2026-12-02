@@ -288,7 +288,6 @@ pub(crate) async fn run(
     let at = crate::now_ms();
     let folder = crate::layout::data(&state.data_root, &deployment.id);
     let name = run_name(id);
-    let schedule = cron.cron.text().to_owned();
     let error = (status >= 400).then(
         || match response.extensions().get::<ResponseCode>() {
             Some(code) => format!("Function failed with {} ({status}).", code.0),
@@ -302,8 +301,6 @@ pub(crate) async fn run(
             &folder,
             &usage::Run {
                 action: &name,
-                schedule: &schedule,
-                slot: slot(scheduled_at),
                 at,
                 changes: recorded_error.is_none().then_some(0),
                 error: recorded_error,

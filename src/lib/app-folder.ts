@@ -11,7 +11,7 @@ import { functionsBuildSupport } from "../kernel/functions";
 
 
 
-import { generateActionContract, renderActionContractMarkdown } from "./action-contract";
+import { generateActionContract, renderActionContractMarkdown, type ContractAction } from "./action-contract";
 import { ACTION_TYPES_FILE, renderActionTypes } from "./action-types";
 import { renderFunctionContextTypes } from "./action-types";
 import { parseFunctions } from "../kernel/functions";
@@ -88,24 +88,16 @@ export function dataEntries(name: PackageComponentName, bytes: Uint8Array): Fold
   return readTar(bytes).map((entry) => ({ path: `${dataPaths.files}/${entry.path}`, contents: entry.contents }));
 }
 
-/** The secrets the app's routes and calls sign with, by name. */
-export function secretNames(actionsSource: string): string[] {
-  let actions: Record<string, { http?: { signature?: { secret?: unknown } }; auth?: { secret?: unknown } }> = {};
-  try { actions = JSON.parse(actionsSource).actions ?? {}; } catch { return []; }
+function secretNames(actions: ContractAction[]): string[] {
   const names = new Set<string>();
-  for (const action of Object.values(actions)) {
-    if (typeof action?.http?.signature?.secret === "string") names.add(action.http.signature.secret);
-    if (typeof action?.auth?.secret === "string") names.add(action.auth.secret);
+  for (const action of actions) {
+    if (action.http?.signature) names.add(action.http.signature.secret);
+    const auth = action.call?.auth;
+    if (auth) names.add("key" in auth ? auth.key : auth.secret);
   }
   return [...names].sort();
 }
 
-/**
- * The files the folder carries beside `app/`, `dist/` and `data/`. `runtime`
- * is the SDK (src/mcp/runtime.js) and `staticArtifact` the build rules
- * (src/lib/static-artifact.js), and `localBuilder` holds the esbuild call
- * both local build doors run.
- */
 export function generatedFiles(input: { settings: AppSettings; actionsSource: string; schemaSource: string; functionsSource?: string; actionsModuleSource?: string; runtime: string; staticArtifact: string; localBuilder: string; typecheckApp: string; nodeCompat: string; nodeCompatProviders: string; parserSource: string; parserLicense: string; hasFunctions?: boolean }): FolderEntry[] {
   const { settings } = input;
   const { contract } = generateActionContract({ actionsSource: input.actionsSource, schemaSource: input.schemaSource, project: { id: settings.id, name: settings.name } });
@@ -114,7 +106,7 @@ export function generatedFiles(input: { settings: AppSettings; actionsSource: st
     { path: "compose.yaml", contents: composeFile(settings, Boolean(functions)) },
     { path: ".env.example", contents: envExample(settings, Boolean(functions)) },
     { path: ".gitignore", contents: gitignore },
-    { path: "AGENTS.md", contents: agentsGuide(settings, secretNames(input.actionsSource)) },
+    { path: "AGENTS.md", contents: agentsGuide(settings, secretNames(contract.actions), Boolean(functions)) },
     { path: "action-contract.md", contents: renderActionContractMarkdown(contract) },
     { path: ACTION_TYPES_FILE, contents: renderActionTypes(contract) },
     ...(functions ? [{ path: "functions.d.ts", contents: renderFunctionContextTypes(contract, functions) }] : []),
@@ -138,26 +130,16 @@ export const gitignore = `data/
 node_modules/
 `;
 
-/** The image is the Kernel version konae.json names, so an exported folder runs the Kernel that wrote it. */
 function envExample(settings: AppSettings, hasFunctions: boolean) {
-  return `# The Kernel's settings for compose.yaml. Copy to .env, which stays on this machine.
-# The image to run. A release publishes this tag for linux/amd64 and linux/arm64. A local image can replace it.
-KONAE_KERNEL_IMAGE=ghcr.io/danibram/konae-kernel:${settings.kernel}
+  return `KONAE_KERNEL_IMAGE=ghcr.io/danibram/konae-kernel:${settings.kernel}
 KONAE_PORT=8787
 KONAE_PUBLIC_ORIGIN=http://localhost:8787
 KONAE_HOST_SUFFIX=localhost
-# The Kernel seals the links in queued account email with a key it writes to mail-key in its volume
-# on the first start. Set KONAE_MAIL_SECRET, at least 32 characters, to use your own instead.
-# How account email leaves: resend, smtp or development, which writes it to mailbox.jsonl in the Kernel's volume.
-# Without a transport, invitations and password resets are refused.
 KONAE_MAIL_TRANSPORT=
-${hasFunctions ? `# The StarlingMonkey runner and preparation helper ship in the Kernel image.
-KONAE_FUNCTIONS_RUNNER=/usr/local/lib/konae/functions-runner-wasm
+${hasFunctions ? `KONAE_FUNCTIONS_RUNNER=/usr/local/lib/konae/functions-runner-wasm
 KONAE_FUNCTIONS_RUNNER_KIND=wasm
 KONAE_FUNCTIONS_PREPARER=/usr/local/lib/konae/functions-prepare
-# Prepared components live in this installation volume and survive container restarts.
 KONAE_FUNCTIONS_WASM_CACHE=/kernel/.konae/wasm-cache
-# The Kernel starts isolated workers with this separate Linux identity.
 KONAE_FUNCTIONS_UID=10002
 KONAE_FUNCTIONS_GID=10002
 ` : ""}
@@ -165,10 +147,7 @@ KONAE_FUNCTIONS_GID=10002
 }
 
 function composeFile(settings: AppSettings, hasFunctions: boolean) {
-  return `# Runs the Kernel on this folder. The Kernel opens it as apps/${settings.id}
-# of its data directory, checks it as a release, and serves it. Set
-# KONAE_KERNEL_IMAGE in .env to a published or local Kernel image.
-services:
+  return `services:
   kernel:
     image: \${KONAE_KERNEL_IMAGE:?Set KONAE_KERNEL_IMAGE in .env to the Kernel image.}
     env_file: .env
@@ -176,28 +155,22 @@ services:
       KONAE_BIND: "0.0.0.0"
       KONAE_KERNEL_PORT: "8787"
       KONAE_DATA_DIR: /kernel
-${hasFunctions ? `      # The image includes the runner built with this Kernel.
-      KONAE_FUNCTIONS_RUNNER: \${KONAE_FUNCTIONS_RUNNER:-/usr/local/lib/konae/functions-runner-wasm}
+${hasFunctions ? `      KONAE_FUNCTIONS_RUNNER: \${KONAE_FUNCTIONS_RUNNER:-/usr/local/lib/konae/functions-runner-wasm}
       KONAE_FUNCTIONS_RUNNER_KIND: \${KONAE_FUNCTIONS_RUNNER_KIND:-wasm}
       KONAE_FUNCTIONS_PREPARER: \${KONAE_FUNCTIONS_PREPARER:-/usr/local/lib/konae/functions-prepare}
       KONAE_FUNCTIONS_WASM_CACHE: \${KONAE_FUNCTIONS_WASM_CACHE:-/kernel/.konae/wasm-cache}
-      # The Kernel starts isolated workers with this separate Linux identity.
       KONAE_FUNCTIONS_UID: \${KONAE_FUNCTIONS_UID:-10002}
       KONAE_FUNCTIONS_GID: \${KONAE_FUNCTIONS_GID:-10002}
 ` : ""}    ports:
       - "127.0.0.1:\${KONAE_PORT:-8787}:8787"
-${hasFunctions ? `    # The Kernel keeps only the capabilities needed to start and reap isolated workers.
-    cap_add:
+${hasFunctions ? `    cap_add:
       - SETUID
       - SETGID
       - KILL
-    volumes:
+` : ""}    volumes:
       - ./:/kernel/apps/${settings.id}
       - kernel:/kernel
-` : `    volumes:
-      - ./:/kernel/apps/${settings.id}
-      - kernel:/kernel
-`}volumes:
+volumes:
   kernel:
 `;
 }
@@ -214,7 +187,7 @@ function packageManifest(settings: AppSettings) {
 
 const tsconfig = `${JSON.stringify(appTypeScriptConfig, null, 2)}\n`;
 
-function agentsGuide(settings: AppSettings, secrets: string[]) {
+function agentsGuide(settings: AppSettings, secrets: string[], hasFunctions: boolean) {
   return `# ${settings.name}
 
 This folder is one Konae app. The Kernel serves the pages in \`dist/\` and runs the Server Actions in \`app/actions.json\` on the database in \`data/\`.
@@ -271,7 +244,14 @@ For the full setup and verification steps, read \`platform_guide\` topic \`piece
 4. To publish on a Konae installation: \`konae login --browser --dir <this folder> --url <installation>\`, which signs the owner in through the browser, then \`konae publish --dir <this folder>\`. \`konae push --dir <this folder>\` prints what replacing the published app's data with \`data/\` would change, and with \`--yes\` it does so after a backup. A pending pull blocks push until you import the pulled data with \`dev --reset\`.
 
 At startup the Kernel checks the folder as Konae checks a release. It refuses a folder whose \`dist/\` breaks the publishing rules, whose actions break a rule above, or whose \`schema.sql\` drops or retypes a column, and says which. To apply a change that loses data, start it once with the \`KONAE_CONFIRM_SCHEMA\` value it names.
-${secrets.length ? `\nThe app's routes and calls sign with ${secrets.length === 1 ? "the secret" : "the secrets"} ${secrets.join(", ")}. A secret never travels with the folder, so set each where the app runs: \`kernel secret set <name>\` below, or \`bun run konae -- secret set <name> --dir <this folder>\` on Konae, which reads the value from standard input. The Kernel does not serve the app until each is set.\n` : ""}
+${secrets.length ? `\nThe app's routes and calls require ${secrets.length === 1 ? "the secret" : "the secrets"} ${secrets.join(", ")}. A secret never travels with the folder, so set each where the app runs: \`kernel secret set <name>\` below, or \`bun run konae -- secret set <name> --dir <this folder>\` on Konae, which reads the value from standard input. The Kernel does not serve the app until each is set.\n` : ""}
+
+Keep \`.env\` on this machine. \`KONAE_KERNEL_IMAGE\` in \`.env.example\` names the Kernel version in \`konae.json\`. Releases publish that tag for linux/amd64 and linux/arm64. You can set a local image in \`.env\`. Compose mounts this folder under \`/kernel/apps/${settings.id}\`.
+
+Set \`KONAE_MAIL_TRANSPORT\` to \`resend\`, \`smtp\` or \`development\`. Development writes to \`mailbox.jsonl\` in the Kernel volume. With the transport unset, the Kernel refuses invitations and password resets. It seals queued email links with a key in \`mail-key\` in the volume. To supply your own, set \`KONAE_MAIL_SECRET\` to at least 32 characters.
+${hasFunctions ? `
+The Kernel image includes the StarlingMonkey runner and preparation helper. Compose keeps the prepared components in the Kernel volume across restarts. It runs workers under the configured UID and GID and adds \`SETUID\`, \`SETGID\` and \`KILL\` so the Kernel can start and reap them.
+` : ""}
 ## Commands
 
 Outside Konae, the Kernel's commands manage the app. Each refuses with the same words as the tool in Konae's editor, and prints the answer as JSON. Stop the serving Kernel before running these commands. Under Compose, run \`docker compose stop kernel\`, \`docker compose run --rm --no-deps kernel <command>\`, then \`docker compose start kernel\`.

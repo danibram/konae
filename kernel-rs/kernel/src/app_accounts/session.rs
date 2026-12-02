@@ -9,8 +9,9 @@ use serde_json::json;
 use crate::auth::AuthError;
 use crate::{
     AppState, SIGNUP_REFUSED, accounts, app_cookie_name, auth, authenticate_deployment,
-    cookie_value, database_lock, deployment_for, error, modules, open_auth, same_origin, usage,
+    database_lock, deployment_for, error, modules, same_origin, usage,
 };
+use super::identity::{session_token, write_identity};
 
 pub async fn session(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(deployment) = deployment_for(&state, &headers).await else {
@@ -147,22 +148,7 @@ pub async fn auth_request(
             Err(error_value) => Err(error_value),
         }
     } else {
-        let lookup = {
-            let _identity_guard = database_lock(state, &identity).await;
-            let (auth, email, password) = (accounts::app_store(state, &deployment), email.clone(), password.clone());
-            blocking(move || auth?.find_login(&email, &password)).await
-        };
-        match lookup {
-            Ok(stored) => match blocking(move || auth::check_password(&password, stored)).await {
-                Ok(user) => {
-                    let _identity_guard = database_lock(state, &identity).await;
-                    let auth = accounts::app_store(state, &deployment);
-                    blocking(move || auth?.start_session(user)).await
-                }
-                Err(error_value) => Err(error_value),
-            },
-            Err(error_value) => Err(error_value),
-        }
+        password_session(state, &deployment, email, password).await
     };
     if !signup && matches!(result, Err(AuthError::InvalidCredentials)) {
         state.guards.auth_failed(&deployment.id, client, &failed_email);
@@ -187,7 +173,20 @@ pub async fn auth_request(
     }
 }
 
-/// Runs blocking authentication work off the async runtime.
+async fn password_session(
+    state: &AppState,
+    deployment: &crate::Deployment,
+    email: String,
+    password: String,
+) -> Result<auth::AuthSession, AuthError> {
+    let lookup_password = password.clone();
+    let stored = write_identity(state, &deployment.id, move |auth| {
+        auth.find_login(&email, &lookup_password)
+    }).await?;
+    let verified = blocking(move || auth::check_password(&password, stored)).await?;
+    write_identity(state, &deployment.id, move |auth| auth.start_password_session(verified)).await
+}
+
 pub async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
 ) -> Result<T, AuthError> {
@@ -196,7 +195,6 @@ pub async fn blocking<T: Send + 'static>(
         .unwrap_or(Err(AuthError::PasswordHash))
 }
 
-/// The answer when a login or signup exceeds its rate limit.
 pub fn too_many_attempts(wait: std::time::Duration) -> Response {
     let mut response = error(
         StatusCode::TOO_MANY_REQUESTS,
@@ -215,16 +213,9 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
-    let token = headers.get(header::AUTHORIZATION).and_then(|v|v.to_str().ok()).and_then(|v|v.strip_prefix("Bearer ")).map(str::to_owned)
-        .or_else(|| cookie_value(&headers, &app_cookie_name(&state, &deployment.id, &headers)));
-    let _identity_guard = database_lock(&state, &format!("identity:{}", deployment.id)).await;
-    let auth = match open_auth(&state, &deployment) {
-        Ok(auth) => auth,
-        Err(error_value) => {
-            return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string());
-        }
-    };
-    if let Err(error_value) = auth.logout(token.as_deref()) {
+    let token = session_token(&state, &deployment.id, &headers);
+    let revoked = write_identity(&state, &deployment.id, move |auth| auth.logout(token.as_deref())).await;
+    if let Err(error_value) = revoked {
         return error(StatusCode::INTERNAL_SERVER_ERROR, &error_value.to_string());
     }
     let mut response = Json(json!({"result": {"ok": true}})).into_response();
@@ -234,14 +225,12 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
     response
 }
 
-/// The `Set-Cookie` value that removes the app session cookie from the browser.
 pub fn cleared_app_cookie(state: &AppState, deployment_id: &str, headers: &HeaderMap) -> HeaderValue {
     let name = app_cookie_name(state, deployment_id, headers);
     HeaderValue::from_str(&format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}", cookie_secure(&name)))
         .unwrap()
 }
 
-/// `; Secure` for a name with a prefix that requires it.
 pub fn cookie_secure(name: &str) -> &'static str {
     if name.starts_with("__Host-") || name.starts_with("__Secure-") { "; Secure" } else { "" }
 }

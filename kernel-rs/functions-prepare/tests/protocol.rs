@@ -98,6 +98,26 @@ fn resolved_await_and_work_free_pending_promise_prepare() {
 }
 
 #[test]
+fn dynamic_import_refuses_loading_after_evaluating_its_arguments() {
+    let reply = prepare_source(
+        r#"
+        let evaluated = 0;
+        const options = { with: { type: 'json' } };
+        const errors = await Promise.all([
+            import((evaluated += 1, './one.mjs'), (evaluated += 1, options)).catch(error => error),
+            import((evaluated += 1, './two.mjs')).catch(error => error),
+        ]);
+        if (evaluated !== 3 || errors.some(error =>
+            !(error instanceof TypeError) || error.message !== 'function_import_forbidden')) {
+            throw new Error('unexpected dynamic import behavior');
+        }
+        export function handle() { return new Response('ok'); }
+        "#,
+    );
+    assert_eq!(reply["status"], "ok", "{reply}");
+}
+
+#[test]
 fn initialization_refusals_have_typed_statuses() {
     let cases = [
         ("export const handle = 1;", "bundle_contract"),

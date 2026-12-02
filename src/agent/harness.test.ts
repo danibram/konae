@@ -4,6 +4,7 @@ import initSqlJs, { type SqlJsStatic } from "sql.js";
 import { cloneStarter, starterProject } from "../lib/starter";
 import type { MiniAppProject } from "../lib/types";
 import type { AgentSessionConfig, AgentUiEvent, CapsuleFiles, LiveDatabase, ValidationResult } from "./contracts";
+import { AgentSubmissionNotAdmitted } from "./contracts";
 import { createKonaeAgent, type KonaeAgentOptions } from "./harness";
 import { emptyAgentKeyStore } from "./key-store";
 import type { ReleaseFacts } from "./release-check";
@@ -509,6 +510,16 @@ describe("konae agent", () => {
     await agent.send("otra vez");
     expect(harness.requests[0].systemPrompt).toContain("private deployment");
     expect(harness.requests[harness.requests.length - 1].systemPrompt).toContain("public deployment");
+  });
+
+  test("switching projects before a queued prompt admits only the new project's prompt", async () => {
+    const { agent, harness } = agentFor([say("OK")]);
+    const queued = agent.send("Prompt for the old project");
+    agent.retarget({ ...starterProject, id: "other-project" });
+    await expect(queued).rejects.toBeInstanceOf(AgentSubmissionNotAdmitted);
+    await agent.send("Prompt for the new project");
+    expect(harness.requests).toHaveLength(1);
+    expect(harness.requests[0].lastMessage).toContain("Prompt for the new project");
   });
 
   test("reseed clears the proposal after apply while keeping the conversation", async () => {
