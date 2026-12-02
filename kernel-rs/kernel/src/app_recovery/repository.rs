@@ -634,6 +634,12 @@ async fn capture_files(
         .collect();
     let mut reused = Vec::new();
     let mut versions = BTreeMap::new();
+    let previous_versions: BTreeMap<String, Option<String>> = previous
+        .and_then(|cut| cut.metadata().get("fileStoreVersions"))
+        .filter(|versions| !versions.is_null())
+        .map(|versions| serde_json::from_value(versions.clone()))
+        .transpose()?
+        .unwrap_or_default();
     for reference in references {
         ensure!(
             crate::files::valid_file_id(&reference.id),
@@ -648,11 +654,11 @@ async fn capture_files(
                 Some(expected) => file.sha256 == *expected,
                 None => reference.module != "files",
             }
-            && let Some(version) = previous.file_version(&reference.id)
+            && let Some(version) = previous_versions.get(&reference.id)
         {
             versions.insert(
                 reference.id.clone(),
-                serde_json::from_value(version.clone())?,
+                version.clone(),
             );
             reused.push(relative);
             continue;

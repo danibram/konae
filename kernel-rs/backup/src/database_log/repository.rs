@@ -95,7 +95,7 @@ pub struct AppCutReuse {
     scope: String,
     files: BTreeMap<String, AppCutFile>,
     blocks: HashSet<String>,
-    file_versions: serde_json::Value,
+    metadata: serde_json::Value,
 }
 
 impl AppCutReuse {
@@ -103,8 +103,8 @@ impl AppCutReuse {
         self.files.get(path)
     }
 
-    pub fn file_version(&self, id: &str) -> Option<&serde_json::Value> {
-        self.file_versions.get(id)
+    pub fn metadata(&self) -> &serde_json::Value {
+        &self.metadata
     }
 }
 
@@ -290,7 +290,13 @@ impl Recovery {
             .clone();
         let package = self
             .repository
-            .materialize_package(manifest, &reference, destination, Some(&mut self.lease))
+            .materialize_package(
+                manifest,
+                &reference,
+                destination,
+                Some(&mut self.lease),
+                u64::MAX,
+            )
             .await?;
         self.readiness = CutReadiness::NeedsValidation;
         Ok(package)
@@ -421,17 +427,28 @@ impl Repository {
         .await
     }
 
+    pub async fn prepare_operation_payload(
+        &self,
+        staging: &Path,
+        purpose: &str,
+        mut metadata: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<PreparedAppCut> {
+        let binding = hex::encode(Sha256::digest(purpose.as_bytes()));
+        // The v1 envelope binds an operation payload with the same fields as an app cut.
+        metadata.insert("publishedRevision".into(), 1.into());
+        metadata.insert("permissionsSha256".into(), binding.clone().into());
+        self.prepare_app_cut(staging, serde_json::Value::Object(metadata), 1, &binding).await
+    }
+
     pub async fn app_cut_reuse(&self, reference: &AppCutRef) -> Result<AppCutReuse> {
         let bytes = self.read_app_cut(reference).await?;
         let package: AppCutPackage =
             serde_json::from_slice(&bytes).context("App-cut manifest has an unsupported shape.")?;
         ensure!(
             package.version == 1
-                && package.metadata["publishedRevision"].as_u64()
-                    == Some(reference.published_revision)
-                && package.metadata["permissionsSha256"].as_str()
-                    == Some(reference.permissions_sha256.as_str()),
-            "App-cut metadata differs from its head reference."
+                && package.metadata["publishedRevision"].as_u64() == Some(reference.published_revision)
+                && package.metadata["permissionsSha256"].as_str() == Some(reference.permissions_sha256.as_str()),
+            "App-cut manifest differs from its head reference."
         );
         let mut files = BTreeMap::new();
         let mut blocks = HashSet::new();
@@ -454,7 +471,7 @@ impl Repository {
             scope: self.scope.clone(),
             files,
             blocks,
-            file_versions: package.metadata["fileStoreVersions"].clone(),
+            metadata: package.metadata,
         })
     }
 
@@ -568,10 +585,20 @@ impl Repository {
         prepared: &PreparedAppCut,
         destination: &Path,
     ) -> Result<AppCutPackage> {
+        self.materialize_prepared_with_limit(prepared, destination, u64::MAX)
+            .await
+    }
+
+    pub async fn materialize_prepared_with_limit(
+        &self,
+        prepared: &PreparedAppCut,
+        destination: &Path,
+        max_bytes: u64,
+    ) -> Result<AppCutPackage> {
         self.check_prepared(prepared).await?;
         let reference = prepared.reference(0);
         let manifest = self.read_app_cut(&reference).await?;
-        self.materialize_package(&manifest, &reference, destination, None)
+        self.materialize_package(&manifest, &reference, destination, None, max_bytes)
             .await
     }
 
@@ -581,6 +608,7 @@ impl Repository {
         reference: &AppCutRef,
         destination: &Path,
         mut lease: Option<&mut Lease>,
+        max_bytes: u64,
     ) -> Result<AppCutPackage> {
         let package: AppCutPackage = serde_json::from_slice(manifest)
             .context("App-cut manifest has an unsupported shape.")?;
@@ -603,6 +631,7 @@ impl Repository {
             "App-cut materialization needs an empty staging path."
         );
         let mut paths = HashSet::new();
+        let mut package_bytes = 0u64;
         for file in &package.files {
             ensure!(
                 crate::safe_relative_path(&file.path)
@@ -616,6 +645,7 @@ impl Repository {
                 "App-cut file {} has the wrong block count.",
                 file.path
             );
+            let mut block_bytes = 0u64;
             for (index, block) in file.blocks.iter().enumerate() {
                 ensure!(
                     block.key.starts_with("app-data/")
@@ -627,7 +657,22 @@ impl Repository {
                     "App-cut file {} has an invalid block reference.",
                     file.path
                 );
+                block_bytes = block_bytes
+                    .checked_add(u64::from(block.size))
+                    .context("App-cut file size overflow.")?;
             }
+            ensure!(
+                block_bytes == file.size,
+                "App-cut block sizes differ from the size of {}.",
+                file.path
+            );
+            package_bytes = package_bytes
+                .checked_add(file.size)
+                .context("App-cut size overflow.")?;
+            ensure!(
+                package_bytes <= max_bytes,
+                "App-cut package exceeds the {max_bytes}-byte staging limit."
+            );
         }
         for file in &package.files {
             for (slash, _) in file.path.match_indices('/') {

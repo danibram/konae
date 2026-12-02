@@ -142,6 +142,7 @@ struct Cut {
     budget: Budget,
     images: Vec<Image>,
     blobs: Vec<Attachment>,
+    durable: Vec<crate::import::DurableBackup>,
 }
 
 impl Cut {
@@ -164,7 +165,7 @@ impl Cut {
         Ok(())
     }
 
-    fn deployment(&mut self, source: &Path, target: &Path) -> Result<()> {
+    fn deployment(&mut self, source: &Path, target: &Path, app: &str) -> Result<()> {
         fs::create_dir_all(target)?;
         for entry in fs::read_dir(source)? {
             self.budget.check()?;
@@ -220,9 +221,18 @@ impl Cut {
                             history_dir.symlink_metadata()?.is_dir(),
                             "The app's backups path must be a directory."
                         );
-                        history::stage_records(&history_dir, &to.join("backups"), |a, b| {
-                            self.budget.file(a, b)
-                        })?;
+                        let excluded = self
+                            .durable
+                            .iter()
+                            .filter(|backup| backup.app == app)
+                            .map(|backup| backup.record.id.clone())
+                            .collect::<std::collections::HashSet<_>>();
+                        history::stage_records_excluding(
+                            &history_dir,
+                            &to.join("backups"),
+                            &excluded,
+                            |a, b| self.budget.file(a, b),
+                        )?;
                     }
                 }
                 _ => {}
@@ -628,6 +638,8 @@ async fn pin(
     bytes: u64,
     readers: usize,
     prepared: Option<Prepared>,
+    history_root: &Path,
+    durable: Vec<crate::import::DurableBackup>,
     pause: Duration,
 ) -> Result<Option<Views>> {
     let mut prepared = prepared;
@@ -651,6 +663,10 @@ async fn pin(
     let drained = start.elapsed();
     super::operation::check(&state.data_root)?;
     (state.installation.check_cut)(&state.data_root)?;
+    if !crate::import::backup_references_match(state, &durable)? {
+        drop((gate, external, imports, generations));
+        return Ok(None);
+    }
     // A file writer publishes a new index after storing its bytes. A failed
     // replacement leaves an operation record, which the cut checks above.
     let remote = prepared.is_some();
@@ -680,6 +696,7 @@ async fn pin(
         },
         images: vec![],
         blobs,
+        durable,
     };
     for file in &cut.blobs {
         cut.budget.reserve(file.size)?;
@@ -701,11 +718,12 @@ async fn pin(
                 .into_string()
                 .map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
             state.app_recovery.ensure_copy_safe(&app)?;
-            cut.deployment(&entry.path(), &layout::folder(staging, &app))?;
+            cut.deployment(&entry.path(), &layout::folder(staging, &app), &app)?;
             if !remote {
                 cut.attachments(state, staging, &app, prior).await?;
             }
         }
+        install_durable_history(history_root, staging, &cut.durable)?;
         cut.budget.check()
     })
     .await
@@ -727,6 +745,33 @@ async fn pin(
         imports,
         generations,
     }))
+}
+
+fn install_durable_history(
+    source: &Path,
+    staging: &Path,
+    entries: &[crate::import::DurableBackup],
+) -> Result<()> {
+    for entry in entries {
+        let from = layout::backups(source, &entry.app);
+        let to = layout::backups(staging, &entry.app);
+        fs::create_dir_all(&to)?;
+        let source_payload = from.join(&entry.record.id);
+        let source_record = from.join(format!("{}.json", entry.record.id));
+        let target_payload = to.join(&entry.record.id);
+        let target_record = to.join(format!("{}.json", entry.record.id));
+        if target_payload.exists() {
+            fs::remove_dir_all(&target_payload)?;
+        }
+        match fs::remove_file(&target_record) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        fs::rename(source_payload, target_payload)?;
+        fs::rename(source_record, target_record)?;
+    }
+    Ok(())
 }
 
 impl Views {
@@ -794,7 +839,6 @@ pub(super) async fn stage(
     prior: &HashMap<&str, &str>,
     cache: &mut SourceCache,
 ) -> Result<(u64, Vec<CheckedFile>)> {
-    crate::import::prepare_backups_for_copy(state).await?;
     cache.evict_if_space_is_low(crate::package::free_bytes(staging)?);
     let bytes =
         limit("KONAE_COPY_STAGE_BYTES", u64::MAX)?.min(crate::package::free_bytes(staging)?);
@@ -802,15 +846,45 @@ pub(super) async fn stage(
     let remote = state.files.store.kind() != "local";
     let mut pause = PAUSE;
     let mut pinned = None;
+    let mut retained_history = None;
     for _ in 0..3 {
+        let history_scratch = super::Staging(
+            staging
+                .join(".history-prepare")
+                .join(uuid::Uuid::new_v4().to_string()),
+        );
+        let mut remaining = bytes;
+        let durable = crate::import::prepare_backups_for_copy(
+            state,
+            &history_scratch.0,
+            |size| {
+                remaining = remaining
+                    .checked_sub(size)
+                    .context("Insufficient staging space for the copy.")?;
+                Ok(())
+            },
+        )
+        .await?;
         let prepared = if remote {
-            Some(Prepared::read(state, staging, prior, bytes, cache).await?)
+            Some(Prepared::read(state, staging, prior, remaining, cache).await?)
         } else {
             None
         };
         let start = Instant::now();
-        pinned = pin(state, staging, prior, bytes, readers, prepared, pause).await?;
+        pinned = pin(
+            state,
+            staging,
+            prior,
+            remaining,
+            readers,
+            prepared,
+            &history_scratch.0,
+            durable,
+            pause,
+        )
+        .await?;
         if pinned.is_some() {
+            retained_history = Some(history_scratch);
             break;
         }
         pause = pause.saturating_sub(start.elapsed());
@@ -823,6 +897,7 @@ pub(super) async fn stage(
     let files = tokio::time::timeout(Duration::from_secs(60), views.write(staging))
         .await
         .context("Timed out materializing the pinned copy.")??;
+    drop(retained_history);
     println!(
         "Copy materialized the pinned database and file views in {} ms.",
         start.elapsed().as_millis()
@@ -841,8 +916,9 @@ pub(super) fn test_deployment(source: &Path, target: &Path) -> Result<()> {
         budget,
         images: vec![],
         blobs: vec![],
+        durable: vec![],
     }
-    .deployment(source, target)
+    .deployment(source, target, "")
 }
 
 #[cfg(test)]

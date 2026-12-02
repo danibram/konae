@@ -93,7 +93,12 @@ pub async fn command(installation: &Installation) -> Result<bool> {
         ensure!(args.len() == 1, "kernel capabilities takes no arguments.");
         println!(
             "{}",
-            serde_json::to_string_pretty(&crate::execution::capabilities())?
+            serde_json::to_string_pretty(&{
+                let mut capabilities = crate::execution::capabilities();
+                capabilities["kernel"] = json!(env!("CARGO_PKG_VERSION"));
+                capabilities["functionsIpc"] = json!(konae_functions_executor::protocol::ABI);
+                capabilities
+            })?
         );
         return Ok(true);
     }

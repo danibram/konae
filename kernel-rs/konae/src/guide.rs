@@ -139,7 +139,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 {"need": "Issue a private PDF", "use": "Documents, an issue mutation and a named download query", "not": "A public Files upload"},
                 {"need": "Give an external MCP client read access to app rows", "use": "App MCP and an authenticated query with an mcp declaration", "not": "Owner MCP credentials"},
                 {"need": "Accept file versions from a device or test fixture", "use": "File intake with a declared source and optional Actions consumer", "not": "A browser Files upload"},
-                {"need": "Receive files over FTP or FTPS", "use": "app/ftp.json destinations and the installation's FTP / FTPS listener", "not": "A File intake source for the new device path"},
+                {"need": "Receive files over FTPS", "use": "app/ftp.json destinations and the installation's FTPS listener", "not": "A File intake source for the new device path"},
                 {"need": "Keep a legacy FTPS intake binding", "use": "An existing installation credential bound to a published File intake source", "not": "A new app destination"},
                 {"need": "Every signed-in user reads every uploaded file", "use": "files.fileAccess set to app-users", "not": "Each upload as public"},
                 {"need": "Who may create an app account", "use": "Signup Policy and invitations", "not": "A homemade users table that bypasses Runtime Actor"},

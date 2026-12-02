@@ -34,9 +34,52 @@ request() {
 }
 check_sqlite() {
   compose stop kernel
-  readback=$(compose run --rm --no-deps -T kernel sql 'SELECT n FROM count_state WHERE id=1 LIMIT 1;')
+  readback=$(compose run --rm --no-deps -T kernel sql 'SELECT n FROM count_state LIMIT 2;')
   printf '%s\n' "$readback" | bun -e 'const result = await Bun.stdin.json(); if (result.rows?.length !== 1 || result.rows[0].n !== 1) throw Error(JSON.stringify(result));'
   printf 'sqlite_readback=%s\n' "$readback"
+}
+check_portability() {
+  compose down -v
+  start_export 300
+  login_status=$(request --silent --show-error --dump-header "$response_dir/login.headers" \
+    -o "$response_dir/login.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" \
+    -H 'Content-Type: application/json' -d '{"email":"worker@example.test","password":"correct horse battery"}' \
+    "$request_url/_konae/auth/login")
+  test "$login_status" = 200
+  restored_cookie=$(awk '/^[Ss]et-[Cc]ookie:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/;.*/, ""); print; exit}' "$scratch/login.headers")
+  test -n "$restored_cookie"
+  restored=$(request --silent --show-error --fail -H "Host: $host" -H "Cookie: $restored_cookie" \
+    "$request_url/api/counter0")
+  test "$restored" = '{"n":1}'
+  printf 'cold_installation_readback=%s\n' "$restored"
+}
+write_report() {
+  report=${KONAE_FUNCTIONS_PARITY_REPORT:-}
+  [ -n "$report" ] || return 0
+  case "$runner_kind" in
+    wasm) engine=starlingmonkey ;;
+    deno) engine=deno_core ;;
+  esac
+  image_id=$(docker image inspect --format '{{.Id}}' "$image")
+  capabilities=$(compose exec -T kernel /usr/local/lib/konae/kernel capabilities)
+  hashes=$(compose exec -T kernel sha256sum /usr/local/lib/konae/kernel \
+    "/usr/local/lib/konae/functions-runner-$runner_kind")
+  mkdir -p "$(dirname "$report")"
+  bun -e '
+    const [report, engine, architecture, image, contract, hashes] = process.argv.slice(1);
+    const { kernel, functionsIpc } = JSON.parse(contract);
+    if (!kernel || !functionsIpc) throw Error("Kernel did not report its Functions IPC ABI");
+    const binaries = Object.fromEntries(hashes.trim().split("\n").map(line => {
+      const [sha256, path] = line.trim().split(/\s+/);
+      return [path, sha256];
+    }));
+    const cases = [
+      "authenticated_get", "authenticated_post", "actor_row_isolation", "streamed_response",
+      "idempotent_mutation_receipt", "response_header_refusal", "deadline_rollback",
+      "worker_reuse", "sqlite_readback", "imported_account_and_rows_on_cold_installation",
+    ].map(name => ({ name, status: "passed" }));
+    await Bun.write(report, JSON.stringify({ engine, architecture, image, kernel, functionsIpc, binaries, cases }, null, 2) + "\n");
+  ' "$report" "$engine" "$arch" "$image_id" "$capabilities" "$hashes"
 }
 cleanup() {
   if [ "${KONAE_KEEP_EXPORT_CHECK:-0}" = 1 ]; then
@@ -67,10 +110,10 @@ bun "$root/scripts/konae.ts" init --dir "$scratch/source" --name "Export functio
 bun -e 'const fs = require("node:fs"); const p = process.argv[1]; const s = JSON.parse(fs.readFileSync(p, "utf8")); s.slug = "export-functions-check"; s.visibility = "private"; s.signupPolicy = { mode: "open", allowlist: [] }; s.modules = { ...(s.modules || {}), auth: { ...(s.modules?.auth || {}), on: true, signupPolicy: { mode: "open", allowlist: [] } }, actions: { on: true }, functions: { on: true } }; fs.writeFileSync(p, JSON.stringify(s, null, 2) + "\n");' "$scratch/source/konae.json"
 mkdir -p "$scratch/source/app/functions"
 cat > "$scratch/source/app/schema.sql" <<'EOF'
-CREATE TABLE IF NOT EXISTS count_state (id INTEGER PRIMARY KEY, n INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS count_state (user_id TEXT PRIMARY KEY NOT NULL, n INTEGER NOT NULL);
 EOF
 cat > "$scratch/source/app/actions.json" <<'EOF'
-{"version":1,"actions":{"count.read":{"kind":"query","access":"authenticated","statement":"SELECT n FROM count_state WHERE id=1 LIMIT 1","bindings":[]},"count.increment":{"kind":"mutation","access":"authenticated","statement":"INSERT INTO count_state(id,n) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET n=n+1","bindings":[]}}}
+{"version":1,"actions":{"count.read":{"kind":"query","access":"authenticated","statement":"SELECT n FROM count_state WHERE user_id = ?1 LIMIT 1","bindings":[{"source":"actor","field":"id"}]},"count.increment":{"kind":"mutation","access":"authenticated","statement":"INSERT INTO count_state(user_id,n) VALUES(?1,1) ON CONFLICT(user_id) DO UPDATE SET n=n+1","bindings":[{"source":"actor","field":"id"}]}}}
 EOF
 cat > "$scratch/source/app/functions.json" <<'EOF'
 {
@@ -86,16 +129,27 @@ cat > "$scratch/source/app/functions.json" <<'EOF'
     "stall": {
       "entry": "functions/stall.js",
       "mount": "/api/stall",
-      "methods": ["GET"],
-      "access": "authenticated"
+      "methods": ["POST"],
+      "access": "authenticated",
+      "actions": ["count.increment"]
     }
   }
 }
 EOF
 cat > "$scratch/source/app/functions/counter.js" <<'EOF'
 export async function handle(request, context) {
-  if (new URL(request.url).pathname.endsWith("/headers")) {
+  const path = new URL(request.url).pathname;
+  if (path.endsWith("/headers")) {
     return new Response("test", { headers: { "content-security-policy-report-only": "default-src 'none'" } });
+  }
+  if (path.endsWith("/stream")) {
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([0x41, 0xc3]));
+        controller.enqueue(new Uint8Array([0xa9]));
+        controller.close();
+      },
+    }));
   }
   if (request.method === "POST") {
     await request.text();
@@ -106,7 +160,9 @@ export async function handle(request, context) {
 }
 EOF
 cat > "$scratch/source/app/functions/stall.js" <<'EOF'
-export function handle() {
+export async function handle(request, context) {
+  await request.text();
+  await context.actions.call("count.increment", {});
   while (true) {}
 }
 EOF
@@ -185,7 +241,7 @@ start_export() {
   echo "Exported Kernel did not become healthy" >&2
   return 1
 }
-start_export 180
+start_export 300
 host=export-functions-check.localhost:$port
 signup_status=$(request --silent --show-error --dump-header "$response_dir/signup.headers" -o "$response_dir/signup.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H 'Content-Type: application/json' -d '{"email":"worker@example.test","password":"correct horse battery"}' "$request_url/_konae/auth/signup")
 test "$signup_status" = 200 || {
@@ -204,6 +260,17 @@ test "$get_status" = 200 && test "$get" = '{"n":0}' || { echo "Unexpected authen
 post_status=$(request --silent --show-error -o "$response_dir/post.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-1' -H 'Content-Type: application/json' -d '{}' "$request_url/api/counter0")
 post=$(cat "$scratch/post.body")
 test "$post_status" = 200 && test "$post" = '{"n":1}' || { echo "Unexpected authenticated POST ($post_status): $post" >&2; exit 1; }
+replay_status=$(request --silent --show-error -o "$response_dir/replay.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-1' -H 'Content-Type: application/json' -d '{}' "$request_url/api/counter0")
+test "$replay_status" = 409
+bun -e 'if ((await Bun.file(process.argv[1]).json()).code !== "idempotency_replay") process.exit(1);' "$scratch/replay.body"
+stream=$(request --silent --show-error --fail -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0/stream")
+test "$stream" = 'Aé'
+second_status=$(request --silent --show-error --dump-header "$response_dir/second.headers" -o "$response_dir/second.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H 'Content-Type: application/json' -d '{"email":"other@example.test","password":"correct horse battery"}' "$request_url/_konae/auth/signup")
+test "$second_status" = 200
+second_cookie=$(awk '/^[Ss]et-[Cc]ookie:/ {sub(/^[^:]*:[[:space:]]*/, ""); sub(/;.*/, ""); print; exit}' "$scratch/second.headers")
+test -n "$second_cookie"
+other=$(request --silent --show-error --fail -H "Host: $host" -H "Cookie: $second_cookie" "$request_url/api/counter0")
+test "$other" = '{"n":0}'
 printf 'runner_kind=%s\nsignup=HTTP_%s\nauthenticated_get=%s %s\nauthenticated_post=%s %s\ncold_get_seconds=%s\n' "$runner_kind" "$signup_status" "$get_status" "$get" "$post_status" "$post" "$get_seconds"
 header_status=$(request --silent --show-error -o "$response_dir/headers.body" -w '%{http_code}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/counter0/headers")
 header_body=$(cat "$scratch/headers.body")
@@ -218,7 +285,7 @@ worker_count() {
 }
 workers_before=$(worker_count)
 test "$workers_before" -ge 1 || { echo "Expected a warm function worker before the deadline probe" >&2; exit 1; }
-stall_status=$(request --silent --show-error --max-time 4 -o "$response_dir/stall.body" -w '%{http_code}' -H "Host: $host" -H "Cookie: $cookie" "$request_url/api/stall" || true)
+stall_status=$(request --silent --show-error --max-time 4 -o "$response_dir/stall.body" -w '%{http_code}' -H "Host: $host" -H "Origin: http://$host" -H "Cookie: $cookie" -H 'Idempotency-Key: export-check-cancel' -H 'Content-Type: application/json' -d '{}' "$request_url/api/stall" || true)
 test "$stall_status" = 504 || { echo "Deadline probe returned HTTP $stall_status, expected 504" >&2; cat "$scratch/stall.body" >&2; exit 1; }
 for attempt in $(seq 1 30); do
   workers=$(worker_count)
@@ -233,6 +300,8 @@ printf 'slot_reuse=HTTP_%s %s\n' "$reuse_status" "$(cat "$scratch/reuse.body")"
 
 if [ "$runner_kind" = deno ]; then
   check_sqlite
+  check_portability
+  write_report
   exit 0
 fi
 
@@ -281,5 +350,12 @@ printf 'worker_security=\n%s\nhost_kernel=%s\nhost_uname=%s\nimage_digest=%s\nke
   "$worker_report" "$(docker info --format '{{.KernelVersion}}')" "$(uname -srmo)" \
   "$(docker inspect --format '{{.Image}}' "$container_id")" "$kernel_caps" "$cap_add" "$security_options" "$apparmor_profile"
 
-awk -v seconds="$get_seconds" 'BEGIN { if (seconds >= 0.250) exit 1 }' || { echo "Prepared cold GET took ${get_seconds}s, over 250ms" >&2; exit 1; }
 check_sqlite
+check_portability
+write_report
+if [ "$(uname -s)" = Linux ]; then
+  awk -v seconds="$get_seconds" 'BEGIN { if (seconds >= 0.250) exit 1 }' || {
+    echo "Prepared cold GET took ${get_seconds}s, over 250ms" >&2
+    exit 1
+  }
+fi

@@ -2292,6 +2292,51 @@ async fn a_static_release_with_only_seo_creates_no_action_database_and_serves_it
 }
 
 #[tokio::test]
+async fn inferred_modules_survive_first_release_and_reload() {
+    let root = std::env::temp_dir().join(format!("konae-release-modules-{}", Uuid::new_v4()));
+    tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
+    let state = AppState::for_test(&root);
+    let mut body = release_body(
+        "app_inferred_modules",
+        "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL);",
+        json!({"notes.mine": {
+            "kind": "query", "access": "authenticated",
+            "statement": "SELECT id FROM notes WHERE user_id = ?1 LIMIT 20",
+            "bindings": [{"source": "actor", "field": "id"}],
+            "mcp": {"description": "List my notes."}
+        }}),
+        "<p>Notes</p>",
+        None,
+    );
+    body["project"]["files"]["ftp.json"] = json!(
+        r#"{"version":1,"destinations":{"documents":{"kind":"member"}}}"#
+    );
+    body["initialModules"] = json!({"actions": {"on": true}, "mcp": {"on": false}});
+    let refused = deploy(&state, body.to_string().as_bytes()).await;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let payload: Value = serde_json::from_slice(
+        &axum::body::to_bytes(refused.into_body(), 100_000).await.unwrap()
+    ).unwrap();
+    assert!(payload.to_string().contains("module.off"), "{payload}");
+
+    body["initialModules"] = json!({"actions": {"on": true}});
+    let response = deploy(&state, body.to_string().as_bytes()).await;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    let reloaded = load_deployments(&root, "http://localhost").await.unwrap();
+    let live = state.deployments.read().await;
+    for deployments in [&*live, &reloaded] {
+        let deployment = deployments.values().find(|item| item.id == "app_inferred_modules").unwrap();
+        for module in ["auth", "files", "mcp"] {
+            assert_eq!(deployment.modules[module]["on"], true, "{module}");
+        }
+        assert_eq!(crate::server::runtime::published_mcp_tools(deployment)[0]["name"], "notes.mine");
+    }
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_first_release_refuses_unknown_module_options_from_an_import_package() {
     let root =
         std::env::temp_dir().join(format!("konae-invalid-package-modules-{}", Uuid::new_v4()));
@@ -2718,7 +2763,15 @@ async fn static_get_keeps_body_and_etag_together_across_rollback_and_paused_publ
     let held = database_lock(&state, "app_publish_get").await;
     let publishing_state = state.clone();
     let publishing = tokio::spawn(async move { deploy(&publishing_state, second.to_string().as_bytes()).await.status() });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let serving_locked = state.db_locks.lock().unwrap()
+                .get("serve:app_publish_get")
+                .is_some_and(|lock| lock.try_read().is_err());
+            if serving_locked { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }).await.expect("the publisher must hold the serving lock while waiting for the database");
     let blocked_get_state = state.clone();
     let hostname = first_deployment.hostname.clone();
     let pending_get = tokio::spawn(async move { get(blocked_get_state, &hostname, None).await });

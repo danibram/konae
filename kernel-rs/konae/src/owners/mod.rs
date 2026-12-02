@@ -50,19 +50,10 @@ pub(crate) async fn signup_creator(
     let mail = mail(state)?;
     let _guard = database_lock(state, "owner-auth").await;
     let auth = creator_store(state)?;
-    let lookup = email.clone();
     let delivery = creator_delivery(&email, client, page);
-    let issue = move |outbox: Option<&dyn auth::ChallengeOutbox>| auth.request_signup_with(&lookup, outbox, admission::admit(admission));
-    if !issue_and_send(mail, delivery, issue).await? {
-        return Ok(None);
-    }
-    let path = state.data_root.join("konae.sqlite");
-    let user_id = kernel::installation::database::open_path(path)
-        .and_then(|db| {
-            db.query_row("SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE", [&email], |row| row.get(0))
-        })
-        .map_err(AuthError::Storage)?;
-    Ok(Some(user_id))
+    issue_and_send(mail, delivery, move |outbox| {
+        auth.request_signup_with(&email, outbox, admission::admit(admission))
+    }).await
 }
 
 

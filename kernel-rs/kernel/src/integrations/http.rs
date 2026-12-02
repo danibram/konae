@@ -623,6 +623,18 @@ pub fn revoke_imported_keys(db: &Connection) -> Result<usize> {
     )?)
 }
 
+pub(crate) fn is_revoked(db: &Connection, key: &str) -> Result<bool> {
+    Ok(db.query_row("SELECT revoked_at IS NOT NULL FROM api_keys WHERE id=?1", [key], |row| row.get(0))?)
+}
+
+pub(crate) fn restore_revocation(db: &Connection, key: &str) -> Result<usize> {
+    if !table_exists(db, "api_keys")? {
+        return Ok(0);
+    }
+    Ok(db.execute("UPDATE api_keys SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
+        rusqlite::params![crate::now_ms() as i64, key])?)
+}
+
 fn key_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let parse = |text: String| serde_json::from_str::<Value>(&text).unwrap_or(json!([]));
     Ok(json!({
@@ -775,16 +787,6 @@ enum Caller {
     Key(ApiKey),
     Person(AuthUser),
     Visitor,
-}
-
-impl Caller {
-    fn actor_id(&self) -> Option<&str> {
-        match self {
-            Caller::Key(key) => Some(&key.id),
-            Caller::Person(user) => Some(&user.user_id),
-            Caller::Visitor => None,
-        }
-    }
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -1700,7 +1702,17 @@ async fn run_route(
     } else {
         None
     };
-    let response = run_verified(state, deployment, table, name, http, &caller, query, body).await;
+    let actor = match &caller {
+        Caller::Key(key) => crate::execution::Actor::ApiKey(key.id.clone()),
+        Caller::Person(user) => crate::execution::Actor::Human(user.user_id.clone()),
+        Caller::Visitor if signs => crate::execution::Actor::SignedRequest,
+        Caller::Visitor => crate::execution::Actor::Anonymous,
+    };
+    let authority = crate::execution::Context::new(
+        &deployment.id, &deployment.artifact_version, actor, [name.to_owned()],
+    );
+    let counted = !matches!(&caller, Caller::Person(user) if user.entered_by.is_some());
+    let response = run_verified(state, deployment, table, name, http, &authority, counted, query, body).await;
     if let Some(key) = delivery.filter(|_| !response.status().is_success()) {
         let guard = crate::named_lock(state, &format!("identity:{}", deployment.id), false).await;
         let (worker_state, worker_deployment, path) =
@@ -1798,7 +1810,8 @@ async fn run_verified(
     table: &RouteTable,
     name: &str,
     http: &HttpBinding,
-    caller: &Caller,
+    authority: &crate::execution::Context,
+    counted: bool,
     query: Value,
     body: &[u8],
 ) -> Response {
@@ -1824,12 +1837,16 @@ async fn run_verified(
         None => input,
     };
     let action = &table.program.actions[name];
+    let authorized = match authority.authorize_action(name, &action.access) {
+        Ok(authorized) => authorized,
+        Err(code) => return refusal(StatusCode::FORBIDDEN, &code.to_string()),
+    };
     if action.issue.is_some()
         && let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "issue a document attachment")
     {
         return refusal(StatusCode::CONFLICT, &failure.to_string());
     }
-    let params = match resolve_bindings(action, &input, caller.actor_id()) {
+    let params = match resolve_bindings(action, &input, authorized.binding_id()) {
         Ok(params) => params,
         Err(message) => return refusal(StatusCode::BAD_REQUEST, &message),
     };
@@ -1839,13 +1856,12 @@ async fn run_verified(
         let result = match state.guards.statement_permit(&deployment.id).await {
             Ok(permit) if action.notify.is_some() => crate::run_action_in_slot_with_notify(db_path, action, params, permit,
                 crate::notify::MutationContext { app: deployment.id.clone(), release: deployment.artifact_version.clone(), action: name.to_owned(),
-                    input: input.clone(), account: match &caller { Caller::Person(user) => Some(user.user_id.clone()), _ => None },
-                    actor_id: caller.actor_id().map(str::to_owned), at: crate::now_ms(), documents_rule: None }).await,
+                    input: input.clone(), account: authorized.account_id().map(str::to_owned),
+                    actor_id: authorized.binding_id().map(str::to_owned), at: crate::now_ms(), documents_rule: None }).await,
             Ok(permit) => run_action_in_slot(db_path, action, params, permit).await,
             Err(wait) => return rate_limited(wait),
         };
         drop(_guard);
-        let counted = !matches!(&caller, Caller::Person(user) if user.entered_by.is_some());
         match result {
             Ok(ran) => {
                 let changed = match crate::guard::outcome(name, action, &ran.answer) {
@@ -1884,7 +1900,7 @@ async fn run_verified(
                             name,
                             action,
                             &input,
-                            caller.actor_id(),
+                            authorized.binding_id(),
                         );
                     }
                     if let Some(id) = ran.notify_intent.as_deref() { crate::notify::record_intent(state, deployment, id).await; }

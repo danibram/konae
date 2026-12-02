@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{AppState, copies, database_path, import, layout, now_ms, replace_database_file};
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseBackup {
     pub id: String,
@@ -16,9 +16,6 @@ pub struct DatabaseBackup {
     pub created_at: u64,
     pub size_bytes: u64,
     pub key: String,
-
-
-
     #[serde(default)]
     pub holds: Vec<String>,
 }
@@ -83,13 +80,9 @@ pub async fn create_backup(state: &AppState, id: &str, label: &str) -> Result<Va
 
 async fn recovered_record(state: &AppState, id: &str, backup_id: &str) -> Result<DatabaseBackup> {
     if state.app_recovery.protects(id) {
-        let record = {
-            let db = crate::installation::database::open(&state.data_root)?;
-            let json: String = db.query_row("SELECT record FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2",
-                rusqlite::params![id, backup_id], |row| row.get(0))?;
-            db.verify_read()?;
-            serde_json::from_str::<DatabaseBackup>(&json)?
-        };
+        let record = import::backup_reference(&state.data_root, id, backup_id)?
+            .context("This backup has no confirmed S3 reference.")?
+            .record;
         anyhow::ensure!(record.id == backup_id, "Backup reference belongs to another backup.");
         import::materialize_backup(state, id, &record).await?;
     }
