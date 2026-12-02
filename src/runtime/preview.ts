@@ -157,6 +157,7 @@ export function createPreviewDocument(project: MiniAppProject, runtimeSuffix = "
     script: project.files["app.js"] ?? "",
     runtime: (sdk ? runtimeClient : "") + runtimeSuffix,
     reporter: sdk ? "" : previewReporter,
+    bootstrapInHead: true,
   });
   return rewritePreviewAssets(document, assets, stylesheets);
 }

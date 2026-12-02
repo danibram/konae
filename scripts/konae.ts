@@ -539,12 +539,12 @@ export async function buildLocal(root: string, options: LocalBuildOptions = {}) 
     return { artifact, serverArtifact, source, files };
   }
   const sdkRuntime = embeddedResources?.runtime ?? await readFile(path.join(toolRoot!, "src/mcp/runtime.js"), "utf8");
-  const entry = appEntry(Object.keys(files)) ?? "app.js";
+  const entry = appEntry(Object.keys(files));
   const artifact = await assembleStaticArtifact({
     paths,
     read: async (relative) => sourceContents(source, relative),
     compile: async () => {
-      const { script, styles } = await bundleModule(appDir(root), entry, options.development);
+      const { script, styles } = entry ? await bundleModule(appDir(root), entry, options.development) : { script: "", styles: "" };
       return { script, styles: [files["styles.css"] ?? "", styles].filter(Boolean).join("\n") };
     },
     bundle: (relative) => bundleModule(appDir(root), relative, options.development),

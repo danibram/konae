@@ -100,6 +100,10 @@ const templates = { tasks: "Shared list", notes: "Private notes" } as const;
 
 async function createProject(page: Page, name: string, template: keyof typeof templates = "tasks") {
   await page.goto("/");
+  return createProjectFromList(page, name, template);
+}
+
+async function createProjectFromList(page: Page, name: string, template: keyof typeof templates) {
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByRole("textbox", { name: "Project name", exact: true }).fill(name);
   await page.getByText("Start from a template instead", { exact: true }).click();
@@ -434,6 +438,86 @@ for (const entry of ["first visit", "return from editor"] as const) test(`the pr
   await showSection(page, "Describe");
   await expect(page.getByRole("textbox", { name: "Message to agent" })).toHaveValue(description);
   expect(writes).toBe(1);
+});
+
+test("long Preview diagnostics leave room for the app on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await createProject(page, "Preview diagnostics");
+  await showSection(page, "Preview");
+  const iframe = page.locator('iframe[title="Mini-app preview"]');
+  const body = page.frameLocator('iframe[title="Mini-app preview"]').locator("body");
+  await expect.poll(() => body.evaluate((element) => {
+    const preview = element.ownerDocument.defaultView;
+    return preview !== null && "miniapp" in preview;
+  })).toBe(true);
+  const message = "A long diagnostic from the app. ".repeat(120);
+  await body.evaluate((element, text) => {
+    element.ownerDocument.defaultView?.dispatchEvent(new ErrorEvent("error", { message: text }));
+  }, message);
+  const diagnostics = page.getByRole("region", { name: "Preview problems", exact: true });
+  await expect(diagnostics).toBeVisible();
+  await expect(diagnostics.getByRole("button", { name: "Rerun" })).toBeVisible();
+  await expect.poll(async () => (await diagnostics.boundingBox())?.height).toBeLessThan(205);
+  await expect.poll(async () => (await iframe.boundingBox())?.height).toBeGreaterThan(300);
+  const details = diagnostics.getByRole("region", { name: "Problem details" });
+  await expect(details).toBeVisible();
+  await details.focus();
+  await page.keyboard.press("End");
+  await expect.poll(() => details.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+});
+
+test("a failed Preview build leaves the mobile workspace usable", async ({ page }) => {
+  await createProject(page, "Preview build error");
+  const editor = await openFile(page, "app.js");
+  await editor.fill(Array.from({ length: 5 }, (_, index) => `import "./${"missing".repeat(36)}-${index}.js";`).join("\n"));
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  const notices = page.getByRole("region", { name: "Workspace notices" });
+  const failure = notices.getByRole("alert").filter({ hasText: "Build failed" });
+  await expect(failure).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await showSection(page, "Preview");
+  await expect.poll(async () => (await notices.boundingBox())?.height).toBeLessThan(205);
+  await expect.poll(async () => (await page.locator('iframe[title="Mini-app preview"]').boundingBox())?.height).toBeGreaterThan(300);
+  await notices.focus();
+  await expect(notices).toBeFocused();
+  await expect.poll(() => notices.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeGreaterThan(0);
+  await notices.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  const dismiss = failure.getByRole("button", { name: "Dismiss" });
+  await expect.poll(() => dismiss.evaluate((button) => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })).toBe(true);
+  await dismiss.click();
+  await expect(failure).toHaveCount(0);
+});
+
+test("Preview runs the local module an HTML page names when there is no app.js", async ({ page }) => {
+  await page.goto("/");
+  const projectId = `static-${crypto.randomUUID()}`;
+  const project = {
+    id: projectId, name: "Explicit script", slug: projectId, manifest: { version: 1, visibility: "public" },
+    directories: [], updatedAt: Date.now(),
+    files: {
+      "index.html": '<!doctype html><main>Before script</main><script type="module" data-note=" src=ignore" src="./start.js"></script>',
+      "start.js": 'import { heading } from "./lib/heading.js"; document.querySelector("main").textContent = heading;',
+      "lib/heading.js": 'export const heading = "Local module ran";',
+    },
+  };
+  const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
+  const client = new McpClient(new URL("/mcp", page.url()).href, {
+    fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }),
+  });
+  await client.call("project_create", { projectId, name: project.name, slug: project.slug, manifest: project.manifest });
+  const upload = await client.upload(new TextEncoder().encode(JSON.stringify(project)), projectId);
+  try {
+    await client.call("project_sources_save", { projectId, transferId: upload.transferId, expectedRevision: 0 });
+  } finally {
+    await client.cancel(upload.transferId);
+  }
+  await page.goto(`/app/${projectId}`);
+  const frame = page.frameLocator('iframe[title="Mini-app preview"]');
+  await expect(frame.getByRole("main")).toHaveText("Local module ran");
+  await expect(page.getByRole("alert").filter({ hasText: "Build failed" })).toHaveCount(0);
 });
 
 test("uploads added through the app appear in the editor file list", async ({ page }) => {
@@ -1357,13 +1441,7 @@ test("switching between cached TypeScript projects compiles each selected source
   const firstPath = await createProject(page, `Typed first ${Date.now()}`, "tasks");
   await writeTypedPreview(page, "First cached app");
   await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Projects" }).click();
-  await page.getByRole("button", { name: "New project" }).click();
-  await page.getByRole("textbox", { name: "Project name", exact: true }).fill(`Typed second ${Date.now()}`);
-  await page.getByText("Start from a template instead", { exact: true }).click();
-  await page.getByRole("radio", { name: /^Shared list/ }).check();
-  await page.getByRole("button", { name: /^Create/ }).click();
-  await expect(page).toHaveURL(/\/app\/[^/]+$/);
-  const secondPath = new URL(page.url()).pathname;
+  const secondPath = await createProjectFromList(page, `Typed second ${Date.now()}`, "tasks");
   await writeTypedPreview(page, "Second cached app");
 
   const preview = page.frameLocator('iframe[title="Mini-app preview"]');
@@ -1376,6 +1454,18 @@ test("switching between cached TypeScript projects compiles each selected source
   await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Projects" }).click();
   await page.locator(`a.project-card-link[href="${secondPath}"]`).click();
   await expect(preview.getByRole("heading", { name: "Second cached app" })).toBeVisible();
+  await (await openFile(page, "app.js")).fill('import "./missing-after-switch.js";');
+  await waitForKernelSave(page);
+  const projects = page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Projects" });
+  await projects.click();
+  await page.locator(`a.project-card-link[href="${firstPath}"]`).click();
+  await expect(preview.getByRole("heading", { name: "First cached app" })).toBeVisible();
+  await projects.click();
+  await page.locator(`a.project-card-link[href="${secondPath}"]`).click();
+  await expect(page.getByRole("alert").filter({ hasText: "missing-after-switch.js" })).toBeVisible();
+  await expect(page.locator('iframe[title="Mini-app preview"]')).toHaveCount(0);
+  await page.getByRole("alert").filter({ hasText: "missing-after-switch.js" }).getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByText("Preview is unavailable until the build succeeds.")).toBeVisible();
 });
 
 test("Try again compiles sources after a project load fails", async ({ page }) => {
@@ -1461,7 +1551,7 @@ test("a delayed Try again response cannot select a project after leaving it", as
   await expect(page.frameLocator('iframe[title="Mini-app preview"]').getByRole("heading", { name: "Retry after leaving" })).toBeVisible();
 });
 
-test("full document navigation cancels allocated source reads before their responses arrive", async ({ page }) => {
+test("returning to Projects cancels allocated source reads before their responses arrive", async ({ page }) => {
   const projectPath = await createProject(page, `Reload transfer probe ${Date.now()}`, "tasks");
   const allocatedTransfers: string[] = [];
   let completedCancels = 0;
@@ -1506,7 +1596,12 @@ test("full document navigation cancels allocated source reads before their respo
     await page.goto("/");
     await page.locator(`a.project-card-link[href="${projectPath}"]`).click();
     await ready;
-    await page.goto("/");
+    if (attempt === 0) {
+      await expect(page.getByRole("heading", { name: "Opening project" })).toBeVisible();
+      await page.getByRole("button", { name: "Back to Projects" }).click();
+    } else {
+      await page.goto("/");
+    }
     await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
     await expect.poll(() => canceledReads.has(heldRequestIds[attempt])).toBe(true);
     releaseResponse();
@@ -1936,16 +2031,24 @@ test("candidate tests catch handled save failures, run current files and discard
       actions.actions["clients.create"].bindings[2].nullable = true;
       project.files["actions.json"] = JSON.stringify(actions);
       const fixed = await runPreviewTest(project,host,test);
+      const scripted: typeof project = { ...project, files: {
+        ...project.files,
+        "index.html": '<!doctype html>' + project.files["index.html"] + '<script src="./start.js"></script>',
+        "start.js": project.files["app.js"].replace("document.querySelector", "if (!window.miniapp) throw Error('SDK unavailable'); document.querySelector"),
+      } };
+      delete scripted.files["app.js"];
+      const explicitEntry = await runPreviewTest(scripted,host,test);
       const startup = await runPreviewTest({...project,files:{...project.files,"app.js":'throw new Error("candidate startup failure")'}},host,{steps:[]});
       const guest = await runPreviewTest(project,host,{actor:"guest",steps:[{op:"action",name:"clients.list",expectedError:"authentication-required"}]});
       host.setPreviewActor("alice");
       const unchanged = await host.handle("actions.invoke",{name:"clients.list"});
-      return {broken,fixed,startup,guest,unchanged,appliedErrors:host.previewErrors(),frames:document.querySelectorAll('iframe[aria-hidden="true"]').length};
+      return {broken,fixed,explicitEntry,startup,guest,unchanged,appliedErrors:host.previewErrors(),frames:document.querySelectorAll('iframe[aria-hidden="true"]').length};
     } finally { await host.dispose(true); }
   });
   expect(result.broken.ok).toBe(false);
   expect(result.broken.actions[0].error).toContain("email");
   expect(result.fixed.ok).toBe(true);
+  expect(result.explicitEntry.ok, JSON.stringify(result.explicitEntry)).toBe(true);
   expect(result.fixed.steps.at(-1).result).toEqual([{id:1,name:"Solo nombre",email:""}]);
   expect(result.fixed.revision).not.toBe(result.broken.revision);
   expect(result.startup.errors[0].message).toContain("candidate startup failure");
