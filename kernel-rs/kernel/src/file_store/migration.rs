@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     FileStore, LocalFolder, S3Settings, S3Store, StagedBlob, blob_digest, describe, indexed_files,
-    legacy_marker_matches, read_marker, root_marker_matches, save_blob_to, write_marker,
+    read_marker, root_marker_matches, save_blob_to, write_marker,
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -33,15 +33,6 @@ pub(crate) async fn convert_files(
     source: &dyn FileStore,
     settings: &S3Settings,
 ) -> Result<()> {
-    convert_files_with_namespace(data_root, source, settings, String::new()).await
-}
-
-pub(super) async fn convert_files_with_namespace(
-    data_root: &Path,
-    source: &dyn FileStore,
-    settings: &S3Settings,
-    namespace: String,
-) -> Result<()> {
     let desired = describe(Some(settings));
     let recorded = read_marker(data_root)
         .await?
@@ -52,56 +43,7 @@ pub(super) async fn convert_files_with_namespace(
         }
         return Ok(());
     }
-    if legacy_marker_matches(&recorded, &desired) {
-        let target = S3Store::with_prefix(settings.clone(), namespace.clone());
-        let legacy = S3Store::with_prefix(settings.clone(), format!("{namespace}files/"));
-        let scratch = data_root.join("transfers");
-        tokio::fs::create_dir_all(&scratch).await?;
-        for deployment in LocalFolder::new(data_root).deployments().await? {
-            let Some(files) = indexed_files(data_root, &deployment).await? else {
-                continue;
-            };
-            for (id, size) in files {
-                let existing = target.get(&deployment, &id, None).await?;
-                let old = legacy.get(&deployment, &id, None).await?;
-                if let Some(blob) = existing {
-                    ensure!(
-                        blob.length == size,
-                        "Indexed file {id} of Deployment {deployment} has {} bytes at the new S3 key, expected {size}.",
-                        blob.length
-                    );
-                    if let Some(old) = old {
-                        let (_, new_digest) = blob_digest(blob).await?;
-                        let (_, old_digest) = blob_digest(old).await?;
-                        ensure!(
-                            new_digest == old_digest,
-                            "Indexed file {id} of Deployment {deployment} differs between the old and new S3 keys."
-                        );
-                    } else {
-                        ensure!(
-                            target.owns_object(&deployment, &id).await?,
-                            "Indexed file {id} of Deployment {deployment} has no ownership metadata at the new S3 key."
-                        );
-                        let (_, _) = blob_digest(blob).await?;
-                    }
-                    continue;
-                }
-                let blob = old
-                    .with_context(|| format!("Indexed file {id} of Deployment {deployment} is missing under both S3 keys."))?;
-                let temp = scratch.join(format!(".files-migrate-{}", uuid::Uuid::new_v4()));
-                let (staged, output) = StagedBlob::create(temp).await?;
-                let (length, digest) = save_blob_to(blob, output).await?;
-                ensure!(length == size, "Legacy file {id} of Deployment {deployment} has {length} bytes, but its index says {size}.");
-                target.put(&deployment, &id, staged.path()).await?;
-                let stored = target.get(&deployment, &id, None).await?.context("Migrated file is missing at the new S3 key.")?;
-                let (stored_length, stored_digest) = blob_digest(stored).await?;
-                ensure!(stored_length == length && stored_digest == digest, "Legacy file {id} of Deployment {deployment} did not verify at the new S3 key.");
-            }
-        }
-        write_marker(data_root, &desired).await?;
-        return Ok(());
-    }
-    let target = S3Store::with_prefix(settings.clone(), namespace);
+    let target = S3Store::new(settings.clone());
     migrate_files(data_root, source, &target, &desired, SourceFiles::Keep).await?;
     Ok(())
 }
