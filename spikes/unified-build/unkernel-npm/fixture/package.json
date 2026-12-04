@@ -1,0 +1,13 @@
+{
+  "name": "konae-unkernel-fixture",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "node prepare.mjs",
+    "build": "vite build && esbuild functions/ping.ts --bundle --platform=browser --format=esm --outfile=server/ping.mjs"
+  },
+  "devDependencies": {
+    "vite": "6.4.3",
+    "esbuild": "0.25.12"
+  }
+}

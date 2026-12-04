@@ -25,6 +25,7 @@ Each record states one standing decision as it holds now, with its reason and th
 | [0019](0019-functions-stream-request-bodies-with-bounded-ipc.md) | Functions transmiten cuerpos HTTP por chunks binarios, con contabilidad de bytes, backpressure y fingerprints versionados |
 | [0020](0020-wasm-functions-runner.md) | Functions can run in a WASM runner behind the shared contract |
 | [0021](0021-s3-holds-the-confirmed-sqlite-history.md) | Accepted. One internal Konae database, independent app stores and one optional S3 bucket; published sources, rebuilds and historical recovery |
+| [0022](0022-konae-builds-the-reviewed-capsule.md) | Proposed. The editor, agent and CLI publish the reviewed build from the target installation |
 
 ## Which record answers a question
 
