@@ -27,7 +27,10 @@ use tokio_util::io::{ReaderStream, StreamReader};
 
 use crate::{
     Adapter, Operation, ProcessingError as Error, ProcessingFuture,
-    ocr::{LocalOcr, MAX_SCAN_DURATION, MAX_TEXT_BYTES, Scan, ScanInput, scan_deadline},
+    ocr::{
+        LocalOcr, MAX_SCAN_DURATION, MAX_TEXT_BYTES, Scan, ScanInput, scan_deadline,
+        supports_language,
+    },
 };
 
 const SCAN_PATH: &str = "/v1/ocr/scan";
@@ -36,20 +39,23 @@ const BUDGET: &str = "x-konae-budget-ms";
 const LANGUAGE: &str = "x-konae-ocr-language";
 const MAX_BUDGET_MS: u64 = MAX_SCAN_DURATION.as_millis() as u64;
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Capabilities {
     operations: Vec<String>,
+    languages: Vec<String>,
 }
 
 pub struct UnixOcr {
     socket: PathBuf,
+    language: String,
     slots: Semaphore,
 }
 
 impl UnixOcr {
-    pub fn new(socket: PathBuf) -> Self {
+    pub fn new(socket: PathBuf, language: String) -> Self {
         Self {
             socket,
+            language,
             slots: Semaphore::new(2),
         }
     }
@@ -67,7 +73,10 @@ impl UnixOcr {
         .map_err(|_| Error::Unavailable)??;
         let capabilities: Capabilities =
             serde_json::from_slice(&response).map_err(|_| Error::Unavailable)?;
-        if status == StatusCode::OK && capabilities.operations.iter().any(|id| id == Scan::ID) {
+        if status == StatusCode::OK
+            && capabilities.operations.iter().any(|id| id == Scan::ID)
+            && supports_language(&capabilities.languages, &self.language)
+        {
             Ok(())
         } else {
             Err(Error::Unavailable)
@@ -159,15 +168,15 @@ impl Adapter<Scan> for UnixOcr {
     }
 }
 
-pub fn router(processor: Arc<dyn Adapter<Scan>>) -> Router {
+fn router(processor: Arc<dyn Adapter<Scan>>, languages: Vec<String>) -> Router {
+    let capabilities = Capabilities {
+        operations: vec![Scan::ID.into()],
+        languages,
+    };
     Router::new()
         .route(
             CAPABILITIES_PATH,
-            get(|| async {
-                Json(Capabilities {
-                    operations: vec![Scan::ID.into()],
-                })
-            }),
+            get(move || async move { Json(capabilities) }),
         )
         .route(SCAN_PATH, post(scan))
         .with_state(processor)
@@ -249,8 +258,16 @@ pub async fn listen(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-pub async fn serve(listener: UnixListener, scratch: PathBuf) -> io::Result<()> {
-    axum::serve(listener, router(Arc::new(LocalOcr::new(scratch)))).await
+pub async fn serve(
+    listener: UnixListener,
+    scratch: PathBuf,
+    languages: Vec<String>,
+) -> io::Result<()> {
+    axum::serve(
+        listener,
+        router(Arc::new(LocalOcr::new(scratch)), languages),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -300,9 +317,14 @@ mod tests {
         tokio::fs::create_dir(&root).await.unwrap();
         let socket = root.join("ocr.sock");
         let listener = listen(&socket).await.unwrap();
-        let app = router(Arc::new(BoundaryText));
+        let app = router(Arc::new(BoundaryText), vec!["eng".into()]);
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = UnixOcr::new(socket);
+        let client = UnixOcr::new(socket.clone(), "eng".into());
+        client.check().await.unwrap();
+        assert_eq!(
+            UnixOcr::new(socket, "eng+spa".into()).check().await,
+            Err(Error::Unavailable),
+        );
 
         let request = Request::post(SCAN_PATH)
             .header(header::HOST, "konae-ocr")
@@ -348,9 +370,9 @@ mod tests {
             started: Notify::new(),
             stopped: Notify::new(),
         });
-        let app = router(processor.clone());
+        let app = router(processor.clone(), vec!["eng".into(), "spa".into()]);
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = Arc::new(UnixOcr::new(socket.clone()));
+        let client = Arc::new(UnixOcr::new(socket.clone(), "spa+eng".into()));
         client.check().await.unwrap();
 
         let scan = tokio::spawn({

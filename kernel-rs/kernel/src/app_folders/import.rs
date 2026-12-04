@@ -1060,7 +1060,7 @@ mod tests {
         let record_path = layout::record(&root, &deployed.id);
         let original_record = std::fs::read(&record_path)?;
 
-        state.ocr = Arc::new(konae_processing::sidecar::UnixOcr::new(root.join("offline.sock")));
+        state.ocr = Arc::new(konae_processing::sidecar::UnixOcr::new(root.join("offline.sock"), "eng".into()));
         payload.as_object_mut().unwrap().remove("initialModules");
         payload["artifact"]["files"]["index.html"] = json!("<p>replacement</p>");
         let error = crate::deployments::stage_import_release(

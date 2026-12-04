@@ -6,7 +6,7 @@ use std::{
 use konae_functions_executor::{Budget, protocol::BODY_CHUNK_BYTES};
 use konae_processing::{
     Adapter, ProcessingError,
-    ocr::{LocalOcr, MAX_INPUT_BYTES, Scan, ScanInput},
+    ocr::{LocalOcr, MAX_INPUT_BYTES, Scan, ScanInput, default_language},
     sidecar::UnixOcr,
 };
 
@@ -30,7 +30,7 @@ pub(crate) fn configured(root: &Path) -> anyhow::Result<OcrAdapter> {
         socket.is_absolute(),
         "KONAE_OCR_SOCKET must be an absolute path."
     );
-    Ok(Arc::new(UnixOcr::new(socket)))
+    Ok(Arc::new(UnixOcr::new(socket, default_language())))
 }
 
 pub(crate) async fn scan(
@@ -60,9 +60,7 @@ pub(crate) async fn scan_input(
 ) -> Result<Option<String>, String> {
     let size = file.size;
     let content_type = file.content_type.clone();
-    let language = language
-        .map(str::to_owned)
-        .unwrap_or_else(|| std::env::var("KONAE_OCR_LANGUAGES").unwrap_or_else(|_| "eng".into()));
+    let language = language.map(str::to_owned).unwrap_or_else(default_language);
     let stream = futures_util::stream::try_unfold(Some(file), |file| async {
         let Some(mut file) = file else {
             return Ok::<_, std::io::Error>(None);

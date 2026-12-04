@@ -17,6 +17,8 @@ use crate::{
 
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 512 * 1024;
+const MAX_PAGES: u32 = 32;
+
 pub(crate) const MAX_SCAN_DURATION: Duration = Duration::from_secs(120);
 const CHECK_DURATION: Duration = Duration::from_secs(5);
 const PDF_INFO: (&str, &str) = ("KONAE_OCR_PDFINFO_BIN", "pdfinfo");
@@ -28,7 +30,17 @@ pub(crate) fn scan_deadline(deadline: Instant) -> Instant {
     deadline.min(Instant::now() + MAX_SCAN_DURATION)
 }
 
-pub async fn check_tools(language: &str) -> Result<(), Error> {
+pub fn default_language() -> String {
+    std::env::var("KONAE_OCR_LANGUAGES").unwrap_or_else(|_| "eng".into())
+}
+
+pub(crate) fn supports_language(installed: &[String], language: &str) -> bool {
+    language
+        .split('+')
+        .all(|tag| installed.iter().any(|model| model == tag))
+}
+
+pub async fn check_tools(language: &str) -> Result<Vec<String>, Error> {
     let deadline = Instant::now() + CHECK_DURATION;
     let directory = Path::new("/");
     for tool in [PDF_INFO, PDF_TEXT, PDF_IMAGE] {
@@ -38,17 +50,20 @@ pub async fn check_tools(language: &str) -> Result<(), Error> {
     }
     let mut process = command(TESSERACT, directory);
     process.arg("--list-langs");
-    let installed = text(process, deadline).await?;
-    if language
-        .split('+')
-        .all(|tag| installed.lines().skip(1).any(|line| line.trim() == tag))
-    {
-        Ok(())
+    let available = text(process, deadline).await?;
+    let installed = available
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if supports_language(&installed, language) {
+        Ok(installed)
     } else {
         Err(Error::Unavailable)
     }
 }
-const MAX_PAGES: u32 = 32;
 
 pub struct Scan;
 
