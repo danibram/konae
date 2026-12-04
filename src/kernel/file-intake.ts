@@ -1,6 +1,9 @@
 import type { ServerActionDefinition } from "./actions";
+import type { FunctionsManifest } from "./functions";
+import type { parseFtpsDeclaration } from "./ftps";
 
-export type FileIntakeConsumer = { id: string; source: string; action: string; input?: Record<string, unknown> };
+export type FileIntakeConsumer = { id: string; source: string; input?: Record<string, unknown> } &
+  ({ action: string; function?: never } | { function: string; action?: never });
 export type FileIntakeDeclaration = { version: number; sources: Array<{ id: string; version: number; replay?: string }>; consumers: FileIntakeConsumer[] };
 
 const idPattern = /^[A-Za-z0-9_-]{1,64}$/;
@@ -9,7 +12,11 @@ export function validateFileIntake(value: unknown): FileIntakeDeclaration {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("file-intake.json must be an object.");
   const declaration = value as Partial<FileIntakeDeclaration>;
   if (declaration.version !== 1) throw new Error("file-intake.json version must be 1.");
-  if (!Array.isArray(declaration.sources) || declaration.sources.length < 1 || declaration.sources.length > 32) throw new Error("file-intake.json must declare between 1 and 32 sources.");
+  if (!Array.isArray(declaration.sources) || declaration.sources.length > 32 || (declaration.sources.length === 0 &&
+      !(Array.isArray(declaration.consumers) && declaration.consumers.some((consumer) =>
+        typeof consumer?.function === "string" && typeof consumer.source === "string" && consumer.source.startsWith("ftps:"))))) {
+    throw new Error("file-intake.json must declare between 1 and 32 sources.");
+  }
   if (!Array.isArray(declaration.consumers) || declaration.consumers.length > 32) throw new Error("file-intake.json may declare at most 32 consumers.");
   const sources = new Set<string>();
   for (const source of declaration.sources) {
@@ -22,11 +29,25 @@ export function validateFileIntake(value: unknown): FileIntakeDeclaration {
   const consumers = new Set<string>();
   for (const consumer of declaration.consumers) {
     if (!consumer || !idPattern.test(consumer.id)) throw new Error("File intake consumer ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
-    if (!idPattern.test(consumer.source)) throw new Error("File intake source ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
-    if (!sources.has(consumer.source)) throw new Error(`File intake consumer ${consumer.id} names undeclared source ${consumer.source}.`);
-    if (!/^[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{1,64}$/.test(consumer.action)) throw new Error(`File intake consumer ${consumer.id} must name a declared mutation action.`);
+    const destination = typeof consumer.source === "string" && consumer.source.startsWith("ftps:");
+    const source = destination ? consumer.source.slice(5) : consumer.source;
+    if (typeof source !== "string" || !idPattern.test(source)) throw new Error("File intake source ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
+    if (destination && consumer.function === undefined) throw new Error(`File intake consumer ${consumer.id} must name a Function for an FTPS destination.`);
+    if (!destination && !sources.has(source)) throw new Error(`File intake consumer ${consumer.id} names undeclared source ${source}.`);
+    if ((consumer.action === undefined) === (consumer.function === undefined)) {
+      throw new Error(`File intake consumer ${consumer.id} must declare exactly one of action or function.`);
+    }
+    if (consumer.action !== undefined && (typeof consumer.action !== "string" || consumer.action.length > 128 || !/^[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{1,64}$/.test(consumer.action))) {
+      throw new Error(`File intake consumer ${consumer.id} must name a declared mutation action.`);
+    }
+    if (consumer.function !== undefined && (typeof consumer.function !== "string" || !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(consumer.function))) {
+      throw new Error(`File intake consumer ${consumer.id} must name a Function with access scheduled in functions.json. Check ${consumer.function}.`);
+    }
     if (consumers.has(consumer.id)) throw new Error(`file-intake.json declares consumer ${consumer.id} twice.`);
     if (consumer.input !== undefined && (!consumer.input || typeof consumer.input !== "object" || Array.isArray(consumer.input))) throw new Error("File intake consumer input must be an object.");
+    if (consumer.function !== undefined && Object.keys(consumer.input ?? {}).length > 0) {
+      throw new Error(`File intake consumer ${consumer.id} cannot set input for a Function.`);
+    }
     consumers.add(consumer.id);
   }
   return declaration as FileIntakeDeclaration;
@@ -34,6 +55,7 @@ export function validateFileIntake(value: unknown): FileIntakeDeclaration {
 
 export function validateFileIntakeConsumers(declaration: FileIntakeDeclaration, actions: Record<string, ServerActionDefinition>): void {
   for (const consumer of declaration.consumers) {
+    if (consumer.action === undefined) continue;
     const action = actions[consumer.action];
     if (!action) throw new Error(`File intake consumer ${consumer.id} names missing action ${consumer.action}.`);
     if (action.kind !== "mutation") throw new Error(`File intake consumer ${consumer.id} action ${consumer.action} must be a mutation.`);
@@ -47,6 +69,26 @@ export function validateFileIntakeConsumers(declaration: FileIntakeDeclaration, 
     for (const binding of (action.bindings ?? []).filter((item) => item.source === "input")) {
       if (binding.key && !binding.nullable && !(binding.key in (consumer.input ?? {})) && !["versionId", "sourceId", "path", "sha256", "size"].includes(binding.key)) {
         throw new Error(`File intake consumer ${consumer.id} does not supply action input ${binding.key}.`);
+      }
+    }
+  }
+}
+
+export function validateFileIntakeFunctions(
+  declaration: FileIntakeDeclaration,
+  functions: FunctionsManifest | undefined,
+  ftps: ReturnType<typeof parseFtpsDeclaration> | undefined,
+): void {
+  for (const consumer of declaration.consumers) {
+    const name = consumer.function;
+    if (name === undefined) continue;
+    if (!functions || !Object.hasOwn(functions.functions, name) || functions.functions[name].access !== "scheduled") {
+      throw new Error(`File intake consumer ${consumer.id} must name a Function with access scheduled in functions.json. Check ${name}.`);
+    }
+    if (consumer.source.startsWith("ftps:")) {
+      const id = consumer.source.slice(5);
+      if (!ftps || !Object.hasOwn(ftps.destinations, id) || ftps.destinations[id].kind !== "device") {
+        throw new Error(`File intake consumer ${consumer.id} must name an FTPS device destination. Check ${id}.`);
       }
     }
   }

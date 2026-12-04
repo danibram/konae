@@ -2,6 +2,10 @@ package konae:worker;
 
 interface host {
     op-worker-call: func(args: string) -> string;
+    op-worker-operation: func(operation: string, args: string) -> string;
+    op-worker-resource-read: func(handle: u32) -> tuple<list<u8>, bool>;
+    op-worker-resource-close: func(handle: u32);
+    op-worker-resource-write: func(handle: u32, bytes: list<u8>);
     op-worker-body-read: func() -> list<u8>;
     op-worker-response-chunk: func(bytes: list<u8>) -> bool;
     op-worker-failure: func(code: string, detail: option<string>);

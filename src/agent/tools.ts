@@ -35,7 +35,7 @@ const references: Record<string, string> = {
   "/reference/ftps.md": ftpsGuide,
   "/reference/mcp-app-tools.md": appMcpGuide,
 };
-const jsonDeclarations = ["actions.json", "functions.json", "crons.json", "file-intake.json", "ftp.json"];
+const jsonDeclarations = ["actions.json", "functions.json", "crons.json", "file-intake.json", "ftp.json", "files.json"];
 const gateFiles = ["schema.sql", ...jsonDeclarations];
 const gatePaths = gateFiles.map((file) => `/workspace/${file}`).join(", ");
 

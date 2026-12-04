@@ -10,6 +10,17 @@ import {
 } from "./security";
 import { parseServerActionSource, resolveServerAction, routeCallers, type ServerActionProgram } from "../kernel/actions";
 import { thenOf } from "../kernel/calls";
+import { previewSearchUnavailable } from "../kernel/search";
+
+function readFileFolder(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.length > 256 || (value !== "" && !value.split("/").every((segment) => {
+    return segment !== "" && segment !== "." && segment !== ".." && !/[^A-Za-z0-9._-]/.test(segment);
+  }))) {
+    throw new Error("A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.");
+  }
+  return value;
+}
 
 export type StoredFile = {
   id: string;
@@ -20,6 +31,7 @@ export type StoredFile = {
   createdAt: number;
   visibility?: "private" | "public" | "app-users";
   ownerId?: string;
+  folder?: string;
 };
 
 export type DatabaseTable = {
@@ -256,7 +268,7 @@ export class MiniAppRuntimeHost {
       case "files.upload":
         return this.upload(payload);
       case "files.list":
-        return this.visibleFiles();
+        return this.visibleFiles(readFileFolder(payload && typeof payload === "object" && "folder" in payload ? payload.folder : undefined));
       case "files.url":
         return this.fileUrl(payload);
       case "files.update":
@@ -612,6 +624,7 @@ export class MiniAppRuntimeHost {
     });
     if (action.kind === "signal") return { recorded: true };
     if (action.kind === "call") return { callId: `preview_${crypto.randomUUID()}`, queued: true };
+    if (action.search) throw new Error(previewSearchUnavailable);
     if (action.kind === "query") return this.query({ sql: action.statement, params });
     const result = await this.execute({ sql: action.statement, params });
     if (action.guard && result.changes === 0) throw new Error(action.guard);
@@ -718,6 +731,7 @@ export class MiniAppRuntimeHost {
     const size = Number(candidate.size ?? 0);
     if (!url.startsWith("data:")) throw new Error("Only local data URLs are supported in this prototype.");
     const visibility = this.checkFileVisibility(candidate.visibility, true);
+    const folder = readFileFolder(candidate.folder);
     if (!(size >= 1 && size <= 2 * 1024 * 1024)) throw new Error("Files must be between 1 byte and 2 MiB.");
     const file: StoredFile = {
       id: crypto.randomUUID(),
@@ -727,6 +741,7 @@ export class MiniAppRuntimeHost {
       url,
       createdAt: Date.now(),
       visibility,
+      ...(folder ? { folder } : {}),
       ownerId: `${this.previewActor}_${this.actorAppId}`,
     };
     const files = this.readFiles();
@@ -735,14 +750,14 @@ export class MiniAppRuntimeHost {
     return file;
   }
 
-  private visibleFiles(): StoredFile[] {
+  private visibleFiles(folder?: string): StoredFile[] {
     const session = this.getRuntimeSession();
     const actor = session.role === "anonymous" ? null : session.userId;
     return this.readFiles().flatMap((file) => {
       let visibility: "private" | "public" | "app-users" = file.visibility === "public" ? "public" : "private";
       if (this.fileAccess === "app-users") visibility = "app-users";
       const readable = visibility === "public" || (actor !== null && (visibility === "app-users" || file.ownerId === actor));
-      if (!readable) return [];
+      if (!readable || (folder !== undefined && (file.folder ?? "") !== folder)) return [];
       if (file.ownerId !== actor) {
         const rest = { ...file };
         delete rest.ownerId;

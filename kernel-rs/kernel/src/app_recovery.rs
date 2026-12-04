@@ -33,6 +33,7 @@ struct ProtectedApp {
     runtime: tokio::runtime::Handle,
     unavailable: AtomicBool,
     store_group: Mutex<Option<Vec<Weak<ProtectedApp>>>>,
+    reader_generation: uuid::Uuid,
 }
 
 static PROTECTED_DATABASES: OnceLock<Mutex<HashMap<PathBuf, Weak<ProtectedApp>>>> = OnceLock::new();
@@ -124,6 +125,7 @@ pub struct ProtectedConnection {
     guard: Option<ConnectionGuard>,
     read_fence: Option<Arc<ProtectedApp>>,
     _local_read: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
+    protected_reader: Option<Arc<ProtectedApp>>,
 }
 
 impl ProtectedConnection {
@@ -133,6 +135,7 @@ impl ProtectedConnection {
             guard: None,
             read_fence: None,
             _local_read: None,
+            protected_reader: None,
         })
     }
 
@@ -245,6 +248,14 @@ impl ProtectedConnection {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn read_revision(&self) -> Result<Option<(uuid::Uuid, konae_backup::database_log::ReadRevision)>> {
+        let Some(app) = &self.protected_reader else { return Ok(None); };
+        ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
+        let database = app.database.clone();
+        let revision = blocking_runtime(app.runtime.clone(), async move { database.read_revision().await })?;
+        Ok(Some((app.reader_generation, revision)))
     }
 
     pub(crate) fn into_parts(mut self) -> (Connection, Option<ConnectionGuard>) {
@@ -576,6 +587,7 @@ impl AppRecovery {
                 .context("App durability startup needs a Tokio runtime.")?,
             unavailable: AtomicBool::new(false),
             store_group: Mutex::new(None),
+            reader_generation: uuid::Uuid::new_v4(),
         });
         let database_path = normalized_path(&database_path)?;
         let mut registry = protected_databases()
@@ -727,6 +739,7 @@ fn open_database_with_fence(
             guard: None,
             read_fence: None,
             _local_read: None,
+            protected_reader: None,
         });
     }
     let normalized = normalized_path(path)?;
@@ -797,6 +810,7 @@ fn open_database_with_fence(
             return Err(failure.into());
         }
     };
+    let protected_reader = local_read.as_ref().and(app.as_ref()).cloned();
     if let (Some(app), Some(guard)) = (
         app.filter(|_| flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE)),
         guard.as_mut(),
@@ -819,6 +833,7 @@ fn open_database_with_fence(
         guard,
         read_fence,
         _local_read: local_read,
+        protected_reader,
     })
 }
 

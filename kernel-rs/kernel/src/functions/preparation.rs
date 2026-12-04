@@ -26,6 +26,7 @@ use super::{
 };
 
 const PREPARE_LIMIT: Duration = Duration::from_secs(90);
+const IPC_PROBE_LIMIT: Duration = Duration::from_secs(3);
 const COMPONENT_LIMIT: usize = 64 * 1024 * 1024;
 const NATIVE_RESERVATION_LIMIT: u64 = 512 * 1024 * 1024;
 const DEFAULT_CACHE_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
@@ -351,14 +352,13 @@ pub async fn check_preparation(
     project: &str,
     artifact: &ServerArtifact,
 ) -> Result<bool> {
-    if !state.functions.preparation_enabled() {
-        return Ok(false);
-    }
-    Ok(
-        prepare_artifact_with(artifact, Some(JobKey::Candidate(project.to_owned())))
-            .await?
-            .is_some(),
+    Ok(prepare_artifact_with(
+        &state.functions,
+        artifact,
+        Some(JobKey::Candidate(project.to_owned())),
     )
+    .await?
+    .is_some())
 }
 
 pub async fn prepare_artifact(
@@ -375,29 +375,84 @@ pub(crate) async fn prepare_artifact_for(
     let Some(artifact) = artifact else {
         return Ok(PreparedPin::default());
     };
-    if !runtime.preparation_enabled() || artifact.bundles.is_empty() {
+    if artifact.bundles.is_empty() && !uses_operation_clients(artifact) {
         return Ok(PreparedPin::default());
     }
-    Ok(prepare_artifact_with(artifact, None)
+    Ok(prepare_artifact_with(runtime, artifact, None)
         .await?
         .unwrap_or_default())
 }
 
 async fn prepare_artifact_with(
+    runtime: &super::runtime::Runtime,
     artifact: &ServerArtifact,
     key: Option<JobKey>,
 ) -> Result<Option<PreparedPin>> {
+    let needs_operation_clients = uses_operation_clients(artifact);
+    let prepare = runtime.preparation_enabled();
+    if !prepare && !needs_operation_clients {
+        return Ok(None);
+    }
     let job = PreparationJob::claim(key)?;
     super::validate_artifact(Some(&artifact.manifest), Some(artifact))?;
     let bundles = artifact.bundles.clone();
+    let runner = runtime
+        .preparation_runner()
+        .map(|(path, wasm)| (path.to_owned(), wasm));
     tokio::task::spawn_blocking(move || {
+        if needs_operation_clients {
+            let (runner, _) = runner.as_ref().ok_or_else(|| incompatible("runner"))?;
+            require_operation_ipc(runner, "runner", job.queue_deadline)?;
+        }
+        let needs_wasm_preparation =
+            needs_operation_clients && runner.is_some_and(|(_, wasm)| wasm);
+        if !prepare && !needs_wasm_preparation {
+            return Ok(None);
+        }
         let Some(preparation) = configuration()? else {
+            if needs_wasm_preparation {
+                return Err(incompatible("preparer"));
+            }
             return Ok(None);
         };
+        if needs_operation_clients {
+            require_operation_ipc(&preparation.helper, "preparer", job.queue_deadline)?;
+        }
         preparation.prepare(&bundles, job).map(Some)
     })
     .await
     .context("Wasm preparation task stopped")?
+}
+
+fn uses_operation_clients(artifact: &ServerArtifact) -> bool {
+    artifact
+        .manifest
+        .functions
+        .values()
+        .any(|function| !function.operations.is_empty())
+}
+
+fn incompatible(tool: &str) -> anyhow::Error {
+    crate::refusal::refuse(
+        "worker_protocol_mismatch",
+        format!(
+            "Functions with operations require a compatible {tool} that reports {}.",
+            konae_functions_executor::protocol::ABI
+        ),
+    )
+    .into()
+}
+
+fn require_operation_ipc(tool: &Path, role: &str, deadline: Instant) -> Result<()> {
+    let deadline = deadline.min(Instant::now() + IPC_PROBE_LIMIT);
+    let reply = tool_reply(tool, &["--functions-ipc-abi"], deadline);
+    if reply.as_ref().is_ok_and(|bytes| {
+        std::str::from_utf8(bytes)
+            .is_ok_and(|abi| abi.trim() == konae_functions_executor::protocol::ABI)
+    }) {
+        return Ok(());
+    }
+    Err(incompatible(role))
 }
 
 #[cfg(test)]
@@ -892,6 +947,16 @@ fn json_command<T: for<'de> Deserialize<'de>>(
     args: &[&str],
     deadline: Instant,
 ) -> Result<T> {
+    let reply = tool_reply(program, args, deadline)?;
+    serde_json::from_slice(&reply).with_context(|| {
+        format!(
+            "Operator tool {} returned an invalid reply",
+            program.display()
+        )
+    })
+}
+
+fn tool_reply(program: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8>> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -933,12 +998,7 @@ fn json_command<T: for<'de> Deserialize<'de>>(
             "Operator tool {} failed",
             program.display()
         );
-        serde_json::from_slice(&reply).with_context(|| {
-            format!(
-                "Operator tool {} returned an invalid reply",
-                program.display()
-            )
-        })
+        Ok(reply)
     })();
     if result.is_err() {
         stop_tool(&mut child);
@@ -1022,6 +1082,36 @@ impl Drop for Staging {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operation_ipc_probe_requires_the_current_abi_and_a_successful_exit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let stage = Staging::new(&std::env::temp_dir()).unwrap();
+        let tool = stage.path.join("worker");
+        for (abi, exit, compatible) in [
+            (konae_functions_executor::protocol::ABI, 0, true),
+            ("konae-functions-ipc/4", 0, false),
+            (konae_functions_executor::protocol::ABI, 1, false),
+        ] {
+            fs::write(
+                &tool,
+                format!("#!/bin/sh\n[ \"$1\" = --functions-ipc-abi ] || exit 2\nprintf '%s\\n' '{abi}'\nexit {exit}\n"),
+            )
+            .unwrap();
+            fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+            let result = require_operation_ipc(&tool, "runner", Instant::now() + PREPARE_LIMIT);
+            if compatible {
+                result.unwrap();
+            } else {
+                let failure = result.unwrap_err();
+                assert_eq!(
+                    crate::refusal::of(&failure).unwrap().code,
+                    "worker_protocol_mismatch"
+                );
+            }
+        }
+    }
 
     #[test]
     fn preparation_shell_and_its_child_share_an_isolated_process_group() {

@@ -7,12 +7,14 @@ import { contractFromProgram } from "../lib/action-contract";
 import { entryNeverRunsMessage, rootRelativeWarnings } from "../lib/static-artifact.js";
 import { releaseRefusal, type ReleaseFacts } from "./release-check";
 import { hintOf, ownerFixes, refusalOf } from "../kernel/refusal";
+import { checkSearchSchema, previewSearchUnavailable } from "../kernel/search";
 import { checkModuleChange, moduleCheckOrder } from "../lib/module-state";
 import { sdkRequired, sourcesUseActions, sourcesUseAuth, sourcesUseCalls, sourcesUseDocuments, sourcesUseFiles, sourcesUseHttp, sourcesUseMcp } from "../lib/module-use";
 import { checkSourceFiles } from "../lib/source-rules";
 import { SCHEMA_TRANSFORMS_FILE, schemaTransformsRefusal } from "./schema-transforms";
-import { validateFileIntake, validateFileIntakeConsumers, type FileIntakeDeclaration } from "../kernel/file-intake";
+import { validateFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions, type FileIntakeDeclaration } from "../kernel/file-intake";
 import { parseFtpsDeclaration } from "../kernel/ftps";
+import { parseFileDestinations, validateFileDestinationActions } from "../kernel/file-destinations";
 import { isEncoded } from "../lib/source-files";
 import type {
   CapsuleFiles,
@@ -69,9 +71,10 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     let modules = facts.modules;
     let checkedActions: ServerActionProgram | undefined;
     let hasFunctions = false;
+    let functionManifest: ReturnType<typeof parseFunctionSources>;
     if (functionsSource !== undefined || cronsSource !== undefined || facts.serverArtifact !== undefined) {
       try {
-        const manifest = parseFunctionSources(functionsSource, cronsSource);
+        const manifest = functionManifest = parseFunctionSources(functionsSource, cronsSource);
         if (manifest) {
           validateFunctionSources(manifest, Object.fromEntries(Object.entries(files).filter((entry): entry is [string, string] => typeof entry[1] === "string")));
           const actions = JSON.parse(actionsSource)?.actions ?? {};
@@ -95,7 +98,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       try {
         intakeDeclaration = validateFileIntake(JSON.parse(files["file-intake.json"]));
       } catch (error) {
-        return failure({ stage: "actions", message: describe(error), detail: "Declare version 1 sources and consumers in file-intake.json, then name a declared mutation action." }, ["sources"]);
+        return failure({ stage: "actions", message: describe(error), detail: "Declare version 1 sources and consumers in file-intake.json." }, ["sources"]);
       }
     }
     let ftpsDeclaration: ReturnType<typeof parseFtpsDeclaration> | undefined;
@@ -106,10 +109,18 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         return failure({ stage: "actions", message: describe(error), code: "ftps.invalid", hint: hintOf("ftps.invalid") }, ["sources"]);
       }
     }
+    let fileDestinations: ReturnType<typeof parseFileDestinations> | undefined;
+    if (files["files.json"] !== undefined) {
+      try {
+        fileDestinations = parseFileDestinations(files["files.json"]);
+      } catch (error) {
+        return failure({ stage: "actions", message: describe(error), code: "files.destination-invalid", hint: hintOf("files.destination-invalid") }, ["sources"]);
+      }
+    }
     const filesCall = sourcesUseFiles(Object.values(files));
     const used = {
-      files: filesCall,
-      actions: sourcesUseActions(files),
+      files: filesCall || fileDestinations !== undefined,
+      actions: sourcesUseActions(files) || fileDestinations !== undefined,
       http: sourcesUseHttp(files),
       calls: sourcesUseCalls(files),
       mcp: sourcesUseMcp(files),
@@ -216,22 +227,34 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         program = checkedActions ?? parseServerActionSource(actionsSource);
       } catch (error) {
         const refused = refusalOf(error);
-        errors.push({ stage: "actions", message: "actions.json is not a valid server action program.", detail: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) });
+        const message = refused?.code === "search.declaration" || refused?.code === "search.predicate"
+          ? refused.message
+          : "actions.json is not a valid server action program.";
+        errors.push({ stage: "actions", message, detail: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) });
       }
 
       if (program) {
         errors.push(...checkActions(fresh, program, "actions"));
+        if (Object.values(program.actions).some((action) => action.search)) warnings.push({ stage: "actions", message: previewSearchUnavailable });
         const usesMcp = Object.values(program.actions).some((action) => action.mcp !== undefined);
         if (usesMcp && modules?.mcp && modules.mcp.on !== true) {
           const message = "Module mcp is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run.";
           errors.push({ stage: "actions", message, detail: message, code: "module.off", hint: hintOf("module.off") });
         }
       }
+      if (program && fileDestinations) {
+        try {
+          validateFileDestinationActions(fileDestinations, program);
+        } catch (error) {
+          errors.push({ stage: "actions", message: describe(error), code: "files.destination-invalid", hint: hintOf("files.destination-invalid") });
+        }
+      }
       if (program && intakeDeclaration) {
         try {
           validateFileIntakeConsumers(intakeDeclaration, program.actions);
+          validateFileIntakeFunctions(intakeDeclaration, functionManifest, ftpsDeclaration);
         } catch (error) {
-          errors.push({ stage: "actions", message: describe(error), detail: "Name an existing mutation action and provide only its declared input fields." });
+          errors.push({ stage: "actions", message: describe(error) });
         }
       }
       const release = program && errors.length === 0 ? releaseRefusal(program, facts) : null;
@@ -347,13 +370,16 @@ function checkActions(db: Database, program: ServerActionProgram, stage: "action
     const usesSql = action.kind !== "signal" && action.kind !== "call";
     if (usesSql) {
       try {
+        if (action.search) checkSearchSchema(db, action.name, action.search);
         const statement = db.prepare(action.statement);
         statement.free();
       } catch (error) {
+        const refused = refusalOf(error);
         errors.push({
           stage,
-          message: `Server action ${action.name} does not prepare against ${target}.`,
+          message: refused?.message ?? `Server action ${action.name} does not prepare against ${target}.`,
           detail: describe(error),
+          ...(refused ? { code: refused.code, hint: refused.hint } : {}),
         });
         continue;
       }

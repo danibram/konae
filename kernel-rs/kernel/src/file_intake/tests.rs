@@ -33,6 +33,270 @@ fn consumer_actions_refuse_effects_the_worker_does_not_run() {
     );
 }
 
+fn function_release(id: &str, bundle: &str, ocr: bool) -> Value {
+    use serde_json::json;
+    let mut payload = crate::functions::tests::release(id, bundle);
+    let mut function = json!({
+        "entry": "functions/orders.ts", "access": "scheduled", "actions": ["received.add"]
+    });
+    if ocr {
+        function["operations"] = json!(["ocr.scan"]);
+    }
+    let files = &mut payload["project"]["files"];
+    files["functions.json"] =
+        json!(json!({"version":1,"functions":{"orders":function}}).to_string());
+    files["schema.sql"] = json!(
+        "CREATE TABLE IF NOT EXISTS received(version_id TEXT PRIMARY KEY, content TEXT NOT NULL);"
+    );
+    files["actions.json"] = json!(json!({"version":1,"actions":{
+        "received.add": {
+            "kind":"mutation", "access":"scheduled", "statement":"INSERT INTO received VALUES(?1,?2)",
+            "bindings":[{"source":"input","key":"versionId","type":"string"},{"source":"input","key":"content","type":"string"}]
+        }
+    }}).to_string());
+    files["file-intake.json"] = json!(
+        json!({
+            "version":1,"sources":[{"id":"mailbox","version":1}],"consumers":[
+                {"id":"record-mail","source":"mailbox","function":"orders"},
+                {"id":"record-ftps","source":"ftps:scanner","function":"orders"}
+            ]
+        })
+        .to_string()
+    );
+    files["ftp.json"] = json!(
+        r#"{"version":1,"destinations":{"scanner":{"kind":"device"},"archive":{"kind":"device"}}}"#
+    );
+    function["mount"] = json!("/");
+    function["methods"] = json!(["POST"]);
+    payload["serverArtifact"]["manifest"] = json!({"version":1,"functions":{"orders":function}});
+    payload["initialModules"] = json!({
+        "actions":{"on":true}, "functions":{"on":true}, "file-intake":{"on":true},
+        "ocr":{"on":ocr}, "files":{"on":ocr}, "auth":{"on":ocr}
+    });
+    payload
+}
+
+#[tokio::test]
+async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or_transfer() {
+    use rusqlite::Connection;
+
+    let root = std::env::temp_dir().join(format!("konae-intake-work-{}", uuid::Uuid::new_v4()));
+    let state = crate::AppState::for_test(&root);
+    let mut payload = function_release(
+        "intake-work",
+        "export const handle = () => new Response();",
+        false,
+    );
+    let deployment = crate::functions::tests::publish(&state, &payload).await;
+    let input = root.join("input.txt");
+    tokio::fs::write(&input, b"accepted bytes").await.unwrap();
+    let accept = |key| {
+        super::accept_declared_staged(
+            &state,
+            &deployment,
+            "mailbox",
+            &input,
+            "incoming/message.txt",
+            Some(key),
+            || Ok(()),
+        )
+    };
+    let refused = super::accept_declared_staged(
+        &state,
+        &deployment,
+        "mailbox",
+        &input,
+        "incoming/message.txt",
+        Some("denied"),
+        || anyhow::bail!("The binding was revoked."),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.to_string(), "The binding was revoked.");
+
+    let first = accept("first").await.unwrap();
+    let replay = accept("first").await.unwrap();
+    assert!(!replay.created);
+    assert_eq!(first.version_id, replay.version_id);
+    let claim = super::worker::claim_function(&state, &deployment.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.version_id, first.version_id);
+    assert_eq!(claim.release_id, deployment.artifact_version);
+    assert!(super::prepare_transfer(&state, &deployment.id).is_err());
+    drop(claim);
+
+    let database = crate::layout::database(&root, &deployment.id);
+    let outcome = |path: &std::path::Path, version: &str| {
+        Connection::open(path).unwrap().query_row(
+            "SELECT j.attempts,f.outcome,f.reason FROM __konae_intake_jobs j JOIN __konae_intake_function_jobs f ON f.job_id=j.id WHERE j.version_id=?1",
+            [version], |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+        ).unwrap()
+    };
+    let restarted = crate::AppState::for_test(&root);
+    let active = crate::folder::open(&restarted, &deployment.id, None)
+        .await
+        .unwrap();
+    assert!(!super::worker::run_one(&restarted, &active).await.unwrap());
+    assert_eq!(
+        outcome(&database, &first.version_id),
+        (
+            1,
+            "uncertain".into(),
+            "The Kernel stopped before recording the Function outcome.".into()
+        )
+    );
+
+    Connection::open(&database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_job BEFORE INSERT ON __konae_intake_function_jobs
+         BEGIN SELECT RAISE(ABORT,'simulated enqueue failure'); END;",
+        )
+        .unwrap();
+    assert!(accept("second").await.is_err());
+    let db = Connection::open(&database).unwrap();
+    for table in [
+        "__konae_intake_versions",
+        "__konae_intake_jobs",
+        "__konae_intake_deliveries",
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
+                .get::<_, u64>(0))
+                .unwrap(),
+            1
+        );
+    }
+    db.execute_batch("DROP TRIGGER refuse_job").unwrap();
+    drop(db);
+    let second = accept("second").await.unwrap();
+    assert!(second.created);
+    let exported = root.join("export.sqlite");
+    Connection::open(&database)
+        .unwrap()
+        .execute("VACUUM INTO ?1", [exported.to_str().unwrap()])
+        .unwrap();
+    super::pause_export(&exported).unwrap();
+    super::resume_import(&exported).unwrap();
+    assert_eq!(
+        outcome(&exported, &second.version_id),
+        (
+            0,
+            "paused".into(),
+            "The accepted release is unavailable after transfer.".into()
+        )
+    );
+    assert_eq!(
+        outcome(&exported, &first.version_id),
+        outcome(&database, &first.version_id)
+    );
+
+    payload.as_object_mut().unwrap().remove("initialModules");
+    let replacement = crate::functions::tests::publish(&state, &payload).await;
+    assert_ne!(replacement.artifact_version, deployment.artifact_version);
+    assert!(super::worker::run_one(&state, &replacement).await.unwrap());
+    let (attempts, result, reason) = outcome(&database, &second.version_id);
+    assert_eq!((attempts, result.as_str()), (1, "blocked"));
+    assert!(reason.contains(&deployment.artifact_version));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires KONAE_TEST_FUNCTION_WORKER, Typst and the Poppler executables"]
+async fn ftps_intake_function_scans_only_its_version_and_calls_an_action() {
+    use serde_json::json;
+    use std::{path::PathBuf, sync::Arc, time::Duration};
+
+    let root = std::env::temp_dir().join(format!("konae-intake-runner-{}", uuid::Uuid::new_v4()));
+    let mut state = crate::AppState::for_test(&root);
+    state.functions = Arc::new(crate::functions::runtime::Runtime::configured(
+        PathBuf::from(std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap()),
+        konae_functions_executor::MemoryPolicy::DevelopmentPolling,
+        Duration::from_secs(10),
+        Duration::from_secs(1),
+    ));
+    let handler = r#"
+        export async function handle(request, ctx) {
+            const event = new URL(request.url).searchParams;
+            const versionId = event.get("versionId");
+            if (ctx.actor.userId !== null || event.get("sourceId") !== "ftps:scanner") return new Response(null, {status: 400});
+            const otherVersion = event.get("path").split("/")[1];
+            if (await ctx.ocr.scan(otherVersion) !== null) return new Response(null, {status: 403});
+            const content = await ctx.ocr.scan(versionId);
+            await ctx.actions.call("received.add", { versionId, content });
+            if ((await request.arrayBuffer()).byteLength !== Number(event.get("size"))) return new Response(null, {status: 400});
+            return new Response(null, {status: 204});
+        }
+    "#;
+    let deployment =
+        crate::functions::tests::publish(&state, &function_release("intake-runner", handler, true))
+            .await;
+    let input = root.join("fixture.pdf");
+    crate::documents::render(
+        crate::documents::RenderInput {
+            template: "Konae Intake fixture.".into(),
+            resources: Default::default(),
+            snapshot: json!({}),
+            typst_version: crate::documents::DEFAULT_TYPST_VERSION.into(),
+        },
+        &input,
+        &root.join("render"),
+    )
+    .await
+    .unwrap();
+    let foreign = super::accept_ftps_staged(
+        &state,
+        &deployment,
+        "archive",
+        &input,
+        "incoming/archive.pdf",
+        "archive-upload-1",
+        || Ok(()),
+    )
+    .await
+    .unwrap();
+    let path = format!("incoming/{}/fixture.pdf", foreign.version_id);
+    let accepted = super::accept_ftps_staged(
+        &state,
+        &deployment,
+        "scanner",
+        &input,
+        &path,
+        "device-upload-1",
+        || Ok(()),
+    )
+    .await
+    .unwrap();
+    assert!(super::worker::run_one(&state, &deployment).await.unwrap());
+    assert!(!super::worker::run_one(&state, &deployment).await.unwrap());
+    let database =
+        rusqlite::Connection::open(crate::layout::database(&root, &deployment.id)).unwrap();
+    let received: (String, String) = database
+        .query_row("SELECT version_id,content FROM received", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(
+        received,
+        (accepted.version_id, "Konae Intake fixture.".into())
+    );
+    assert_eq!(
+        database
+            .query_row(
+                "SELECT status FROM __konae_intake_function_jobs WHERE outcome='done'",
+                [],
+                |row| row.get::<_, u16>(0),
+            )
+            .unwrap(),
+        204
+    );
+    drop(database);
+    crate::usage::flush();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn path_normalization_refuses_escape_and_empty_parts() {
     for path in ["/absolute", "../up", "a/../b", "a//b", "a\\b", "a/./b"] {

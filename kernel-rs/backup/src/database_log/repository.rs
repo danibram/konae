@@ -173,6 +173,10 @@ impl Lease {
         self.version.head.sequence
     }
 
+    pub(super) fn snapshot_sha256(&self) -> &str {
+        &self.version.head.snapshot.manifest.sha256
+    }
+
     pub fn bytes_since_snapshot(&self) -> u64 {
         self.version.head.wal_bytes
     }

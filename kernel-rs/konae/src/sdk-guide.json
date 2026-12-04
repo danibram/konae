@@ -13,13 +13,14 @@
     "await miniapp.actions.call(\"lesson.finish\", { lesson });",
     "const { slug } = miniapp.page.params;",
     "link.href = miniapp.page.url(`/posts/${encodeURIComponent(slug)}`);",
-    "const files = await miniapp.files.list();",
-    "const stored = await miniapp.files.upload(file);",
+    "const files = await miniapp.files.list({ folder: \"patients/p-42\" });",
+    "const stored = await miniapp.files.upload(file, { folder: \"patients/p-42\" });",
     "const shared = await miniapp.files.upload(file, { visibility: \"public\" });",
     "image.src = await miniapp.files.url(photo.file_id);",
     "const text = await (await fetch(await miniapp.files.url(note.id))).text();",
     "await miniapp.files.update(draft.id, { visibility: \"public\" });",
-    "await miniapp.files.delete(note.file_id);"
+    "await miniapp.files.delete(note.file_id);",
+    "const result = await miniapp.functions.call(\"scan-document\", { id: file.id }, { idempotencyKey: attemptId });"
   ],
   "absent": [
     "no fetch to other origins",
@@ -602,6 +603,8 @@
       "summary": "Small files stored by the Kernel for one Deployment. The app can share ordinary Files uploads among its users.",
       "switch": true,
       "notes": [
+        "In a Function with files.save, use ctx.files.save(name, content, { idempotencyKey, to: \"attachments\", input: { patientId } }). The upload query must return one row with a valid folder. The Kernel repeats it before publication.",
+        "A destination file is visible only to a signed-in app user for whom the current read query returns one row. The same check applies to listings, direct file URLs and Functions.",
         "By default, only the uploader can list or read a private file.",
         "On a public Deployment a signed-out visitor can list and read public files. On a private Deployment any signed-in user can.",
         "files.list returns metadata and the same-origin file path without reading file bytes. files.upload gets a short-lived URL bound to the signed-in actor and Deployment, then sends the bytes in one PUT. The Kernel indexes the file before answering. Each upload uses one transfer_begin call and one PUT with disk or S3 storage. Calls share MCP initialization. The Kernel checks access on every file request, including conditional requests.",
@@ -614,20 +617,38 @@
           "key": "fileAccess",
           "file": "module",
           "summary": "Set \"fileAccess\": \"app-users\" to let signed-in users read ordinary Files uploads, including earlier uploads. Member FTPS uploads stay private to their uploader. The Kernel checks the same policy in file listings and direct file URLs. The uploader keeps deletion rights."
+        },
+        {
+          "key": "destinations",
+          "file": "files.json",
+          "summary": "Name an authenticated upload query and an authenticated read query for each destination. Both bind the actor ID and receive the same input."
         }
       ],
       "calls": [
         {
           "call": "miniapp.files.list",
-          "signature": "miniapp.files.list()",
+          "signature": "miniapp.files.list(options?)",
           "summary": "List metadata and same-origin URLs for files the current actor may read.",
           "signedOut": true,
           "tools": [
             "files_list"
           ],
-          "args": [],
-          "returns": "an array of { id, name, type, size, visibility, createdAt, ownerId, url }. ownerId is present only on files the caller uploaded. url is the path files.url returns for the file. The Kernel serves JavaScript, HTML, XML and SVG types as application/octet-stream",
-          "errors": [],
+          "args": [
+            {
+              "name": "options.folder",
+              "type": "string",
+              "required": false,
+              "description": "Filter to one logical folder. Use an empty string for ungrouped files. Omit to list all visible files"
+            }
+          ],
+          "returns": "an array of { id, name, type, size, visibility, createdAt, ownerId, folder, url }. folder is present for files in a logical folder. ownerId is present only on files the caller uploaded. url is the path files.url returns for the file. The Kernel serves JavaScript, HTML, XML and SVG types as application/octet-stream",
+          "errors": [
+            {
+              "message": "A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.",
+              "when": "the folder is invalid",
+              "source": "kernel"
+            }
+          ],
           "limits": []
         },
         {
@@ -648,13 +669,19 @@
               "description": "The bytes to store, with its name and type"
             },
             {
+              "name": "options.folder",
+              "type": "string",
+              "required": false,
+              "description": "Relative logical folder such as patients/p-42. Each slash separates two segments. Empty segments and . or .. segments are invalid"
+            },
+            {
               "name": "options.visibility",
               "type": "\"private\" | \"public\" | \"app-users\"",
               "required": false,
               "description": "Omit to use the app policy. Without fileAccess, the default is private to the uploader and public allows sharing. When fileAccess is app-users, only that visibility is accepted"
             }
           ],
-          "returns": "{ id, name, type, size, visibility, createdAt, ownerId, url }, where url is the path files.url returns for the new file",
+          "returns": "{ id, name, type, size, visibility, createdAt, ownerId, folder, url }, where url is the path files.url returns for the new file",
           "errors": [
             {
               "message": "authentication-required",
@@ -669,6 +696,11 @@
             {
               "message": "File visibility is fixed to app-users by this app.",
               "when": "the app requires app-users and the caller specifies private or public",
+              "source": "kernel"
+            },
+            {
+              "message": "A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.",
+              "when": "the folder is invalid",
               "source": "kernel"
             },
             {
@@ -1418,7 +1450,38 @@
           ]
         }
       ],
-      "calls": []
+      "calls": [
+        {
+          "call": "miniapp.functions.call",
+          "signature": "miniapp.functions.call(name, input, options)",
+          "summary": "Call a declared HTTP Function by name.",
+          "signedOut": true,
+          "tools": [],
+          "args": [
+            {
+              "name": "name",
+              "type": "string",
+              "required": true,
+              "description": "The Function name in functions.json with a browser client contract."
+            },
+            {
+              "name": "input",
+              "type": "object",
+              "required": true,
+              "description": "The declared fields sent as a POST JSON body or GET query parameters."
+            },
+            {
+              "name": "options",
+              "type": "{ idempotencyKey: string }",
+              "required": false,
+              "description": "Required for a POST Function with an Actions allowlist. Reuse the key for the same intent."
+            }
+          ],
+          "returns": "A status and any declared, validated JSON data.",
+          "errors": [],
+          "limits": []
+        }
+      ]
     },
     {
       "name": "mcp",
@@ -1453,8 +1516,24 @@
       "calls": []
     },
     {
+      "name": "ocr",
+      "summary": "Read text from authorized Files and File intake versions through Functions.",
+      "switch": true,
+      "notes": [
+        "The installation supplies Poppler and Tesseract. An HTTP Function can scan the Files its actor may read. An Intake Function can scan the version that triggered it."
+      ],
+      "declarations": [
+        {
+          "file": "functions.json",
+          "key": "operations",
+          "summary": "Grant ocr.scan to an authenticated POST Function or to a Function called by File intake."
+        }
+      ],
+      "calls": []
+    },
+    {
       "name": "file-intake",
-      "summary": "Accepts immutable file versions from declared sources and queues declared app consumers.",
+      "summary": "Accepts immutable file versions from declared sources and queues app Actions and Functions.",
       "switch": true,
       "notes": [
         "Read docs/file-intake.md for intake acceptance and docs/ftps.md for FTPS destinations and listener setup."
@@ -1463,7 +1542,7 @@
         {
           "file": "file-intake.json",
           "key": "sources",
-          "summary": "Declare the sources the app accepts and optional SQL consumers. Consumers receive version metadata."
+          "summary": "Declare the sources the app accepts and optional Action or Function consumers. Each consumer receives version metadata."
         }
       ],
       "calls": []

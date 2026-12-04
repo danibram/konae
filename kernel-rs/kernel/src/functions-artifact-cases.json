@@ -8301,5 +8301,123 @@
     "code": "function.node-module-unsupported",
     "message": "Server functions cannot import the Node.js module node:fs.",
     "hint": {"fix":"capsule","remedy":"Remove the unsupported Node.js module import from the server function."}
+  },
+  {
+    "name": "portable artifact retains the Files operation grant",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[\"files.open\"]}}}",
+    "artifact": {
+      "version": 1,
+      "abi": "konae-functions/1",
+      "manifest": {
+        "version": 1,
+        "functions": {
+          "orders": {
+            "entry": "functions/orders.ts",
+            "mount": "/api/orders",
+            "methods": [
+              "GET"
+            ],
+            "access": "anonymous",
+            "actions": [],
+            "operations": [
+              "files.open"
+            ]
+          }
+        }
+      },
+      "bundles": {
+        "orders": "export const handle=()=>null;"
+      }
+    },
+    "ok": true,
+    "metadataBytes": 469
+  },
+  {
+    "name": "artifact cannot grant a Files operation missing from source",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"actions\":[]}}}",
+    "artifact": {
+      "version": 1,
+      "abi": "konae-functions/1",
+      "manifest": {
+        "version": 1,
+        "functions": {
+          "orders": {
+            "entry": "functions/orders.ts",
+            "mount": "/api/orders",
+            "methods": [
+              "GET"
+            ],
+            "access": "anonymous",
+            "actions": [],
+            "operations": [
+              "files.open"
+            ]
+          }
+        }
+      },
+      "bundles": {
+        "orders": "export const handle=()=>null;"
+      }
+    },
+    "code": "function.artifact-manifest",
+    "message": "Server Artifact manifest does not match functions.json."
+  },
+  {
+    "name": "artifact refuses an unknown operation",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[\"files.open\"]}}}",
+    "artifact": {
+      "version": 1,
+      "abi": "konae-functions/1",
+      "manifest": {
+        "version": 1,
+        "functions": {
+          "orders": {
+            "entry": "functions/orders.ts",
+            "mount": "/api/orders",
+            "methods": [
+              "GET"
+            ],
+            "access": "anonymous",
+            "actions": [],
+            "operations": [
+              "files.remove"
+            ]
+          }
+        }
+      },
+      "bundles": {
+        "orders": "export const handle=()=>null;"
+      }
+    },
+    "code": "function.operation-unknown",
+    "message": "Function orders names unknown operation files.remove."
+  },
+  {
+    "name": "artifact must omit an empty operations list",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[]}}}",
+    "artifact": {
+      "version": 1,
+      "abi": "konae-functions/1",
+      "manifest": {
+        "version": 1,
+        "functions": {
+          "orders": {
+            "entry": "functions/orders.ts",
+            "mount": "/api/orders",
+            "methods": [
+              "GET"
+            ],
+            "access": "anonymous",
+            "actions": [],
+            "operations": []
+          }
+        }
+      },
+      "bundles": {
+        "orders": "export const handle=()=>null;"
+      }
+    },
+    "code": "function.artifact-manifest",
+    "message": "Server Artifact manifest does not match functions.json."
   }
 ]

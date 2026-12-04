@@ -23,6 +23,7 @@ use wasmtime::{Caller, Engine, Linker, Module, Store};
 use wit_component::ComponentEncoder;
 
 const ABI: &str = "konae-functions-wasm/1";
+const WORKER_ABI: &str = "konae-functions-ipc/6";
 const INPUT_LIMIT: u64 = 64 * 1024 * 1024;
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 const SCRATCH_LIMIT: u64 = 256 * 1024 * 1024;
@@ -88,6 +89,7 @@ fn main() {
 
 fn run(args: Vec<String>) -> Result<()> {
     match args.as_slice() {
+        [probe] if probe == "--functions-ipc-abi" => println!("{WORKER_ABI}"),
         [identity] if identity == "identity" => {
             println!(
                 "{}",
@@ -105,7 +107,7 @@ fn run(args: Vec<String>) -> Result<()> {
             println!("{}", serde_json::to_string(&reply)?);
         }
         _ => bail!(
-            "Usage: konae-functions-prepare identity | prepare --input <path> --output <path>"
+            "Usage: konae-functions-prepare identity | --functions-ipc-abi | prepare --input <path> --output <path>"
         ),
     }
     Ok(())

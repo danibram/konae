@@ -11,7 +11,7 @@ export const appTypeScriptConfig = {
     skipLibCheck: true,
     noEmit: true,
   },
-  include: ["app/src", "app/functions", "actions.d.ts", "functions.d.ts"],
+  include: ["app/src", "app/functions", "actions.d.ts", "functions.d.ts", "function-client.d.ts"],
 };
 
 const implementationFile = (file) => /\.(?:ts|tsx|mts|cts)$/.test(file) && !/\.d\.[mc]?ts$/.test(file);
@@ -29,7 +29,7 @@ export function checkAppTypes(ts, root, functionEntries, embeddedLibraries) {
 
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root, { noEmit: true }, hasConfig ? configPath : undefined);
   const entries = functionEntries.filter(implementationFile).map((file) => ts.sys.resolvePath(`${root}/app/${file}`));
-  const declarations = ["actions.d.ts", "functions.d.ts"]
+  const declarations = ["actions.d.ts", "functions.d.ts", "function-client.d.ts"]
     .map((file) => ts.sys.resolvePath(`${root}/${file}`))
     .filter((file) => ts.sys.fileExists(file));
   const rootNames = [...new Set([...parsed.fileNames, ...entries, ...declarations])];

@@ -808,6 +808,13 @@ impl ImportFiles<'_> {
             "visibility": files::file_visibility(file),
             "createdAt": file["createdAt"].as_u64().unwrap_or_else(now_ms),
         });
+        if let Some(value) = file.get("folder") {
+            let folder = value.as_str().filter(|folder| files::valid_folder(folder))
+                .with_context(|| format!("File {id} has an invalid folder."))?;
+            if !folder.is_empty() {
+                restored["folder"] = json!(folder);
+            }
+        }
         if let Some(owner) = files::file_owner(file) {
             ensure!(accepted_owner_id(owner), "File {id} names an invalid owner.");
             let known = match self.accounts {
@@ -820,12 +827,32 @@ impl ImportFiles<'_> {
             ensure!(known, "File {id} belongs to an account the export does not contain.");
             restored["ownerId"] = json!(owner);
         }
+        let save_key = file.get("functionSaveKey");
+        let save_fingerprint = file.get("functionSaveFingerprint");
+        if save_key.is_some() || save_fingerprint.is_some() {
+            ensure!(files::file_owner(file).is_some(), "Function file {id} has no owner.");
+            for (field, value) in [("functionSaveKey", save_key), ("functionSaveFingerprint", save_fingerprint)] {
+                let hex = value.and_then(Value::as_str)
+                    .filter(|value| value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+                    .with_context(|| format!("Function file {id} has invalid save metadata."))?;
+                restored[field] = json!(hex);
+            }
+        }
         if file.get("ownerOnly").is_some() {
             ensure!(file["ownerOnly"].is_boolean(), "File {id} has an invalid owner-only flag.");
             if file["ownerOnly"] == true {
                 ensure!(files::file_owner(file).is_some(), "Owner-only file {id} has no owner.");
                 restored["ownerOnly"] = json!(true);
             }
+        }
+        if let Some(destination) = file.get(files::FILE_DESTINATION) {
+            ensure!(
+                restored["ownerOnly"] == true
+                    && restored["visibility"] == "private"
+                    && files::valid_destination_reference(destination),
+                "File {id} has an invalid destination binding."
+            );
+            restored[files::FILE_DESTINATION] = destination.clone();
         }
         Ok(restored)
     }
@@ -1311,7 +1338,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn functions_export_import_preserves_published_bundles_accounts_rows_and_rules() {
-        functions_round_trip(None).await;
+        functions_round_trip(None, false).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1321,40 +1348,180 @@ mod tests {
             std::env::var_os("KONAE_TEST_FUNCTION_WORKER")
                 .expect("KONAE_TEST_FUNCTION_WORKER")
                 .into(),
-        ))
+        ), false)
         .await;
     }
 
-    async fn functions_round_trip(worker: Option<PathBuf>) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a Functions worker, Typst and the Poppler executables"]
+    async fn functions_compose_documents_files_and_ocr_with_actions() {
+        let worker = std::env::var_os("KONAE_TEST_FUNCTION_WORKER")
+            .expect("KONAE_TEST_FUNCTION_WORKER");
+        functions_round_trip(Some(worker.into()), true).await;
+    }
+
+    async fn verify_module_awaits(
+        state: &AppState,
+        app: &str,
+        actor: &str,
+        headers: &HeaderMap,
+        client: &reqwest::Client,
+        url: &str,
+    ) {
+        let contents = "# One file across both attempts";
+        let post = |mode: &str, key: &str| {
+            client
+                .post(url)
+                .query(&[("await", mode)])
+                .headers(headers.clone())
+                .header("idempotency-key", key)
+                .body(contents)
+                .send()
+        };
+        let database = Connection::open(crate::layout::database(&state.data_root, app)).unwrap();
+        let confirmed_count = || {
+            database
+                .query_row("SELECT await_count FROM notes WHERE owner_id=?1", [actor], |row| {
+                    row.get::<_, u64>(0)
+                })
+                .unwrap()
+        };
+        let files = || async {
+            let response = crate::files::list_files_in(state, headers, Some("await-contract")).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            crate::tests::response_json(response).await["result"].clone()
+        };
+
+        let failed = post("save-first", "await-contract-http").await.unwrap();
+        let status = failed.status();
+        let refusal: Value = failed.json().await.unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refusal}");
+        assert_eq!(refusal["code"], "function.action-failed");
+        assert_eq!(confirmed_count(), 0);
+        let saved = files().await;
+        assert_eq!(saved.as_array().unwrap().len(), 1);
+        assert_eq!(saved[0]["name"], "await.md");
+        let file_id = saved[0]["id"].as_str().unwrap();
+        let read_url = reqwest::Url::parse(url).unwrap().join(&format!("/_konae/files/{file_id}")).unwrap();
+        let read = client.get(read_url).headers(headers.clone()).send().await.unwrap();
+        assert_eq!(read.status(), StatusCode::OK);
+        assert_eq!(read.text().await.unwrap(), contents);
+
+        database
+            .execute(
+                "UPDATE notes SET await_gate='{\"ok\":true}' WHERE owner_id=?1",
+                [actor],
+            )
+            .unwrap();
+        let retried = post("save-first", "await-contract-http").await.unwrap();
+        let status = retried.status();
+        let result: Value = retried.json().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["id"], file_id);
+        assert_eq!(files().await, saved);
+        assert_eq!(confirmed_count(), 1);
+
+        let replay = post("save-first", "await-contract-http").await.unwrap();
+        assert_eq!(replay.status(), StatusCode::CONFLICT);
+        assert_eq!(replay.json::<Value>().await.unwrap()["code"], "idempotency_replay");
+
+        let reordered = post("query-first", "await-contract-query-first").await.unwrap();
+        let status = reordered.status();
+        let refusal: Value = reordered.json().await.unwrap();
+        assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+        assert_eq!(refusal["code"], "function.files-after-action");
+        assert_eq!(files().await, saved);
+        assert_eq!(confirmed_count(), 1);
+    }
+
+    async fn functions_round_trip(worker: Option<PathBuf>, providers: bool) {
         let root =
             std::env::temp_dir().join(format!("konae-functions-transfer-{}", Uuid::new_v4()));
         let (a_root, b_root) = (root.join("a"), root.join("b"));
         std::fs::create_dir_all(&a_root).unwrap();
         std::fs::create_dir_all(&b_root).unwrap();
         let (mut a, mut b) = (AppState::for_test(&a_root), AppState::for_test(&b_root));
-        if let Some(worker) = &worker {
+        let configured_runtime = || worker.as_ref().map(|worker| {
             let policy = std::env::var_os("KONAE_TEST_FUNCTION_CGROUP")
                 .map(|root| konae_functions_executor::MemoryPolicy::LinuxCgroup {
                     delegated_root: root.into(),
                 })
                 .unwrap_or(konae_functions_executor::MemoryPolicy::DevelopmentPolling);
-            a.functions = Arc::new(crate::functions::runtime::Runtime::configured(
-                worker.clone(),
-                policy.clone(),
-                std::time::Duration::from_secs(2),
-                std::time::Duration::from_millis(100),
-            ));
-            b.functions = Arc::new(crate::functions::runtime::Runtime::configured(
+            Arc::new(crate::functions::runtime::Runtime::configured(
                 worker.clone(),
                 policy,
-                std::time::Duration::from_secs(2),
+                std::time::Duration::from_secs(if providers { 15 } else { 2 }),
                 std::time::Duration::from_millis(100),
-            ));
+            ))
+        });
+        if let Some((source, destination)) = configured_runtime().zip(configured_runtime()) {
+            a.functions = source;
+            b.functions = destination;
         }
         let id = "portable_functions";
         let bundle = if worker.is_some() {
             r#"
             export async function handle(request, context) {
+                const params = new URL(request.url).searchParams;
+                const fileId = params.get('file');
+                if (params.has('await')) {
+                    const bytes = await request.text();
+                    const queryFirst = params.get('await') === 'query-first';
+                    if (queryFirst) await context.actions.call('notes.list', {});
+                    const file = await context.files.save(queryFirst ? 'after-query.md' : 'await.md', bytes, {
+                        type: 'text/markdown',
+                        folder: 'await-contract',
+                        idempotencyKey: queryFirst ? 'after-query-save' : 'await-contract-save'
+                    });
+                    if (!queryFirst) {
+                        await context.actions.call('notes.stage', {});
+                        await context.actions.call('notes.check', {});
+                    }
+                    return Response.json({ id: file.id });
+                }
+                if (params.has('render')) {
+                    const pdf = await context.documents.render('Research notes from Konae.', {}, { name: 'research.pdf' });
+                    const saved = await context.files.save(pdf.name, pdf.body, {
+                        type: pdf.type, folder: 'notes/source', idempotencyKey: 'render-and-save'
+                    });
+                    const text = await context.ocr.scan(saved.id);
+                    await context.actions.call('notes.hash', { hash: text });
+                    return Response.json({ id: saved.id, text });
+                }
+                if (params.has('scan')) {
+                    return Response.json(await context.ocr.scan(params.get('scan')));
+                }
+                if (params.has('save')) {
+                    const saved = await context.files.save('source.bin', request.body, {
+                        type: 'application/octet-stream',
+                        folder: 'notes/source',
+                        idempotencyKey: 'portable-save'
+                    });
+                    return Response.json({id: saved.id, size: saved.size, folder: saved.folder});
+                }
+                if (fileId !== null) {
+                    if (request.method === 'POST') await request.text();
+                    if (params.get('order') === 'action-first') {
+                        await context.actions.call('notes.hash', {hash: 'must roll back'});
+                    }
+                    let file;
+                    try {
+                        file = await context.files.open(fileId);
+                    } catch (error) {
+                        return Response.json({stage: 'open', error: String(error)}, {status: 500});
+                    }
+                    if (file === null) return Response.json(null, {status: 404});
+                    let bytes, digest;
+                    try {
+                        bytes = await new Response(file.body).arrayBuffer();
+                        digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+                    } catch (error) {
+                        return Response.json({stage: bytes ? 'digest' : 'stream', error: String(error)}, {status: 500});
+                    }
+                    const hash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+                    if (request.method === 'POST') await context.actions.call('notes.hash', {hash});
+                    return Response.json({id: file.id, name: file.name, folder: file.folder, size: file.size, read: bytes.byteLength, hash});
+                }
                 if (request.method === 'POST') await context.actions.call('notes.touch', {});
                 return Response.json(await context.actions.call('notes.list', {}));
             }
@@ -1367,17 +1534,45 @@ mod tests {
             json!({"functions":{"on":true},"auth":{"on":true},"actions":{"on":true},"mcp":{"on":true}});
         payload["initialSignupPolicy"] = json!({"mode":"open","allowlist":[]});
         payload["project"]["files"]["schema.sql"] = json!(
-            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, body TEXT NOT NULL, touches INTEGER NOT NULL DEFAULT 0);"
+            "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, body TEXT NOT NULL, touches INTEGER NOT NULL DEFAULT 0, hash TEXT, await_count INTEGER NOT NULL DEFAULT 0, await_gate TEXT NOT NULL DEFAULT 'pending');"
         );
-        let actions = json!({"version":1,"actions":{
+        let mut actions = json!({"version":1,"actions":{
             "notes.list":{"kind":"query","access":"authenticated","statement":"SELECT body,touches FROM notes WHERE owner_id=?1 LIMIT 10","bindings":[{"source":"actor","field":"id"}],"mcp":{"description":"List the signed-in member's notes."}},
             "notes.touch":{"kind":"mutation","access":"authenticated","statement":"UPDATE notes SET touches=touches+1 WHERE owner_id=?1","bindings":[{"source":"actor","field":"id"}]}
         }});
-        payload["project"]["files"]["actions.json"] = json!(actions.to_string());
         payload["serverArtifact"]["manifest"]["functions"]["orders"]["access"] =
             json!("authenticated");
         payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] =
             json!(["notes.list", "notes.touch"]);
+        if worker.is_some() {
+            payload["initialModules"]["files"] = json!({"on": true});
+            payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] =
+                json!(["files.open", "files.save"]);
+            payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] =
+                json!(["notes.check", "notes.hash", "notes.list", "notes.stage", "notes.touch"]);
+            actions["actions"]["notes.stage"] = json!({
+                "kind": "mutation", "access": "authenticated",
+                "statement": "UPDATE notes SET await_count=await_count+1 WHERE owner_id=?1",
+                "bindings": [{"source":"actor","field":"id"}]
+            });
+            actions["actions"]["notes.check"] = json!({
+                "kind": "query", "access": "authenticated",
+                "statement": "SELECT json_extract(await_gate, '$.ok') AS ok FROM notes WHERE owner_id=?1 LIMIT 1",
+                "bindings": [{"source":"actor","field":"id"}]
+            });
+            actions["actions"]["notes.hash"] = json!({
+                "kind": "mutation", "access": "authenticated",
+                "statement": "UPDATE notes SET hash=?1 WHERE owner_id=?2",
+                "bindings": [{"source":"input","key":"hash","type":"string"},{"source":"actor","field":"id"}]
+            });
+        }
+        if providers {
+            payload["initialModules"]["documents"] = json!({"on": true});
+            payload["initialModules"]["ocr"] = json!({"on": true});
+            payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] =
+                json!(["documents.render", "files.open", "files.save", "ocr.scan"]);
+        }
+        payload["project"]["files"]["actions.json"] = json!(actions.to_string());
         payload["project"]["files"]["functions.json"] =
             json!(payload["serverArtifact"]["manifest"].to_string());
         let cleanup = "export function handle() { return new Response(null, {status: 204}); }";
@@ -1430,7 +1625,102 @@ mod tests {
              INSERT INTO __konae_notify_intents VALUES ('intent-portable', '{\"app\":\"portable_functions\",\"release\":\"r1\",\"action\":\"orders.notify\"}', 'pending', 17);",
         ).unwrap();
         let mut original_rows = None;
+        let mut file_proof = None;
+        let mut save_proof = None;
         if worker.is_some() {
+            let bytes: Vec<u8> = (0..2 * 1024 * 1024).map(|offset| (offset % 251) as u8).collect();
+            let source = root.join("function-file.bin");
+            std::fs::write(&source, &bytes).unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, deployed.hostname.parse().unwrap());
+            headers.insert(header::COOKIE, cookie.parse().unwrap());
+            headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+            let receipt = crate::files::upload_from_path(&a, &headers, crate::files::Upload {
+                name: Some("function-file.bin"), content_type: Some("application/octet-stream"),
+                visibility: Some("private"), folder: Some("patients/example"),
+            }, &source).await;
+            let status = receipt.status();
+            let receipt = crate::tests::response_json(receipt).await;
+            assert_eq!(status, StatusCode::OK, "{receipt}");
+            let file_id = receipt["result"]["id"].as_str().unwrap();
+            let url = format!("http://{address}/api/orders");
+            let source_bytes = vec![b'v'; 70_000];
+            let save_url = format!("{url}?save");
+            let save = |key: &str, body: Vec<u8>| {
+                client.post(&save_url).header("host", &deployed.hostname)
+                    .header("cookie", &cookie).header("idempotency-key", key).body(body)
+            };
+            let response = save("save-first", source_bytes.clone()).send().await.unwrap();
+            let status = response.status();
+            let saved: Value = response.json().await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{saved}");
+            assert_eq!(saved["folder"], "notes/source");
+            assert_eq!(saved["size"], source_bytes.len());
+            let response = save("save-retry", source_bytes).send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.json::<Value>().await.unwrap(), saved);
+            let response = save("save-different", vec![b'w'; 70_000]).send().await.unwrap();
+            let status = response.status();
+            let refusal: Value = response.json().await.unwrap();
+            assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+            assert_eq!(refusal["code"], "function.files-save-conflict");
+            verify_module_awaits(&a, id, user_id, &headers, &client, &url).await;
+            save_proof = Some(saved);
+            let expected = json!({
+                "id": file_id, "name": "function-file.bin", "folder": "patients/example", "size": bytes.len(),
+                "read": bytes.len(), "hash": digest(&bytes)
+            });
+            let (other, _) = crate::tests::signed_in(&a, id, &headers, "other@example.test");
+            if providers {
+                let response = client.post(format!("{url}?render"))
+                    .header("host", &deployed.hostname).header("cookie", &cookie)
+                    .header("idempotency-key", "render-proof").send().await.unwrap();
+                let status = response.status();
+                let rendered: Value = response.json().await.unwrap();
+                assert_eq!(status, StatusCode::OK, "{rendered}");
+                assert_eq!(rendered["text"], "Research notes from Konae.");
+                let recorded: String = Connection::open(crate::layout::database(&a_root, id)).unwrap()
+                    .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0)).unwrap();
+                assert_eq!(recorded, rendered["text"].as_str().unwrap());
+                let response = client.post(&url)
+                    .header("host", &deployed.hostname).header("cookie", &other[header::COOKIE])
+                    .header("idempotency-key", "scan-another-actor")
+                    .query(&[("scan", rendered["id"].as_str().unwrap())]).send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.json::<Value>().await.unwrap(), Value::Null);
+            }
+            for (file_id, cookie) in [(file_id, &other[header::COOKIE]), ("missing", &headers[header::COOKIE])] {
+                let response = client.get(&url).header("host", &deployed.hostname)
+                    .header(header::COOKIE, cookie).query(&[("file", file_id)]).send().await.unwrap();
+                let status = response.status();
+                let actual = response.json::<Value>().await.unwrap();
+                assert_eq!(status, StatusCode::NOT_FOUND, "{actual}");
+                assert_eq!(actual, Value::Null);
+            }
+            let response = client.post(&url).header("host", &deployed.hostname)
+                .header("cookie", &cookie).header("idempotency-key", "portable-file")
+                .query(&[("file", file_id)]).send().await.unwrap();
+            let status = response.status();
+            let actual: Value = response.json().await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{actual}");
+            assert_eq!(actual, expected);
+            let response = client
+                .post(&url)
+                .header("host", &deployed.hostname)
+                .header("cookie", &cookie)
+                .header("idempotency-key", "portable-file-action-first")
+                .query(&[("file", file_id), ("order", "action-first")])
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            let refusal: Value = response.json().await.unwrap();
+            assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+            assert_eq!(refusal["code"], "function.files-after-action");
+            let saved: String = Connection::open(crate::layout::database(&a_root, id)).unwrap()
+                .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0)).unwrap();
+            assert_eq!(saved, expected["hash"].as_str().unwrap());
+            file_proof = Some((file_id.to_owned(), expected));
             let response = client
                 .post(format!("http://{address}/api/orders"))
                 .header("host", &deployed.hostname)
@@ -1636,6 +1926,28 @@ mod tests {
             .to_owned();
         let login: Value = response.json().await.unwrap();
         assert_eq!(login["result"]["user"]["userId"], user_id);
+        if let Some(saved) = save_proof {
+            let response = client.post(format!("http://{address}/api/orders?save"))
+                .header("host", &imported.hostname).header("cookie", &new_cookie)
+                .header("idempotency-key", "save-after-import").body(vec![b'v'; 70_000])
+                .send().await.unwrap();
+            let status = response.status();
+            let actual: Value = response.json().await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{actual}");
+            assert_eq!(actual, saved);
+        }
+        if let Some((file_id, expected)) = file_proof {
+            let response = client.get(format!("http://{address}/api/orders"))
+                .header("host", &imported.hostname).header("cookie", &new_cookie)
+                .query(&[("file", file_id.as_str())]).send().await.unwrap();
+            let status = response.status();
+            let actual: Value = response.json().await.unwrap();
+            assert_eq!(status, StatusCode::OK, "{actual}");
+            assert_eq!(actual, expected);
+            let saved: String = Connection::open(crate::layout::database(&b_root, id)).unwrap()
+                .query_row("SELECT hash FROM notes WHERE owner_id=?1", [user_id], |row| row.get(0)).unwrap();
+            assert_eq!(saved, expected["hash"].as_str().unwrap());
+        }
         let rows: Value = client
             .post(format!("http://{address}/_konae/mcp"))
             .header("host", &imported.hostname)
@@ -1702,6 +2014,9 @@ mod tests {
                 .exists()
         );
         let mut restart = AppState::for_test(&b_root);
+        if let Some(runtime) = configured_runtime() {
+            restart.functions = runtime;
+        }
         restart.execution_mode = crate::execution::ExecutionMode::Live;
         let reopened = crate::folder::open(&restart, id, None).await.unwrap();
         assert_eq!(reopened.server, deployed.server);
@@ -2177,7 +2492,8 @@ mod tests {
             source.put(&deployment, id, &temp).await.unwrap();
         }
         let index = json!([
-            {"id": a, "name": "a.txt", "type": "text/plain", "size": 10, "visibility": "private", "ownerId": "u1", "ownerOnly": true, "createdAt": 5},
+            {"id": a, "name": "a.txt", "type": "text/plain", "size": 10, "visibility": "private", "ownerId": "u1", "ownerOnly": true, "createdAt": 5,
+             "folder": "patients/demo", "fileDestination": {"id": "attachments", "input": {"patientId": "demo"}}},
             {"id": b, "name": "b.bin", "size": 100_000, "visibility": "public"},
         ]);
         std::fs::write(index_dir.join("index.json"), index.to_string()).unwrap();
@@ -2213,6 +2529,8 @@ mod tests {
             serde_json::from_slice(&std::fs::read(target_dir.join("index.json")).unwrap()).unwrap();
         assert_eq!(restored[0]["ownerId"], "u1");
         assert_eq!(restored[0]["ownerOnly"], true);
+        assert_eq!(restored[0]["folder"], index[0]["folder"]);
+        assert_eq!(restored[0]["fileDestination"], index[0]["fileDestination"]);
         assert_eq!(restored[1]["visibility"], "public");
         assert!(std::fs::read_dir(&target_dir).unwrap().all(|entry| {
             !entry

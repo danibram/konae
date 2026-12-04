@@ -112,6 +112,7 @@ pub async fn start_locked(
     }
 
     let ftps = crate::ftps::start(&state).await?;
+    crate::file_intake::start_email(&state).await?;
     schedule::spawn(state.clone(), schedule_clock);
     if let Some(queue) = state.accounts.queue.clone() {
 

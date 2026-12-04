@@ -21,6 +21,7 @@ import { readTar } from "./tar";
 import { version } from "../../package.json";
 import { sdkContract } from "../sdk/contract";
 import { sdkRequired } from "./module-use";
+import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientTypes, renderFunctionClientRuntime } from "./function-client";
 import { appTypeScriptConfig } from "./typecheck-app.mjs";
 
 export type FolderEntry = { path: string; contents: string | Uint8Array };
@@ -109,6 +110,7 @@ export function generatedFiles(input: { settings: AppSettings; actionsSource: st
     { path: "AGENTS.md", contents: agentsGuide(settings, secretNames(contract.actions), Boolean(functions)) },
     { path: "action-contract.md", contents: renderActionContractMarkdown(contract) },
     { path: ACTION_TYPES_FILE, contents: renderActionTypes(contract) },
+    ...(functions ? [{ path: FUNCTION_CLIENT_TYPES_FILE, contents: renderFunctionClientTypes(functions) }] : []),
     ...(functions ? [{ path: "functions.d.ts", contents: renderFunctionContextTypes(contract, functions) }] : []),
     { path: "package.json", contents: packageManifest(settings) },
     { path: "tsconfig.json", contents: tsconfig },
@@ -287,6 +289,8 @@ import { createHash } from 'node:crypto';
 
 const sdkRequired = ${sdkRequired.toString()};
 ${functionsBuildSupport()}
+const renderFunctionClientRuntime = ${renderFunctionClientRuntime.toString()};
+const renderFunctionClientTypes = ${renderFunctionClientTypes.toString()};
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = path.join(root, 'app');
@@ -303,10 +307,15 @@ const functionSources = Object.fromEntries(sources);
 const functions = parseFunctionSources(functionSources['functions.json'], functionSources['crons.json']);
 const actions = JSON.parse(actionsSource || '{"actions":{}}').actions ?? {};
 const functionContext = { files: paths, modules: withCronModules(functions, settings.modules, actions), actions };
-const sdk = sdkRequired(functionContext.modules, functionSources, settings.visibility);
+const pageRuntime = renderFunctionClientRuntime(runtime, functions);
+const sdk = pageRuntime !== runtime || sdkRequired(functionContext.modules, functionSources, settings.visibility);
 if (functions) validateFunctions(functions, functionContext);
 if (functions) validateFunctionSources(functions, functionSources);
 const functionEntries = Object.values(functions?.functions ?? {}).map(({ entry }) => entry);
+const clientTypes = path.join(root, '${FUNCTION_CLIENT_TYPES_FILE}');
+if (functions || await readFile(clientTypes, 'utf8').catch(() => undefined) !== undefined) {
+  await writeFile(clientTypes, renderFunctionClientTypes(functions));
+}
 if (needsTypeCheck(paths, functionEntries)) typecheck(functionEntries);
 const artifact = await assembleStaticArtifact({
   paths,
@@ -321,7 +330,7 @@ const artifact = await assembleStaticArtifact({
     return { script, styles: [sourceStyles, styles].filter(Boolean).join('\\n') };
   },
   bundle: (relative) => bundleModule(app, relative, development),
-  runtime,
+  runtime: pageRuntime,
   sdk,
   routing: settings.manifest?.routing,
   warn: (message) => console.warn('Warning: ' + message),

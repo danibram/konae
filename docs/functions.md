@@ -1,10 +1,10 @@
 # Server functions
 
-A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request or a cron job. Functions are experimental.
+A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request, a cron job or a File intake version. Functions are experimental.
 
 Start with a [Server Action](./server-actions.md). Use a Function when you need code between the request and the rows, such as parsing a payload, a loop or an npm package, or when several Actions must commit together. A Function cannot run SQL. It calls the Server Actions its declaration allows, and the Kernel checks each call against the caller as if the page had made it. [Server Actions or Functions](./what-konae-offers.md#server-actions-or-functions) shows how to choose.
 
-The Kernel owns authentication, app data, and the declared Server Actions a handler may call. The editor preview does not run Functions. `konae dev` and a Deployment need a Functions runner. The [operator guide](./operate.md#typescript-function-workers) describes runner setup and Linux requirements.
+The Kernel checks which Server Actions and module operations each invocation may call. The editor preview does not run Functions. `konae dev` and a Deployment need a Functions runner. The [operator guide](./operate.md#typescript-function-workers) describes runner setup and Linux requirements.
 
 ## Add a function
 
@@ -106,7 +106,8 @@ To add this recipe, turn on `auth` and `actions` alongside `functions` in `konae
 Declare `orders.list` as an authenticated query with a `LIMIT`, and declare `orders.create` as an authenticated mutation with one string input named `title`, a maximum length of 120, and no external effects. [Add a Server Action](./guides/add-a-server-action.md) shows the `actions.json` bindings and SQL. The query's row fields and the mutation's `{ changes, lastInsertId }` result come from the Action Contract.
 
 ```ts
-import { actions, type FunctionContext } from "konae:actions";
+import type { FunctionContext } from "konae:functions";
+import { actions } from "konae:actions";
 
 export async function handle(request: Request, context: FunctionContext<"orders">): Promise<Response> {
   const client = actions(context);
@@ -135,9 +136,108 @@ export async function handle(request: Request, context: FunctionContext<"orders"
 }
 ```
 
-`FunctionContext<"orders">` includes only this function's allowed action names. Its inputs and outputs come from `actions.json` and the Action Contract. The helper returns `context.actions`. It does not change the Kernel's allowlist.
+`FunctionContext<"orders">` exposes the Actions and module operations granted to that Function. Action inputs and outputs come from the Action Contract. Use `import type { FunctionContext } from "konae:functions"` for all Functions. Existing type imports and the `actions(context)` helper from `konae:actions` still work. The helper returns `context.actions`.
 
-A POST with actions requires the caller to send `Idempotency-Key` with 1 to 128 visible ASCII bytes. The Kernel does not expose that header to the handler. Let action-call rejections reach the Kernel so it can return its canonical refusal and roll back pending changes. Do not turn a refusal into a success response or retry the same intent with a new key. [Identity, actions and request rules](#identity-actions-and-request-rules) has the full rules.
+See [What each await guarantees](#what-each-await-guarantees) before combining an Action with other module operations in a POST.
+
+## Read Files from a function
+
+Turn on Files and add `"operations": ["files.open"]` to the HTTP function in `app/functions.json`. The Kernel checks that declaration and applies the same app user and file access rules it uses for Files requests. The example uses a function named `inspect`.
+
+```ts
+import type { FunctionContext } from "konae:functions"
+
+export async function handle(request: Request, context: FunctionContext<"inspect">) {
+  const fileId = new URL(request.url).searchParams.get("id")
+  if (!fileId) return new Response(null, { status: 400 })
+  const file = await context.files.open(fileId)
+  if (file === null) return new Response(null, { status: 404 })
+
+  const reader = file.body.getReader()
+  try {
+    const { value } = await reader.read()
+    return Response.json({ name: file.name, size: file.size, firstByte: value?.[0] })
+  } finally {
+    await reader.cancel()
+  }
+}
+```
+
+`files.open` exposes the file's `id`, `name`, `type`, `size`, its logical `folder` when assigned, and a `ReadableStream<Uint8Array>` in `body`.
+
+An invocation can open up to 16 live readers and 64 MiB of file contents in total. The Kernel forwards bytes in blocks of at most 64 KiB. Reads and action calls share the invocation deadline, and the runner may serve calls in sequence.
+
+The export carries the grants, app accounts and Files contents. The destination Kernel needs a compatible runner and, for StarlingMonkey, a compatible preparer before it can activate the release.
+
+## Compose Files, OCR and Documents
+
+Add the operations the handler uses to its `operations` list in `app/functions.json`. Turn on the modules that own those operations. For an authenticated POST, the handler can use the document, file and OCR clients in sequence.
+
+```ts
+import type { FunctionContext } from "konae:functions"
+
+export async function handle(request: Request, ctx: FunctionContext<"archive">) {
+  const { title, requestId } = await request.json()
+  const template = "#issue.title"
+  const pdf = await ctx.documents.render(template, { title }, { name: "note.pdf" })
+  const file = await ctx.files.save(pdf.name, pdf.body, {
+    type: pdf.type,
+    folder: "archive/notes",
+    idempotencyKey: requestId,
+  })
+
+  const text = await ctx.ocr.scan(file.id)
+  if (text !== null && text !== "") {
+    await ctx.files.save("note.md", text, {
+      type: "text/markdown",
+      folder: "archive/notes",
+      idempotencyKey: `${requestId}-text`,
+    })
+  }
+  return Response.json({ id: file.id })
+}
+```
+
+- Documents uses the installation's Typst renderer.
+- Files accepts UTF-8 text, a `Uint8Array` or a byte stream.
+- OCR accepts a PDF or a supported image. The installation provides Poppler and Tesseract. Use `{ language: "spa+eng" }` as a second argument when those models are installed.
+
+A folder is a relative path in the Files catalog. It travels with the file on disk and S3. Files URLs and blob keys use stable IDs. Write paths and folder names through the Files client. For a folder decided by an app policy, pass `{ to, input }` instead of `folder`. [Authorized destinations](./guides/upload-files.md#use-an-authorized-destination) explains the declaration.
+
+The same deadline covers rendering, OCR and the handler. For local OCR workloads, configure `KONAE_FUNCTIONS_TIMEOUT_MS` to fit the expected document size. The installation can set `KONAE_OCR_LANGUAGES` to choose the default OCR language.
+
+See [What each await guarantees](#what-each-await-guarantees) for the order of module calls, the Actions transaction and retries.
+
+## Call a Function from a page
+
+Add an optional `client` to an HTTP Function. The client uses the existing mount and method. If the Function declares both GET and POST, set `client.method` to the method the page should call. The handler still receives `Request` and returns `Response`.
+
+```json
+"client": {
+  "input": { "id": "string" },
+  "responses": {
+    "200": { "path": "string", "fileId": "string" },
+    "204": null
+  }
+}
+```
+
+```ts
+const result = await miniapp.functions.call("scan-document", { id: fileId }, {
+  idempotencyKey: attemptId,
+})
+if (result.status === 200) {
+  status.textContent = `Text saved to ${result.data.path}.`
+} else {
+  status.textContent = "The document contained no readable text."
+}
+```
+
+Declare required `string`, `number` or `boolean` fields. Use an empty object for no input fields. GET sends the fields in the query string and POST sends a JSON object. Use `null` for an empty 204 or 205 response. The build generates `function-client.d.ts` from the declaration.
+
+The SDK uses the current app session and calls the usual HTTP route. It rejects an unexpected success status or JSON shape with `function.response-mismatch`. The client checks the response after the Kernel handles the request, so an Action may already have committed. HTTP 4xx and 5xx responses reject with their status and the Kernel's error code when supplied. For a POST with an Actions allowlist, keep the same `idempotencyKey` and input when retrying an intent. An already committed request still rejects with `409 idempotency_replay`. Read the result through an authorized query.
+
+Call the Function from `konae dev` or a Deployment. The editor preview declines Function calls.
 
 ## Run a function on a cron schedule
 
@@ -199,7 +299,7 @@ An outside agent can also edit the local `app/` files, or read and save the draf
 
 The builder bundles each entry and its dependencies into one ESM artifact. The Kernel requires the named export `handle` and refuses bundles with imports. Source imports must stay inside `app/`. External packages must be exact dependencies in `app/package.json`, with installed packages available to the builder.
 
-The context is supplied on every call. `context.actor.userId` is the account ID authenticated when the Kernel admitted the request, or `null`. It is always present. That actor stays fixed for the invocation. `context.actions.call(name, input)` checks the action's access and bindings against that actor. The handler cannot pass an actor ID, SQL, cookies, or a session credential to that operation. Only `Accept` and `Content-Type` request headers reach the handler. Import `actions` and `FunctionContext` from `konae:actions` to type calls from the function's `functions.json` allowlist.
+The context is supplied on every call. `context.actor.userId` is the account ID authenticated when the Kernel admitted the request, or `null`. It is always present. That actor stays fixed for the invocation. `context.actions.call(name, input)` checks the action's access and bindings against that actor. The handler cannot pass an actor ID, SQL, cookies, or a session credential to that operation. Only `Accept` and `Content-Type` request headers reach the handler. Import `FunctionContext` as a type from `konae:functions` to type calls using the grants in `functions.json`.
 
 For a no-framework function such as `hello.js`, `app/package.json` may be:
 
@@ -284,25 +384,63 @@ Authenticated functions require a valid app session from a same-origin client. F
 
 The Kernel authenticates the request before it starts the function. Authenticated functions require an app user session. Anonymous functions may run without one on a public Deployment. The module must be on, the runner must be available, the method and mount must match, and the caller must pass the deployment's request protections. An app API key is refused for Functions. A disabled module or a path that matches no function does not create a worker. The Kernel starts a worker on the first admitted request and retires it after its idle timeout.
 
-The handler sees `context.actor.userId`, with `null` for an anonymous request. The Kernel checks each action's access and bindings against the actor fixed at request admission. Keep row access rules in `actions.json`, and do not trust a user ID from the request body. A `GET` function may call queries only. A `POST` with allowed actions requires an `Idempotency-Key` of 1 to 128 visible ASCII bytes. Reuse the same key for retries of the same method, path, permitted headers and body.
+The handler sees `context.actor.userId`, with `null` for an anonymous request. The Kernel checks each action's access and bindings against the actor fixed at request admission. Keep row access rules in `actions.json`, and do not trust a user ID from the request body. A `GET` function may call queries only. The Kernel keeps the HTTP `Idempotency-Key` private to the invocation.
 
-### Transactions and retries
+### What each await guarantees
 
-The Kernel runs a POST action invocation in a SQLite transaction. It commits action changes and a request receipt together when the handler returns a successful response. A handler error, action failure, invalid or oversized response, or response with status 400 or higher rolls back pending action changes. A timeout before commit also rolls them back, but a timeout after commit may leave the result uncertain.
+<!-- BEGIN function await contract -->
 
-| Answer | When | What the caller does |
-| --- | --- | --- |
-| `409 mutation_outcome_unknown` | A timeout after the commit may have left the result uncertain | Repeat the exact request with the same `Idempotency-Key` |
-| `409 idempotency_replay` | The commit succeeded and an identical retry arrives | Read the current result through an authorized function request or Server Action |
-| `409 idempotency_conflict` | The same key names a different request | Use the key only for one request |
+An HTTP POST with an Actions allowlist requires an `Idempotency-Key` of 1 to 128 visible ASCII bytes. Consume the full request body before the first Action. The first Action opens the write transaction even when it is a query. Finish Files, OCR and Documents calls and stream reads before it. The Kernel closes the module streams and refuses further module I/O with `function.files-after-action`.
 
-A replay does not run the handler again or return its old response. The read applies the app's current row rules. Never assume a timeout means rollback, and never use a new key to retry the same intent. A successful response without actions has no data transaction.
+A GET in a recovery-protected app takes the database lock exclusively on the first Action. Finish module I/O and close the streams before that query.
 
-The Kernel authenticates each retry before looking up its receipt. An identical retry returns `409 idempotency_replay`, even when the original response body remains in an older receipt. New receipts keep the request fingerprint and a fixed marker instead of the response body. The existing receipt table stays unchanged, so an app export can still open on this Kernel. A caller must read current state through an authorized request.
+#### `actions.call`
+
+Returns rows for a query or the changes reported by a mutation. Later Actions in the same POST see those changes.
+
+The Kernel commits pending mutations and the request receipt together after a valid response below 400 within the deadline. Action failures, handler errors, invalid responses and status 400 or higher roll back pending changes. A timeout before commit rolls back pending changes. A caught Action error still aborts the transaction.
+
+For an HTTP POST, retry the same method, path, permitted headers and body with the same HTTP `Idempotency-Key`. A confirmed receipt returns `409 idempotency_replay`. Reusing the key for a different request returns `409 idempotency_conflict`. For `409 mutation_outcome_unknown`, repeat the original request with the same key.
+
+#### `files.open`
+
+Opens a reader for an authorized file and returns metadata with a byte stream. Returns `null` for a missing or unreadable file.
+
+Read the stream to receive its bytes. Cancel it when finished early. The reader belongs to the invocation.
+
+Open the file again before the Action boundary. The Kernel checks current file access each time.
+
+#### `files.save`
+
+Returns the file ID and metadata after Files confirms the bytes and catalog entry.
+
+Files commits independently. A later Action refusal, handler error, or response with status 400 or higher leaves the file saved.
+
+Reuse the same `idempotencyKey` in `files.save` with the same actor, bytes and options. Files returns the original ID while the entry exists and the current policy permits the save. The same key with changed bytes or options returns `409 function.files-save-conflict`.
+
+#### `ocr.scan`
+
+Returns the extracted text. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function gets `null` for an ID other than its event version.
+
+The scan produces text in the invocation. The app decides where to store the text.
+
+Call again with the same ID and options to run OCR again. The Kernel checks access to the input on each call.
+
+#### `documents.render`
+
+Returns metadata and a byte stream for the rendered PDF.
+
+The rendered PDF belongs to the invocation. Call `files.save` to publish a file or use a Documents issue Action outside the Function to record an issuance.
+
+Call again with the same inputs to render a new PDF. To retry saving a PDF, reuse the same file save key, bytes and options.
+
+<!-- END function await contract -->
+
+The Kernel authenticates each retry before looking up its receipt. A confirmed replay returns 409. Read the result through an authorized Function or Server Action. New receipts retain the request fingerprint and a fixed marker. Older receipts remain readable.
 
 ### Request state and workers
 
-For POST functions with actions, consume the complete request body before the first `context.actions.call`. If the handler calls an action early, the invocation fails even if it catches the rejected Promise. Each request gets fresh JavaScript state, even when the Kernel reuses the worker process. The runner drops that state as soon as it sends the response, so no global, timer or allocation outlives its request. Store durable state through Server Actions, since it lives only in the app's SQLite. The supervisor can kill a worker that fails to respond to cancellation.
+Each request gets fresh JavaScript state, even when the Kernel reuses the worker process. The runner drops that state as soon as it sends the response, so no global, timer or allocation outlives its request. Store durable state through Server Actions, since it lives only in the app's SQLite. The supervisor can kill a worker that fails to respond to cancellation.
 
 A worker that retires runs no app code. The supervisor kills and reaps the process. The runner calls only `handle`, so an export named `shutdown` is an ordinary export that never runs. Killing a worker does not roll back a transaction that already committed.
 

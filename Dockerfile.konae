@@ -42,7 +42,7 @@ FROM debian:bookworm-slim
 
 ARG TARGETARCH
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl util-linux \
+  && apt-get install -y --no-install-recommends ca-certificates curl util-linux poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa python3 \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd --system --gid 10001 konae \
   && useradd --system --uid 10001 --gid konae --home-dir /data --no-create-home --shell /usr/sbin/nologin konae \

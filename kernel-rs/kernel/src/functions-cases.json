@@ -539,7 +539,7 @@
   },
   {
     "name": "query allowed",
-    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"actions\":[\"read\"]}}}",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"actions\":[\"orders.read\"]}}}",
     "files": [
       "functions/orders.ts"
     ],
@@ -555,8 +555,11 @@
       }
     },
     "actions": {
-      "read": {
-        "kind": "query"
+      "orders.read": {
+        "kind": "query",
+        "access": "anonymous",
+        "statement": "SELECT 1 AS id LIMIT 1",
+        "bindings": []
       }
     },
     "staticPaths": [
@@ -573,7 +576,7 @@
           ],
           "access": "anonymous",
           "actions": [
-            "read"
+            "orders.read"
           ]
         }
       }
@@ -755,5 +758,489 @@
   },
   "code": "function.scheduled-action",
   "message": "Function digest cannot call action sessions.expire. That action runs only inside a scheduled Function."
-}
+},
+  {
+    "name": "anonymous HTTP Function with Files",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[\"files.open\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "expected": {
+      "version": 1,
+      "functions": {
+        "orders": {
+          "entry": "functions/orders.ts",
+          "mount": "/api/orders",
+          "methods": [
+            "GET"
+          ],
+          "access": "anonymous",
+          "actions": [],
+          "operations": [
+            "files.open"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "authenticated HTTP Function with Files",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"POST\"],\"access\":\"authenticated\",\"operations\":[\"files.open\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      },
+      "auth": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "expected": {
+      "version": 1,
+      "functions": {
+        "orders": {
+          "entry": "functions/orders.ts",
+          "mount": "/api/orders",
+          "methods": [
+            "POST"
+          ],
+          "access": "authenticated",
+          "actions": [],
+          "operations": [
+            "files.open"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "empty Function operations normalize to v1",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "expected": {
+      "version": 1,
+      "functions": {
+        "orders": {
+          "entry": "functions/orders.ts",
+          "mount": "/api/orders",
+          "methods": [
+            "GET"
+          ],
+          "access": "anonymous",
+          "actions": []
+        }
+      }
+    }
+  },
+  {
+    "name": "Function operations is not an array",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":\"files.open\"}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.operations-invalid",
+    "message": "Function orders operations must be an array of unique operation names."
+  },
+  {
+    "name": "Function operations has a non-string member",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[17]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.operations-invalid",
+    "message": "Function orders operations must be an array of unique operation names."
+  },
+  {
+    "name": "Function operations has a duplicate",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[\"files.open\",\"files.open\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.operations-invalid",
+    "message": "Function orders operations must be an array of unique operation names."
+  },
+  {
+    "name": "unknown Function operation",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[\"constructor\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.operation-unknown",
+    "message": "Function orders names unknown operation constructor."
+  },
+  {
+    "name": "Files operation with Files omitted",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[\"files.open\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "module.requires",
+    "message": "Module functions requires files, which is off. Turn files on first."
+  },
+  {
+    "name": "Files operation with Files off",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"anonymous\",\"operations\":[\"files.open\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": false
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "module.requires",
+    "message": "Module functions requires files, which is off. Turn files on first."
+  },
+  {
+    "name": "Files operation in a scheduled Function",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"access\":\"scheduled\",\"operations\":[\"files.open\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.operation-trigger",
+    "message": "Function orders cannot use operation files.open with the scheduled trigger."
+  },
+  {
+    "name": "Files save with authenticated POST",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"POST\"],\"access\":\"authenticated\",\"operations\":[\"files.save\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      },
+      "auth": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "expected": {
+      "version": 1,
+      "functions": {
+        "orders": {
+          "entry": "functions/orders.ts",
+          "mount": "/api/orders",
+          "methods": [
+            "POST"
+          ],
+          "access": "authenticated",
+          "operations": [
+            "files.save"
+          ],
+          "actions": []
+        }
+      }
+    }
+  },
+  {
+    "name": "Files save with anonymous POST",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"POST\"],\"access\":\"anonymous\",\"operations\":[\"files.save\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      },
+      "auth": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.operation-access",
+    "message": "Function orders must use authenticated access for operation files.save."
+  },
+  {
+    "name": "Files save with authenticated GET",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"mount\":\"/api/orders\",\"methods\":[\"GET\"],\"access\":\"authenticated\",\"operations\":[\"files.save\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      },
+      "auth": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.operation-method",
+    "message": "Function orders must allow POST for operation files.save."
+  },
+  {
+    "name": "typed browser client shares HTTP declaration",
+    "source": "{\"version\":1,\"functions\":{\"scan\":{\"entry\":\"functions/scan.ts\",\"mount\":\"/api/scan\",\"methods\":[\"POST\"],\"access\":\"anonymous\",\"client\":{\"input\":{\"id\":\"string\"},\"responses\":{\"200\":{\"path\":\"string\",\"fileId\":\"string\"},\"204\":null}}}}}",
+    "files": [
+      "functions/scan.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "expected": {
+      "version": 1,
+      "functions": {
+        "scan": {
+          "entry": "functions/scan.ts",
+          "mount": "/api/scan",
+          "methods": [
+            "POST"
+          ],
+          "access": "anonymous",
+          "client": {
+            "input": {
+              "id": "string"
+            },
+            "responses": {
+              "200": {
+                "path": "string",
+                "fileId": "string"
+              },
+              "204": null
+            }
+          },
+          "actions": []
+        }
+      }
+    }
+  },
+  {
+    "name": "typed browser client with multiple methods needs a selection",
+    "source": "{\"version\":1,\"functions\":{\"scan\":{\"entry\":\"functions/scan.ts\",\"mount\":\"/api/scan\",\"methods\":[\"GET\",\"POST\"],\"access\":\"anonymous\",\"client\":{\"input\":{\"id\":\"string\"},\"responses\":{\"200\":{\"path\":\"string\",\"fileId\":\"string\"},\"204\":null}}}}}",
+    "files": [
+      "functions/scan.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.client-invalid",
+    "message": "Function scan client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205."
+  },
+  {
+    "name": "typed browser client is HTTP only",
+    "source": "{\"version\":1,\"functions\":{\"scan\":{\"entry\":\"functions/scan.ts\",\"access\":\"scheduled\",\"client\":{\"input\":{\"id\":\"string\"},\"responses\":{\"200\":{\"path\":\"string\",\"fileId\":\"string\"},\"204\":null}}}}}",
+    "files": [
+      "functions/scan.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.client-invalid",
+    "message": "Function scan client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205."
+  },
+  {
+    "name": "typed browser client validates scalar input fields",
+    "source": "{\"version\":1,\"functions\":{\"scan\":{\"entry\":\"functions/scan.ts\",\"mount\":\"/api/scan\",\"methods\":[\"POST\"],\"access\":\"anonymous\",\"client\":{\"input\":{\"id\":\"object\"},\"responses\":{\"200\":{\"path\":\"string\",\"fileId\":\"string\"},\"204\":null}}}}}",
+    "files": [
+      "functions/scan.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.client-invalid",
+    "message": "Function scan client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205."
+  },
+  {
+    "name": "typed browser client rejects a body on 204",
+    "source": "{\"version\":1,\"functions\":{\"scan\":{\"entry\":\"functions/scan.ts\",\"mount\":\"/api/scan\",\"methods\":[\"POST\"],\"access\":\"anonymous\",\"client\":{\"input\":{\"id\":\"string\"},\"responses\":{\"204\":{}}}}}}",
+    "files": [
+      "functions/scan.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.client-invalid",
+    "message": "Function scan client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205."
+  },
+  {
+    "name": "typed browser client rejects non-success responses",
+    "source": "{\"version\":1,\"functions\":{\"scan\":{\"entry\":\"functions/scan.ts\",\"mount\":\"/api/scan\",\"methods\":[\"POST\"],\"access\":\"anonymous\",\"client\":{\"input\":{\"id\":\"string\"},\"responses\":{\"409\":{}}}}}}",
+    "files": [
+      "functions/scan.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.client-invalid",
+    "message": "Function scan client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205."
+  },
+  {
+    "name": "typed browser client rejects null opt-in",
+    "source": "{\"version\":1,\"functions\":{\"scan\":{\"entry\":\"functions/scan.ts\",\"mount\":\"/api/scan\",\"methods\":[\"POST\"],\"access\":\"anonymous\",\"client\":null}}}",
+    "files": [
+      "functions/scan.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "code": "function.client-invalid",
+    "message": "Function scan client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205."
+  },
+  {
+    "name": "typed browser client selects one of the declared methods",
+    "source": "{\"version\":1,\"functions\":{\"scan\":{\"entry\":\"functions/scan.ts\",\"mount\":\"/api/scan\",\"methods\":[\"GET\",\"POST\"],\"access\":\"anonymous\",\"client\":{\"method\":\"POST\",\"input\":{\"id\":\"string\"},\"responses\":{\"204\":null}}}}}",
+    "files": [
+      "functions/scan.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
+    "expected": {
+      "version": 1,
+      "functions": {
+        "scan": {
+          "entry": "functions/scan.ts",
+          "mount": "/api/scan",
+          "methods": [
+            "GET",
+            "POST"
+          ],
+          "access": "anonymous",
+          "client": {
+            "method": "POST",
+            "input": {
+              "id": "string"
+            },
+            "responses": {
+              "204": null
+            }
+          },
+          "actions": []
+        }
+      }
+    }
+  }
 ]

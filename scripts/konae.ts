@@ -32,6 +32,7 @@ import { sourceContents, textFiles } from "../src/lib/source-files";
 import { checkSourceFiles, skippedName } from "../src/lib/source-rules";
 import { checkArtifact, checkRelease } from "../src/lib/size";
 import { ACTION_TYPES_FILE, renderActionTypes, renderFunctionContextTypes } from "../src/lib/action-types";
+import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientTypes, renderFunctionClientRuntime } from "../src/lib/function-client";
 import { actionsModuleBody } from "../src/sdk/functions";
 import { defaultModuleStates } from "../src/lib/app-folder";
 import { bundleModule, bundleFunctions } from "../src/lib/local-builder.js";
@@ -520,7 +521,8 @@ export async function buildLocal(root: string, options: LocalBuildOptions = {}) 
     await rm(path.join(root, "server"), { recursive: true, force: true });
     if (serverArtifact) await writeEntries(root, await serverFolderEntries(serverArtifact));
   };
-  const sdkEnabled = sdkRequired(functionsContext.modules, files, settings?.visibility ?? "private");
+  const sdkEnabled = Object.values(functions?.functions ?? {}).some((fn) => fn.client)
+    || sdkRequired(functionsContext.modules, files, settings?.visibility ?? "private");
   await refreshActionTypes(root);
   const paths = Object.keys(source.files);
   const functionEntries = Object.values(functions?.functions ?? {}).map(({ entry }) => entry);
@@ -548,7 +550,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions = {}) 
       return { script, styles: [files["styles.css"] ?? "", styles].filter(Boolean).join("\n") };
     },
     bundle: (relative) => bundleModule(appDir(root), relative, options.development),
-    runtime: sdkRuntime,
+    runtime: renderFunctionClientRuntime(sdkRuntime, functions),
     sdk: sdkEnabled,
     routing: settings?.manifest?.routing as "pages" | "spa" | undefined,
     warn: (message) => console.warn(`Warning: ${message}`),
@@ -886,12 +888,21 @@ export async function writeActionTypes(out: string, contract: ActionContract) {
 async function refreshActionTypes(root: string) {
   const actionsSource = await readFile(path.join(appDir(root), "actions.json"), "utf8").catch(() => undefined);
   const functionsSource = await readFile(path.join(appDir(root), "functions.json"), "utf8").catch(() => undefined);
-  if (actionsSource === undefined && functionsSource === undefined) return;
+  const clientTypesFile = path.join(root, FUNCTION_CLIENT_TYPES_FILE);
+  const hasClientTypes = existsSync(clientTypesFile);
+  if (actionsSource === undefined && functionsSource === undefined && !hasClientTypes) return;
   const schemaSource = await readFile(path.join(appDir(root), "schema.sql"), "utf8").catch(() => "");
   try {
     const contract = generateActionContract({ actionsSource: actionsSource ?? '{"version":1,"actions":{}}', schemaSource }).contract;
     await writeActionTypes(root, contract);
-    const declarations = functionsSource === undefined ? undefined : renderFunctionContextTypes(contract, parseFunctions(functionsSource));
+    const functions = functionsSource === undefined ? undefined : parseFunctions(functionsSource);
+    if (functions || hasClientTypes) {
+      const clientTypes = renderFunctionClientTypes(functions);
+      if (await readFile(clientTypesFile, "utf8").catch(() => undefined) !== clientTypes) {
+        await writeFile(clientTypesFile, clientTypes);
+      }
+    }
+    const declarations = functions && renderFunctionContextTypes(contract, functions);
     if (declarations !== undefined) {
       const file = path.join(root, "functions.d.ts");
       if (await readFile(file, "utf8").catch(() => undefined) !== declarations) await writeFile(file, declarations);
@@ -1000,6 +1011,8 @@ export async function localKernel(root: string, settings: AppSettings, options: 
       "KONAE_FUNCTIONS_RUNNER", "KONAE_FUNCTIONS_RUNNER_KIND", "KONAE_FUNCTIONS_DEVELOPMENT", "KONAE_FUNCTIONS_CGROUP",
       "KONAE_FUNCTIONS_UID", "KONAE_FUNCTIONS_GID", "KONAE_FUNCTIONS_PREPARER",
       "KONAE_FUNCTIONS_WASM_CACHE", "KONAE_FUNCTIONS_WASM_CACHE_BYTES",
+      "KONAE_FUNCTIONS_TIMEOUT_MS", "KONAE_DOCUMENTS_TYPST_BIN", "KONAE_OCR_LANGUAGES",
+      "KONAE_OCR_PDFINFO_BIN", "KONAE_OCR_PDFTOTEXT_BIN", "KONAE_OCR_PDFTOPPM_BIN", "KONAE_OCR_TESSERACT_BIN",
       "KONAE_OTLP_TRACES_ENDPOINT", "KONAE_OTLP_TRACES_HEADERS", "KONAE_OTLP_TRACES_SAMPLE_RATE",
       "KONAE_TRUSTED_PROXIES",
     ].includes(name))),

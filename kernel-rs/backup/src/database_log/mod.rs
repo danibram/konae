@@ -3,7 +3,7 @@ mod database;
 mod repository;
 mod wal;
 
-pub use database::{Database, ExternalCommitGuard};
+pub use database::{Database, ExternalCommitGuard, ReadRevision};
 pub use repository::{
     AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, Lease, PreparedAppCut, Recovery,
     Repository,

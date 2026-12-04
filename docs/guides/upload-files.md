@@ -74,6 +74,44 @@ Files fit a person who uploads from the app's page. A device or a tool that only
     }
     ```
 
+## Use an authorized destination
+
+Turn on Files, Actions, and Auth. In `app/files.json`, name the queries that authorize uploads and reads for the destination.
+
+```json
+{
+  "version": 1,
+  "destinations": {
+    "attachments": { "upload": "attachments.destination", "read": "attachments.read" }
+  }
+}
+```
+
+In `app/actions.json`, declare both as authenticated queries with a `patientId` string input and an actor ID binding. For an app with a `patient_access` table, the upload query can return the folder as follows.
+
+```sql
+SELECT 'patients/' || patient_id AS folder
+FROM patient_access
+WHERE patient_id = ?1 AND member_id = ?2 AND may_upload = 1
+LIMIT 1
+```
+
+The read query can return a single row when the same patient and actor have `may_read = 1`. The Kernel treats zero rows as a refusal. Both queries use the app user's ID for `?2`.
+
+Grant `files.save` to an authenticated POST Function. Pass the destination and the parameters when you save the file.
+
+```ts
+const stored = await ctx.files.save(name, bytes, {
+  to: "attachments",
+  input: { patientId },
+  idempotencyKey: intentId,
+})
+```
+
+The destination supplies the folder and read policy. The Kernel checks upload access again before publishing the file. The published read query controls listings, direct file URLs, and Functions, including when `fileAccess` is `app-users`. An export carries the declaration, folder, and file binding.
+
+A Files folder organizes the catalog on either storage backend. S3 still stores blobs under their stable IDs. Listing a folder reads the catalog without moving blob keys.
+
 ## Check it worked
 
 - After `files_upload`, `files_update` or `files_delete`, read the files back with `files_list`. In the page, that is `miniapp.files.list()`.
@@ -121,7 +159,7 @@ The `files` module option `fileAccess` decides who reads files across the whole 
 
 In the editor, open App settings > **Modules** on a published app, find **File storage** and set **Who can read Files uploads** to **All signed-in users**. That saves through `module_set` too. You can also put the option in `konae.json`, where it takes effect at the next publish.
 
-- Every person signed in to this app lists and reads every file, including files uploaded before the policy. A signed-out visitor reads none, even on a public app.
+- Every person signed in to this app lists and reads ordinary uploads, including files uploaded before the policy. Member FTPS files and files with a destination keep their own rules. A signed-out visitor reads none, even on a public app.
 - An API key reads no file of the app.
 - An upload may omit `visibility` or pass `"app-users"`. `"private"` or `"public"` is refused with `File visibility is fixed to app-users by this app.`
 - Only the uploader still deletes a file.

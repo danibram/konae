@@ -43,7 +43,7 @@ async fn change(state: &AppState, headers: &HeaderMap, id: &str, change: Change<
     let Some(position) = files.iter().position(|file| file["id"].as_str() == Some(id)) else {
         return not_found();
     };
-    if !file_readable(&deployment, &files[position], Some(actor_id)) {
+    if !super::FileReader::AppUser(actor_id).readable(state, &deployment, &files[position]).await {
         return not_found();
     }
     if file_owner(&files[position]) != Some(actor_id) {

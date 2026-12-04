@@ -151,6 +151,10 @@ pub(super) fn prepare_candidate(
     if let Err(error_value) = crate::ftps_declaration::pin_declaration(&mut manifest, ftps) {
         return failed(FailureKind::Invalid, &error_value.to_string());
     }
+    let files = input.project.files.get(crate::files::DECLARATION_FILE).map(String::as_str);
+    if let Err(error_value) = crate::files::pin_destinations(&mut manifest, files, &program) {
+        return refused(&error_value);
+    }
     let artifact_version = format!("v{}", Uuid::new_v4().simple());
     let deployment = Deployment {
         id: id.clone(),

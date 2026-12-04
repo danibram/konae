@@ -7,22 +7,23 @@ window.miniapp is the only host surface a Capsule has, in the editor preview and
 To expose named Actions to an MCP client, see [MCP tools for app users](mcp-app-tools.md).
 
 ```js
-const session = await miniapp.auth.session();                    // { userId, name, role }; role is "anonymous" when signed out
-await miniapp.auth.signIn();                                     // published login page, preview selects Alice
-miniapp.auth.signInWithGoogle();                                 // Continue with Google
-await miniapp.auth.signOut();                                    // revoke this app session
-const rows = await miniapp.actions.call("tasks.list");           // array of row objects
-await miniapp.actions.call("tasks.create", { title });           // { changes, lastInsertId }
-await miniapp.actions.call("lesson.finish", { lesson });         // a signal action: { recorded: true }
+const session = await miniapp.auth.session();                                  // { userId, name, role }; role is "anonymous" when signed out
+await miniapp.auth.signIn();                                                   // published login page, preview selects Alice
+miniapp.auth.signInWithGoogle();                                               // Continue with Google
+await miniapp.auth.signOut();                                                  // revoke this app session
+const rows = await miniapp.actions.call("tasks.list");                         // array of row objects
+await miniapp.actions.call("tasks.create", { title });                         // { changes, lastInsertId }
+await miniapp.actions.call("lesson.finish", { lesson });                       // a signal action: { recorded: true }
 const { slug } = miniapp.page.params;
 link.href = miniapp.page.url(`/posts/${encodeURIComponent(slug)}`);
-const files = await miniapp.files.list();                        // files visible to the current visitor or app user
-const stored = await miniapp.files.upload(file);                 // uses the app's file policy
+const files = await miniapp.files.list({ folder: "patients/p-42" });           // visible files in the selected folder
+const stored = await miniapp.files.upload(file, { folder: "patients/p-42" });  // uses the app's file policy
 const shared = await miniapp.files.upload(file, { visibility: "public" });
-image.src = await miniapp.files.url(photo.file_id);              // "/_konae/files/<id>", with the base path in front on a path address
+image.src = await miniapp.files.url(photo.file_id);                            // "/_konae/files/<id>", with the base path in front on a path address
 const text = await (await fetch(await miniapp.files.url(note.id))).text();
-await miniapp.files.update(draft.id, { visibility: "public" });  // the draft is now published under the same ID
-await miniapp.files.delete(note.file_id);                        // { id, deleted: true }
+await miniapp.files.update(draft.id, { visibility: "public" });                // the draft is now published under the same ID
+await miniapp.files.delete(note.file_id);                                      // { id, deleted: true }
+const result = await miniapp.functions.call("scan-document", { id: file.id }, { idempotencyKey: attemptId });
 ```
 
 There is nothing else: no fetch to other origins, no localStorage contract, no miniapp.db and no SQL from the browser, no miniapp.track and no analytics call: a Signal is declared on a Server Action and recorded when miniapp.actions.call runs it.
@@ -333,6 +334,8 @@ Owner control: the owner can change this module with module_set. Permission: `pu
 | --- | --- | --- | --- |
 | `fileAccess` (Who can read Files uploads) | `enum`: `app-users` (All signed-in users) | Only the uploader | Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader. |
 
+- In a Function with files.save, use ctx.files.save(name, content, { idempotencyKey, to: "attachments", input: { patientId } }). The upload query must return one row with a valid folder. The Kernel repeats it before publication.
+- A destination file is visible only to a signed-in app user for whom the current read query returns one row. The same check applies to listings, direct file URLs and Functions.
 - By default, only the uploader can list or read a private file.
 - On a public Deployment a signed-out visitor can list and read public files. On a private Deployment any signed-in user can.
 - files.list returns metadata and the same-origin file path without reading file bytes. files.upload gets a short-lived URL bound to the signed-in actor and Deployment, then sends the bytes in one PUT. The Kernel indexes the file before answering. Each upload uses one transfer_begin call and one PUT with disk or S3 storage. Calls share MCP initialization. The Kernel checks access on every file request, including conditional requests.
@@ -342,7 +345,9 @@ Owner control: the owner can change this module with module_set. Permission: `pu
 
 Declared with `fileAccess` in `module`. Set "fileAccess": "app-users" to let signed-in users read ordinary Files uploads, including earlier uploads. Member FTPS uploads stay private to their uploader. The Kernel checks the same policy in file listings and direct file URLs. The uploader keeps deletion rights.
 
-### miniapp.files.list()
+Declared with `destinations` in `files.json`. Name an authenticated upload query and an authenticated read query for each destination. Both bind the actor ID and receive the same input.
+
+### miniapp.files.list(options?)
 
 List metadata and same-origin URLs for files the current actor may read.
 
@@ -350,7 +355,15 @@ Signed-out visitors on a public Deployment: allowed.
 
 Runtime MCP tools: `files_list`.
 
-Returns an array of { id, name, type, size, visibility, createdAt, ownerId, url }. ownerId is present only on files the caller uploaded. url is the path files.url returns for the file. The Kernel serves JavaScript, HTML, XML and SVG types as application/octet-stream.
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `options.folder` | `string` | No | Filter to one logical folder. Use an empty string for ungrouped files. Omit to list all visible files |
+
+Returns an array of { id, name, type, size, visibility, createdAt, ownerId, folder, url }. folder is present for files in a logical folder. ownerId is present only on files the caller uploaded. url is the path files.url returns for the file. The Kernel serves JavaScript, HTML, XML and SVG types as application/octet-stream.
+
+| Message | When | Source | Editor preview |
+| --- | --- | --- | --- |
+| `A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.` | the folder is invalid | Kernel | Same |
 
 Editor preview: Returns metadata and browser-storage data URLs. The editor preview has no Kernel file route.
 
@@ -365,15 +378,17 @@ Runtime MCP tools: `transfer_begin`, `files_upload`, `transfer_cancel`.
 | Argument | Type | Required | Description |
 | --- | --- | --- | --- |
 | `file` | `File \| Blob` | Yes | The bytes to store, with its name and type |
+| `options.folder` | `string` | No | Relative logical folder such as patients/p-42. Each slash separates two segments. Empty segments and . or .. segments are invalid |
 | `options.visibility` | `"private" \| "public" \| "app-users"` | No | Omit to use the app policy. Without fileAccess, the default is private to the uploader and public allows sharing. When fileAccess is app-users, only that visibility is accepted |
 
-Returns { id, name, type, size, visibility, createdAt, ownerId, url }, where url is the path files.url returns for the new file.
+Returns { id, name, type, size, visibility, createdAt, ownerId, folder, url }, where url is the path files.url returns for the new file.
 
 | Message | When | Source | Editor preview |
 | --- | --- | --- | --- |
 | `authentication-required` | no one is signed in | Kernel | Same |
 | `File visibility must be private or public.` | the visibility is unknown, or app-users was requested in an app without that policy | Kernel | Same |
 | `File visibility is fixed to app-users by this app.` | the app requires app-users and the caller specifies private or public | Kernel | Same |
+| `A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.` | the folder is invalid | Kernel | Same |
 | `Files must be between 1 byte and <limit>.` | the file is empty or larger than the installation's per-file limit, which the message names | Kernel | Same |
 | `This deployment has reached its <limit> file quota.` | the Deployment's files would exceed the installation's file quota together, which the message names | Kernel | Never refuses |
 | `Too many active transfers. Cancel completed transfers before starting another.` | the actor already holds 2 transfers, or the Deployment holds 32 | Kernel | Never refuses |
@@ -675,6 +690,24 @@ Limits:
 - Five numeric fields in UTC with minute precision
 - One attempt per job and matching minute
 
+### miniapp.functions.call(name, input, options)
+
+Call a declared HTTP Function by name.
+
+Signed-out visitors on a public Deployment: allowed.
+
+Runtime MCP tools: none.
+
+| Argument | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | Yes | The Function name in functions.json with a browser client contract. |
+| `input` | `object` | Yes | The declared fields sent as a POST JSON body or GET query parameters. |
+| `options` | `{ idempotencyKey: string }` | No | Required for a POST Function with an Actions allowlist. Reuse the key for the same intent. |
+
+Returns A status and any declared, validated JSON data..
+
+Editor preview: The editor preview does not run Functions. Use konae dev or a Deployment.
+
 ### App MCP (`mcp`)
 
 Expose explicitly named authenticated read-only Server Actions as app-user MCP tools.
@@ -695,12 +728,22 @@ Owner control: the owner can change this module with module_set. Permission: `pu
 
 Declared with `issue` in `actions.json`. Issue a PDF from one changed row. Declare a stable issue key, a snapshot, a Typst template and the query that decides who may read the PDF.
 
+### OCR (`ocr`)
+
+Read text from authorized Files and File intake versions through Functions.
+
+Owner control: the owner can change this module with module_set. Permission: `publish`. Build agent: waits for owner confirmation.
+
+- The installation supplies Poppler and Tesseract. An HTTP Function can scan the Files its actor may read. An Intake Function can scan the version that triggered it.
+
+Declared with `operations` in `functions.json`. Grant ocr.scan to an authenticated POST Function or to a Function called by File intake.
+
 ### File intake (`file-intake`)
 
-Accepts immutable file versions from declared sources and queues declared app consumers.
+Accepts immutable file versions from declared sources and queues app Actions and Functions.
 
 Owner control: the owner can change this module with module_set. Permission: `publish`. Build agent: waits for owner confirmation.
 
 - Read docs/file-intake.md for intake acceptance and docs/ftps.md for FTPS destinations and listener setup.
 
-Declared with `sources` in `file-intake.json`. Declare the sources the app accepts and optional SQL consumers. Consumers receive version metadata.
+Declared with `sources` in `file-intake.json`. Declare the sources the app accepts and optional Action or Function consumers. Each consumer receives version metadata.

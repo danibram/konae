@@ -1,4 +1,8 @@
-import { opWorkerCall, opWorkerBodyRead, opWorkerResponseChunk, opWorkerFailure, nowMs, randomSeed } from 'konae:worker/host';
+import {
+  opWorkerCall, opWorkerBodyRead, opWorkerOperation, opWorkerResourceRead, opWorkerResourceClose,
+  opWorkerResourceWrite,
+  opWorkerResponseChunk, opWorkerFailure, nowMs, randomSeed,
+} from 'konae:worker/host';
 import { dispatch } from './dispatch.js';
 import { installCrypto } from './starling-crypto.js';
 
@@ -137,7 +141,15 @@ Math.random = () => {
 const runtime = dispatch(opWorkerCall, () => {
   const bytes = opWorkerBodyRead();
   return bytes.length ? bytes : null;
-}, bytes => opWorkerResponseChunk(bytes), opWorkerFailure);
+}, bytes => opWorkerResponseChunk(bytes), opWorkerFailure, {
+  call: opWorkerOperation,
+  read(handle) {
+    const [bytes, done] = opWorkerResourceRead(handle);
+    return { bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), done };
+  },
+  close: opWorkerResourceClose,
+  write: opWorkerResourceWrite,
+});
 
 export function hostRuntime(app) {
   return {

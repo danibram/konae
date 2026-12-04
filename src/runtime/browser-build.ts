@@ -7,6 +7,7 @@ import { normalizeProjectPath } from "../lib/project-files";
 import { sourceBytes, sourceContents, textFiles } from "../lib/source-files";
 import { hostedRuntime, type BuildArtifact } from "./artifact";
 import { appEntry, assembleStaticArtifact, isDocument, resolveReference, rewriteScriptSources, runtimeFile, servedPath } from "../lib/static-artifact.js";
+import { renderFunctionClientRuntime } from "../lib/function-client";
 import { sdkRequired } from "../lib/module-use";
 import { nodeCompatBuildError, nodeCompatGlobals, nodeCompatPlugin } from "../lib/node-compat.js";
 import { actionsModuleBody } from "../sdk/functions";
@@ -23,13 +24,14 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
     validateFunctions(manifest, context);
   }
   const files = textFiles(project);
+  const runtime = renderFunctionClientRuntime(hostedRuntime, manifest);
   const artifact = await assembleStaticArtifact({
     paths: Object.keys(project.files),
     read: async (path) => sourceContents(project, path),
     compile: () => compileAppEntry(project, files, true),
     bundle: (path) => bundleInBrowser(project, files, path, true),
-    runtime: hostedRuntime,
-    sdk: sdkRequired(context.modules, project.files, project.manifest.visibility as string | undefined),
+    runtime,
+    sdk: runtime !== hostedRuntime || sdkRequired(context.modules, project.files, project.manifest.visibility as string | undefined),
     routing: project.manifest.routing,
   });
   if (!manifest || !Object.keys(manifest.functions).length) return artifact;

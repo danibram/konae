@@ -3,7 +3,9 @@ use anyhow::{Result, anyhow};
 use deno_core::v8;
 use konae_functions_executor::{
     self as executor,
-    protocol::{self, Capability, ChildMessage, Output, ParentMessage, WorkerLimits},
+    protocol::{
+        self, Capability, ChildMessage, Output, ParentMessage, ResourceRequest, WorkerLimits,
+    },
 };
 use serde_json::Value;
 use std::{
@@ -94,6 +96,7 @@ pub struct ChildBridge {
     replies: Mutex<mpsc::Receiver<ParentMessage>>,
     operation_limit: usize,
     body_sequence: AtomicU64,
+    resource_sequence: AtomicU64,
 }
 
 impl ChildBridge {
@@ -102,6 +105,7 @@ impl ChildBridge {
         assert!(active.is_none());
         self.sequence.store(0, Ordering::SeqCst);
         self.body_sequence.store(0, Ordering::SeqCst);
+        self.resource_sequence.store(0, Ordering::SeqCst);
         self.cancelled.store(false, Ordering::SeqCst);
         self.operation_cancelled.store(false, Ordering::SeqCst);
         self.clear_error();
@@ -183,7 +187,7 @@ impl ChildBridge {
     }
 
     fn send(&self, message: &ChildMessage) -> io::Result<()> {
-        protocol::write(&mut *self.output.lock().unwrap(), message)
+        protocol::write_child(&mut *self.output.lock().unwrap(), message)
     }
 
     fn reject(&self, code: &str) -> String {
@@ -297,6 +301,50 @@ impl ChildBridge {
             _ => Err(self.reject("worker_protocol_error")),
         }
     }
+
+    pub fn resource(
+        &self,
+        capability: Capability,
+        handle: u32,
+        request: ResourceRequest,
+        bytes: Vec<u8>,
+    ) -> std::result::Result<protocol::BodyChunk, String> {
+        if !self.is_active(&capability) {
+            return Err(self.reject("capability_expired"));
+        }
+        if self.cancelled() {
+            return Err(self.reject("cancelled"));
+        }
+        if let Some(error) = self.error() {
+            return Err(error);
+        }
+        let sequence = self.resource_sequence.fetch_add(1, Ordering::SeqCst) + 1;
+        self.send(&ChildMessage::Resource {
+            capability: capability.clone(),
+            sequence,
+            handle,
+            request,
+            bytes,
+        })
+        .map_err(|_| self.reject("worker_failed"))?;
+        match self.receive()? {
+            ParentMessage::ResourceChunk {
+                capability: received,
+                sequence: received_sequence,
+                handle: received_handle,
+                bytes,
+                done,
+                ..
+            } if received == capability
+                && received_sequence == sequence
+                && received_handle == handle
+                && request.validates_reply(&bytes, done) =>
+            {
+                Ok(protocol::BodyChunk { bytes, done })
+            }
+            _ => Err(self.reject("worker_protocol_error")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -386,6 +434,7 @@ pub fn worker_main() -> Result<()> {
         replies: Mutex::new(reply_rx),
         operation_limit: limits.operation_limit,
         body_sequence: AtomicU64::new(0),
+        resource_sequence: AtomicU64::new(0),
     });
     let reader_bridge = bridge.clone();
     thread::spawn(move || {
@@ -408,7 +457,9 @@ pub fn worker_main() -> Result<()> {
                         std::process::exit(70);
                     }
                 }
-                ParentMessage::OperationResult { .. } | ParentMessage::BodyChunk { .. } => {
+                ParentMessage::OperationResult { .. }
+                | ParentMessage::BodyChunk { .. }
+                | ParentMessage::ResourceChunk { .. } => {
                     if reply_tx.try_send(message).is_err() {
                         std::process::exit(70);
                     }

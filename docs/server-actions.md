@@ -67,7 +67,7 @@ A fourth form, `{ "source": "literal", "value": ... }`, binds a constant string,
 
 | Kind | Runs | Keys it takes |
 | --- | --- | --- |
-| `query` | One `SELECT` | `kind`, `access`, `statement`, `bindings`, `http`, `page`, `mcp` |
+| `query` | One `SELECT` | `kind`, `access`, `statement`, `bindings`, `http`, `page`, `mcp`, `search` |
 | `mutation` | One `INSERT`, `UPDATE`, `DELETE` or `REPLACE` | `kind`, `access`, `statement`, `bindings`, `http`, plus `signal`, `guard`, `notify`, `schedule` and `issue` |
 | `signal` | No SQL. It records a Signal. | `kind`, `access`, `bindings`, `signal` |
 | `call` | No SQL. The Kernel sends an HTTP request. | `kind`, `access`, `bindings`, `url`, `method`, `body`, `headers`, `auth`, `then` |
@@ -82,6 +82,29 @@ Three keys have their own pages. `page` on an anonymous query answers a page pat
 - A mutation has no `RETURNING`. It answers `{ changes, lastInsertId }`. Read rows with a query.
 - A query that reads rows names a top-level `LIMIT`. See [The Gate and the Kernel](./gate-and-kernel.md).
 - `CREATE`, `ALTER` and `DROP` are refused. Tables and indexes belong in `schema.sql`, and Konae runs no triggers or views.
+
+## Search text in a table
+
+Declare `search` on a query action. Name a table with `id INTEGER PRIMARY KEY`, up to eight `TEXT` columns and a required string input. The Kernel uses SQLite FTS5 to match that input as a phrase. The match uses whole words and ignores case.
+
+```json
+{
+  "kind": "query",
+  "access": "authenticated",
+  "search": { "table": "notes", "columns": ["title", "body"], "input": "terms" },
+  "statement": "SELECT id, title FROM notes WHERE owner_id=?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY id LIMIT 20",
+  "bindings": [
+    { "source": "actor", "field": "id" },
+    { "source": "input", "key": "terms", "type": "string", "maxLength": 256 }
+  ]
+}
+```
+
+In the statement, use the numbered search binding exactly once in the `id IN (SELECT value FROM json_each(?N))` predicate. Keep the conditions that decide which rows the caller can see. Here `owner_id=?1` filters out other people's notes.
+
+The Kernel keeps derived indexes in memory and rebuilds them when the database revision changes. An app folder carries the declaration and the rows. The destination Kernel builds its own index on the first search. Each index can read up to 50,000 rows and 8 MiB of text. A phrase can use up to 1,024 UTF-8 bytes.
+
+The editor validates the declaration and the query. Run searches with `konae dev` or on a Deployment.
 
 ## Access
 
