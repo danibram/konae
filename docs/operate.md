@@ -531,7 +531,20 @@ Each app database is capped at 256 MiB and each identity database at 64 MiB. Wri
 ## Configure Documents, OCR, FTPS and App MCP
 
 - [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
-- [OCR](./functions.md#compose-files-ocr-and-documents) uses Poppler and Tesseract. The images include English and Spanish language data. For native installations, set `KONAE_OCR_PDFINFO_BIN`, `KONAE_OCR_PDFTOTEXT_BIN`, `KONAE_OCR_PDFTOPPM_BIN` or `KONAE_OCR_TESSERACT_BIN` to override the corresponding executable. `KONAE_OCR_LANGUAGES` defaults to `eng`. Combine installed languages with `+`, such as `spa+eng`.
+- [OCR](./functions.md#compose-files-ocr-and-documents) uses Poppler and Tesseract. The default images and the OCR sidecar include English and Spanish language data. For native installations, set `KONAE_OCR_PDFINFO_BIN`, `KONAE_OCR_PDFTOTEXT_BIN`, `KONAE_OCR_PDFTOPPM_BIN` or `KONAE_OCR_TESSERACT_BIN` to override the corresponding executable. `KONAE_OCR_LANGUAGES` defaults to `eng`. Combine installed languages with `+`, such as `spa+eng`.
+
+### Deploy OCR as a sidecar
+
+The Kernel uses the local OCR executables by default. To run OCR in a separate container, apply `docker-compose.ocr.yml` to the local Compose stack and enable the `ocr` profile.
+
+```sh
+scripts/dev-compose.sh -f docker-compose.yml -f docker-compose.ocr.yml --profile ocr up -d --build
+```
+
+The override builds Konae with `KONAE_INCLUDE_LOCAL_OCR=0`, which leaves the OCR packages in the sidecar image. For another deployment, build `Dockerfile.ocr`, mount a dedicated socket directory, and set `KONAE_OCR_SOCKET` in the Kernel to the absolute path of the mounted socket. The sidecar creates `/run/konae-ocr/ocr.sock` with mode `0660`. The two Compose services share group 10001. For native installations, give only the Kernel and the OCR service access to the socket directory and use a shared group. The Kernel mounts the socket directory read-only. The sidecar needs its own writable temporary directory and runs without a network or an app-data mount.
+
+The sidecar includes the same English and Spanish models and uses the language chosen by the Kernel. The Kernel checks the sidecar's contract when publishing or importing a Function that grants `ocr.scan`. A running deployment can reconnect when the sidecar restarts. `KONAE_OCR_SOCKET` selects the sidecar for all OCR calls on the installation, including Intake. Both OCR adapters cap each scan at two minutes and respect a shorter Function deadline. To return to local OCR in Compose, rebuild without the OCR override and recreate the Kernel.
+
 - [Email intake](./file-intake.md#receive-email-attachments) maps IMAP mailboxes to published File intake sources. Keep the receiver settings and passwords in the installation's private `email-intake.json`.
 - [FTP / FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftp.json`. The operator exposes the control port and the full passive range. Publish the app to apply destinations in `app/ftp.json`. Credential changes take effect on the running listener. Enable `allowPlainFtp` only for destinations that declare `transport: "plain-allowed"`. Omit both TLS files for an FTP-only listener, or configure both for FTPS. Existing credentials bound to File intake still require TLS.
 - [App MCP](./mcp-app-tools.md#connect-an-external-client) reads public client registrations from `mcp-app-clients.json` in `KONAE_DATA_DIR`. Each app user signs in and grants specific Action tools.

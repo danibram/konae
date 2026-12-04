@@ -14,6 +14,7 @@ path = "src/main.rs"
 testing = []
 
 [dependencies]
+konae-processing = { path = "../processing" }
 konae-functions-executor.workspace = true
 konae-backup = { path = "../backup", features = ["s3"] }
 anyhow.workspace = true

@@ -206,10 +206,20 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires KONAE_TEST_FUNCTION_WORKER, Typst and the Poppler executables"]
 async fn ftps_intake_function_scans_only_its_version_and_calls_an_action() {
+    ftps_intake_ocr(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a Functions runner, Typst and Poppler"]
+async fn ftps_intake_function_scans_through_the_ocr_sidecar() {
+    ftps_intake_ocr(true).await;
+}
+
+async fn ftps_intake_ocr(use_sidecar: bool) {
     use serde_json::json;
     use std::{path::PathBuf, sync::Arc, time::Duration};
 
-    let root = std::env::temp_dir().join(format!("konae-intake-runner-{}", uuid::Uuid::new_v4()));
+    let root = std::path::Path::new("/tmp").join(format!("konae-intake-runner-{}", uuid::Uuid::new_v4()));
     let mut state = crate::AppState::for_test(&root);
     state.functions = Arc::new(crate::functions::runtime::Runtime::configured(
         PathBuf::from(std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap()),
@@ -230,9 +240,25 @@ async fn ftps_intake_function_scans_only_its_version_and_calls_an_action() {
             return new Response(null, {status: 204});
         }
     "#;
-    let deployment =
-        crate::functions::tests::publish(&state, &function_release("intake-runner", handler, true))
-            .await;
+    let payload = function_release("intake-runner", handler, true);
+    let sidecar = if use_sidecar {
+        use konae_processing::sidecar::{UnixOcr, listen, serve};
+        tokio::fs::create_dir(&root).await.unwrap();
+        let socket = root.join("ocr.sock");
+        state.ocr = Arc::new(UnixOcr::new(socket.clone()));
+
+        let refused = crate::deploy(&state, payload.to_string().as_bytes()).await;
+        assert_eq!(refused.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let reason = axum::body::to_bytes(refused.into_body(), 4096).await.unwrap();
+        assert!(String::from_utf8_lossy(&reason).contains("ocr.scan/1"));
+        assert!(state.deployments.read().await.is_empty());
+
+        let listener = listen(&socket).await.unwrap();
+        Some(tokio::spawn(serve(listener, root.join("worker"))))
+    } else {
+        None
+    };
+    let deployment = crate::functions::tests::publish(&state, &payload).await;
     let input = root.join("fixture.pdf");
     crate::documents::render(
         crate::documents::RenderInput {
@@ -269,6 +295,19 @@ async fn ftps_intake_function_scans_only_its_version_and_calls_an_action() {
     )
     .await
     .unwrap();
+    let replay = super::accept_ftps_staged(
+        &state,
+        &deployment,
+        "scanner",
+        &input,
+        &path,
+        "device-upload-1",
+        || Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.version_id, accepted.version_id);
+    assert!(!replay.created);
     assert!(super::worker::run_one(&state, &deployment).await.unwrap());
     assert!(!super::worker::run_one(&state, &deployment).await.unwrap());
     let database =
@@ -293,6 +332,10 @@ async fn ftps_intake_function_scans_only_its_version_and_calls_an_action() {
         204
     );
     drop(database);
+    if let Some(worker) = sidecar {
+        worker.abort();
+        let _ = worker.await;
+    }
     crate::usage::flush();
     std::fs::remove_dir_all(root).unwrap();
 }
