@@ -204,7 +204,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
       "none": "platform_describe, platform_guide, session_inspect and mail_status",
       "ownerSession": "tokens_list, token_create, token_revoke and app_user_enter",
       "publish": "release_plan, release_apply, secret_set, secret_delete, api_keys_create, api_keys_revoke, hostname_set, domain_set, domain_clear, path_set, path_clear, maintenance_set, contact_email_set, module_set for modules with publish permission, project_import, and initialSignupPolicy on a first release",
-      "read": "projects_list, project_inspect (including deployment.signupPolicy), project_sources_read, modules_read, domain_read, path_read, maintenance_read, contact_email_read, secrets_list, api_keys_list, usage_summary, signals_read, usage_overview, calls_read, notices_read and database_execute reads",
+      "read": "projects_list, project_inspect (including deployment.signupPolicy), project_sources_read, release_read, modules_read, domain_read, path_read, maintenance_read, contact_email_read, secrets_list, api_keys_list, usage_summary, signals_read, usage_overview, calls_read, notices_read and database_execute reads",
       "write": "project_create, project_sources_save, project_delete and database_execute changes"
     },
     "projectScope": "A project-scoped credential can act only on the existing project IDs it names, within the permissions it holds. It cannot create a project. Create projects from the owner's browser session or publish a folder with konae.",
@@ -1575,6 +1575,12 @@ Exporting needs `export_data`, which OAuth does not grant, so the OAuth token fr
           "on": true
         },
         "mcp": {
+          "on": false
+        },
+        "ocr": {
+          "on": false
+        },
+        "search": {
           "on": false
         },
         "seo": {
