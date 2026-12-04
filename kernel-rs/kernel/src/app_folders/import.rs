@@ -30,40 +30,31 @@ pub struct Target {
     pub sql: String,
     pub program: ActionProgram,
     pub schema_transforms: Option<String>,
+    search: crate::app_data::search::Search,
 }
 
 impl Target {
-    fn release(input: &DeployInput) -> Result<Self> {
+    fn release(input: &DeployInput, modules: &std::collections::BTreeMap<String, Value>) -> Result<Self> {
         let input = input.restored()?;
+        let source = |file: &str| input.project.files.get(file).map(String::as_str);
         Ok(Self {
-            sql: input
-                .project
-                .files
-                .get("schema.sql")
-                .cloned()
-                .unwrap_or_default(),
-            program: serde_json::from_str(
-                input
-                    .project
-                    .files
-                    .get("actions.json")
-                    .map(String::as_str)
-                    .unwrap_or(r#"{"version":1,"actions":{}}"#),
-            )?,
-            schema_transforms: input.project.files.get("schema-transforms.json").cloned(),
+            sql: source("schema.sql").unwrap_or_default().into(),
+            program: read_actions(source("actions.json"))?,
+            schema_transforms: source("schema-transforms.json").map(str::to_owned),
+            search: crate::app_data::search::Search::parse(source(crate::app_data::search::FILE), crate::modules::is_on(modules, "search"))?,
         })
     }
 
     pub fn sources(state: &AppState, id: &str) -> Result<Self> {
         let sources = layout::sources(&state.data_root, id);
+        let settings = Settings::read(&state.data_root, id)?;
         Ok(Self {
             sql: std::fs::read_to_string(sources.join("schema.sql")).unwrap_or_default(),
-            program: serde_json::from_str(
-                &std::fs::read_to_string(sources.join("actions.json"))
-                    .unwrap_or_else(|_| r#"{"version":1,"actions":{}}"#.into()),
-            )?,
-            schema_transforms: read_optional_transform_document(
-                &sources.join("schema-transforms.json"),
+            program: read_actions(std::fs::read_to_string(sources.join("actions.json")).ok().as_deref())?,
+            schema_transforms: read_optional_transform_document(&sources.join("schema-transforms.json"))?,
+            search: crate::app_data::search::Search::parse(
+                read_optional_transform_document(&sources.join(crate::app_data::search::FILE))?.as_deref(),
+                crate::modules::is_on(&settings.modules, "search"),
             )?,
         })
     }
@@ -72,13 +63,25 @@ impl Target {
         let settings = Settings::read(&state.data_root, &deployment.id)?;
         Ok(Self {
             sql: live_schema(&layout::database(&state.data_root, &deployment.id))?,
-            program: serde_json::from_str(&deployment.actions)
-                .context("The app's actions cannot be read.")?,
-            schema_transforms: settings
-                .released
-                .and_then(|released| released.schema_transforms),
+            program: read_actions(Some(&deployment.actions))?,
+            schema_transforms: settings.released.and_then(|released| released.schema_transforms),
+            search: crate::app_data::search::Search::published(deployment)?,
         })
     }
+
+    fn schema(&self) -> schema_change::TargetSchema<'_> {
+        schema_change::TargetSchema {
+            definition: &self.sql,
+            actions: &self.program,
+            transforms: self.schema_transforms.as_deref(),
+            search: &self.search,
+        }
+    }
+}
+
+fn read_actions(source: Option<&str>) -> Result<ActionProgram> {
+    serde_json::from_str(source.unwrap_or(r#"{"version":1,"actions":{}}"#))
+        .context("The app's actions cannot be read.")
 }
 
 fn read_optional_transform_document(path: &Path) -> Result<Option<String>> {
@@ -140,7 +143,7 @@ impl Incoming {
 pub fn live_schema(path: &Path) -> Result<String> {
     let connection = crate::app_recovery::open_read_only(path)?;
     let mut statement = connection.prepare(
-        &format!("SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({}) AND lower(tbl_name) NOT IN ({}) ORDER BY rowid", crate::modules::reserved_sql_names(), crate::modules::reserved_sql_names()),
+        &format!("SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({}) AND lower(tbl_name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY rowid", crate::modules::reserved_sql_names(), crate::modules::reserved_sql_names()),
     )?;
     let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
     let mut schema = String::new();
@@ -192,11 +195,9 @@ fn plan(state: &AppState, database: Option<&Path>, target: &Target) -> Result<Ch
     let result = std::fs::copy(database, &scratch)
         .map_err(anyhow::Error::from)
         .and_then(|_| {
-            schema_change::apply_with_transforms(
+            schema_change::apply_target(
                 &scratch,
-                &target.sql,
-                &target.program,
-                target.schema_transforms.as_deref(),
+                target.schema(),
                 Mode::Plan,
             )
         });
@@ -214,7 +215,7 @@ pub async fn import_data(
     let target = match release {
         Some(input) => {
             locks.check_release(input)?;
-            Target::release(input)?
+            Target::release(input, &deployment.modules)?
         }
         None => Target::live(state, deployment)?,
     };
@@ -324,7 +325,7 @@ pub async fn import_publication(
     let backup = capture_backup(state, deployment, "Before import", holds, identity.as_ref()).await?;
     if let Some(preparation) = preparation {
         let identity = identity.as_ref().expect("local import holds the identity lock");
-        let target = package.map(|_| Target::release(&release.input)).transpose()?;
+        let target = package.map(|_| Target::release(&release.input, &deployment.modules)).transpose()?;
         let journal = preparation.record(state, deployment, &backup)?;
         let result = crate::copies::Pending::during_local_import(journal.id(), async {
             let activation = async {
@@ -391,8 +392,19 @@ pub async fn import_folder(
         } else {
             None
         };
+        let database = if let Some(source) = present("database.sqlite") {
+            let database = stage.join("database.sqlite");
+            copies::vacuum_into(&source, &database)?;
+            if crate::app_data::search::has_indexes(&Connection::open(&database)?)? {
+                let declaration = read_optional_transform_document(&folder.join("app").join(crate::app_data::search::FILE))?;
+                crate::app_data::search::Search::parse(declaration.as_deref(), false)?.discard_declared_indexes(&database)?;
+            }
+            Some(database)
+        } else {
+            None
+        };
         let incoming = Incoming {
-            database: present("database.sqlite"),
+            database,
             identity: present("identity.sqlite"),
             files,
             usage: present(usage::USAGE_DATABASE),
@@ -688,7 +700,16 @@ async fn restore_backup_held(
         Value::Null
     };
     if let Some(incoming) = incoming {
-        replace_held_with_access(state, deployment, incoming, None, purpose, local_identity).await?;
+        let restore_rules = if purpose == RestorePurpose::Requested {
+            publication.as_ref().map(|backup| {
+                let settings: Settings = serde_json::from_value(backup.release["settings"].clone())?;
+                let record: Installed = serde_json::from_value(backup.release["installed"].clone())?;
+                Ok::<_, anyhow::Error>(settings.deployment(record, &state.public_origin))
+            }).transpose()?
+        } else {
+            None
+        };
+        replace_held_with_access(state, restore_rules.as_ref().unwrap_or(deployment), incoming, None, purpose, local_identity).await?;
     }
     if let Some(saved) = saved.filter(|value| !value.is_null() || purpose == RestorePurpose::Rollback) {
         if let Some(publication) = publication {
@@ -796,11 +817,24 @@ async fn restore_source_release(
             return Err(error);
         }
     };
-    if let Err(error) = switch_dist(state, &current.id, &version).await {
+    let database = layout::database(&state.data_root, &current.id);
+    let activate = async {
+        if purpose == RestorePurpose::Requested {
+            crate::app_data::search::restore_projection(&database, &restored)?;
+        }
+        switch_dist(state, &current.id, &version).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    if let Err(error) = activate.await {
         recorded.put_back().await;
         installed.put_back().await;
         remove_staged_dist(state, &current.id, &version).await;
-        return Err(error.into());
+        if purpose == RestorePurpose::Requested {
+            crate::app_data::search::restore_projection(&database, current).with_context(|| {
+                format!("Could not restore the previous search indexes after source recovery failed: {error:#}")
+            })?;
+        }
+        return Err(error);
     }
     state
         .deployments
@@ -852,13 +886,15 @@ async fn replace_held_with_access(
             None
         };
         let change = match (&database, schema) {
-            (Some(database), Some((target, confirmation))) => schema_change::apply_with_transforms(
+            (Some(database), Some((target, confirmation))) => schema_change::apply_target(
                 database,
-                &target.sql,
-                &target.program,
-                target.schema_transforms.as_deref(),
+                target.schema(),
                 Mode::Apply(confirmation),
             )?,
+            (Some(database), None) if purpose == RestorePurpose::Requested => {
+                crate::app_data::search::restore_projection(database, deployment)?;
+                Change::default()
+            }
             _ => Change::default(),
         };
         if purpose == RestorePurpose::Requested && let Some(database) = &database {
@@ -1131,6 +1167,7 @@ mod tests {
             sql: schema.into(),
             program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(),
             schema_transforms: Some(document),
+            search: Default::default(),
         };
         let deployment: Deployment = serde_json::from_value(serde_json::json!({
             "id": "notes_app", "projectId": "notes_app", "projectName": "Notes", "slug": "notes",
@@ -1207,6 +1244,7 @@ mod tests {
             sql: String::new(),
             program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(),
             schema_transforms: None,
+            search: Default::default(),
         };
         let settings_path = layout::settings(&root, id);
         let mut settings: Value =
@@ -1281,6 +1319,7 @@ mod tests {
             sql: String::new(),
             program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(),
             schema_transforms: None,
+            search: Default::default(),
         };
         import_folder(&state, &deployment, &folder, &target, None)
             .await

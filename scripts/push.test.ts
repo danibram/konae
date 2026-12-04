@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { searchIndexObjects } from "../src/kernel/search-index";
 import { readTar } from "../src/lib/tar";
 import { checkFiles, pushData, stageData } from "./push";
 
@@ -37,6 +38,25 @@ describe("konae push", () => {
     expect(staged.files).toEqual({ count: 2, bytes: 603 });
     const entries = readTar(new Uint8Array(await readFile(path.join(scratch, "files.tar"))));
     expect(entries.map((entry) => entry.path)).toEqual(["index.json", `${id(2)}.blob`, `${id(1)}.blob`]);
+  });
+
+  test("stages rows from a local search database and keeps unrelated triggers for import validation", async () => {
+    const { root, db } = await appFolder([]);
+    const scratch = await folder();
+    const index = { table: "notes", key: "id", columns: ["body"] };
+    await mkdir(path.join(root, "app"));
+    await writeFile(path.join(root, "app/search.json"), JSON.stringify({ version: 1, indexes: { notes: index } }));
+    for (const { definition } of searchIndexObjects("notes", index)) db.run(definition);
+    db.run("INSERT INTO __konae_fts_notes(__konae_fts_notes) VALUES('rebuild')");
+    db.run("CREATE TRIGGER authored_change AFTER INSERT ON notes BEGIN SELECT 1; END");
+    const result = await stageData(root, scratch, limits);
+    const copy = new Database(path.join(scratch, "database.sqlite"), { readonly: true });
+    try {
+      expect(result.tables).toEqual([{ name: "notes", rows: 2 }]);
+      expect(copy.query("SELECT name FROM sqlite_schema WHERE name GLOB '__konae_fts_*'").all()).toEqual([]);
+      expect(copy.query("SELECT name FROM sqlite_schema WHERE type='trigger'").all()).toEqual([{ name: "authored_change" }]);
+      expect(db.query("SELECT rowid FROM __konae_fts_notes WHERE __konae_fts_notes MATCH 'b'").all()).toEqual([{ rowid: 2 }]);
+    } finally { copy.close(); db.close(); }
   });
 
   test("stages accounts and files without requiring a database for an actions-off app", async () => {

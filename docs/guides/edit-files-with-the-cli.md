@@ -66,7 +66,7 @@ bun run konae -- conform --url <app URL> --contract /tmp/my-app/action-contract.
 
 **The test account.** When the app has no account and its Signup Policy is not Open, `dev` invites `test@example.com` and prints the invitation link. Open it to choose a password and sign in. Email, invitations and notices included, lands in `.konae/kernel/mail-testbox.jsonl`.
 
-**How `dev` builds.** When the folder has a `package.json` build script and `node_modules/`, the local builder runs `npm run build`. Otherwise it uses its built-in builder. Install any npm package the app imports before either one runs.
+`dev` uses the built-in compiler for standard apps. A declared `app/build.json` or a custom root package script selects the local npm build. Install the dependencies the build needs before starting it.
 
 **Which Kernel `dev` runs.** From a repository checkout, `dev` uses that checkout's Kernel and builds it with Cargo if the binary is absent. The compiled CLI downloads the Kernel that matches its version and checks it against the release's `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary with either one. `dev` never talks to production.
 

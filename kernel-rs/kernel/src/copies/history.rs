@@ -64,6 +64,15 @@ fn recorded_payload(record: &DatabaseBackup, id: &str, size: impl Fn(&str) -> Re
             None => {}
         }
     }
+    if total < record.size_bytes && record.holds.as_slice() == [HOLDS_SOURCES]
+        && files.iter().any(|path| path == &format!("{id}/release.json"))
+    {
+        let rollback_database = format!("{id}/database.sqlite");
+        if size(&rollback_database)? == Some(record.size_bytes - total) {
+            files.push(rollback_database);
+            total = record.size_bytes;
+        }
+    }
     if total < record.size_bytes {
         return Err(Missing(format!("Found {total} of {} recorded bytes.", record.size_bytes)).into());
     }

@@ -85,6 +85,8 @@ Three keys have their own pages. `page` on an anonymous query answers a page pat
 
 ## Search text in a table
 
+To set up shared indexes for queries in a new app, [configure Search app data](guides/manage-modules.md#search-app-data).
+
 Declare `search` on a query action. Name a table with `id INTEGER PRIMARY KEY`, up to eight `TEXT` columns and a required string input. The Kernel uses SQLite FTS5 to match that input as a phrase. The match uses whole words and ignores case.
 
 ```json

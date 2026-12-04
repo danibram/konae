@@ -319,7 +319,11 @@ async fn replace_configured(
         let main=layout::database(&stage,id);
         if let Some(source)=&incoming.database { fs::copy(source,&main)?; }
         let change=match (&incoming.database,schema,release.as_ref()) {
-            (Some(_),Some((target,confirmation)),None)=>schema_change::apply_with_transforms(&main,&target.sql,&target.program,target.schema_transforms.as_deref(),Mode::Apply(confirmation))?,
+            (Some(_),Some((target,confirmation)),None)=>schema_change::apply_target(&main,target.schema(),Mode::Apply(confirmation))?,
+            (Some(_), None, None) => {
+                crate::app_data::search::restore_projection(&main, deployment)?;
+                Change::default()
+            }
             _=>Change::default(),
         };
         if incoming.database.is_some() {

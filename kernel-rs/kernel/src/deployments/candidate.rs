@@ -21,6 +21,7 @@ pub(super) struct Candidate {
     pub release_sources: sources::Files,
     pub artifact_files: HashMap<String, Vec<u8>>,
     pub program: ActionProgram,
+    pub search: crate::app_data::search::Search,
     draft: Option<(ProjectInput, String)>,
 }
 
@@ -143,6 +144,9 @@ pub(super) fn prepare_candidate(
     if let Err(error_value) = crate::file_intake::pin_declaration(&mut manifest, intake) {
         return failed(FailureKind::Invalid, &error_value.to_string());
     }
+    if let Err(error) = crate::app_data::search::pin(&mut manifest, input.project.files.get(crate::app_data::search::FILE).map(String::as_str)) {
+        return failed(FailureKind::Invalid, &error.to_string());
+    }
     let ftps = input
         .project
         .files
@@ -194,6 +198,7 @@ pub(super) fn prepare_candidate(
         release_sources,
         artifact_files,
         program,
+        search: validated.search,
         draft,
     })
 }
@@ -229,6 +234,15 @@ impl Candidate {
             settings.write(root).await?;
         }
         Ok(())
+    }
+
+    pub fn target_schema(&self) -> crate::schema_change::TargetSchema<'_> {
+        crate::schema_change::TargetSchema {
+            definition: &self.deployment.released_schema,
+            actions: &self.program,
+            transforms: self.transforms(),
+            search: &self.search,
+        }
     }
 
     pub fn transforms(&self) -> Option<&str> {

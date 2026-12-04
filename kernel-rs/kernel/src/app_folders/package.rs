@@ -436,6 +436,7 @@ fn snapshot_data(
         let database = target.join("database.sqlite");
         copies::vacuum_into(&folder.join("database.sqlite"), &database).context("database")?;
         if portable.is_some() {
+            crate::app_data::search::discard_exported_projection(&database)?;
             crate::modules::pause_exported_work(&database).context("pending module work")?;
         }
         components.push((registered_component("database")?, database));
@@ -1494,7 +1495,7 @@ mod tests {
                 if (params.has('save')) {
                     const saved = await context.files.save('source.bin', request.body, {
                         type: 'application/octet-stream',
-                        folder: 'notes/source',
+                        to: 'attachments', input: {},
                         idempotencyKey: 'portable-save'
                     });
                     return Response.json({id: saved.id, size: saved.size, folder: saved.folder});
@@ -1531,7 +1532,7 @@ mod tests {
         };
         let mut payload = crate::functions::tests::release(id, bundle);
         payload["initialModules"] =
-            json!({"functions":{"on":true},"auth":{"on":true},"actions":{"on":true},"mcp":{"on":true}});
+            json!({"functions":{"on":true},"auth":{"on":true},"actions":{"on":true},"mcp":{"on":true},"files":{"on":true},"search":{"on":true}});
         payload["initialSignupPolicy"] = json!({"mode":"open","allowlist":[]});
         payload["project"]["files"]["schema.sql"] = json!(
             "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, body TEXT NOT NULL, touches INTEGER NOT NULL DEFAULT 0, hash TEXT, await_count INTEGER NOT NULL DEFAULT 0, await_gate TEXT NOT NULL DEFAULT 'pending');"
@@ -1545,7 +1546,6 @@ mod tests {
         payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] =
             json!(["notes.list", "notes.touch"]);
         if worker.is_some() {
-            payload["initialModules"]["files"] = json!({"on": true});
             payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] =
                 json!(["files.open", "files.save"]);
             payload["serverArtifact"]["manifest"]["functions"]["orders"]["actions"] =
@@ -1572,6 +1572,17 @@ mod tests {
             payload["serverArtifact"]["manifest"]["functions"]["orders"]["operations"] =
                 json!(["documents.render", "files.open", "files.save", "ocr.scan"]);
         }
+        actions["actions"]["notes.destination"] = json!({
+            "kind": "query", "access": "authenticated",
+            "statement": "SELECT 'notes/source' AS folder FROM notes WHERE owner_id=?1 LIMIT 1",
+            "bindings": [{"source":"actor","field":"id"}]
+        });
+        payload["project"]["files"]["files.json"] = json!(
+            r#"{"version":1,"destinations":{"attachments":{"upload":"notes.destination","read":"notes.destination"}}}"#
+        );
+        payload["project"]["files"]["search.json"] = json!(
+            r#"{"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["body"]}}}"#
+        );
         payload["project"]["files"]["actions.json"] = json!(actions.to_string());
         payload["project"]["files"]["functions.json"] =
             json!(payload["serverArtifact"]["manifest"].to_string());
@@ -1862,6 +1873,8 @@ mod tests {
         let imported = crate::functions::tests::publish(&b, &payload).await;
         assert_eq!(imported.server, deployed.server);
         assert_eq!(imported.manifest["ftps"], deployed.manifest["ftps"]);
+        assert_eq!(imported.manifest["fileDestinations"], deployed.manifest["fileDestinations"]);
+        assert_eq!(imported.manifest["search"], deployed.manifest["search"]);
         assert_eq!(crate::ftps_declaration::published_destination(&imported, "legacy_meter").unwrap().transport, crate::ftps_declaration::Transport::PlainAllowed);
         assert_eq!(crate::ftps_declaration::published_destination(&imported, "secure_meter").unwrap().transport, crate::ftps_declaration::Transport::TlsRequired);
         assert_eq!(crate::functions::cron::declarations(&imported).unwrap()["cleanup"].cron.text(), "0 8 * * 1-5");
@@ -1889,6 +1902,11 @@ mod tests {
             .unwrap(),
             "portable row"
         );
+        assert_eq!(db.query_row(
+            "SELECT notes.body FROM notes JOIN __konae_fts_notes ON __konae_fts_notes.rowid=notes.id WHERE __konae_fts_notes MATCH 'portable' AND notes.owner_id=?1",
+            [user_id],
+            |row| row.get::<_, String>(0)
+        ).unwrap(), "portable row");
         drop(db);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -1935,6 +1953,21 @@ mod tests {
             let actual: Value = response.json().await.unwrap();
             assert_eq!(status, StatusCode::OK, "{actual}");
             assert_eq!(actual, saved);
+            let saved_id = saved["id"].as_str().unwrap();
+            let url = format!("http://{address}/api/orders");
+            let opened = client.get(&url).header("host", &imported.hostname)
+                .header("cookie", &new_cookie).query(&[("file", saved_id)]).send().await.unwrap();
+            assert_eq!(opened.status(), StatusCode::OK);
+            assert_eq!(opened.json::<Value>().await.unwrap()["read"], 70_000);
+            let outsider = client.post(format!("http://{address}/_konae/auth/signup"))
+                .header("host", &imported.hostname)
+                .json(&json!({"email":"outsider@example.test","password":"outsider password"}))
+                .send().await.unwrap();
+            assert_eq!(outsider.status(), StatusCode::OK);
+            let outsider_cookie = outsider.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap();
+            let denied = client.get(&url).header("host", &imported.hostname)
+                .header("cookie", outsider_cookie).query(&[("file", saved_id)]).send().await.unwrap();
+            assert_eq!(denied.status(), StatusCode::NOT_FOUND);
         }
         if let Some((file_id, expected)) = file_proof {
             let response = client.get(format!("http://{address}/api/orders"))

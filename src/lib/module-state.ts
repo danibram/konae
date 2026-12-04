@@ -56,9 +56,11 @@ export function checkModuleChange(input: ModuleCase): ModuleRefusal | null {
     return { code: "module.in-use", message };
   }
   if (input.rule === "in-use-action") {
-    const message = input.module === "http"
-      ? `Module http is in use by action ${input.action}, which declares an HTTP route. Remove its route before turning it off.`
-      : `Module calls is in use by action ${input.action}, which sends an outgoing call. Remove its call before turning it off.`;
+    const message = input.module === "search"
+      ? `Module search is in use by action ${input.action}. Remove its search query before turning it off.`
+      : input.module === "http"
+        ? `Module http is in use by action ${input.action}, which declares an HTTP route. Remove its route before turning it off.`
+        : `Module calls is in use by action ${input.action}, which sends an outgoing call. Remove its call before turning it off.`;
     return { code: "module.in-use", message };
   }
   if (input.rule === "option-unknown" || input.rule === "option-invalid") {
