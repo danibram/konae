@@ -79,13 +79,19 @@
     "notes.seed": {
       "kind": "mutation",
       "access": "anonymous",
-      "statement": "INSERT OR IGNORE INTO notes (sample_key, title, body) VALUES ('delta', 'Survey of the delta', '## Morning transect' || char(10) || 'Herons gathered at the edge of the reed beds. Record the salinity again at low tide.'), ('reading', 'Reading list', '## Friday seminar' || char(10) || 'Bring the essay on coastal maps and the notebook with last week’s annotations.'), ('audio', 'Apuntes de sonido', '## Grabación nocturna' || char(10) || 'La canción del mirlo quedó en la pista del micrófono norte.'), ('garden', 'Courtyard garden', '## Planting plan' || char(10) || 'Move the rosemary beside the west wall and leave space for the lemon thyme.')",
+      "statement": "INSERT OR IGNORE INTO notes (sample_key, title, body) SELECT column1, column2, column3 FROM (VALUES ('delta', 'Survey of the delta', '## Morning transect' || char(10) || 'Herons gathered at the edge of the reed beds. Record the salinity again at low tide.'), ('reading', 'Reading list', '## Friday seminar' || char(10) || 'Bring the essay on coastal maps and the notebook with last week’s annotations.'), ('audio', 'Apuntes de sonido', '## Grabación nocturna' || char(10) || 'La canción del mirlo quedó en la pista del micrófono norte.'), ('garden', 'Courtyard garden', '## Planting plan' || char(10) || 'Move the rosemary beside the west wall and leave space for the lemon thyme.')) WHERE NOT EXISTS (SELECT 1 FROM demo_reset WHERE id = 1)",
       "bindings": []
     },
     "notes.clear": {
       "kind": "mutation",
       "access": "scheduled",
       "statement": "DELETE FROM notes",
+      "bindings": []
+    },
+    "notes.reset.mark": {
+      "kind": "mutation",
+      "access": "scheduled",
+      "statement": "INSERT OR IGNORE INTO demo_reset (id) VALUES (1)",
       "bindings": []
     }
   }

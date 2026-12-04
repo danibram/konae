@@ -4,3 +4,7 @@ CREATE TABLE IF NOT EXISTS notes (
   body TEXT NOT NULL,
   sample_key TEXT UNIQUE
 );
+
+CREATE TABLE IF NOT EXISTS demo_reset (
+  id INTEGER PRIMARY KEY CHECK (id = 1)
+);

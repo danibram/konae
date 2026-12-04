@@ -107,12 +107,6 @@ listen("refresh", "click", async () => {
   }
   await listNotes();
 });
-listen("seed-notes", "click", async () => {
-  const { changes } = await call("notes.seed");
-  terms.value = "";
-  await listNotes();
-  status.textContent = changes ? "Sample notes loaded." : "The sample notes are already loaded.";
-});
 listen("new-note", "click", () => {
   showNote();
   title.focus();
@@ -131,4 +125,7 @@ listen("editor", "submit", async () => {
 });
 listen("reading-mode", "click", () => setReading(reading.hidden));
 
-await run(listNotes);
+await run(async () => {
+  await call("notes.seed");
+  await listNotes();
+});
