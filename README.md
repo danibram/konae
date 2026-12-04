@@ -88,7 +88,7 @@ bun run konae -- init --dir /tmp/my-list --name "My list" --template tasks
 bun run konae -- dev --dir /tmp/my-list
 ```
 
-`init` writes the app settings, template sources, and developer files. `build` uses the app folder's build script when its dependencies are installed. Otherwise, it builds the pages with Konae's compiler. Both paths write `dist/`. Apps with Functions also get private bundles in `server/`. Install the packages the app imports before building. A custom build declared in `app/build.json` or a legacy root package script uses the local npm build. [Build recipes](./docs/cli.md#build)
+`init` writes the app settings, template sources, and developer files. `build` uses Konae's built-in recipe for a new app and writes its pages to `dist/`. Apps with Functions also get private bundles in `server/`. Install the packages the app imports before building. A custom build declared in `app/build.json` or a legacy root package script uses the local npm build. [Build recipes](./docs/cli.md#build)
 
 `dev` builds the app and runs it on the matching `kernel` binary with the app's local `data/`. Edits to watched app sources trigger a rebuild and restart. From a repository checkout it builds the Kernel with Cargo if the binary is absent. The compiled CLI downloads the matching Kernel and verifies its SHA-256.
 

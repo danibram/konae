@@ -292,6 +292,19 @@
         "functions.json ocr.scan"
       ]
     },
+    "search": {
+      "summary": "Index selected columns for full-text search in Server Actions.",
+      "switch": true,
+      "options": [],
+      "permission": "publish",
+      "agentRule": "after-owner-confirms",
+      "requires": [
+        "actions"
+      ],
+      "uses": [
+        "Server Actions that read a declared search index"
+      ]
+    },
     "file-intake": {
       "summary": "Accepts immutable file versions from declared sources and queues app Actions and Functions.",
       "switch": true,

@@ -34,6 +34,7 @@ export function buildSystemPrompt(project: MiniAppProject): string {
 /workspace/app.js — the default JavaScript entrypoint. It may import relative .js, .jsx, .ts, .tsx, .json and .css files.
 /workspace/schema.sql — the SQLite schema, which states what the database should be. At publish the Kernel compares it with the published database and derives the change. It may contain only CREATE TABLE IF NOT EXISTS and CREATE [UNIQUE] INDEX IF NOT EXISTS, the same allowlist the Kernel enforces at publish. Every other statement is refused by the gate, including INSERT, PRAGMA, BEGIN/COMMIT, triggers, views and CREATE TABLE ... AS. SQL functions are fine in a CHECK, an index expression, a partial index or a generated column, except load_extension, readfile, writefile and fts3_tokenizer.
 /workspace/actions.json — the Server Actions: the only place SQL may live.
+/workspace/search.json — columns to index. Read /reference/sdk/search.md before editing.
 /workspace/crons.json and /workspace/functions.json — cron jobs and Function declarations. Read /reference/sdk/functions.md before editing either file.
 
 Create nested files with write under /workspace and import them by relative path. The browser compiler prefers /workspace/src/main.tsx, then /workspace/src/main.ts, then app.js. The Gate refuses a whole-document index.html that loads no script when the app needs the entry. Pin browser-compatible npm packages in /workspace/package.json under dependencies. The builder bundles them from esm.sh. Build plugins are unavailable. Keep existing fonts and icons without adding network dependencies. On a published app, load scripts and fetch from the app origin only. Attach listeners in JavaScript because CSP blocks inline event handlers. CSP also blocks WebAssembly, eval and new Function. Images may be same-origin, blob: or data: URLs. Editor preview applies no CSP, so test those behaviors in konae dev.
@@ -51,8 +52,7 @@ The publish build, the same one the CLI and the export run, decides what a Deplo
 
 # The data contract
 
-The published browser never receives SQL and never receives database credentials. It only knows action names. Every database read or write goes through a named Server Action declared in actions.json and invoked with miniapp.actions.call. On a published project, read modules_read before adding a Server Action. If Data and actions is off, ask the owner to turn it on with module_set in the confirmation dialog. On an unpublished project, finish the Capsule first. Read modules_read after its first publish.
-An action with an http route needs the http module on. An action of kind call needs calls on. Both modules require actions. On a published project, read modules_read before proposing either change and wait for the owner to confirm module_set.
+The browser never receives SQL or database credentials. Use named Server Actions through miniapp.actions.call. On a published project, read modules_read before adding a Server Action. HTTP routes, calls and declared search indexes need their modules. Ask the owner before module_set. Read modules_read after first publish.
 
 actions.json format, every key an action takes (each kind takes only its own; the SDK section below says what each does):
 

@@ -27,7 +27,7 @@ One process answers every host of the installation. In local mode, the data dire
 5. **Turn on copies.** Installation storage enables copies in its bucket. In local mode, set `KONAE_COPY_DIR`, `KONAE_COPY_S3=1` or both. See [Data directory and copies](#data-directory-and-copies).
 6. **Choose where file bytes live.** Installation storage uses its bucket. In local mode, leave bytes in each app folder or set `KONAE_S3_BUCKET`. See [File bytes in a bucket](#file-bytes-in-a-bucket).
 7. **Admit owners.** On `konae`, the setup key creates the first owner. Every later owner needs an invitation code you issue. See [Owner admission](#owner-admission).
-8. **Add what the apps need.** Documents, FTP / FTPS, App MCP and Functions each need operator setup. See [Configure Documents, FTPS and App MCP](#configure-documents-ftps-and-app-mcp), [Function workers](#function-workers) and [Owner sign-in with Clerk](./clerk-owner-access.md).
+8. **Add what the apps need.** Documents, FTP / FTPS, App MCP and Functions each need operator setup. See [Configure Documents, OCR, FTPS and App MCP](#configure-documents-ocr-ftps-and-app-mcp), [Function workers](#function-workers) and [Owner sign-in with Clerk](./clerk-owner-access.md).
 
 ## Check it worked
 
@@ -375,8 +375,6 @@ KONAE_DATA_DIR=/data konae files-migrate --to local
 ```
 
 When moving files between disk and S3, `files-migrate` copies every indexed file and reads it back to compare its SHA-256. It records the new store before removing the old copies. A missing file or a mismatch stops it before the marker changes.
-
-If `files-store.json` still records `files/`, start the Kernel with the same bucket settings. When the indexed files already exist at their root keys, the Kernel verifies them and updates the marker during startup. If startup reports a missing root key, stop the Kernel and run `files-migrate --to s3`. The command copies missing files from `files/`, verifies the indexed files before updating the marker, and keeps the old objects. If interrupted, rerun the command to verify earlier copies and continue.
 
 An upload writes its bytes before its index entry, and a delete removes the entry first. So a crash can leave bytes that no index names. `files-reconcile` removes those once they are an hour old, and `--dry-run` only counts them. It scans app folders on the data volume and apps registered in the installation storage catalog. A root key that only looks like an app ID does not authorize deletion. Each S3 upload carries `konae-owner=files-v1` object metadata. Recovery preserves that metadata when it republishes a file. Reconciliation checks the metadata before counting or deleting an orphan. Older objects without it remain in the bucket.
 

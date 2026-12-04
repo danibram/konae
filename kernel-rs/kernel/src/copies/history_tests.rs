@@ -40,6 +40,13 @@ fn history_copies_only_the_components_covered_by_each_record() {
     assert_eq!(fs::read_dir(&target).unwrap().count(), 2);
     assert_eq!(fs::read_dir(target.join(id)).unwrap().count(), 1);
     assert_eq!(fs::read(target.join(id).join("sources.json")).unwrap(), b"null");
+    fs::write(folder.join("release.json"), b"{}").unwrap();
+    record(&dir, id, &["sources"], id, 21);
+    let with_rollback = tmp.0.join("copied-with-rollback");
+    copy_records(&dir, &with_rollback).unwrap();
+    assert_eq!(fs::read(with_rollback.join(id).join("database.sqlite")).unwrap(), b"private scratch");
+    assert!(!with_rollback.join(id).join("files.tar").exists());
+    fs::remove_file(folder.join("release.json")).unwrap();
     record(&dir, id, &["sources"], "../elsewhere", 4);
     assert!(checked_record(&dir, id).err().unwrap().to_string().contains("Invalid internal backup key"));
     record(&dir, id, &["sources"], id, 4);

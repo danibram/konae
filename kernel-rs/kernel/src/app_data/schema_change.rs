@@ -22,6 +22,7 @@ pub struct Change {
     pub statements: Vec<String>,
     pub losses: Vec<Loss>,
     pub transformations: Option<Vec<Transformation>>,
+    search_indexes_rebuilt: bool,
     transformation_confirmation: bool,
 }
 
@@ -55,12 +56,21 @@ impl Change {
         })
     }
 
+    pub(crate) fn changes_database(&self) -> bool {
+        !self.statements.is_empty()
+            || self.transformations.as_ref().is_some_and(|items| !items.is_empty())
+            || self.search_indexes_rebuilt
+    }
+
     pub fn to_json(&self) -> Value {
         let mut output = json!({
             "statements": self.statements,
             "losses": self.losses.iter().map(|loss| json!({"table": loss.table, "column": loss.column, "sentence": loss.sentence})).collect::<Vec<_>>(),
             "confirmation": self.confirmation(),
         });
+        if self.search_indexes_rebuilt {
+            output["searchIndexesRebuilt"] = json!(true);
+        }
         if let Some(transformations) = &self.transformations {
             output["transformations"] = json!(transformations.iter().map(|item| json!({
                 "id": item.id,
@@ -84,33 +94,50 @@ pub enum Mode<'a> {
 
 const NEEDS_CONFIRMATION: &str = "schema.confirmation-required";
 pub(crate) fn is_internal_table(name: &str) -> bool {
-    crate::modules::is_reserved_name(name)
+    crate::modules::is_reserved_name(name) || super::search::is_owned(name)
+}
+
+pub(crate) struct TargetSchema<'a> {
+    pub(crate) definition: &'a str,
+    pub(crate) actions: &'a ActionProgram,
+    pub(crate) transforms: Option<&'a str>,
+    pub(crate) search: &'a super::search::Search,
 }
 
 pub fn apply(path: &Path, schema: &str, program: &ActionProgram, mode: Mode<'_>) -> Result<Change> {
+    apply_plain(path, schema, program, &super::search::Search::default(), mode)
+}
+
+fn apply_plain(path: &Path, schema: &str, program: &ActionProgram, search: &super::search::Search, mode: Mode<'_>) -> Result<Change> {
     if let Some(refusal) = crate::actions::sql_rules::schema_refusal(schema) {
         anyhow::bail!(refusal);
     }
     let scratch = Scratch::load(schema)?;
+    search.check_actions(program)?;
+    search.check_schema(&scratch.connection)?;
     let mut connection = Connection::open(path)?;
     configure_schema_change(&connection)?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     connection.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
     connection.execute_batch("PRAGMA foreign_keys=OFF")?;
-    connection.authorizer(Some(|context: AuthContext<'_>| match context.action {
+    let transaction = connection.transaction()?;
+    let search_indexes_rebuilt = super::search::has_indexes(&transaction)? || search.active();
+    super::search::remove(&transaction)?;
+    transaction.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,
         AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. } => Authorization::Deny,
         AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } => Authorization::Deny,
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
         _ => Authorization::Allow,
     }))?;
-    let transaction = connection.transaction()?;
     let violations_before = foreign_key_violations(&transaction)?;
-    let mut change = Change::default();
+    let mut change = Change { search_indexes_rebuilt, ..Change::default() };
     derive(&transaction, &scratch, &mut change)?;
     if foreign_key_violations(&transaction)?.iter().any(|(key, count)| *count > violations_before.get(key).copied().unwrap_or(0)) {
         anyhow::bail!("schema.sql changes a table so that rows no longer match a foreign key. Keep the referenced columns, or change the rows first.");
     }
+    transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
+    search.install(&transaction)?;
     check_published_actions(&transaction, program)?;
     if let Mode::Apply(confirmation) = mode {
         if let Some(expected) = change.confirmation() {
@@ -133,31 +160,47 @@ pub fn apply_with_transforms(
     document: Option<&str>,
     mode: Mode<'_>,
 ) -> Result<Change> {
-    let Some(document) = document else {
+    apply_target(path, TargetSchema {
+        definition: schema,
+        actions: program,
+        transforms: document,
+        search: &super::search::Search::default(),
+    }, mode)
+}
+
+pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>) -> Result<Change> {
+    let TargetSchema { definition: schema, actions: program, transforms, search } = target;
+    let Some(document) = transforms else {
         let connection = Connection::open(path)?;
         super::schema_transform::check_document_presence(&connection, false).map_err(anyhow::Error::new)?;
         drop(connection);
-        return apply(path, schema, program, mode);
+        return apply_plain(path, schema, program, search, mode);
     };
     anyhow::ensure!(crate::modules::has_migration("actions", "schema-transforms"), "The schema transformation migration is not registered.");
     let definition = super::schema_transform::parse(document).map_err(anyhow::Error::new)?;
     if definition.transitions.is_empty() {
-        let connection = Connection::open(path)?;
-        super::schema_transform::check_document_presence(&connection, true).map_err(anyhow::Error::new)?;
-        super::schema_transform::plan(&connection, &definition).map_err(anyhow::Error::new)?;
+        let mut connection = Connection::open(path)?;
+        let transaction = connection.transaction()?;
+        super::search::remove(&transaction)?;
+        super::schema_transform::check_document_presence(&transaction, true).map_err(anyhow::Error::new)?;
+        super::schema_transform::plan(&transaction, &definition).map_err(anyhow::Error::new)?;
+        transaction.rollback()?;
         drop(connection);
-        return apply(path, schema, program, mode);
+        return apply_plain(path, schema, program, search, mode);
     }
     if let Some(refusal) = crate::actions::sql_rules::schema_refusal(schema) {
         anyhow::bail!(refusal);
     }
-    Scratch::connection(schema)?;
+    search.check_actions(program)?;
+    search.check_schema(&Scratch::connection(schema)?)?;
     let mut connection = Connection::open(path)?;
     configure_schema_change(&connection)?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let transaction = connection.transaction()?;
     transaction.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
+    let search_indexes_rebuilt = super::search::has_indexes(&transaction)? || search.active();
+    super::search::remove(&transaction)?;
     let (applied, transformation_confirmation) = if super::schema_transform::user_schema_is_empty(&transaction)?
         && super::schema_transform::load_history(&transaction).map_err(anyhow::Error::new)?.entries.is_empty()
     {
@@ -184,10 +227,13 @@ pub fn apply_with_transforms(
             })
         }).collect()),
         transformation_confirmation,
+        search_indexes_rebuilt,
         ..Change::default()
     };
     let final_fingerprint = super::schema_transform::fingerprint(&transaction).map_err(anyhow::Error::new)?;
     anyhow::ensure!(final_fingerprint == super::schema_transform::fingerprint_schema(schema).map_err(anyhow::Error::new)?, "schema transformation chain did not produce schema.sql");
+    transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
+    search.install(&transaction)?;
     check_published_actions(&transaction, program)?;
     let violations: i64 = transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
     anyhow::ensure!(violations == 0, "schema transformations leave rows that do not match a foreign key.");
@@ -426,7 +472,7 @@ fn schema_connection(schema: &str) -> Result<Connection> {
             .map_err(|error| anyhow::anyhow!("schema.sql is not idempotent: it fails when it is run a second time. {error}"))?;
         connection.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
         let reserved: Option<String> = connection.query_row(
-            &format!("SELECT name FROM sqlite_schema WHERE lower(name) IN ({}) ORDER BY lower(name), name LIMIT 1", crate::modules::reserved_sql_names()),
+            &format!("SELECT name FROM sqlite_schema WHERE lower(name) IN ({}) OR lower(name) GLOB '__konae_fts_*' ORDER BY lower(name), name LIMIT 1", crate::modules::reserved_sql_names()),
             [], |row| row.get(0),
         ).optional()?;
         if let Some(name) = reserved {
@@ -478,7 +524,7 @@ impl Schema {
     fn read(connection: &Connection) -> Result<Self> {
         let mut schema = Schema::default();
         let mut statement = connection.prepare(
-            &format!("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({0}) AND lower(tbl_name) NOT IN ({0}) ORDER BY rowid", crate::modules::reserved_sql_names()),
+            &format!("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({0}) AND lower(tbl_name) NOT IN ({0}) AND lower(name) NOT GLOB '__konae_fts_*' AND lower(tbl_name) NOT GLOB '__konae_fts_*' ORDER BY rowid", crate::modules::reserved_sql_names()),
         )?;
         let entries = statement
             .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?

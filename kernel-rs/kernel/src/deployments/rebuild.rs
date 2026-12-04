@@ -343,6 +343,7 @@ fn checked_build(
                 && !path.starts_with("oauth/")
                 && !path.starts_with(".well-known/")
                 && path != "mcp"
+                && (path != crate::app_data::search::FILE || !input.project.files.contains_key(path))
                 && (path != "crons.json" || !input.project.files.contains_key("crons.json"))
                 && (path != crate::files::DECLARATION_FILE || !input.project.files.contains_key(path)),
             "Invalid or reserved artifact path."

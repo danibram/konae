@@ -10,7 +10,7 @@ use std::{
 };
 
 pub(crate) const DECLARATION_FILE: &str = "files.json";
-const MANIFEST_KEY: &str = "fileDestinations";
+pub(crate) const MANIFEST_KEY: &str = "fileDestinations";
 pub(crate) const FILE_DESTINATION: &str = "fileDestination";
 const CODE: &str = "files.destination-invalid";
 const DECLARATION_ERROR: &str = "files.json must declare version 1 and between 1 and 32 named destinations with an upload and a read query.";

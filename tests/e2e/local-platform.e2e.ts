@@ -2058,3 +2058,27 @@ test("candidate tests catch handled save failures, run current files and discard
   expect(result.appliedErrors).toEqual([]);
   expect(result.frames).toBe(0);
 });
+
+test("the search settings save selected columns in the app sources", async ({ page }) => {
+  const projectPath = await createProject(page, "Search settings", "notes");
+  const projectId = projectPath.split("/").pop()!;
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByText("App settings", { exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "App settings" });
+  await settings.getByRole("tab", { name: "Modules" }).click();
+  await settings.getByRole("button", { name: "Choose searchable columns" }).click();
+  await settings.getByRole("checkbox", { name: "title", exact: true }).check();
+  await settings.getByRole("button", { name: "Save search indexes" }).click();
+  await expect.poll(async () => (await readSavedSources(page, projectId)).files["search.json"]).toBeDefined();
+  const saved = await readSavedSources(page, projectId);
+  expect(JSON.parse(saved.files["search.json"])).toEqual({
+    version: 1,
+    indexes: { notes: { table: "notes", key: "id", columns: ["title"] } },
+  });
+  await page.reload();
+  await publish(page);
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByText("App settings", { exact: true }).click();
+  await settings.getByRole("tab", { name: "Modules" }).click();
+  await expect(settings.getByRole("switch", { name: "Turn Search app data off" })).toBeChecked();
+});

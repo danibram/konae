@@ -1,6 +1,7 @@
 import { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources } from "../kernel/functions";
 import { servedPath } from "../lib/static-artifact.js";
 import type { Database, SqlJsStatic } from "sql.js";
+import { checkSearchActions, installSearch, parseSearch, removeSearch, SEARCH_FILE } from "../kernel/search-index";
 import { notifyColumnRefusal, notifyReturning, notifyReturningStatement, parseServerActionSource, resolveServerAction, type ServerActionDefinition, type ServerActionProgram } from "../kernel/actions";
 import { sqlStatementTokens, sqlWordsOf, type SqlToken } from "../lib/sql-tokens";
 import { contractFromProgram } from "../lib/action-contract";
@@ -120,7 +121,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     const filesCall = sourcesUseFiles(Object.values(files));
     const used = {
       files: filesCall || fileDestinations !== undefined,
-      actions: sourcesUseActions(files) || fileDestinations !== undefined,
+      actions: sourcesUseActions(files) || fileDestinations !== undefined || files[SEARCH_FILE] !== undefined,
       http: sourcesUseHttp(files),
       calls: sourcesUseCalls(files),
       mcp: sourcesUseMcp(files),
@@ -135,7 +136,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       if (off) return failure({ stage: "actions", message: off.message, code: "module.off", hint: hintOf("module.off") }, ["sources"]);
     }
     const actionsState = modules?.actions;
-    for (const module of ["http", "calls", "mcp", "documents", "file-intake"] as const) {
+    for (const module of ["http", "calls", "mcp", "documents", "file-intake", "search"] as const) {
       const state = modules?.[module];
       if (state?.on === true) {
         const required = checkModuleChange({ rule: "requires", module, required: "actions", requiredState: actionsState });
@@ -215,7 +216,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
           detail: `${describe(error)}. The preview runs schema.sql again on every open, so use CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS.`,
         }, checked);
       }
-      const reserved = fresh.exec("SELECT name FROM sqlite_master WHERE lower(name) IN ('__konae_schema_state','__konae_schema_history','__konae_function_receipts') ORDER BY lower(name), name LIMIT 1")[0]?.values[0]?.[0];
+      const reserved = fresh.exec("SELECT name FROM sqlite_master WHERE lower(name) IN ('__konae_schema_state','__konae_schema_history','__konae_function_receipts') OR lower(name) GLOB '__konae_fts_*' ORDER BY lower(name), name LIMIT 1")[0]?.values[0]?.[0];
       if (typeof reserved === "string") return failure({
         stage: "schema", code: "schema.statement-refused", hint: hintOf("schema.statement-refused"),
         message: `schema.sql cannot create the reserved name ${reserved}.`,
@@ -233,6 +234,17 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         errors.push({ stage: "actions", message, detail: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) });
       }
 
+      let search: ReturnType<typeof parseSearch>;
+      let searchEnabled: boolean;
+      try {
+        search = parseSearch(files[SEARCH_FILE]);
+        searchEnabled = modules?.search?.on ?? search.size > 0;
+        if (program) checkSearchActions(search, program.actions, searchEnabled);
+        installSearch(fresh, search, searchEnabled);
+      } catch (error) {
+        const refused = refusalOf(error);
+        return failure({ stage: "actions", message: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) }, checked);
+      }
       if (program) {
         errors.push(...checkActions(fresh, program, "actions"));
         if (Object.values(program.actions).some((action) => action.search)) warnings.push({ stage: "actions", message: previewSearchUnavailable });
@@ -280,7 +292,9 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         if (clone) {
           let behind: string[];
           try {
+            removeSearch(clone);
             clone.run(schemaSource);
+            installSearch(clone, search, searchEnabled);
             behind = divergence(fresh, clone);
           } catch (error) {
             behind = [`schema.sql does not run on it: ${describe(error)}.`];

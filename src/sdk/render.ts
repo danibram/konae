@@ -1,4 +1,4 @@
-import functionContract from "../../kernel-rs/kernel/src/function-operations.json";
+import functionContract from "../../kernel-rs/kernel/src/function-operations.json" with { type: "json" };
 import { internalKernelModules, sdkContract, type SdkCall, type SdkContract, type SdkError, type SdkModule } from "./contract";
 
 export const renderedPaths = {

@@ -177,12 +177,14 @@ volumes:
 `;
 }
 
+export const generatedBuildCommand = "node scripts/build.mjs";
+
 function packageManifest(settings: AppSettings) {
   return `${JSON.stringify({
     name: settings.slug || "konae-app",
     private: true,
     type: "module",
-    scripts: { build: "node scripts/build.mjs" },
+    scripts: { build: generatedBuildCommand },
     devDependencies: { esbuild: "0.25.12", typescript: "5.9.3" },
   }, null, 2)}\n`;
 }
@@ -240,7 +242,7 @@ For the full setup and verification steps, read \`platform_guide\` topic \`piece
 
 ## Run it
 
-1. To write \`dist/\`, if \`package.json\` lists an npm package, run \`npm install\` once, then \`npm run build\`. The shared local builder builds a template without an install. \`dev\` writes it without \`npm install\` when no imported package needs one. If \`package.json\` has a build script but \`node_modules/\` is absent, it uses the built-in builder. Once that directory exists, the builder runs \`npm run build\`. An exported folder already carries its built \`dist/\` and \`server/\`. If \`app/package.json\` declares dependencies, install them with \`npm ci --prefix app\` when \`app/package-lock.json\` is present, or \`npm install --prefix app\` otherwise. Keep the package manifest and lockfile in \`app/\` so they travel with the sources.
+1. To write \`dist/\`, if \`package.json\` lists an npm package, run \`npm install\` once, then \`npm run build\`. The shared local builder builds a template without an install. \`dev\` writes it without \`npm install\` when no imported package needs one. A declared \`app/build.json\` selects the local custom build. Install the root dependencies before running a legacy custom package script. An exported Deployment already carries its built \`dist/\` and \`server/\`. If \`app/package.json\` declares dependencies, install them with \`npm ci --prefix app\` when \`app/package-lock.json\` is present, or \`npm install --prefix app\` otherwise. Keep the package manifest and lockfile in \`app/\` so they travel with the sources.
 2. Run \`konae dev --dir <this folder>\`. It serves the app with \`data/\` and starts again when a file in \`app/\` changes. From a repository checkout, it uses that checkout's Kernel and builds it with Cargo if absent. The compiled CLI downloads the matching Kernel binary and verifies its checksum unless \`KONAE_KERNEL_BIN\` names a local one.
 3. On a server: copy \`.env.example\` to \`.env\`, fill it in, and run \`docker compose up -d\`. The Kernel prints the app's address, \`http://${settings.slug || "app"}.localhost:8787\` with the example settings.
 4. To publish on a Konae installation: \`konae login --browser --dir <this folder> --url <installation>\`, which signs the owner in through the browser, then \`konae publish --dir <this folder>\`. \`konae push --dir <this folder>\` prints what replacing the published app's data with \`data/\` would change, and with \`--yes\` it does so after a backup. A pending pull blocks push until you import the pulled data with \`dev --reset\`.
