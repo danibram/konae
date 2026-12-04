@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-02",
+  "fixture": {
+    "npm": "escape-string-regexp@5.0.0",
+    "jsr": "@luca/cases@1.0.0",
+    "jsrTarball": "https://npm.jsr.io/~/11/@jsr/luca__cases/1.0.0.tgz"
+  },
+  "managers": {
+    "npm": "11.12.1",
+    "pnpm": "10.10.0",
+    "bun": "1.3.11",
+    "yarnNodeModules": "4.9.2"
+  },
+  "outputSha256ByManager": {
+    "npm": {
+      "dist/index.html": "63e2b7985c66fe612f203f6702af96e1eee4805c52f89ea746e3e5b2c0bb21f4",
+      "server/ping.mjs": "3df549205e72160e0e2d551b6cdefb610f4b53348a632fb6d8131d91f750f3b5"
+    },
+    "pnpm": {
+      "dist/index.html": "63e2b7985c66fe612f203f6702af96e1eee4805c52f89ea746e3e5b2c0bb21f4",
+      "server/ping.mjs": "3df549205e72160e0e2d551b6cdefb610f4b53348a632fb6d8131d91f750f3b5"
+    },
+    "bun": {
+      "dist/index.html": "63e2b7985c66fe612f203f6702af96e1eee4805c52f89ea746e3e5b2c0bb21f4",
+      "server/ping.mjs": "3df549205e72160e0e2d551b6cdefb610f4b53348a632fb6d8131d91f750f3b5"
+    },
+    "yarn": {
+      "dist/index.html": "63e2b7985c66fe612f203f6702af96e1eee4805c52f89ea746e3e5b2c0bb21f4",
+      "server/ping.mjs": "3df549205e72160e0e2d551b6cdefb610f4b53348a632fb6d8131d91f750f3b5"
+    }
+  },
+  "linuxCliSha256": "8253cdf8f95da7d52ccda37fc1c2dbeee998f0c3a5cdc8368d46a1ee4366b194",
+  "unkernel": "0.3.0-261130-3ef745b",
+  "chrome": "158.0.8127.108",
+  "guestConfiguredMemoryMiB": 1024,
+  "linuxContainerBuildMs": [
+    664,
+    412,
+    461
+  ],
+  "chromeGuestBuildMs": [
+    27727,
+    30378,
+    29726
+  ],
+  "chromeGuestOfflineCiAndBuildMs": 39010,
+  "chromeGuestOutput": "added 2 packages in 7s\nBuilt /tmp/appdir/dist\n63e2b7985c66fe612f203f6702af96e1eee4805c52f89ea746e3e5b2c0bb21f4  /tmp/appdir/dist/index.html\n3df549205e72160e0e2d551b6cdefb610f4b53348a632fb6d8131d91f750f3b5  /tmp/appdir/server/ping.mjs"
+}

@@ -1,0 +1,30 @@
+{
+  "hashes": {
+    "dist/index.html": "8478447342924102637407fdba28fde34e8165a03323304d231b32ffb72b8af7",
+    "dist/pixel.png": "492626a39d495c8cf55725f51301b378f486fff167a19ebe9a99a68782167500",
+    "dist/public/pixel.png": "492626a39d495c8cf55725f51301b378f486fff167a19ebe9a99a68782167500",
+    "server/ping.mjs": "f55359f6140e4ac4e6738e90759573d3132db45f79ecf19351d92872c943d9d0",
+    "server/manifest.json": "d6db597ad4ee9abdff97a588a1f599251ba601eee87cd5b6eadedaf3fbc02c3c"
+  },
+  "staticApp": {
+    "gateAcceptedMissingAsset": true,
+    "buildsRefused": true,
+    "fixedOutputsMatched": true
+  },
+  "exportRebuilt": true,
+  "customBuild": {
+    "rootModulesChangedOutput": true,
+    "reusedDistKeptOldImage": true,
+    "cleanOutputsMatched": true
+  },
+  "refusals": [
+    "missing asset",
+    "Function type error"
+  ],
+  "pageRendered": true,
+  "deployment": {
+    "staticBytesVerified": true,
+    "functionResponse": "function-ok"
+  },
+  "builderSha256": "4d38b096eb484eba5d55de232142880a95fa060d5e1591107ca41f02312a20fb"
+}
