@@ -352,20 +352,40 @@ pub async fn check_preparation(
     project: &str,
     artifact: &ServerArtifact,
 ) -> Result<bool> {
-    Ok(prepare_artifact_with(
+    let prepared = prepare_artifact_with(
         &state.functions,
         artifact,
         Some(JobKey::Candidate(project.to_owned())),
     )
-    .await?
-    .is_some())
+    .await?;
+    check_ocr_adapter(state, artifact).await?;
+    Ok(prepared.is_some())
 }
 
 pub async fn prepare_artifact(
     state: &crate::AppState,
     artifact: Option<&ServerArtifact>,
 ) -> Result<PreparedPin> {
-    prepare_artifact_for(&state.functions, artifact).await
+    let pin = prepare_artifact_for(&state.functions, artifact).await?;
+    if let Some(artifact) = artifact {
+        check_ocr_adapter(state, artifact).await?;
+    }
+    Ok(pin)
+}
+
+async fn check_ocr_adapter(state: &crate::AppState, artifact: &ServerArtifact) -> Result<()> {
+    use konae_functions_executor::protocol::OCR_SCAN;
+    use konae_processing::{Operation, ocr::Scan};
+
+    let requires_ocr = artifact.manifest.functions.values().any(|function| {
+        function.operations.iter().any(|operation| operation == OCR_SCAN)
+    });
+    if requires_ocr {
+        state.ocr.check().await.map_err(|error| {
+            anyhow::anyhow!("The configured OCR adapter could not confirm {} ({error:?}).", Scan::ID)
+        })?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn prepare_artifact_for(

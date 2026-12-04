@@ -76,6 +76,8 @@ export async function handle(request: Request, ctx: FunctionContext<"readScan">)
 }
 ```
 
+The Kernel uses the installation's OCR adapter for this call. With a sidecar, the Kernel sends the authorized version over its private socket and receives text. Intake continues to own the queued delivery and its outcome. An unavailable sidecar can fail the existing single automatic Function attempt. Check the job outcome before sending another delivery. [Deploy OCR as a sidecar](./operate.md#deploy-ocr-as-a-sidecar).
+
 ## Accept bytes
 
 1. **Prepare the app.** Run `konae dev --dir ./my-app` once, then stop the development server.

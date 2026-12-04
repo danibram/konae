@@ -118,7 +118,7 @@ impl<'a> BackupRestore<'a> {
             anyhow::bail!("Invalid backup ID.");
         }
         let record = recovered_record(state, id, backup_id).await?;
-        let publication = import::prepare_source_restore(state, id, &record).await?;
+        let publication = import::prepare_source_restore(state, id, &record, import::RestorePurpose::Requested).await?;
         Ok(Self { state, id, record, publication })
     }
 

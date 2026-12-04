@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{Result, ensure};
 
 use crate::{
-    DeployInput, Deployment, auth, domain, functions, initialize_database, layout, modules,
+    AppState, DeployInput, Deployment, auth, domain, functions, initialize_database, layout, modules,
 };
 
 use super::{
@@ -16,17 +16,15 @@ use super::{
 pub(crate) async fn stage_import_release(
     root: &Path,
     current: &Deployment,
-    rules: &domain::Rules,
-    runtime: &functions::runtime::Runtime,
-    verification: auth::Verification,
+    state: &AppState,
     input: DeployInput,
-) -> Result<()> {
+) -> Result<functions::PreparedPin> {
     let id = &current.id;
     ensure!(
         input.project.id == *id,
         "The imported release belongs to another app."
     );
-    let validated = validate_staged(root, rules, current, &input)?;
+    let validated = validate_staged(root, &domain::Rules::of(state), current, &input)?;
     let candidate = prepare_candidate(
         input,
         validated,
@@ -37,13 +35,13 @@ pub(crate) async fn stage_import_release(
     )
     .map_err(ReleaseFailure::into_error)?;
     let artifact = candidate.input.server_artifact.as_ref();
-    let _prepared = functions::prepare_artifact_for(runtime, artifact).await?;
+    let prepared = functions::prepare_artifact(state, artifact).await?;
 
     let deployment = &candidate.deployment;
     tokio::fs::create_dir_all(layout::data(root, id)).await?;
     let identity = layout::identity(root, id);
     if modules::is_on(&deployment.modules, "auth") && !identity.exists() {
-        auth::AuthService::open_in(&identity, &auth::deployment_scope(id), verification)?;
+        auth::AuthService::open_in(&identity, &auth::deployment_scope(id), state.accounts.verification)?;
     }
 
     if modules::is_on(&deployment.modules, "actions") {
@@ -82,5 +80,5 @@ pub(crate) async fn stage_import_release(
     let sources = candidate.stage_sources(root).await?;
     candidate.record(root).await?;
     sources.swap().await?.finish().await;
-    Ok(())
+    Ok(prepared)
 }

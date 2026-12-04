@@ -279,7 +279,7 @@ impl<'a> ProjectImport<'a> {
         let path = layout::backups(&self.state.data_root, &self.deployment.id)
             .join(format!("{backup_id}.json"));
         let record = serde_json::from_slice(&tokio::fs::read(path).await?)?;
-        let publication = prepare_source_restore(self.state, &self.deployment.id, &record).await?;
+        let publication = prepare_source_restore(self.state, &self.deployment.id, &record, RestorePurpose::Rollback).await?;
         restore_backup_held(self.state, &self.deployment, &record, publication, RestorePurpose::Rollback, None).await
     }
 }
@@ -598,6 +598,7 @@ pub(crate) async fn prepare_source_restore(
     state: &AppState,
     id: &str,
     record: &DatabaseBackup,
+    purpose: RestorePurpose,
 ) -> Result<Option<PreparedSourceRestore>> {
     if !record.holds.iter().any(|part| part == HOLDS_SOURCES) {
         return Ok(None);
@@ -609,7 +610,10 @@ pub(crate) async fn prepare_source_restore(
     let release: Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
     let server: Option<crate::functions::ServerArtifact> =
         serde_json::from_value(release["serverArtifact"].clone())?;
-    let functions = crate::functions::prepare_artifact(state, server.as_ref()).await?;
+    let functions = match purpose {
+        RestorePurpose::Requested => crate::functions::prepare_artifact(state, server.as_ref()).await?,
+        RestorePurpose::Rollback => crate::functions::prepare_artifact_for(&state.functions, server.as_ref()).await?,
+    };
     Ok(Some(PreparedSourceRestore { release, server, functions }))
 }
 
@@ -623,7 +627,7 @@ pub(crate) async fn restore_held(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum RestorePurpose {
+pub(crate) enum RestorePurpose {
     Requested,
     Rollback,
 }
@@ -1023,6 +1027,57 @@ async fn forget_unlisted(state: &AppState, deployment: &Deployment) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires KONAE_TEST_FUNCTION_WORKER"]
+    async fn unavailable_ocr_refuses_staged_import_and_allows_rollback() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("konae-import-ocr-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let mut state = AppState::for_test(&root);
+        let mut payload = crate::functions::tests::release("ocr_import", "export const handle = () => new Response();");
+        let function = &mut payload["serverArtifact"]["manifest"]["functions"]["orders"];
+        function["access"] = json!("authenticated");
+        function["methods"] = json!(["POST"]);
+        function["operations"] = json!(["ocr.scan"]);
+        payload["project"]["files"]["functions.json"] = json!(payload["serverArtifact"]["manifest"].to_string());
+        payload["project"]["files"]["schema.sql"] = json!(
+            "CREATE TABLE IF NOT EXISTS rows(value TEXT NOT NULL);"
+        );
+        payload["initialModules"] = json!({
+            "functions":{"on":true}, "auth":{"on":true}, "files":{"on":true},
+            "ocr":{"on":true}, "actions":{"on":true}
+        });
+        state.functions = Arc::new(crate::functions::runtime::Runtime::configured(
+            std::env::var_os("KONAE_TEST_FUNCTION_WORKER").context("KONAE_TEST_FUNCTION_WORKER")?.into(),
+            konae_functions_executor::MemoryPolicy::DevelopmentPolling,
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(1),
+        ));
+        let deployed = crate::functions::tests::publish(&state, &payload).await;
+        let db_path = layout::database(&root, &deployed.id);
+        Connection::open(&db_path)?.execute("INSERT INTO rows VALUES ('before')", [])?;
+        let backup = capture_backup(&state, &deployed, "Before failed import", &[HOLDS_DATA, HOLDS_SOURCES], None).await?;
+        let record_path = layout::record(&root, &deployed.id);
+        let original_record = std::fs::read(&record_path)?;
+
+        state.ocr = Arc::new(konae_processing::sidecar::UnixOcr::new(root.join("offline.sock")));
+        payload.as_object_mut().unwrap().remove("initialModules");
+        payload["artifact"]["files"]["index.html"] = json!("<p>replacement</p>");
+        let error = crate::deployments::stage_import_release(
+            &root, &deployed, &state, serde_json::from_value(payload)?,
+        ).await.err().context("staging must refuse the unavailable OCR adapter")?;
+        assert!(error.to_string().contains("ocr.scan/1"), "{error:#}");
+        assert_eq!(std::fs::read(&record_path)?, original_record);
+        assert!(prepare_source_restore(&state, &deployed.id, &backup, RestorePurpose::Requested).await.is_err());
+
+        Connection::open(&db_path)?.execute("UPDATE rows SET value='imported'", [])?;
+        ProjectImport::lock(&state, &deployed).await?.restore_before_import(&backup.id).await?;
+        let row: String = Connection::open(&db_path)?.query_row("SELECT value FROM rows", [], |row| row.get(0))?;
+        assert_eq!(row, "before");
+        assert_eq!(std::fs::read(&record_path)?, original_record);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn project_import_uses_the_deployment_under_the_publication_lock() {

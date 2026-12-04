@@ -88,7 +88,7 @@ pub async fn start_locked(
         let prepared = async {
             let artifact = functions::read_artifact(&crate::layout::server(&state.data_root, id))?
                 .context("Published Server Artifact is missing")?;
-            functions::prepare_artifact(&state, Some(&artifact)).await
+            functions::prepare_artifact_for(&state.functions, Some(&artifact)).await
         }.await;
         match prepared {
             Ok(pin) => state.functions.retain_prepared(id, pin),
@@ -245,6 +245,7 @@ async fn state_from_configuration(
         )?)),
         accounts: account_settings,
         functions: Arc::new(functions::runtime::Runtime::from_env()?),
+        ocr: crate::ocr::configured(&data_root)?,
         dispatcher: Arc::new(execution::Dispatcher::default()),
         otlp,
         audit,
