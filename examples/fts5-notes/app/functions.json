@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "functions": {
+    "clear-notes": {
+      "entry": "functions/clear-notes.ts",
+      "access": "scheduled",
+      "actions": ["notes.clear"]
+    }
+  }
+}

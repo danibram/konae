@@ -6,6 +6,21 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- TypeScript Functions can compose Files, OCR, document rendering and Server Actions through typed clients. HTTP Functions can declare typed browser inputs and responses.
+- File Intake can invoke Functions on arrival and receive attachments from configured IMAP accounts. Files destinations can resolve upload folders and read access through app queries.
+- Apps can declare SQLite FTS5 indexes in `app/search.json` and query them from Server Actions. The editor can configure and preview the indexes. The [Fieldnotes example](examples/fts5-notes/) includes searchable Markdown notes and an hourly reset.
+
+### Changed
+
+- The CLI distinguishes the standard Capsule build from app-defined build scripts. The editor can export a custom build draft with its sources for local compilation.
+- OCR and Typst use a shared processing interface. Installations can run OCR in a separate container.
+
+### Fixed
+
+- Published app imports preserve Files destination policies. Copies retain the rollback database recorded with a source backup. Public app folders can omit account settings.
+
 ## [0.15.0] - 2026-12-02
 
 ### Changed
