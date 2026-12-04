@@ -245,7 +245,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         use konae_processing::sidecar::{UnixOcr, listen, serve};
         tokio::fs::create_dir(&root).await.unwrap();
         let socket = root.join("ocr.sock");
-        state.ocr = Arc::new(UnixOcr::new(socket.clone()));
+        state.ocr = Arc::new(UnixOcr::new(socket.clone(), "eng".into()));
 
         let refused = crate::deploy(&state, payload.to_string().as_bytes()).await;
         assert_eq!(refused.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
@@ -254,7 +254,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         assert!(state.deployments.read().await.is_empty());
 
         let listener = listen(&socket).await.unwrap();
-        Some(tokio::spawn(serve(listener, root.join("worker"))))
+        Some(tokio::spawn(serve(listener, root.join("worker"), vec!["eng".into()])))
     } else {
         None
     };
