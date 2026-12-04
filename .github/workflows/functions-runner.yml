@@ -81,6 +81,19 @@ jobs:
         env:
           KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
         run: cargo test --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml -- --test-threads=1
+      - name: Run Files and Actions through export and import with StarlingMonkey
+        env:
+          KONAE_FUNCTIONS_PREPARER: ${{ github.workspace }}/kernel-rs/functions-prepare/target/release/konae-functions-prepare
+          KONAE_FUNCTIONS_RUNNER: ${{ github.workspace }}/kernel-rs/functions-runner-wasm/target/release/konae-functions-runner-wasm
+          KONAE_FUNCTIONS_RUNNER_KIND: wasm
+          KONAE_TEST_FUNCTION_WORKER: ${{ github.workspace }}/kernel-rs/functions-runner-wasm/target/release/konae-functions-runner-wasm
+          KONAE_FUNCTIONS_WASM_CACHE: ${{ runner.temp }}/functions-wasm-cache
+          KONAE_FUNCTIONS_DEVELOPMENT: "1"
+        run: |
+          install -d -m 0700 "$KONAE_FUNCTIONS_WASM_CACHE"
+          cargo build --release --locked --manifest-path kernel-rs/functions-runner-wasm/Cargo.toml
+          cargo test --locked --manifest-path kernel-rs/Cargo.toml -p kernel --lib \
+            functions_export_import_executes_the_published_bundle_with_imported_identity -- --ignored --test-threads=1
 
   export-compose:
     strategy:

@@ -32,6 +32,7 @@ pub mod app_folders;
 pub mod copies;
 pub mod deployments;
 pub mod documents;
+pub(crate) mod ocr;
 pub mod execution;
 pub mod file_store;
 pub mod file_intake;

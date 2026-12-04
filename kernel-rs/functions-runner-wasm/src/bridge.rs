@@ -1,4 +1,6 @@
 use anyhow::{Result, bail};
+#[cfg(feature = "starling-runner")]
+use konae_functions_executor::protocol::ResourceRequest;
 use konae_functions_executor::protocol::{
     self, BODY_CHUNK_BYTES, Capability, ChildMessage, ParentMessage,
 };
@@ -53,6 +55,8 @@ pub struct Bridge {
     max_operations: usize,
     operations: u64,
     body_reads: u64,
+    #[cfg(feature = "starling-runner")]
+    resource_sequence: u64,
     response_limit: usize,
     response_bytes: Vec<u8>,
     #[cfg(feature = "quickjs-runner")]
@@ -84,6 +88,8 @@ impl Bridge {
             max_operations,
             operations: 0,
             body_reads: 0,
+            #[cfg(feature = "starling-runner")]
+            resource_sequence: 0,
             response_limit,
             response_bytes: Vec::new(),
             #[cfg(feature = "quickjs-runner")]
@@ -166,15 +172,17 @@ impl Bridge {
     }
 
     fn exchange(&self, message: ChildMessage, capability: &Capability) -> Result<ParentMessage> {
-        protocol::write(&mut io::stdout(), &message)?;
+        protocol::write_child(&mut io::stdout(), &message)?;
         loop {
             self.check()?;
             match self.replies.recv_timeout(Duration::from_millis(1)) {
                 Ok(message @ ParentMessage::OperationResult { .. })
-                | Ok(message @ ParentMessage::BodyChunk { .. }) => {
+                | Ok(message @ ParentMessage::BodyChunk { .. })
+                | Ok(message @ ParentMessage::ResourceChunk { .. }) => {
                     let received = match &message {
                         ParentMessage::OperationResult { capability, .. }
-                        | ParentMessage::BodyChunk { capability, .. } => capability,
+                        | ParentMessage::BodyChunk { capability, .. }
+                        | ParentMessage::ResourceChunk { capability, .. } => capability,
                         _ => unreachable!(),
                     };
                     if received == capability {
@@ -195,14 +203,14 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn call(&mut self, args: Value) -> Result<Vec<u8>> {
+    pub(crate) fn call(&mut self, operation: &str, args: Value) -> Result<Vec<u8>> {
         let capability = self.capability()?;
         self.operations += 1;
         let sequence = self.operations;
         if sequence > self.max_operations as u64 {
             self.failure("operation_limit");
         }
-        if !protocol::operation_fits("action", &args) {
+        if !protocol::operation_fits(operation, &args) {
             self.failure("operation_too_large");
         }
         if let Some(code) = &self.failure {
@@ -211,7 +219,7 @@ impl Bridge {
         let message = ChildMessage::Operation {
             capability: capability.clone(),
             sequence,
-            operation: "action".into(),
+            operation: operation.into(),
             args,
         };
         match self.exchange(message, &capability)? {
@@ -264,6 +272,43 @@ impl Bridge {
         }
         self.response_bytes.extend_from_slice(&bytes);
         Ok(true)
+    }
+
+    #[cfg(feature = "starling-runner")]
+    pub(crate) fn resource(
+        &mut self,
+        handle: u32,
+        request: ResourceRequest,
+        bytes: Vec<u8>,
+    ) -> Result<protocol::BodyChunk> {
+        let capability = self.capability()?;
+        if let Some(code) = &self.failure {
+            bail!("{code}");
+        }
+        self.resource_sequence += 1;
+        let sequence = self.resource_sequence;
+        let message = ChildMessage::Resource {
+            capability: capability.clone(),
+            sequence,
+            handle,
+            request,
+            bytes,
+        };
+        match self.exchange(message, &capability)? {
+            ParentMessage::ResourceChunk {
+                sequence: received,
+                handle: received_handle,
+                bytes,
+                done,
+                ..
+            } if received == sequence
+                && received_handle == handle
+                && request.validates_reply(&bytes, done) =>
+            {
+                Ok(protocol::BodyChunk { bytes, done })
+            }
+            _ => bail!("worker_protocol_error"),
+        }
     }
 
     pub(crate) fn take_response(&mut self) -> Vec<u8> {
@@ -320,7 +365,7 @@ pub fn link(linker: &mut Linker<Bridge>) -> Result<()> {
                 serde_json::to_vec(&Err::<Value, _>("operation_too_large"))?
             } else {
                 let args = serde_json::from_slice(input(memory, &caller, offset, length)?)?;
-                caller.data_mut().call(args)?
+                caller.data_mut().call("action", args)?
             };
             let count = i32::try_from(bytes.len())?;
             caller.data_mut().action_result = Some(bytes);

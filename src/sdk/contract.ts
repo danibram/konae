@@ -101,8 +101,9 @@ const fixedVisibility: SdkError = { message: "File visibility is fixed to app-us
 const notUploader: SdkError = { message: "Only the person who uploaded this file may change or delete it.", when: "the caller may read the file but did not upload it", source: "kernel" };
 const unreadable: SdkError = { message: "File not found.", when: "the file does not exist, was deleted, or the caller may not read it", source: "kernel" };
 
-const fileShape = "{ id, name, type, size, visibility, createdAt, ownerId, url }. ownerId is present only on files the caller uploaded. url is the path files.url returns for the file. The Kernel serves JavaScript, HTML, XML and SVG types as application/octet-stream";
-const storedShape = "{ id, name, type, size, visibility, createdAt, ownerId, url }, where url is the path files.url returns for the new file";
+const badFolder: SdkError = { message: "A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.", when: "the folder is invalid", source: "kernel" };
+const fileShape = "{ id, name, type, size, visibility, createdAt, ownerId, folder, url }. folder is present for files in a logical folder. ownerId is present only on files the caller uploaded. url is the path files.url returns for the file. The Kernel serves JavaScript, HTML, XML and SVG types as application/octet-stream";
+const storedShape = "{ id, name, type, size, visibility, createdAt, ownerId, folder, url }, where url is the path files.url returns for the new file";
 
 export const internalKernelModules = {
   usage: {
@@ -407,8 +408,13 @@ export const sdkContract = {
       title: "File storage",
       summary: "Small files stored by the Kernel for one Deployment. The app can share ordinary Files uploads among its users.",
       switch: true, options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader", default: null, label: "Who can read Files uploads", help: "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader." }], permission: "publish", agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
-      declarations: [{ key: "fileAccess", file: "module", summary: 'Set "fileAccess": "app-users" to let signed-in users read ordinary Files uploads, including earlier uploads. Member FTPS uploads stay private to their uploader. The Kernel checks the same policy in file listings and direct file URLs. The uploader keeps deletion rights.' }],
+      declarations: [
+        { key: "fileAccess", file: "module", summary: 'Set "fileAccess": "app-users" to let signed-in users read ordinary Files uploads, including earlier uploads. Member FTPS uploads stay private to their uploader. The Kernel checks the same policy in file listings and direct file URLs. The uploader keeps deletion rights.' },
+        { key: "destinations", file: "files.json", summary: "Name an authenticated upload query and an authenticated read query for each destination. Both bind the actor ID and receive the same input." },
+      ],
       notes: [
+        'In a Function with files.save, use ctx.files.save(name, content, { idempotencyKey, to: "attachments", input: { patientId } }). The upload query must return one row with a valid folder. The Kernel repeats it before publication.',
+        "A destination file is visible only to a signed-in app user for whom the current read query returns one row. The same check applies to listings, direct file URLs and Functions.",
         "By default, only the uploader can list or read a private file.",
         "On a public Deployment a signed-out visitor can list and read public files. On a private Deployment any signed-in user can.",
         "files.list returns metadata and the same-origin file path without reading file bytes. files.upload gets a short-lived URL bound to the signed-in actor and Deployment, then sends the bytes in one PUT. The Kernel indexes the file before answering. Each upload uses one transfer_begin call and one PUT with disk or S3 storage. Calls share MCP initialization. The Kernel checks access on every file request, including conditional requests.",
@@ -419,15 +425,15 @@ export const sdkContract = {
       calls: [
         {
           name: "list",
-          signature: "miniapp.files.list()",
+          signature: "miniapp.files.list(options?)",
           summary: "List metadata and same-origin URLs for files the current actor may read.",
           signedOut: true,
           tools: ["files_list"],
-          args: [],
+          args: [{ name: "options.folder", type: "string", required: false, description: "Filter to one logical folder. Use an empty string for ungrouped files. Omit to list all visible files" }],
           returns: `an array of ${fileShape}`,
-          errors: [],
+          errors: [badFolder],
           limits: [],
-          examples: [{ code: "const files = await miniapp.files.list();", comment: "files visible to the current visitor or app user" }],
+          examples: [{ code: 'const files = await miniapp.files.list({ folder: "patients/p-42" });', comment: "visible files in the selected folder" }],
           preview: "Returns metadata and browser-storage data URLs. The editor preview has no Kernel file route.",
         },
         {
@@ -438,6 +444,7 @@ export const sdkContract = {
           tools: ["transfer_begin", "files_upload", "transfer_cancel"],
           args: [
             { name: "file", type: "File | Blob", required: true, description: "The bytes to store, with its name and type" },
+            { name: "options.folder", type: "string", required: false, description: "Relative logical folder such as patients/p-42. Each slash separates two segments. Empty segments and . or .. segments are invalid" },
             { name: "options.visibility", type: "\"private\" | \"public\" | \"app-users\"", required: false, description: "Omit to use the app policy. Without fileAccess, the default is private to the uploader and public allows sharing. When fileAccess is app-users, only that visibility is accepted" },
           ],
           returns: storedShape,
@@ -445,6 +452,7 @@ export const sdkContract = {
             { message: "authentication-required", when: "no one is signed in", source: "kernel" },
             badVisibility,
             fixedVisibility,
+            badFolder,
             { message: "Files must be between 1 byte and <limit>.", when: "the file is empty or larger than the installation's per-file limit, which the message names", source: "kernel" },
             { message: "This deployment has reached its <limit> file quota.", when: "the Deployment's files would exceed the installation's file quota together, which the message names", source: "kernel", preview: null },
             ...uploadTransfer,
@@ -458,7 +466,7 @@ export const sdkContract = {
             "the name is cut to 180 characters with / and \\ replaced by -; a type of 128 characters or more, or with a character other than a letter, a digit or one of !#$&^_.+-/, becomes application/octet-stream",
           ],
           examples: [
-            { code: "const stored = await miniapp.files.upload(file);", comment: "uses the app's file policy" },
+            { code: 'const stored = await miniapp.files.upload(file, { folder: "patients/p-42" });', comment: "uses the app's file policy" },
             { code: "const shared = await miniapp.files.upload(file, { visibility: \"public\" });" },
           ],
           preview: "Stores the file in browser storage as a data URL.",
@@ -709,7 +717,20 @@ export const sdkContract = {
       title: "Server functions",
       summary: "Run bundled JavaScript handlers on the Kernel with verified identity and named Server Actions.",
       switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: [],
-      uses: ["functions.json", "crons.json"], calls: [],
+      uses: ["functions.json", "crons.json"],
+      calls: [{
+        name: "call", signature: "miniapp.functions.call(name, input, options)",
+        summary: "Call a declared HTTP Function by name.", signedOut: true, tools: [],
+        args: [
+          { name: "name", type: "string", required: true, description: "The Function name in functions.json with a browser client contract." },
+          { name: "input", type: "object", required: true, description: "The declared fields sent as a POST JSON body or GET query parameters." },
+          { name: "options", type: "{ idempotencyKey: string }", required: false, description: "Required for a POST Function with an Actions allowlist. Reuse the key for the same intent." },
+        ],
+        returns: "A status and any declared, validated JSON data.", errors: [],
+        limits: [],
+        examples: [{ code: 'const result = await miniapp.functions.call("scan-document", { id: file.id }, { idempotencyKey: attemptId });' }],
+        preview: "The editor preview does not run Functions. Use konae dev or a Deployment.",
+      }],
       declarations: [{ file: "functions.json", key: "functions", limits: ["32 functions per app", "1 to 1048576 UTF-8 bytes per bundle; 8388608 UTF-8 bytes for all bundles", "262144 UTF-8 bytes for server/manifest.json, including its hashes", "GET and POST methods; mounts own their exact path and descendants", "ESM bundles contain their dependencies, export handle and have zero imports", "100000000 bytes per HTTP request body (100 MB decimal); this limit does not raise worker heap, action, SQL, query, file or response limits", "8 MiB of aggregate pending request chunks; the HTTP-to-Hono body stream is bounded and does not spool the complete request", "1 MiB per serialized action operation, measured after JSON escaping; 64 action operations per invocation"], errors: [
         { message: "Server manifest exceeds 262144 UTF-8 bytes.", when: "the normalized manifest and its hashes exceed the portable folder limit", source: "kernel" },
         { message: "Declared functions require a Server Artifact.", when: "a release declares functions but supplies no serverArtifact", source: "kernel" },
@@ -763,9 +784,23 @@ export const sdkContract = {
       notes: ["Use the app's /_konae/documents/<issue-key> download as the signed-in user. Read docs/documents.md for renderer setup and a verification procedure."],
     },
     {
+      name: "ocr",
+      title: "OCR",
+      summary: "Read text from authorized Files and File intake versions through Functions.",
+      switch: true,
+      options: [],
+      permission: "publish",
+      agentRule: "after-owner-confirms",
+      requires: ["files"],
+      uses: ["functions.json ocr.scan"],
+      calls: [],
+      declarations: [{ file: "functions.json", key: "operations", summary: "Grant ocr.scan to an authenticated POST Function or to a Function called by File intake." }],
+      notes: ["The installation supplies Poppler and Tesseract. An HTTP Function can scan the Files its actor may read. An Intake Function can scan the version that triggered it."],
+    },
+    {
       name: "file-intake",
       title: "File intake",
-      summary: "Accepts immutable file versions from declared sources and queues declared app consumers.",
+      summary: "Accepts immutable file versions from declared sources and queues app Actions and Functions.",
       switch: true,
       options: [],
       permission: "publish",
@@ -775,12 +810,12 @@ export const sdkContract = {
       data: {
         version: 1,
         components: ["database", "files"],
-        reserved: ["__konae_intake_versions", "__konae_intake_deliveries", "__konae_intake_current", "__konae_intake_jobs", "__konae_intake_effects"],
+        reserved: ["__konae_intake_versions", "__konae_intake_deliveries", "__konae_intake_current", "__konae_intake_jobs", "__konae_intake_effects", "__konae_intake_function_jobs", "__konae_intake_email_checkpoints"],
         migrations: ["file-intake-v1"],
         objects: "intake-versions",
       },
       calls: [],
-      declarations: [{ file: "file-intake.json", key: "sources", summary: "Declare the sources the app accepts and optional SQL consumers. Consumers receive version metadata." }],
+      declarations: [{ file: "file-intake.json", key: "sources", summary: "Declare the sources the app accepts and optional Action or Function consumers. Each consumer receives version metadata." }],
       notes: ["Read docs/file-intake.md for intake acceptance and docs/ftps.md for FTPS destinations and listener setup."],
     },
   ],

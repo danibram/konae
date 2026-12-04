@@ -39,6 +39,12 @@ pub struct Database {
     external: Arc<ExternalState>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReadRevision {
+    pub sequence: u64,
+    pub snapshot_sha256: String,
+}
+
 pub struct ExternalCommitGuard {
     requests: mpsc::WeakSender<Job>,
     external: Arc<ExternalState>,
@@ -205,6 +211,15 @@ impl Database {
         self.run(|writer, reply| {
             Box::pin(async move {
                 let _ = reply.send(writer.confirmed_sequence());
+            })
+        })
+        .await
+    }
+
+    pub async fn read_revision(&self) -> Result<ReadRevision> {
+        self.run(|writer, reply| {
+            Box::pin(async move {
+                let _ = reply.send(writer.confirmed_read_revision());
             })
         })
         .await

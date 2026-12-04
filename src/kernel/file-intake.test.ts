@@ -49,6 +49,45 @@ test("the Validation Gate refuses action effects on a File intake consumer", asy
   );
 });
 
+test("the Validation Gate admits OCR for a device Intake Function and refuses it as a cron target", async () => {
+  const gate = createCapsuleValidator(() => initSqlJs());
+  const files = {
+    "index.html": "<!doctype html><title>Intake</title>",
+    "schema.sql": "",
+    "actions.json": JSON.stringify({ version: 1, actions: {} }),
+    "functions/read.ts": "export function handle() { return new Response(); }",
+    "functions.json": JSON.stringify({
+      version: 1, functions: { read: { entry: "functions/read.ts", access: "scheduled", operations: ["ocr.scan"] } },
+    }),
+    "file-intake.json": JSON.stringify({
+      version: 1, sources: [], consumers: [{ id: "read", source: "ftps:scanner", function: "read" }],
+    }),
+    "ftp.json": JSON.stringify({ version: 1, destinations: { scanner: { kind: "device" } } }),
+  };
+  const facts = { modules: { actions: { on: true }, functions: { on: true }, ocr: { on: true }, "file-intake": { on: true } } };
+  const withoutRows = { state: "absent" } as const;
+  expect((await gate.validate(files, withoutRows, facts)).errors).toEqual([]);
+  const wrongDestination = await gate.validate({
+    ...files, "ftp.json": JSON.stringify({ version: 1, destinations: { other: { kind: "device" } } }),
+  }, withoutRows, facts);
+  expect(wrongDestination.errors.map((error) => error.message)).toContain(
+    "File intake consumer read must name an FTPS device destination. Check scanner.",
+  );
+  const missingFunction = await gate.validate({
+    ...files, "functions.json": JSON.stringify({ version: 1, functions: {} }),
+  }, withoutRows, facts);
+  expect(missingFunction.errors.map((error) => error.message)).toContain(
+    "File intake consumer read must name a Function with access scheduled in functions.json. Check read.",
+  );
+  const cron = await gate.validate({
+    ...files, "crons.json": JSON.stringify({ version: 1, crons: { nightly: { cron: "0 0 * * *", function: "read" } } }),
+  }, withoutRows, facts);
+  expect(cron.errors[0]).toMatchObject({
+    code: "cron.target-invalid",
+    message: "Cron nightly cannot invoke Function read because it declares Intake operations.",
+  });
+});
+
 describe("FTPS declaration shared cases", () => {
   for (const item of ftpsCases) {
     test(item.case, () => {

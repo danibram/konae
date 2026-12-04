@@ -40,6 +40,8 @@ impl Fixture {
             methods: vec!["GET".into(), "POST".into()],
             access: "authenticated".into(),
             actions: program.actions.keys().cloned().collect(),
+            operations: vec![],
+            client: None,
         };
         Self {
             root,

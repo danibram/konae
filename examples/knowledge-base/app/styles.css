@@ -1,0 +1,22 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+body { max-width: 72rem; margin: auto; padding: 1.5rem; }
+header, .row { display: flex; justify-content: space-between; align-items: center; gap: .75rem; }
+h1 { margin: 0 0 .75rem; font-size: 1.65rem; }
+main:not([hidden]) { display: grid; grid-template-columns: minmax(12rem, 1fr) 3fr; gap: 1.5rem; }
+form { display: grid; justify-items: start; gap: .5rem; margin: 0 0 1rem; }
+label { font-weight: 600; }
+input, textarea, button { font: inherit; max-width: 100%; }
+input:not([type="checkbox"]), textarea { box-sizing: border-box; }
+input[type="search"], #path, textarea { width: 100%; padding: .45rem; }
+textarea { resize: vertical; font-family: ui-monospace, monospace; }
+button { padding: .35rem .65rem; }
+ul { padding-left: 1.25rem; overflow-wrap: anywhere; }
+li { margin-block: .4rem; }
+.imports { display: flex; gap: 1.5rem; flex-wrap: wrap; }
+@media (max-width: 44rem) {
+  main:not([hidden]) { grid-template-columns: 1fr; }
+}

@@ -36,12 +36,15 @@
   const decode = decoder.decode.bind(decoder);
   const call = core.ops.op_worker_call;
   const bodyRead = core.ops.op_worker_body_read;
+  const resource = core.ops.op_worker_resource;
+  const writeResource = core.ops.op_worker_resource_write;
   const failure = core.ops.op_worker_failure;
   const nativeQueueMicrotask = primordials.queueMicrotask
     ?? ((callback) => Promise.resolve().then(callback));
   const transferArrayBuffer = ArrayBuffer.prototype.transfer;
   const timerIds = new Set();
   const stringify = JSON.stringify;
+  const streamClass = ReadableStream;
   let requestActive = false;
   const NativeDate = Date;
   const nativeNow = Date.now;
@@ -216,6 +219,11 @@
           call: async (name, args = {}) => call(capability, 'action', { name, input: args }),
         }),
       };
+      attachModuleClients(context, input.operations, streamClass,
+        (operation, args) => call(capability, operation, args),
+        handle => resource(capability, handle, 64 * 1024),
+        handle => resource(capability, handle, 0),
+        (handle, bytes) => writeResource(capability, handle, bytes));
       try {
         const response = await handler(request, context);
         if (!(response instanceof responseClass)) reject('invalid_response');
