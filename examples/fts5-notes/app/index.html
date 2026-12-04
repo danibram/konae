@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fieldnotes</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <h1>Fieldnotes</h1>
+    <p>Shared notebook. Notes clear every hour on a running deployment.</p>
+  </header>
+  <main>
+    <aside aria-label="Notes">
+      <form id="search" role="search">
+        <label for="terms">Search notes</label>
+        <div class="search-row">
+          <input id="terms" type="search" maxlength="128" placeholder="Try salinity or cancion">
+          <button type="submit">Search</button>
+        </div>
+      </form>
+      <div class="note-tools">
+        <button id="new-note" type="button">New note</button>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+      <ul id="notes" aria-label="Matching notes"></ul>
+      <p id="empty-list" hidden></p>
+      <button id="seed-notes" type="button">Load sample notes</button>
+    </aside>
+    <section class="page" aria-label="Notebook page">
+      <p id="status" role="status"></p>
+      <form id="editor" aria-label="Edit note">
+        <div class="note-heading">
+          <label for="title">Title</label>
+          <input id="title" maxlength="120" placeholder="Untitled note" required>
+        </div>
+        <label for="body">Markdown</label>
+        <textarea id="body" maxlength="32000" spellcheck="false" placeholder="Write a note…"></textarea>
+        <div class="editor-tools">
+          <button class="primary" type="submit">Save note</button>
+          <button id="reading-mode" type="button" aria-pressed="false" aria-controls="reading">Reading view</button>
+        </div>
+      </form>
+      <article id="reading" aria-label="Markdown preview" hidden></article>
+    </section>
+  </main>
+</body>
+</html>

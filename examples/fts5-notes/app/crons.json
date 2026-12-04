@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "crons": {
+    "clear-notes-hourly": { "cron": "0 * * * *", "function": "clear-notes" }
+  }
+}

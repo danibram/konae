@@ -1,0 +1,21 @@
+{
+  "id": "app_fts5_notes_example",
+  "slug": "fts5-notes",
+  "name": "Fieldnotes",
+  "visibility": "public",
+  "kernel": "0.15.0",
+  "manifest": {
+    "version": 1
+  },
+  "modules": {
+    "actions": {
+      "on": true
+    },
+    "search": {
+      "on": true
+    },
+    "functions": {
+      "on": true
+    }
+  }
+}
