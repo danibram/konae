@@ -4,7 +4,7 @@
     "clear-notes": {
       "entry": "functions/clear-notes.ts",
       "access": "scheduled",
-      "actions": ["notes.clear", "notes.reset.mark"]
+      "actions": ["notes.clear", "notes.seed"]
     }
   }
 }
