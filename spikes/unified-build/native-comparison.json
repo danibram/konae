@@ -1,0 +1,40 @@
+{
+  "targets": [
+    "linux-arm64",
+    "darwin-arm64"
+  ],
+  "command": "konae build --standard --dir <job>",
+  "linux": {
+    "binarySha256": "e66127f2c4091ed575522937ffe52dc7d7e2a2bc98816d80ecd47f7a5030d69d",
+    "runner": "node:26.0.0-bookworm-slim",
+    "user": "65534:65534",
+    "network": "none",
+    "rootReadOnly": true,
+    "memory": "1g",
+    "pidsLimit": 96
+  },
+  "darwinBinarySha256": "901bad49b660402dfc92e01b55b6e6a0d16d1e8b7f988db3bbc6525a6e065bf7",
+  "input": {
+    "app/functions/ping.ts": "export function handle() { return new Response(\"ok\"); }\n",
+    "app/functions.json": "{\"version\":1,\"functions\":{\"ping\":{\"entry\":\"functions/ping.ts\",\"mount\":\"/api/ping\",\"methods\":[\"GET\"],\"access\":\"anonymous\"}}}\n",
+    "app/index.html": "<main></main>\n",
+    "app/src/main.ts": "const title: string = \"Konae\"; document.title = title;\n"
+  },
+  "settings": {
+    "id": "cmp",
+    "slug": "cmp",
+    "name": "Builder",
+    "visibility": "public",
+    "manifest": {},
+    "modules": {
+      "functions": {
+        "on": true
+      }
+    }
+  },
+  "matchedOutputHashes": {
+    "dist/index.html": "0d356e83e575d9f07240d253d18f8ae1985d287aa6d32c501de0ab25d1049aac",
+    "server/manifest.json": "a39119378b78f905916eb0e4377064d7d26e2f3d9bca9235d00dad1eddad7865",
+    "server/ping.mjs": "f1310a62918893fdb742e7546475b0633ad19f5d460ddea19b7b078506e22b99"
+  }
+}
