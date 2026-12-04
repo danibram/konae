@@ -1677,8 +1677,8 @@ export async function main() {
       if (shuttingDown) return;
       if (feed) await writeFile(devSession, JSON.stringify({ events: feed.url }), { mode: 0o600 });
       if (shuttingDown) return;
-      const policy = settings.signupPolicy.mode;
-      if (policy !== "open") {
+      const policy = settings.signupPolicy?.mode ?? (settings.visibility === "public" ? "open" : "closed");
+      if (policy !== "open" && settings.modules?.auth?.on !== false) {
         const envFile = path.join(root, ".konae/kernel.env");
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         const mailbox = kernel.mailbox;
