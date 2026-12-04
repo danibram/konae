@@ -636,6 +636,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_public_folder_opens_without_account_settings() {
+        let root = scratch();
+        let id = "shared_notes";
+        write_folder(&root, id, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        let path = layout::settings(&root, id);
+        let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let fields = settings.as_object_mut().unwrap();
+        fields.remove("signupPolicy");
+        fields.remove("signInMethods");
+        fields.insert("modules".into(), json!({"actions":{"on":true}}));
+        std::fs::write(path, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+        let app = open(&AppState::for_test(&root), id, None).await.unwrap();
+        assert!(!crate::modules::is_on(&app.modules, "auth"));
+        assert!(!layout::identity(&root, id).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_static_folder_without_actions_or_schema_creates_no_databases_or_sdk() {
         use axum::{extract::{Path as AxumPath, State}, http::{HeaderMap, HeaderValue, StatusCode, header}, Json};
         let root = scratch();
