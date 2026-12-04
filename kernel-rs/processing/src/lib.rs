@@ -4,6 +4,7 @@ mod child;
 pub mod ocr;
 mod scratch;
 pub mod sidecar;
+pub mod typst;
 
 pub type ProcessingFuture<'a, T, E = ProcessingError> =
     Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
