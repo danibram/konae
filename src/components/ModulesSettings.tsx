@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { sdkContract, type SdkModuleOption } from "../sdk/contract";
 import { isModuleChanged, readModules, setModule, type ModuleRead } from "../deployments/client";
+import { SearchIndexSettings } from "./SearchIndexSettings";
 import { isSignedOutError } from "./owner-session";
 import { Badge, Button, Field, Input, LoadingBlock, Select, Switch } from "./ui";
 
 type StateMap = Record<string, { on: boolean; [key: string]: unknown }>;
 
-export function ModulesSettings({ projectId, initial, files = [], onSignedOut }: { projectId: string | null; initial: StateMap; files?: string[]; onSignedOut: () => void }) {
+export function ModulesSettings({ projectId, initial, files = [], search, onSignedOut }: { projectId: string | null; initial: StateMap; files?: string[]; search?: React.ComponentProps<typeof SearchIndexSettings>; onSignedOut: () => void }) {
   const [view, setView] = useState<ModuleRead | null>(null);
   const [reading, setReading] = useState(Boolean(projectId));
   const [busy, setBusy] = useState(false);
@@ -132,6 +133,7 @@ export function ModulesSettings({ projectId, initial, files = [], onSignedOut }:
           </Field>;
         })}
         {statusByModule[contract.name]?.(live?.current)}
+        {contract.name === "search" && search && <SearchIndexSettings {...search} />}
         {live && <div className="module-settings-actions">
           <Button disabled={busy || reading || !changed} onClick={() => void save(contract.name, undefined, draftOptions(draft))}>Save changes</Button>
           <Switch checked={state.on === true} onChange={(next) => void save(contract.name, next, draftOptions(draft))} label={`Turn ${contract.title} ${state.on ? "off" : "on"}`} disabled={busy || reading} />

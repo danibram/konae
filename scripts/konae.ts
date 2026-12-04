@@ -34,12 +34,12 @@ import { checkArtifact, checkRelease } from "../src/lib/size";
 import { ACTION_TYPES_FILE, renderActionTypes, renderFunctionContextTypes } from "../src/lib/action-types";
 import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientTypes, renderFunctionClientRuntime } from "../src/lib/function-client";
 import { actionsModuleBody } from "../src/sdk/functions";
-import { defaultModuleStates } from "../src/lib/app-folder";
+import { defaultModuleStates, generatedBuildCommand } from "../src/lib/app-folder";
 import { bundleModule, bundleFunctions } from "../src/lib/local-builder.js";
 import { parseFunctionSources, parseFunctions, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources, serverFolderEntries, verifyServerFolder } from "../src/kernel/functions";
 import { readTar } from "../src/lib/tar";
 import { readAppFolder } from "../src/lib/import-folder";
-import { buildProjectEntries } from "../src/lib/build-project";
+import { buildProjectEntries, requireStandardRecipe } from "../src/lib/build-project";
 import { buildProjectEntriesFromDisk } from "../src/lib/build-project-disk";
 import { settingsDigest } from "./settings-digest";
 import { matchesSourceRevisionScope, sourceRevisionScope } from "./source-revision";
@@ -146,8 +146,8 @@ dev       --dir <folder> [--port 8796] [--events-port 8797] [--reset] [--confirm
           An app whose Signup Policy is not open and that holds no account gets one invited at
           test@example.com, and dev prints the link that opens it.
           A file over 2 MiB is refused as on a Kernel; KONAE_FILE_MAX_BYTES raises that limit.
-          The shared local builder runs npm run build when package.json has a build script and
-          node_modules exists; otherwise it uses its built-in builder. Install imported packages first.
+          A declared app/build.json or a custom root package script selects the local npm build.
+          Install dependencies before building an app that imports packages.
           It sets and prints a local value for each signing secret actions.json names, and serves a
           page of what the app did (email, calls, scheduled runs, Signals) on the next port.
           --reset imports the data pull exported into data/, after a backup, or empties data/ when there is none.
@@ -182,9 +182,9 @@ push      --dir <folder> [--url <installation URL>] [--yes] [--confirm-schema <c
           Rows are never merged. Without --yes it prints rows here against published rows and sends
           nothing. With it, the app goes into maintenance, the import backs up the published data
           first and prints the backup's id, and maintenance ends, on failure too.
-build     --dir <folder>                 Builds app/ into dist/ with the shared builder.
-          It runs npm run build with a package.json build script and node_modules; otherwise it uses
-          the built-in builder. Install imported npm packages first.
+build     --dir <folder> [--standard]    Builds app/ into dist/ and bundles declared Functions.
+          --standard runs the Konae recipe and refuses app/build.json. The default honors local
+          custom builds. Install imported npm packages first.
 contract  --dir <folder> [--out <folder>]   Writes action-contract.json, its schema, action-contract.md and
           actions.d.ts, which types miniapp.actions.call.
 publish   --dir <folder> [--url <installation URL>] [--plan [--json]] [--confirm-schema <confirmation>]
@@ -439,18 +439,27 @@ export function configOf(settings: AppSettings, url?: string): Config {
   };
 }
 
-async function hasPackageBuild(root: string) {
+async function rootBuildRecipe(root: string) {
   try {
-    const manifest = JSON.parse(await readFile(path.join(root, "package.json"), "utf8")) as { scripts?: Record<string, string> };
-    if (typeof manifest.scripts?.build !== "string") return false;
+    const { scripts } = await json<{ scripts?: Record<string, string> }>(path.join(root, "package.json"));
+    if (!scripts?.build) return "standard";
+    if (scripts.build === generatedBuildCommand && !scripts.prebuild && !scripts.postbuild) return "generated";
+    return "legacy";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "standard";
     throw error;
   }
-  return (await stat(path.join(root, "node_modules")).catch(() => undefined))?.isDirectory() ?? false;
 }
 
-type LocalBuildOptions = { development?: boolean; customBuild?: boolean; settings?: AppSettings };
+async function declaredBuildNeedsInstall(root: string) {
+  const pkg = await json<{ dependencies?: Record<string, string>; devDependencies?: Record<string, string> }>(path.join(root, "package.json"));
+  return Object.keys(pkg.dependencies ?? {}).length > 0 || Object.keys(pkg.devDependencies ?? {}).length > 0;
+}
+
+type LocalBuildOptions = { development?: boolean; settings?: AppSettings } & (
+  | { recipe: "standard"; customBuild?: never }
+  | { recipe?: never; customBuild?: boolean }
+);
 
 async function refreshPageBuilder(root: string, sdk: boolean, authored: ReadonlySet<string>, settings?: AppSettings) {
   const generated = await folderFiles(root, settings ?? await readSettings(root));
@@ -501,9 +510,16 @@ async function quietly(command: string[], cwd: string) {
 
 export async function buildLocal(root: string, options: LocalBuildOptions = {}) {
   const source = await readSourceTree(appDir(root));
+  if (options.recipe === "standard") requireStandardRecipe(source);
   const files = textFiles(source);
   const buildProject = buildProjectEntries(source);
   await writeEntries(root, buildProject);
+  const recipe = buildProject.length ? "declared" : options.recipe ?? await rootBuildRecipe(root);
+  const needsInstall = recipe === "legacy" || (recipe === "declared" && options.customBuild !== false && await declaredBuildNeedsInstall(root));
+  if (needsInstall && !(await stat(path.join(root, "node_modules")).catch(() => undefined))?.isDirectory()) {
+    if (recipe === "declared") throw Error("Run `npm ci` in the app folder to install the custom build dependencies, then run `konae build`.");
+    throw Error("Install the root package dependencies, or list the custom script, package.json and package-lock.json in app/build.json and keep those files under app/build/. Then run `konae build` before publishing.");
+  }
   const authoredBuildFiles = new Set(buildProject.map((entry) => entry.path));
   const settings = options.settings ?? await readSettings(root).catch(() => undefined);
   const functions = parseFunctionSources(files["functions.json"], files["crons.json"]);
@@ -527,8 +543,8 @@ export async function buildLocal(root: string, options: LocalBuildOptions = {}) 
   const paths = Object.keys(source.files);
   const functionEntries = Object.values(functions?.functions ?? {}).map(({ entry }) => entry);
   if (needsTypeCheck(paths, functionEntries)) typecheckApp(root, functionEntries);
-  if (await hasPackageBuild(root)) {
-    await refreshPageBuilder(root, sdkEnabled, authoredBuildFiles, settings);
+  if (recipe !== "standard") await refreshPageBuilder(root, sdkEnabled, authoredBuildFiles, settings);
+  if (recipe === "declared" || recipe === "legacy") {
     const neverRuns = entryNeverRunsMessage(Object.keys(source.files), files, sdkEnabled);
     if (neverRuns) throw Error(neverRuns);
     if (options.customBuild === false) {
@@ -1374,7 +1390,7 @@ export async function main() {
     console.log(`Created ${settings.name} in ${root}. Run it with: konae dev --dir ${root}`);
     return;
   }
-  if (command === "build") { await buildLocal(root, { customBuild: true }); console.log(`Built ${path.join(root, DIST_FOLDER)}`); return; }
+  if (command === "build") { await buildLocal(root, args.includes("--standard") ? { recipe: "standard" } : { customBuild: true }); console.log(`Built ${path.join(root, DIST_FOLDER)}`); return; }
   if (command === "contract") {
     const { contract, warnings, file } = await writeContract(root, path.resolve(option("out", root)!));
     for (const warning of warnings) console.warn(`Warning: ${warning.message}`);

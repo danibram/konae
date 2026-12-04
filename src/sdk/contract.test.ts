@@ -58,9 +58,9 @@ describe("the SDK contract", () => {
       ],
     });
     expect(seo?.uses).toBeDefined();
-    expect(sdkContract.modules.map((module) => module.title)).toEqual(["App accounts", "Data and actions", "Page address values", "File storage", "Outgoing calls", "Incoming routes", "Search listing", "Server functions", "App MCP", "Documents", "OCR", "File intake"]);
+    expect(sdkContract.modules.map((module) => module.title)).toEqual(["App accounts", "Data and actions", "Page address values", "File storage", "Outgoing calls", "Incoming routes", "Search listing", "Server functions", "App MCP", "Documents", "OCR", "Search app data", "File intake"]);
     expect(seo?.options[0].valueLabels).toEqual({ domain: "Custom domain", hostname: "Generated hostname", path: "Path address" });
-    expect(sdkContract.modules.filter((module) => module.switch).map((module) => module.name)).toEqual(["auth", "actions", "files", "calls", "http", "seo", "functions", "mcp", "documents", "ocr", "file-intake"]);
+    expect(sdkContract.modules.filter((module) => module.switch).map((module) => module.name)).toEqual(["auth", "actions", "files", "calls", "http", "seo", "functions", "mcp", "documents", "ocr", "search", "file-intake"]);
     const files = sdkContract.modules.find((module) => module.name === "files");
     expect(files).toMatchObject({ title: "File storage", switch: true, requires: ["auth"], options: [{ key: "fileAccess", label: "Who can read Files uploads", valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader" }] });
     expect(Object.keys(renderAll())).toContain("kernel-rs/kernel/src/modules.json");

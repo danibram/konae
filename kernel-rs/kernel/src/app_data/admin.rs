@@ -108,7 +108,7 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
 
 pub fn inspect_database(path: &Path) -> Result<Vec<Value>> {
     let db = crate::app_recovery::open_read_write(path)?;
-    let mut statement = db.prepare(&format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) ORDER BY name", crate::modules::reserved_sql_names()))?;
+    let mut statement = db.prepare(&format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names()))?;
     let names = statement
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -235,6 +235,7 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
     if sql.len() > 100_000 {
         anyhow::bail!("SQL script is too large.");
     }
+    anyhow::ensure!(super::search::references(sql).is_empty(), "Search indexes are managed through app/search.json.");
     let tokens = sql_tokens(sql);
     if tokens.windows(3).any(|tokens| tokens[0].is_word("RENAME") && tokens[1].is_word("TO") && matches!(tokens[2].kind, SqlTokKind::Word | SqlTokKind::Ident) && schema_transform::is_internal_table(&tokens[2].text)) {
         anyhow::bail!("SQL cannot rename a table to a reserved Kernel table.");

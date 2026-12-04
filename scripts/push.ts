@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpClient, Transfer } from "../src/mcp/client";
 import { packageComponentLimits, packageFormat, packageVersion, type PackageComponentName, type PackageContent, type PackageManifest } from "../src/lib/portable-package";
-import { DATA_FOLDER } from "../src/lib/app-folder";
+import { parseSearch, searchIndexObjects, SEARCH_FILE } from "../src/kernel/search-index";
+import { DATA_FOLDER, SOURCES_FOLDER } from "../src/lib/app-folder";
 import { describeSchemaChange, type SchemaChange } from "../src/deployments/release";
 import { checksumFile, uploadFromFile, writeTarFile } from "./package-files";
 
@@ -107,6 +108,31 @@ function snapshot(source: string, target: string) {
   try { db.run("VACUUM INTO ?", [target]); } finally { db.close(); }
 }
 
+async function discardDeclaredSearchIndexes(root: string, copy: string) {
+  const db = new Database(copy);
+  try {
+    if (!db.query("SELECT 1 FROM sqlite_schema WHERE name GLOB '__konae_fts_*' LIMIT 1").get()) return;
+    const source = await readFile(path.join(root, SOURCES_FOLDER, SEARCH_FILE), "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    const indexes = parseSearch(source);
+    if (!indexes.size) return;
+    const stored = db.query<{ sql: string }, [string]>("SELECT sql FROM sqlite_schema WHERE name=? COLLATE NOCASE");
+    let changed = false;
+    db.transaction(() => {
+      for (const [name, index] of indexes) {
+        const [table, ...triggers] = searchIndexObjects(name, index);
+        if (![table, ...triggers].every((object) => stored.get(object.name)?.sql === object.definition)) continue;
+        for (const trigger of triggers) db.run(`DROP TRIGGER "${trigger.name}"`);
+        db.run(`DROP TABLE "${table.name}"`);
+        changed = true;
+      }
+    })();
+    if (changed) db.run("VACUUM");
+  } finally { db.close(); }
+}
+
 async function exists(file: string) { return stat(file).then(() => true, () => false); }
 
 export async function stageData(root: string, scratch: string, limits: FileLimits, databaseRequired = true): Promise<LocalData> {
@@ -126,7 +152,10 @@ export async function stageData(root: string, scratch: string, limits: FileLimit
     if (!(await exists(source(file)))) continue;
     const copy = path.join(scratch, file);
     snapshot(source(file), copy);
-    if (name === "database") result.tables = countRows(copy);
+    if (name === "database") {
+      await discardDeclaredSearchIndexes(root, copy);
+      result.tables = countRows(copy);
+    }
     if (name === "identity") {
       const db = new Database(copy, { readonly: true });
       try {

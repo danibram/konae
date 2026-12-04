@@ -10,8 +10,12 @@ use crate::{
 use super::settings::released_settings;
 
 pub async fn persist_deployment(state: &AppState, deployment: &Deployment) -> Result<()> {
+    let switch = crate::app_data::lock_release_switch(state, &deployment.id).await;
+    persist_deployment_in_switch(state, deployment, &switch).await
+}
+
+pub(crate) async fn persist_deployment_in_switch(state: &AppState, deployment: &Deployment, _switch: &crate::app_data::ReleaseSwitch) -> Result<()> {
     let id = &deployment.id;
-    let _switch = crate::app_data::lock_release_switch(state, id).await;
     state.app_recovery.ensure_available(id)?;
     let previous = Recorded::read(&state.data_root, id).await;
     let result = async {

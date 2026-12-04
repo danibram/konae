@@ -252,12 +252,16 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     let staged_database = layout::private(&state.data_root, &id).join(format!("release-{artifact_version}.sqlite"));
     let candidate_transforms = candidate.transforms();
     let saved_transforms = std::fs::read_to_string(layout::sources(&state.data_root, &id).join("schema-transforms.json")).ok();
-    let schema_unchanged = actions_enabled && existing.is_some() && db_path.exists()
+    let search_changed = existing.as_ref().and_then(|current| current.manifest.get(crate::app_data::search::MANIFEST)) != deployment.manifest.get(crate::app_data::search::MANIFEST);
+    let import_rebuilds_search = import.is_some() && candidate.search.active();
+    let search_matches = db_path.exists() && candidate.search.matches_database(&db_path).unwrap_or(false);
+    let schema_unchanged = actions_enabled && existing.is_some() && search_matches
         && existing.as_ref().is_some_and(|current| current.released_schema == *schema)
-        && candidate_transforms == saved_transforms.as_deref();
+        && candidate_transforms == saved_transforms.as_deref()
+        && !search_changed && !import_rebuilds_search;
     let staged = if schema_unchanged {
         Ok(schema_change::Change::default())
-    } else if actions_enabled { stage_database(&db_path, &staged_database, schema, &candidate.program, candidate_transforms, input.schema_confirmation.as_deref())
+    } else if actions_enabled { stage_database(&db_path, &staged_database, candidate.target_schema(), input.schema_confirmation.as_deref())
     } else { Ok(schema_change::Change::default()) }
         .and_then(|change| release_step(&id, "schema_change").map(|()| change));
     let change = match staged {
@@ -290,7 +294,6 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
 
     let recorded = Recorded::read(&state.data_root, &id).await;
     let replaced = layout::private(&state.data_root, &id).join(format!("release-{artifact_version}-replaced.sqlite"));
-    let has_transformation_changes = change.transformations.as_ref().is_some_and(|items| !items.is_empty());
     let pending = match preparing {
         Some(pending) => pending,
         None => match journal_release() {
@@ -298,7 +301,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             Err(e) => return failed(FailureKind::Internal, &e.to_string()),
         }
     };
-    let changes_database = actions_enabled && (!change.statements.is_empty() || has_transformation_changes);
+    let changes_database = actions_enabled && change.changes_database();
     let swapped = if !changes_database {
         remove_database_files(&staged_database);
         false

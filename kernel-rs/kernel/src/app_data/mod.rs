@@ -4,6 +4,7 @@ mod backups;
 pub mod connection;
 pub mod database;
 pub mod schema_change;
+pub(crate) mod search;
 pub mod schema_transform;
 
 pub use connection::{AppConnection, forget, open};

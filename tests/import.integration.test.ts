@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pushData } from "../scripts/push";
 import { McpClient, encodeBase64, type Transfer } from "../src/mcp/client";
 import type { PackageManifest } from "../src/lib/portable-package";
 import { account, appFetch, buildKernel, release, runtime, startKernel, type Kernel } from "./kernel-harness";
@@ -243,4 +244,37 @@ test("release_read proves the named publication after the next release", async (
   await kernel.owner.call("token_revoke", { tokenId: grant.tokenId });
   await expect(reader.call("release_read", args)).rejects.toThrow();
   expect(await kernel.owner.call("project_inspect", { projectId })).toEqual(before);
+});
+
+test("push imports rows from an indexed app database and rebuilds the published search", async () => {
+  const id = "import_search_app";
+  await kernel.owner.call("project_create", { projectId: id, name: "Search import" });
+  const input = payload(id);
+  const search = JSON.stringify({ version: 1, indexes: { notes: { table: "notes", key: "id", columns: ["title"] } } });
+  const body = { ...input, project: { ...input.project, files: {
+    ...input.project.files,
+    "search.json": search,
+    "actions.json": JSON.stringify({ version: 1, actions: {
+      "notes.find": {
+        kind: "query", access: "anonymous",
+        statement: "SELECT notes.title FROM notes JOIN __konae_fts_notes ON notes.id=__konae_fts_notes.rowid WHERE __konae_fts_notes MATCH ?1 LIMIT 10",
+        bindings: [{ source: "input", key: "text", type: "string", maxLength: 100 }],
+      },
+    } }),
+  } } };
+  const { receipt } = await release(kernel.owner, body, id);
+  const folder = path.join(root, "search-push");
+  await mkdir(path.join(folder, "app"), { recursive: true });
+  await mkdir(path.join(folder, "data"), { recursive: true });
+  await writeFile(path.join(folder, "app", "search.json"), search);
+  const localFile = path.join(folder, "data", "database.sqlite");
+  const deployedDb = new Database(path.join(kernel.data, "apps", id, "data", "database.sqlite"), { readwrite: true, create: false });
+  try { deployedDb.run("VACUUM INTO ?", [localFile]); } finally { deployedDb.close(); }
+  const local = new Database(localFile);
+  try {
+    local.run("INSERT INTO notes(title,user_id) VALUES('Canción','local')");
+    expect(local.query("SELECT rowid FROM __konae_fts_notes WHERE __konae_fts_notes MATCH 'cancion'").all()).toEqual([{ rowid: 1 }]);
+  } finally { local.close(); }
+  await pushData(folder, kernel.owner, { id, name: "Search import", visibility: "public" }, { yes: true, log: () => {} });
+  expect(await runtime(kernel, receipt.hostname).call("actions_invoke", { name: "notes.find", input: { text: "cancion" } })).toEqual([{ title: "Canción" }]);
 });

@@ -1,5 +1,7 @@
-import initSqlJs, { type Database, type SqlJsStatic, type SqlValue } from "sql.js";
-import wasmUrl from "sql.js/dist/sql-wasm.wasm?url";
+import type { Database, SqlJsStatic, SqlValue } from "sql.js";
+import initSqlJs from "./sqlite/sql-wasm.mjs";
+import wasmUrl from "./sqlite/sql-wasm.wasm?url";
+import { installSearch, parseSearch, removeSearch } from "../kernel/search-index";
 import {
   assertRuntimeDatabaseWithinLimits,
   assertRuntimeResultWithinLimits,
@@ -82,6 +84,7 @@ export type PreviewActor = "guest" | "alice" | "bob";
 
 export type RuntimeHostOptions = {
   fileAccess?: "app-users";
+  search?: string;
   actorAppId?: string;
   storage?: RuntimeStorage;
 };
@@ -116,7 +119,10 @@ const localBackupLimit = 5;
 let sqlPromise: Promise<SqlJsStatic> | undefined;
 
 export function loadSqlJs(): Promise<SqlJsStatic> {
-  sqlPromise ??= initSqlJs({ locateFile: () => wasmUrl }).catch((error) => {
+  sqlPromise ??= (typeof window === "undefined"
+    ? fetch(new URL("./sqlite/sql-wasm.wasm", import.meta.url)).then(async (response) => initSqlJs({ wasmBinary: await response.arrayBuffer() }))
+    : initSqlJs({ locateFile: () => wasmUrl })
+  ).catch((error) => {
     sqlPromise = undefined;
     throw error;
   });
@@ -153,6 +159,21 @@ export type RuntimeDiagnostics = {
 const emptyActionProgram: ServerActionProgram = { version: 1, actions: {} };
 const emptyActionSource = '{"version":1,"actions":{}}';
 
+function updatePreviewDatabase(db: Database, search: string | undefined, schema?: string) {
+  const indexes = parseSearch(search);
+  db.run("PRAGMA recursive_triggers=ON");
+  db.run("SAVEPOINT konae_preview_schema");
+  try {
+    removeSearch(db);
+    if (schema !== undefined) db.run(schema);
+    installSearch(db, indexes, true);
+    db.run("RELEASE konae_preview_schema");
+  } catch (error) {
+    db.run("ROLLBACK TO konae_preview_schema; RELEASE konae_preview_schema");
+    throw error;
+  }
+}
+
 export class MiniAppRuntimeHost {
   private previewActor: PreviewActor = "guest";
   private readonly sessionListeners = new Set<(session: RuntimeSession) => void>();
@@ -161,6 +182,8 @@ export class MiniAppRuntimeHost {
   private readonly diagnosticListeners = new Set<(diagnostics: RuntimeDiagnostics) => void>();
   private dbPromise: Promise<Database>;
   private requestedSchema: string;
+  private requestedSearch: string | undefined;
+  private appliedSearch: string | undefined;
   private appliedSchema: string | null = null;
   private schemaFailure: string | null = null;
   private actionProgram: ServerActionProgram = emptyActionProgram;
@@ -179,6 +202,7 @@ export class MiniAppRuntimeHost {
     this.actorAppId = options.actorAppId ?? appId;
     this.storage = options.storage ?? localStorage;
     this.requestedSchema = schema;
+    this.requestedSearch = options.search;
     this.setActions(actions);
     this.dbPromise = this.openDatabase();
   }
@@ -187,11 +211,12 @@ export class MiniAppRuntimeHost {
     this.fileAccess = fileAccess;
   }
 
-  setSchema(schema: string): Promise<void> {
-    if (schema === this.requestedSchema && schema === this.appliedSchema) return Promise.resolve();
+  setSchema(schema: string, search?: string): Promise<void> {
+    if (schema === this.requestedSchema && schema === this.appliedSchema && search === this.requestedSearch && search === this.appliedSearch) return Promise.resolve();
     this.requestedSchema = schema;
+    this.requestedSearch = search;
     return this.dbPromise.then(
-      (db) => this.applySchema(db, schema),
+      (db) => this.applySchema(db, schema, search),
       (error) => this.recordSchemaFailure(schema, error),
     );
   }
@@ -235,14 +260,15 @@ export class MiniAppRuntimeHost {
     for (const listener of this.diagnosticListeners) listener(diagnostics);
   }
 
-  private applySchema(db: Database, schema: string) {
+  private applySchema(db: Database, schema: string, search = this.requestedSearch) {
     try {
-      db.run(schema);
+      updatePreviewDatabase(db, search, schema);
     } catch (error) {
       this.recordSchemaFailure(schema, error);
       return;
     }
     this.appliedSchema = schema;
+    this.appliedSearch = search;
     if (schema === this.requestedSchema) this.setDiagnostics({ schemaError: null });
     try { this.persist(db); } catch {}
   }
@@ -285,23 +311,34 @@ export class MiniAppRuntimeHost {
   }
 
   async exportDatabase(): Promise<Uint8Array> {
-    return (await this.dbPromise).export();
+    const db = await this.dbPromise;
+    const bytes = this.exportPreviewDatabase(db);
+    if (!this.appliedSearch) return bytes;
+    const SQL = await loadSqlJs();
+    const copy = new SQL.Database(bytes);
+    try {
+      removeSearch(copy);
+      copy.run("VACUUM");
+      return copy.export();
+    } finally {
+      copy.close();
+    }
   }
 
-  static openFreshProposal(appId: string, schema: string, actions: string, fileAccess?: "app-users") {
-    const host = new MiniAppRuntimeHost(appId, schema, actions, { fileAccess, storage: new MemoryRuntimeStorage() });
+  static openFreshProposal(appId: string, schema: string, actions: string, fileAccess?: "app-users", search?: string) {
+    const host = new MiniAppRuntimeHost(appId, schema, actions, { fileAccess, search, storage: new MemoryRuntimeStorage() });
     return host.openedProposal();
   }
 
-  async cloneForProposal(appId: string, schema: string, actions?: string, fileAccess?: "app-users") {
+  async cloneForProposal(appId: string, schema: string, actions?: string, fileAccess?: "app-users", search?: string) {
     const db = await this.dbPromise;
     const backups = this.storage.getItem(this.databaseBackupsKey);
     const storage = new MemoryRuntimeStorage();
-    storage.setItem(`konae:database:${appId}`, bytesToBase64(db.export()));
+    storage.setItem(`konae:database:${appId}`, bytesToBase64(this.exportPreviewDatabase(db)));
     storage.setItem(`konae:files:${appId}`, JSON.stringify(this.getFiles()));
     if (backups !== null) storage.setItem(`konae:database-backups:${appId}`, backups);
 
-    const clone = new MiniAppRuntimeHost(appId, schema, actions, { fileAccess, actorAppId: this.actorAppId, storage });
+    const clone = new MiniAppRuntimeHost(appId, schema, actions, { fileAccess, search, actorAppId: this.actorAppId, storage });
     clone.setPreviewActor(this.previewActor);
     return clone.openedProposal();
   }
@@ -349,10 +386,16 @@ export class MiniAppRuntimeHost {
       throw new Error("The backup failed SQLite's integrity check.");
     }
 
-    const previous = await this.dbPromise;
-    this.persist(restored);
-    this.dbPromise = Promise.resolve(restored);
-    previous.close();
+    try {
+      const previous = await this.dbPromise;
+      updatePreviewDatabase(restored, this.appliedSearch);
+      this.persist(restored);
+      this.dbPromise = Promise.resolve(restored);
+      previous.close();
+    } catch (error) {
+      restored.close();
+      throw error;
+    }
     const { database: _database, ...summary } = backup;
     return summary;
   }
@@ -392,7 +435,7 @@ export class MiniAppRuntimeHost {
   async inspectDatabase(): Promise<DatabaseTable[]> {
     const db = await this.dbPromise;
     const names = db.exec(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name",
     )[0]?.values.flat().map(String) ?? [];
 
     return names.map((name) => {
@@ -695,8 +738,14 @@ export class MiniAppRuntimeHost {
     }
   }
 
+  private exportPreviewDatabase(db: Database) {
+    const bytes = db.export();
+    db.run("PRAGMA recursive_triggers=ON");
+    return bytes;
+  }
+
   private persist(db: Database, exported?: Uint8Array) {
-    const bytes = exported ?? db.export();
+    const bytes = exported ?? this.exportPreviewDatabase(db);
     assertRuntimeDatabaseWithinLimits(bytes);
     this.storage.setItem(this.databaseKey, bytesToBase64(bytes));
   }

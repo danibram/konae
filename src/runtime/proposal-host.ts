@@ -4,6 +4,7 @@ export type PreviewSource = {
   schema: string;
   actions: string;
   fileAccess?: "app-users";
+  search?: string;
 };
 
 export const RECOVERED_PREVIEW_RESET_NOTICE = "Preview was recreated. Test rows, uploaded test files, and actor sessions were reset; saved Project sources and rows were not changed.";
@@ -17,7 +18,7 @@ export class ProposalHostLifecycle {
   private disposed = false;
 
   constructor(appId: string, source: PreviewSource) {
-    this.appliedHost = new MiniAppRuntimeHost(appId, source.schema, source.actions, { fileAccess: source.fileAccess });
+    this.appliedHost = new MiniAppRuntimeHost(appId, source.schema, source.actions, { fileAccess: source.fileAccess, search: source.search });
   }
 
   get proposalHost() {
@@ -29,11 +30,11 @@ export class ProposalHostLifecycle {
   }
 
   prepareProposal(id: string, source: PreviewSource): Promise<MiniAppRuntimeHost | null> {
-    return this.prepare(id, () => this.appliedHost.cloneForProposal(id, source.schema, source.actions, source.fileAccess));
+    return this.prepare(id, () => this.appliedHost.cloneForProposal(id, source.schema, source.actions, source.fileAccess, source.search));
   }
 
   prepareRecoveredProposal(id: string, source: PreviewSource): Promise<MiniAppRuntimeHost | null> {
-    return this.prepare(id, () => MiniAppRuntimeHost.openFreshProposal(id, source.schema, source.actions, source.fileAccess));
+    return this.prepare(id, () => MiniAppRuntimeHost.openFreshProposal(id, source.schema, source.actions, source.fileAccess, source.search));
   }
 
   private async prepare(id: string, open: () => Promise<MiniAppRuntimeHost>): Promise<MiniAppRuntimeHost | null> {
@@ -70,7 +71,7 @@ export class ProposalHostLifecycle {
     await this.discardProposal(id);
     this.appliedHost.setFileAccess(source.fileAccess);
     this.appliedHost.setActions(source.actions);
-    await this.appliedHost.setSchema(source.schema);
+    await this.appliedHost.setSchema(source.schema, source.search);
     return true;
   }
 
@@ -78,7 +79,7 @@ export class ProposalHostLifecycle {
     if (this.disposed) return;
     this.appliedHost.setFileAccess(source.fileAccess);
     this.appliedHost.setActions(source.actions);
-    await this.appliedHost.setSchema(source.schema);
+    await this.appliedHost.setSchema(source.schema, source.search);
   }
 
   retain() {

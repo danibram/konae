@@ -54,16 +54,10 @@ pub(crate) async fn stage_import_release(
         let change = stage_database(
             &database,
             &staged,
-            &deployment.released_schema,
-            &candidate.program,
-            candidate.transforms(),
+            candidate.target_schema(),
             candidate.input.schema_confirmation.as_deref(),
         )?;
-        if !change.statements.is_empty()
-            || change
-                .transformations
-                .as_ref()
-                .is_some_and(|items| !items.is_empty())
+        if change.changes_database()
         {
             let replaced = private.join(format!(
                 "release-{}-replaced.sqlite",

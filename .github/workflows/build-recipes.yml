@@ -1,0 +1,38 @@
+name: Build recipes
+on:
+  pull_request:
+    paths:
+      - .github/workflows/build-recipes.yml
+      - kernel-rs/kernel/src/build-recipe-cases.json
+      - kernel-rs/kernel/src/refusal-codes.json
+      - scripts/konae.ts
+      - scripts/konae.test.ts
+      - src/lib/build-project.ts
+      - src/lib/export-project.ts
+      - src/lib/export-project.test.ts
+      - src/lib/static-artifact.js
+      - src/runtime/browser-build.test.ts
+      - src/lib/app-folder.ts
+      - src/runtime/browser-build.ts
+      - src/lib/local-builder.js
+      - spikes/unified-build/preview-latency.mjs
+      - bun.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun test scripts/konae.test.ts -t 'standard recipe conformance|a legacy root script|a declared build names npm ci'
+      - run: bun test src/runtime/browser-build.test.ts src/lib/export-project.test.ts
+      - run: bunx playwright install --with-deps chromium
+      - run: node spikes/unified-build/preview-latency.mjs
+        env:
+          KONAE_TEST_BROWSER: chromium

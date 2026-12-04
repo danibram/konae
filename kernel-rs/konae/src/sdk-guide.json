@@ -1532,6 +1532,23 @@
       "calls": []
     },
     {
+      "name": "search",
+      "summary": "Index selected columns for full-text search in Server Actions.",
+      "switch": true,
+      "notes": [
+        "Ask the owner which columns to search. In app/search.json, set version 1 and map each index name to { table, key, columns } in indexes. The key must be an INTEGER PRIMARY KEY. Publish to change what is indexed.",
+        "In actions.json, join __konae_fts_<index>.rowid to the original table's key. Use MATCH with a bound string, apply the app's row filter and add a LIMIT."
+      ],
+      "declarations": [
+        {
+          "file": "search.json",
+          "key": "indexes",
+          "summary": "Declare the app tables, integer primary keys and columns to index."
+        }
+      ],
+      "calls": []
+    },
+    {
       "name": "file-intake",
       "summary": "Accepts immutable file versions from declared sources and queues app Actions and Functions.",
       "switch": true,

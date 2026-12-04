@@ -1,7 +1,7 @@
 import { refusal } from "./refusal";
 import { checksum } from "../mcp/client";
 import { parse as parseEsm } from "@babel/parser";
-import functionContract from "../../kernel-rs/kernel/src/function-operations.json";
+import functionContract from "../../kernel-rs/kernel/src/function-operations.json" with { type: "json" };
 
 const operationContract = functionContract.operations;
 

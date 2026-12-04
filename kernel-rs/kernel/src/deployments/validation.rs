@@ -28,6 +28,7 @@ pub(super) struct ValidatedRelease {
     pub(super) modules: BTreeMap<String, Value>,
     pub(super) artifact_files: HashMap<String, Vec<u8>>,
     pub(super) program: crate::ActionProgram,
+    pub(super) search: crate::app_data::search::Search,
     pub(super) server: Option<crate::functions::Published>,
 }
 
@@ -132,6 +133,7 @@ fn validate_release_inner(
                 && path != "mcp"
                 && path != "server" && !path.starts_with("server/")
                 && path != "functions" && !path.starts_with("functions/")
+                && (path != crate::app_data::search::FILE || !input.project.files.contains_key(path))
                 && (path != "crons.json" || !input.project.files.contains_key("crons.json"))
                 && (path != crate::files::DECLARATION_FILE || !input.project.files.contains_key(path)),
             "Invalid or reserved artifact path."
@@ -145,10 +147,13 @@ fn validate_release_inner(
     let uses_auth = destinations.is_some() || crate::modules::sources_use_auth(input.project.files.values().map(String::as_bytes))
         || crate::modules::artifact_uses_auth(artifact_files.values().map(Vec::as_slice));
     let action_files = input.project.files.iter().map(|(name, text)| (name.as_str(), text.as_bytes())).collect::<Vec<_>>();
-    let uses_actions = destinations.is_some() || crate::modules::named_sources_use_actions(action_files.iter().copied());
+    let uses_actions = destinations.is_some() || crate::modules::named_sources_use_actions(action_files.iter().copied())
+        || input.project.files.contains_key(crate::app_data::search::FILE);
     let uses_http = crate::modules::sources_use_http(action_files.iter().copied());
     let uses_calls = crate::modules::sources_use_calls(action_files.iter().copied());
     let intake_source = input.project.files.get(crate::file_intake::DECLARATION_FILE);
+    let search_source = input.project.files.get(crate::app_data::search::FILE).map(String::as_str);
+    let search = crate::app_data::search::Search::parse(search_source, true)?;
     let ftps_source = input.project.files.get(crate::ftps_declaration::DECLARATION_FILE);
     let ftps_declaration = ftps_source.map(|source| crate::ftps_declaration::validate_declaration(source)).transpose()?;
     let uses_ftps_member = ftps_declaration.as_ref().is_some_and(|declaration| declaration.destinations.values().any(|destination| destination.kind == crate::ftps_declaration::DestinationKind::Member));
@@ -169,6 +174,9 @@ fn validate_release_inner(
     let first_release = existing_modules.is_none();
     let mut candidate_modules = existing_modules.unwrap_or_else(|| crate::modules::initial_for_release(initial_modules, uses_files || uses_ftps_member, uses_auth || uses_ftps_member || input.visibility != "public", uses_http, uses_calls));
     crate::functions::enable_cron_modules(&mut candidate_modules, functions.as_ref());
+    if first_release && search.active() && initial_modules.is_none_or(|modules| !modules.contains_key("search")) {
+        candidate_modules.get_mut("search").expect("search is switchable")["on"] = json!(true);
+    }
     if input.project.manifest["fileAccess"] == "app-users" {
         let files = candidate_modules.get_mut("files").expect("files is switchable");
         files["on"] = serde_json::json!(true);
@@ -211,6 +219,8 @@ fn validate_release_inner(
         crate::files::require_destination_modules(&candidate_modules)?;
         crate::files::pin_destinations(&mut json!({}), Some(source), &program)?;
     }
+    let search = search.with_enabled(crate::modules::is_on(&candidate_modules, "search"));
+    search.check_actions(&program)?;
     if let Some(raw) = intake_source {
         let declaration = crate::file_intake::validate_declaration(raw)?;
         crate::file_intake::validate_consumers(&declaration, &program)?;
@@ -249,23 +259,20 @@ fn validate_release_inner(
         }
         std::fs::create_dir_all(root)?;
         prepare_database(&temp)?;
-        let change = crate::schema_change::apply_with_transforms(
+        crate::schema_change::apply_target(
             &temp,
-            input
-                .project
-                .files
-                .get("schema.sql")
-                .map(String::as_str)
-                .unwrap_or(""),
-            &program,
-            input.project.files.get("schema-transforms.json").map(String::as_str),
+            crate::schema_change::TargetSchema {
+                definition: input.project.files.get("schema.sql").map(String::as_str).unwrap_or(""),
+                actions: &program,
+                transforms: input.project.files.get("schema-transforms.json").map(String::as_str),
+                search: &search,
+            },
             crate::schema_change::Mode::Plan,
-        )?;
-        Ok(change)
+        )
     })();
     let _ = std::fs::remove_file(temp);
     crate::modules::complete(&mut candidate_modules);
     Ok(ValidatedRelease {
-        change: result?, modules: candidate_modules, artifact_files, program, server,
+        change: result?, modules: candidate_modules, artifact_files, program, search, server,
     })
 }

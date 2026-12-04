@@ -84,7 +84,7 @@ The templates are the editor's: `tasks`, `notes` (the default), `members`, `form
 
 `build` creates `dist/`. `init` does not create `data/`. `.gitignore` keeps `data/`, `.env` and `.konae/` out of Git.
 
-The shared local builder runs the package's `npm run build` when a build script and `node_modules/` are present. Otherwise it uses its built-in builder. Install imported npm packages before building.
+The CLI uses Konae's standard recipe for newly initialized apps. Install the packages the app imports before building.
 
 ## dev
 
@@ -98,7 +98,7 @@ The Kernel reads `konae.json`, `app/`, `dist/` and `data/` where they are, with 
 
 **Schema changes.** A change that loses data is refused with the plan's confirmation. Run `dev` again with `--confirm-schema` and that confirmation to apply it.
 
-**Building.** If the folder has a `package.json` build script and `node_modules/`, the local builder runs `npm run build`. Otherwise it uses its built-in builder. An app that imports npm packages needs the exact versions from `package.json` installed with `npm install` first.
+`dev` uses the same recipe selection as `build`. Install the packages the app imports before starting it.
 
 **Which Kernel.** From a checkout, `dev` uses that checkout's Kernel binary and builds it with Cargo if absent. The compiled CLI downloads the Kernel release for its version and verifies it against `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary.
 
@@ -224,7 +224,9 @@ Runs SQL on `data/database.sqlite` with the `kernel` binary's `sql` command, the
 bun run konae -- build --dir ./my-app
 ```
 
-Builds `app/` into `dist/` by the same rules as the editor's Publish and the folder's `npm run build`. The CLI and app folder build scripts use the same local builder.
+Konae builds pages into `dist/` and declared Functions into `server/`. A portable custom recipe in `app/build.json` selects the local npm build. A legacy custom script in the root package also selects npm and requires the root dependencies to be installed. The generated default script selects Konae's built-in compiler.
+
+Use `konae build --standard` to compile the Capsule with the built-in recipe. It ignores root package scripts and refuses a Capsule that declares a custom recipe. In the editor, export a custom draft and run `konae build` in the extracted folder to produce its artifacts.
 
 A fresh folder needs no install if it imports no npm packages. If `app/package.json` declares an npm package, run `npm install` before building so the package exists in `node_modules`. The editor fetches those exact package versions from esm.sh, and those bundles can differ from the local build.
 
@@ -296,7 +298,7 @@ On a Kernel that verifies email, creating the account sends a link. `--verify-fr
 bun run konae -- publish --dir ./my-app [--url <installation URL>] [--confirm-schema <confirmation>]
 ```
 
-Publishes to `--url` or the installation `login` saved. If the app folder has a build script and its dependencies are installed, publish uses the `dist/` produced by `konae build`. Otherwise the CLI builds the pages as part of publish. The CLI sends the current `app/` sources, the static artifact, and any declared Function bundles.
+Publishes to `--url` or the installation `login` saved. The standard recipe builds the pages as part of publish. A custom recipe uses the `dist/` already produced by `konae build`. The CLI sends the current `app/` sources, the static artifact, and any declared Function bundles.
 
 Set each signing secret with [`secret set`](#secret) first, because a release that signs with an unset secret is refused.
 

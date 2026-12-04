@@ -738,6 +738,17 @@ Owner control: the owner can change this module with module_set. Permission: `pu
 
 Declared with `operations` in `functions.json`. Grant ocr.scan to an authenticated POST Function or to a Function called by File intake.
 
+### Search app data (`search`)
+
+Index selected columns for full-text search in Server Actions.
+
+Owner control: the owner can change this module with module_set. Permission: `publish`. Build agent: waits for owner confirmation.
+
+- Ask the owner which columns to search. In app/search.json, set version 1 and map each index name to { table, key, columns } in indexes. The key must be an INTEGER PRIMARY KEY. Publish to change what is indexed.
+- In actions.json, join __konae_fts_<index>.rowid to the original table's key. Use MATCH with a bound string, apply the app's row filter and add a LIMIT.
+
+Declared with `indexes` in `search.json`. Declare the app tables, integer primary keys and columns to index.
+
 ### File intake (`file-intake`)
 
 Accepts immutable file versions from declared sources and queues app Actions and Functions.

@@ -3,8 +3,6 @@ use std::{path::Path, sync::Arc};
 use anyhow::Result;
 use rusqlite::{Connection, hooks::{AuthAction, AuthContext, Authorization}};
 
-use crate::app_data::schema_change;
-
 pub const MAX_LIKE_PATTERN_BYTES: i32 = 500;
 
 pub const MAX_APP_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
@@ -53,6 +51,7 @@ pub(crate) fn restrict_function_database(db: &Connection, receipts: Arc<std::syn
 }
 
 fn configure_database_limits(db: &Connection) -> rusqlite::Result<()> {
+    crate::app_data::search::configure(db)?;
     db.pragma_update(None, "synchronous", "NORMAL")?;
     use_wal(db);
 
@@ -74,7 +73,7 @@ pub(crate) fn restrict_admin_transaction(db: &Connection, restrict: bool) -> rus
 fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::atomic::AtomicBool>>, kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>, restrict_transaction: bool) -> rusqlite::Result<()> {
     let function_connection = receipts.is_some();
     let reserved = move |name: &str, accessor: Option<&str>| {
-        schema_change::is_internal_table(name)
+        crate::modules::is_reserved_name(name)
             && !(name.eq_ignore_ascii_case("__konae_function_receipts")
                 && accessor.is_none()
                 && receipts.as_ref().is_some_and(|allowed| allowed.load(std::sync::atomic::Ordering::SeqCst)))
@@ -82,7 +81,9 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
                 && kernel_effects.as_ref().is_some_and(|allowed| allowed.load(std::sync::atomic::Ordering::SeqCst)))
     };
     db.authorizer(Some(move |context: AuthContext<'_>| {
-        if function_connection && context.accessor.is_some() { return Authorization::Deny; }
+        if function_connection && context.accessor.is_some_and(|name| !super::search::permits_trigger_step(name, context.action)) {
+            return Authorization::Deny;
+        }
         match context.action {
         AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } if restrict_transaction => Authorization::Deny,
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
@@ -95,8 +96,9 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
         AuthAction::Insert { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
         AuthAction::Update { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
         AuthAction::Delete { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
+        AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. } => Authorization::Deny,
         AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. } => Authorization::Deny,
-        AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } | AuthAction::CreateVtable { .. } => Authorization::Deny,
+        AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } => Authorization::Deny,
         AuthAction::Pragma { pragma_name, pragma_value: None } if pragma_name.eq_ignore_ascii_case("data_version") => Authorization::Allow,
         AuthAction::Pragma { pragma_name, .. } if !["table_info", "table_xinfo", "index_list", "index_info", "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check"].contains(&pragma_name.to_ascii_lowercase().as_str()) => Authorization::Deny,
         AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,

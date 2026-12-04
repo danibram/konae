@@ -109,6 +109,7 @@ mod tests {
 
     const GROUPS: &[&str] = &[
         "action",
+        "build",
         "call",
         "connects",
         "domain",

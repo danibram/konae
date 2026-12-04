@@ -1,3 +1,4 @@
+import { previewSearchSource } from "../kernel/search-index";
 import type { MiniAppProject } from "../lib/types";
 import type { MiniAppRuntimeHost, PreviewActor, PreviewFailure } from "../runtime/host";
 import { compileProjectInBrowser } from "../runtime/browser-build";
@@ -34,7 +35,7 @@ export async function runPreviewTest(project: MiniAppProject, applied: MiniAppRu
   const revision = await previewRevision(project);
   const compiled = await compileProjectInBrowser(project);
   signal?.throwIfAborted();
-  const host = await applied.cloneForProposal(`test:${crypto.randomUUID()}`, project.files["schema.sql"], project.files["actions.json"], project.modules?.files?.fileAccess as "app-users" | undefined);
+  const host = await applied.cloneForProposal(`test:${crypto.randomUUID()}`, project.files["schema.sql"], project.files["actions.json"], project.modules?.files?.fileAccess as "app-users" | undefined, previewSearchSource(project));
   const actor = test.actor ?? "alice";
   host.setPreviewActor(actor);
   const frame = document.createElement("iframe");

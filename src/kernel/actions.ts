@@ -4,6 +4,7 @@ import { assertRuntimeSql, validateRuntimeParams } from "../runtime/security";
 import { parseRouteFields, parseRouteSignature, type RouteSignature } from "./route-declaration";
 import { refusal } from "./refusal";
 import { assertActionStatement } from "./sql-rules";
+import { checkSearchStatement } from "./search-index";
 import { sqlTokens } from "../lib/sql-tokens";
 import { assertCallTargets, assertNoCallKeys, parseCall, type CallDeclaration } from "./calls";
 import { readSearch, type SearchDeclaration } from "./search";
@@ -194,6 +195,7 @@ function parseActionBody(name: string, value: unknown): ServerActionDefinition {
   const statement = candidate.statement as string;
   assertActionStatement(name, kind === "query" ? "query" : "mutation", statement);
   assertNoReservedKernelTable(name, statement);
+  checkSearchStatement(name, kind, statement);
   assertRuntimeSql(kind === "query" ? "query" : "execute", statement);
   if (kind === "query") {
     const reason = unboundedQueryReason(statement);

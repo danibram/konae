@@ -15,7 +15,7 @@ pub use change::{delete_file, update_file, FIXED_VISIBILITY, NOT_UPLOADER};
 pub use index::{list_files, MAX_FILES, TOO_MANY_FILES};
 pub(crate) use index::list_files_in;
 pub(crate) use destinations::{
-    DECLARATION_FILE, FILE_DESTINATION, manifest_uses_destinations, pin_destinations,
+    DECLARATION_FILE, FILE_DESTINATION, MANIFEST_KEY, manifest_uses_destinations, pin_destinations,
     require_destination_modules, valid_destination_reference,
 };
 pub(crate) use policy::{INVALID_FOLDER, valid_folder};
