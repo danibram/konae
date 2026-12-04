@@ -31,6 +31,7 @@ pub struct AppState {
     pub audit: Option<runtime::AuditSink>,
     pub functions: Arc<functions::runtime::Runtime>,
     pub(crate) ocr: crate::ocr::OcrAdapter,
+    pub(crate) documents: crate::documents::Renderer,
     pub dispatcher: Arc<execution::Dispatcher>,
     pub otlp: Option<functions::otlp::Exporter>,
 }
@@ -63,6 +64,7 @@ impl AppState {
             audit: None,
             functions: Arc::new(functions::runtime::Runtime::disabled()),
             ocr: crate::ocr::local(root),
+            documents: crate::documents::local_renderer(root),
             dispatcher: Arc::new(execution::Dispatcher::default()),
             otlp: None,
         }

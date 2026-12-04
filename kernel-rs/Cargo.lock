@@ -1680,7 +1680,9 @@ dependencies = [
 name = "konae-processing"
 version = "0.15.0"
 dependencies = [
+ "anyhow",
  "axum",
+ "base64 0.22.1",
  "futures-util",
  "http-body-util",
  "hyper 1.11.1",

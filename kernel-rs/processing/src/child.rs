@@ -13,15 +13,29 @@ impl Child {
         self.0.as_mut()?.stdout.take()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn id(&self) -> Option<u32> {
         self.0.as_ref()?.id()
+    }
+
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        let status = self.running().try_wait()?;
+        if status.is_some() {
+            self.0.take();
+        }
+        Ok(status)
     }
 
     pub(crate) async fn wait(&mut self) -> io::Result<ExitStatus> {
         let status = self.running().wait().await?;
         self.0.take();
         Ok(status)
+    }
+
+    pub(crate) async fn kill(&mut self) -> io::Result<()> {
+        self.running().start_kill()?;
+        self.wait().await?;
+        Ok(())
     }
 
     fn running(&mut self) -> &mut Process {
