@@ -10,7 +10,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 - TypeScript Functions can compose Files, OCR, document rendering and Server Actions through typed clients. HTTP Functions can declare typed browser inputs and responses.
 - File Intake can invoke Functions on arrival and receive attachments from configured IMAP accounts. Files destinations can resolve upload folders and read access through app queries.
-- Apps can declare SQLite FTS5 indexes in `app/search.json` and query them from Server Actions. The editor can configure and preview the indexes. The [Fieldnotes example](examples/fts5-notes/) includes searchable Markdown notes and an hourly reset.
+- Apps can declare SQLite FTS5 indexes in `app/search.json` and query them from Server Actions. The editor can configure and preview the indexes. The [Fieldnotes example](examples/fts5-notes/) opens with searchable Markdown samples and clears the notebook every hour.
 
 ### Changed
 
