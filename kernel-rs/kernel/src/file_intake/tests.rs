@@ -259,16 +259,14 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         None
     };
     let deployment = crate::functions::tests::publish(&state, &payload).await;
-    let input = root.join("fixture.pdf");
-    crate::documents::render(
+    let pdf = state.documents.execute(
         crate::documents::RenderInput {
             template: "Konae Intake fixture.".into(),
             resources: Default::default(),
             snapshot: json!({}),
             typst_version: crate::documents::DEFAULT_TYPST_VERSION.into(),
         },
-        &input,
-        &root.join("render"),
+        tokio::time::Instant::now() + crate::documents::RENDER_TIMEOUT,
     )
     .await
     .unwrap();
@@ -276,7 +274,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         &state,
         &deployment,
         "archive",
-        &input,
+        pdf.path(),
         "incoming/archive.pdf",
         "archive-upload-1",
         || Ok(()),
@@ -288,7 +286,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         &state,
         &deployment,
         "scanner",
-        &input,
+        pdf.path(),
         &path,
         "device-upload-1",
         || Ok(()),
@@ -299,7 +297,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
         &state,
         &deployment,
         "scanner",
-        &input,
+        pdf.path(),
         &path,
         "device-upload-1",
         || Ok(()),

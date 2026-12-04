@@ -128,20 +128,20 @@ mod tests {
             crate::tests::signed_in(&state, &deployment.id, &visitor, "owner@example.test");
         let (_, other) =
             crate::tests::signed_in(&state, &deployment.id, &visitor, "other@example.test");
-        let pdf = scratch.0.join("sample.pdf");
-        crate::documents::render(
-            crate::documents::RenderInput {
-                template: "The trail is open.".into(),
-                resources: Default::default(),
-                snapshot: json!({}),
-                typst_version: crate::documents::DEFAULT_TYPST_VERSION.into(),
-            },
-            &pdf,
-            &scratch.0.join("render"),
-        )
-        .await
-        .unwrap();
-        let data = tokio::fs::read(pdf).await.unwrap();
+        let pdf = state
+            .documents
+            .execute(
+                crate::documents::RenderInput {
+                    template: "The trail is open.".into(),
+                    resources: Default::default(),
+                    snapshot: json!({}),
+                    typst_version: crate::documents::DEFAULT_TYPST_VERSION.into(),
+                },
+                tokio::time::Instant::now() + crate::documents::RENDER_TIMEOUT,
+            )
+            .await
+            .unwrap();
+        let data = tokio::fs::read(pdf.path()).await.unwrap();
         let upload = json!({
             "name": "sample.pdf",
             "type": "application/pdf",

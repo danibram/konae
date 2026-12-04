@@ -78,7 +78,7 @@ pub async fn start_locked(
     let schedule_clock = schedule::Clock::from_env(&startup.bind)?;
     let (state, copy_config) = state_from_env(startup, installation, mail_key, own_origins, audit).await?;
     if state.deployments.read().await.values().any(|deployment| crate::modules::is_on(&deployment.modules, "documents")) {
-        crate::documents::require_renderer().await?;
+        state.documents.check().await?;
     }
     let deployments = state.deployments.read().await.values()
         .filter(|deployment| deployment.server.as_ref().is_some_and(|server| !server.manifest.functions.is_empty()))
@@ -246,6 +246,7 @@ async fn state_from_configuration(
         accounts: account_settings,
         functions: Arc::new(functions::runtime::Runtime::from_env()?),
         ocr: crate::ocr::configured(&data_root)?,
+        documents: crate::documents::local_renderer(&data_root),
         dispatcher: Arc::new(execution::Dispatcher::default()),
         otlp,
         audit,
