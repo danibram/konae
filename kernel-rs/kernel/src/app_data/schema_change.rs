@@ -217,6 +217,7 @@ fn configure_schema_change(connection: &Connection) -> Result<()> {
 fn check_published_actions(transaction: &rusqlite::Transaction<'_>, program: &ActionProgram) -> Result<()> {
     transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
     for (name, action) in program.actions.iter().filter(|(_, action)| action.kind != "signal") {
+        crate::actions::search::check_schema(transaction, action, name)?;
         let statement = transaction.prepare(&action.statement).map_err(|error| anyhow::anyhow!("action {name} does not match the deployed schema: {error}"))?;
         if action.kind == "mutation" && statement.column_count() > 0 {
             anyhow::bail!("Action {name} cannot use RETURNING. Mutations return changes and lastInsertId; use a query to read rows.");

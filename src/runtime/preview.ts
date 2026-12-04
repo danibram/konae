@@ -11,6 +11,9 @@ const previewSdk = String.raw`
     return callTool(methods[method], payload || {});
   }
   window.miniapp = {
+    functions: {
+      call: async () => { throw Error('The editor preview does not run Functions. Use konae dev or a Deployment.'); }
+    },
     page: {
       get params() { return {}; },
       url: (path) => {
@@ -28,7 +31,7 @@ const previewSdk = String.raw`
       signOut: () => request('auth.signOut')
     },
     files: {
-      list: () => request('files.list'),
+      list: (options) => request('files.list', { folder: options?.folder }),
       upload: (file, options) => new Promise((resolve, reject) => {
         const visibility = options && options.visibility;
         if (visibility !== undefined && visibility !== 'private' && visibility !== 'public' && visibility !== 'app-users') throw new Error('File visibility must be private or public.');
@@ -39,6 +42,7 @@ const previewSdk = String.raw`
           type: file.type,
           size: file.size,
           dataUrl: reader.result,
+          folder: options?.folder,
           ...(visibility === undefined ? {} : { visibility })
         }).then(resolve, reject);
         reader.readAsDataURL(file);

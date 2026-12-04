@@ -1,3 +1,4 @@
+use super::file_resources::{self, FileResources};
 use super::invocation::{Admission, InvocationConfig};
 use super::trace::{self, TraceBuffer, TraceContext, TraceRecord};
 use super::{Function, invocation as function_data, runtime::RunProgress};
@@ -13,7 +14,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures_util::StreamExt;
-use konae_functions_executor::{Budget, Input, Output, RequestBody};
+use konae_functions_executor::{
+    Budget, Input, InvocationResources, Output, RequestBody,
+    protocol::{DOCUMENTS_RENDER, FILES_OPEN, FILES_SAVE, FILES_SAVE_BEGIN, FILES_SAVE_FINISH, OCR_SCAN},
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_FUNCTION_BODY_BYTES: usize = 100_000_000;
+pub(crate) const MAX_FUNCTION_BODY_BYTES: usize = 100_000_000;
 const MAX_AGGREGATE_PENDING_BODY_BYTES: usize = 8 * 1024 * 1024;
 static FUNCTION_BODY_BUDGET: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
 
@@ -391,10 +395,17 @@ fn failure(status: u16, code: &str, message: &str) -> Response {
     response
 }
 fn executor_failure(code: &str) -> Response {
+    let code = public_executor_code(code);
     let status = match code {
+        "function.operation-forbidden" | file_resources::DESTINATION_REFUSED => 403,
+        "authentication-required" => 401,
+        file_resources::AFTER_ACTION | file_resources::SAVE_CONFLICT => 409,
+        file_resources::INVALID_INPUT => 400,
+        file_resources::LIMIT => 429,
         "deadline_exceeded" | "cancelled" => 504,
         "mutation_outcome_unknown" => 409,
         "function.runner-unavailable"
+        | file_resources::UNAVAILABLE
         | "sandbox_unavailable"
         | "containment_unavailable"
         | "function.capacity"
@@ -415,6 +426,14 @@ fn executor_failure(code: &str) -> Response {
         status,
         code,
         match code {
+            "function.operation-forbidden" => "The function cannot invoke this operation.",
+            "authentication-required" => "authentication-required",
+            file_resources::AFTER_ACTION => "Complete storage, OCR and document rendering before calling Server Actions in this request.",
+            file_resources::SAVE_CONFLICT => "This Files idempotency key already names a different save.",
+            file_resources::DESTINATION_REFUSED => "The app did not authorize this file destination.",
+            file_resources::INVALID_INPUT => "The file name, options or idempotency key are invalid.",
+            file_resources::LIMIT => "The function exceeded its Files limit.",
+            file_resources::UNAVAILABLE => "The function could not access Files.",
             "sandbox_unavailable" => {
                 "The host cannot apply the required OS isolation to function workers."
             }
@@ -431,6 +450,15 @@ fn executor_failure(code: &str) -> Response {
             },
         },
     )
+}
+fn public_executor_code(code: &str) -> &str {
+    match code {
+        "resource_byte_limit" | "resource_message_limit" | "resource_handle_limit" => file_resources::LIMIT,
+        _ => code,
+    }
+}
+fn executor_error_code(error: &anyhow::Error) -> &str {
+    public_executor_code(konae_functions_executor::error_code(error))
 }
 fn outcome(code: &str) -> FunctionOutcome {
     match code {
@@ -641,6 +669,7 @@ async fn http_actor(
 pub(super) enum Trigger<'a> {
     Http,
     Cron { id: &'a str, at: u64, manual: bool },
+    Intake(&'a super::cron::IntakeEvent),
 }
 
 #[derive(Clone)]
@@ -709,6 +738,11 @@ pub(super) async fn invoke(
         None
     };
     let skip_cron = || (StatusCode::NO_CONTENT, axum::Extension(CronSkipped)).into_response();
+    let intake_release_unavailable = || failure(
+        409,
+        "intake.release-unavailable",
+        "The accepted File intake release is unavailable.",
+    );
     let operation = request.extensions().get::<Operation>().cloned();
     let (locks, deployment) = match tokio::time::timeout_at(deadline, async {
         let generation = state.copies.generations.clone().read_owned().await;
@@ -744,6 +778,9 @@ pub(super) async fn invoke(
         }
     };
     let Some(deployment) = deployment else {
+        if matches!(trigger, Trigger::Intake(_)) {
+            return Ok(intake_release_unavailable());
+        }
         if matches!(trigger, Trigger::Cron { .. }) {
             return Ok(skip_cron());
         }
@@ -767,10 +804,22 @@ pub(super) async fn invoke(
             {
                 return Ok(skip_cron());
             }
-            let Some(function) = server.manifest.functions.get(&cron.function).filter(|fn_def| fn_def.access == "scheduled") else {
+            let Some(function) = server.manifest.functions.get(&cron.function).filter(|fn_def| fn_def.access == "scheduled" && fn_def.operations.is_empty()) else {
                 return Ok(skip_cron());
             };
             (cron.function.clone(), function.clone())
+        }
+        Trigger::Intake(event) => {
+            if deployment.artifact_version != event.release_id {
+                return Ok(intake_release_unavailable());
+            }
+            let Some(function) = deployment.server.as_ref()
+                .and_then(|server| server.manifest.functions.get(&event.function))
+                .filter(|function| function.access == "scheduled")
+            else {
+                return Ok(intake_release_unavailable());
+            };
+            (event.function.clone(), function.clone())
         }
     };
     let server_digest = format!(
@@ -800,6 +849,10 @@ pub(super) async fn invoke(
         }
         crate::modules::require_on(&deployment.modules, "functions")
             .map_err(|refused| crate::refusal_error(&refused))?;
+        if matches!(trigger, Trigger::Intake(_)) {
+            crate::modules::require_on(&deployment.modules, "file-intake")
+                .map_err(|refused| crate::refusal_error(&refused))?;
+        }
         let actor_id = match trigger {
             Trigger::Http => {
                 let peer = request.extensions()
@@ -807,7 +860,7 @@ pub(super) async fn invoke(
                     .map(|value| value.0);
                 http_actor(state, &deployment, &function, request.method(), request.headers(), peer).await?
             }
-            Trigger::Cron { .. } => None,
+            Trigger::Cron { .. } | Trigger::Intake(_) => None,
         };
         if request
             .headers()
@@ -849,6 +902,25 @@ pub(super) async fn invoke(
         if has_data {
             crate::modules::require_on(&deployment.modules, "actions")
                 .map_err(|refused| crate::refusal_error(&refused))?;
+        }
+        for operation in &function.operations {
+            if !(matches!(trigger, Trigger::Http)
+                || matches!(trigger, Trigger::Intake(_)) && operation == OCR_SCAN)
+            {
+                return Err(executor_failure("function.operation-forbidden"));
+            }
+            let module = match operation.as_str() {
+                FILES_OPEN | FILES_SAVE => "files",
+                OCR_SCAN => "ocr",
+                DOCUMENTS_RENDER => "documents",
+                _ => return Err(executor_failure("function.operation-forbidden")),
+            };
+            crate::modules::check_requires(
+                "functions",
+                module,
+                crate::modules::is_on(&deployment.modules, module),
+            )
+            .map_err(|refused| crate::refusal_error(&refused))?;
         }
         if has_data && method == "POST" {
             let key = key
@@ -902,7 +974,7 @@ pub(super) async fn invoke(
                 .map_err(|code| executor_failure(&code))?
         };
         let (body, body_pump) = match trigger {
-            Trigger::Http => {
+            Trigger::Http | Trigger::Intake(_) => {
                 let (body, pump) = start_body_pump(request_body.unwrap(), budget.clone());
                 (body, Some(pump))
             }
@@ -915,6 +987,7 @@ pub(super) async fn invoke(
                 "The published actions cannot be read.",
             )
         })?);
+        let operations = function.operations.clone();
         let config = InvocationConfig {
             app_id: deployment.id.clone(),
             release_id: deployment.artifact_version.clone(),
@@ -937,6 +1010,7 @@ pub(super) async fn invoke(
             body: Vec::new(),
             body_len: 0,
             actor: actor_id.unwrap_or_default(),
+            operations,
         };
         Ok(Prepared::Run(PreparedRun {
             lease,
@@ -970,6 +1044,10 @@ pub(super) async fn invoke(
             body_pump,
         }))) => {
             let _body_pump = body_pump;
+            let intake = match trigger {
+                Trigger::Intake(event) => Some(event.clone()),
+                _ => None,
+            };
             let request_method = input.method.clone();
             let progress = lease.progress();
             let state = state.clone();
@@ -1023,20 +1101,55 @@ pub(super) async fn invoke(
                 let mut native_failure = None;
                 let mut invocation = None;
                 let mut replayed = None;
+                let granted = |operation| config.function.operations.iter().any(|grant| grant == operation);
+                let files_open = granted(FILES_OPEN);
+                let files_save = granted(FILES_SAVE);
+                let ocr_scan = granted(OCR_SCAN);
+                let documents_render = granted(DOCUMENTS_RENDER);
+                let authenticated_post = request_method == "POST" && config.function.access == "authenticated";
+                let actor = config.actor.clone();
+                let files = FileResources::new(&state, &deployment, actor.as_deref(), authenticated_post, &budget);
                 let mut config = Some(config);
                 let mut ipc_sequence = 0u16;
                 let request_body: Arc<dyn konae_functions_executor::RequestBody> = body.clone();
                 let action_body = body.clone();
                 let action_trace = worker_trace.clone();
                 let handler_started = Instant::now();
-                let run = lease.run_stream(&name, &bundles, input, request_body, &budget, &mut |operation, args| {
+                let resources = (files_open || files_save || documents_render).then_some(&files as &dyn InvocationResources);
+                let run = lease.run_stream(&name, &bundles, input, request_body, resources, &budget, &mut |operation, args| {
                     ipc_sequence = ipc_sequence.saturating_add(1);
+                    match operation {
+                        FILES_OPEN if files_open => {
+                            let _phase = action_trace.phase("konae.function.files_open");
+                            return files.open(args);
+                        }
+                        FILES_SAVE_BEGIN if files_save => {
+                            let _phase = action_trace.phase("konae.function.files_save_begin");
+                            return files.begin_save(args);
+                        }
+                        FILES_SAVE_FINISH if files_save => {
+                            let _phase = action_trace.phase("konae.function.files_save_finish");
+                            return files.finish_save(args);
+                        }
+                        OCR_SCAN if ocr_scan => {
+                            let _phase = action_trace.phase("konae.function.ocr_scan");
+                            return match &intake {
+                                Some(event) => files.scan_intake(event, args),
+                                None => files.scan(args),
+                            };
+                        }
+                        DOCUMENTS_RENDER if documents_render => {
+                            let _phase = action_trace.phase("konae.function.documents_render");
+                            return files.render(args);
+                        }
+                        _ => {}
+                    }
                     if operation != "action" {
                         let _ = action_trace.push(TraceRecord { parent: Some(0), name: "konae.action", start_us: action_trace.elapsed_us(), duration_us: 0,
                             action_name: Some("<unknown>"), origin: Some("function"), sequence: Some(ipc_sequence), rows_read: None, rows_written: None, reply_bytes: None, sqlite_us: None, error_code: Some("function.operation-forbidden".into()) });
                         return Err("function.operation-forbidden".into());
                     }
-                    if request_method == "POST" && !action_body.complete() {
+                    if request_method == "POST" && intake.is_none() && !action_body.complete() {
                         let error = function_data::Failure {
                             code: "function.request-body-incomplete",
                             message: "Consume the complete request body before calling a Server Action.".into(),
@@ -1048,7 +1161,8 @@ pub(super) async fn invoke(
                     }
                     if invocation.is_none() {
                         let (body_len, body_digest) = if request_method == "POST" {
-                            let Some(summary) = action_body.summary() else {
+                            let Some(summary) = intake.as_ref().and_then(|event| event.body_summary())
+                                .or_else(|| action_body.summary()) else {
                                 return Err("worker_protocol_error".into());
                             };
                             summary
@@ -1072,6 +1186,12 @@ pub(super) async fn invoke(
                             }
                         };
                         if config.database.is_some() {
+                            if (resources.is_some() || ocr_scan)
+                                && (config.method == "POST" || state.app_recovery.protects(&deployment.id))
+                            {
+                                // Protected apps take the app database lock exclusively even for a query.
+                                files.close_before_actions();
+                            }
                             match ActionResources::in_worker(&state, &deployment.id, &config.method, &budget, &action_trace) {
                                 Ok(resources) => action_resources = Some(resources),
                                 Err(code) => {
@@ -1152,7 +1272,7 @@ pub(super) async fn invoke(
                         .output
                         .as_ref()
                         .err()
-                        .map(|error| konae_functions_executor::error_code(error)),
+                        .map(executor_error_code),
                 });
                 if run.cold {
                     let _ = action_trace.push(TraceRecord {
@@ -1175,7 +1295,13 @@ pub(super) async fn invoke(
                 }
                 let _admission = lease.take_admission();
                 drop(lease);
-                let ingress = body.drain();
+                let ingress = body.drain().and_then(|()| {
+                    if intake.as_ref().is_some_and(|event| body.summary() != event.body_summary()) {
+                        Err("invalid_body".into())
+                    } else {
+                        Ok(())
+                    }
+                });
                 if let Err(code) = ingress {
                     let (status, message) = match code.as_str() {
                         "body_too_large" => (413, "The function request exceeds 100000000 bytes."),
@@ -1213,9 +1339,7 @@ pub(super) async fn invoke(
                         .map(|error| error.code.to_owned())
                         .or_else(|| {
                             Some(budget.failure_code().map(str::to_owned).unwrap_or_else(|| {
-                                konae_functions_executor::error_code(
-                                    run.output.as_ref().unwrap_err(),
-                                )
+                                executor_error_code(run.output.as_ref().unwrap_err())
                                 .to_owned()
                             }))
                         });
@@ -1226,7 +1350,7 @@ pub(super) async fn invoke(
                         )
                     } else {
                         let code = budget.failure_code().map(str::to_owned).unwrap_or_else(|| {
-                            konae_functions_executor::error_code(run.output.as_ref().unwrap_err())
+                            executor_error_code(run.output.as_ref().unwrap_err())
                                 .to_owned()
                         });
                         (executor_failure(&code), outcome(&code))
@@ -1346,7 +1470,7 @@ pub(super) async fn invoke(
                         } else {
                             let code =
                                 budget.failure_code().map(str::to_owned).unwrap_or_else(|| {
-                                    konae_functions_executor::error_code(&error).to_owned()
+                                    executor_error_code(&error).to_owned()
                                 });
                             failure_code = Some(code.clone());
                             failure_detail =

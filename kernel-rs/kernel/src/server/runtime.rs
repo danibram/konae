@@ -231,6 +231,7 @@ async fn receive_direct_upload(
         name: transfer["name"].as_str(),
         content_type: transfer["type"].as_str(),
         visibility: transfer["visibility"].as_str(),
+        folder: transfer["folder"].as_str(),
     };
     let result = match files::upload_body(state, deployment, actor, upload, body, (id, size, sha256)).await {
         Ok(result) => result,
@@ -473,7 +474,7 @@ pub fn runtime_tools() -> Vec<Value> {
         tool(
             "files_list",
             "List files visible to the current actor. The app-users policy shares all files with users signed in to this app.",
-            json!({}),
+            json!({"folder":{"type":"string"}}),
             &[],
             true,
         ),
@@ -487,7 +488,7 @@ pub fn runtime_tools() -> Vec<Value> {
         tool(
             "files_upload",
             "Save a completed file transfer. Omit visibility to use the app policy, which defaults to private to the uploader.",
-            json!({"transferId":{"type":"string"},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]}}),
+            json!({"transferId":{"type":"string"},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]},"folder":{"type":"string"}}),
             &["transferId", "name"],
             false,
         ),
@@ -611,7 +612,7 @@ pub fn transfer_tools(runtime: bool) -> Vec<Value> {
             } else {
                 "Start a size-bounded upload with an expected SHA-256 checksum. An upload is at most 32 MiB unless it names a component of an export, which may be as large as that component's quota."
             },
-            json!({"size":{"type":"integer","minimum":1},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"projectId":{"type":"string"},"component":{"type":"string","enum":crate::package::component_names()},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]}}),
+            json!({"size":{"type":"integer","minimum":1},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"projectId":{"type":"string"},"component":{"type":"string","enum":crate::package::component_names()},"name":{"type":"string"},"type":{"type":"string"},"visibility":{"type":"string","enum":["private","public","app-users"]},"folder":{"type":"string"}}),
             &["size", "sha256"],
             false,
         ),
@@ -737,7 +738,7 @@ pub async fn runtime_call(
         }
         "auth_logout" => response_value(logout(State(state.clone()), headers.clone()).await).await,
         "actions_invoke" => runtime_action(state, headers, &a, None).await.0,
-        "files_list" => response_value(files::list_files(State(state.clone()), headers.clone()).await).await,
+        "files_list" => response_value(files::list_files_in(state, headers, a["folder"].as_str()).await).await,
         "files_read" => {
             let mut whole = headers.clone();
             whole.remove(header::RANGE);
@@ -781,6 +782,7 @@ pub async fn runtime_call(
                 name: a["name"].as_str(),
                 content_type: a.get("type").and_then(Value::as_str),
                 visibility: a.get("visibility").and_then(Value::as_str),
+                folder: a["folder"].as_str(),
             };
             let source = transfer_path(state, id)?;
             let mut result =
@@ -958,7 +960,7 @@ mod tests {
             let upload = call(
                 1,
                 "transfer_begin",
-                json!({"size":size,"sha256":sha256,"name":"lab.jpg","type":"image/jpeg"}),
+                json!({"size":size,"sha256":sha256,"name":"lab.jpg","type":"image/jpeg","folder":"patients/p-42"}),
             )
             .await;
             let upload_url = format!("http://{address}{}", upload["uploadUrl"].as_str().unwrap());
@@ -972,6 +974,10 @@ mod tests {
             assert!(put.status().is_success());
             let result: serde_json::Value = put.json().await.unwrap();
             let file_id = result["result"]["id"].as_str().unwrap();
+            assert_eq!(result["result"]["folder"], "patients/p-42");
+            let folder = call(2, "files_list", json!({"folder":"patients/p-42"})).await;
+            assert!(folder.as_array().unwrap().iter().any(|file| file["id"] == file_id));
+            assert_eq!(call(3, "files_list", json!({"folder":"patients"})).await, json!([]));
             println!(
                 "direct upload {size} bytes: 2 HTTP requests, {:?}",
                 started.elapsed()
@@ -1002,9 +1008,10 @@ mod tests {
             let saved = call(
                 11,
                 "files_upload",
-                json!({"transferId":transfer["transferId"],"name":"lab.jpg","type":"image/jpeg"}),
+                json!({"transferId":transfer["transferId"],"name":"lab.jpg","type":"image/jpeg","folder":"archive"}),
             )
             .await;
+            assert_eq!(saved["folder"], "archive");
             call(
                 12,
                 "transfer_cancel",
@@ -1045,6 +1052,17 @@ mod tests {
             "cookie",
             format!("{}={}", crate::app_cookie_name(&state, &deployment.id, &headers), other_session.token).parse().unwrap(),
         );
+        let other_list = client.post(&endpoint).headers(other_headers.clone())
+            .json(&tool_call(19, "files_list", json!({"folder":"patients/p-42"})))
+            .send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert_eq!(other_list["result"]["structuredContent"]["result"], json!([]));
+        let invalid = client.post(&endpoint).headers(base_headers())
+            .json(&tool_call(18, "transfer_begin", json!({
+                "size": bytes.len(), "sha256": crate::digest(bytes), "name": "invalid.jpg", "folder": "patients/../archive"
+            })))
+            .send().await.unwrap().json::<serde_json::Value>().await.unwrap();
+        assert_eq!(invalid["result"]["isError"], true, "{invalid}");
+        assert!(invalid.to_string().contains(crate::files::INVALID_FOLDER), "{invalid}");
         let refused = client.put(&upload_url).headers(other_headers).body(bytes.to_vec()).send().await.unwrap();
         assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
         let accepted = client.put(&upload_url).headers(base_headers()).body(bytes.to_vec()).send().await.unwrap();

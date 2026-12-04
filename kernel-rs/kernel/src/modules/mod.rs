@@ -684,6 +684,10 @@ fn published_app_uses_module(root: &std::path::Path, settings: &Settings, deploy
     let id = &settings.id;
     let released_manifest = deployment.map(|app| &app.manifest).or_else(|| settings.released.as_ref().map(|release| &release.manifest));
     if crate::functions::published_use(root, id, module) { return true; }
+    if matches!(module, "files" | "actions" | "auth")
+        && released_manifest.is_some_and(crate::files::manifest_uses_destinations) {
+        return true;
+    }
     match module {
         "files" => uses_files(root, id, state) || released_manifest.is_some_and(crate::ftps_declaration::manifest_uses_member),
         "auth" => {
@@ -1068,7 +1072,7 @@ mod tests {
     #[test]
     fn only_modules_with_switches_have_default_state() {
         let modules = defaults();
-        assert_eq!(modules.keys().map(String::as_str).collect::<Vec<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "seo"]);
+        assert_eq!(modules.keys().map(String::as_str).collect::<Vec<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "ocr", "seo"]);
         assert!(modules.values().all(|state| state["on"] == false));
         let mut partial = BTreeMap::from([("seo".to_owned(), json!({"on":true,"canonical":"path","image":null}))]);
         complete(&mut partial);

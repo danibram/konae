@@ -6,10 +6,11 @@ import { createCapsuleValidator } from "./gate";
 const sql = initSqlJs();
 const gate = createCapsuleValidator(() => sql);
 
-for (const fixture of cases.filter((fixture) => "code" in fixture)) test(`Gate functions parity: ${fixture.name}`, async () => {
+for (const fixture of cases) test(`Gate functions parity: ${fixture.name}`, async () => {
   const files = { ...Object.fromEntries(fixture.files.map((path) => [path, 'throw Error("must not execute"); export function handle() {}'])), "functions.json": fixture.source, "actions.json": JSON.stringify({ version: 1, actions: fixture.actions }) };
   const result = await gate.validate(files, { state: "absent" }, { modules: fixture.modules, staticPaths: fixture.staticPaths });
-  expect(result.errors[0]).toMatchObject({ code: fixture.code, message: fixture.message });
+  if ("code" in fixture) expect(result.errors[0]).toMatchObject({ code: fixture.code, message: fixture.message });
+  else expect(result.ok).toBe(true);
 });
 
 test("Gate reports server preview absence without executing top-level source", async () => {
@@ -69,7 +70,7 @@ for (const fixture of artifactCases.filter((item) => item.gate !== false)) test(
     "functions.json": fixture.source,
     ...Object.fromEntries(Object.values(declared.functions).map((fn) => [fn.entry, 'throw Error("must not execute"); export function handle() {}'])),
   } : {};
-  const result = await gate.validate(files, { state: "absent" }, { modules: { functions: { on: true }, auth: { on: true }, actions: { on: true } }, serverArtifact: fixture.artifact });
+  const result = await gate.validate(files, { state: "absent" }, { modules: { functions: { on: true }, auth: { on: true }, actions: { on: true }, files: { on: true } }, serverArtifact: fixture.artifact });
   if (fixture.ok) expect(result.ok).toBe(true);
   else expect(result.errors[0]).toMatchObject({ code: fixture.code, message: fixture.message });
 });

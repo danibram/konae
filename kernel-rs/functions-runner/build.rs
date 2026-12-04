@@ -28,9 +28,36 @@ fn op_worker_body_read(
     Err(JsErrorBox::generic("snapshot_op_unavailable"))
 }
 
+#[op2]
+#[serde]
+fn op_worker_resource(
+    _state: &mut OpState,
+    #[serde] _capability: Capability,
+    _handle: u32,
+    #[number] _maximum: usize,
+) -> Result<serde_json::Value, JsErrorBox> {
+    Err(JsErrorBox::generic("snapshot_op_unavailable"))
+}
+
+#[op2]
+fn op_worker_resource_write(
+    _state: &mut OpState,
+    #[serde] _capability: Capability,
+    _handle: u32,
+    #[buffer] _bytes: &[u8],
+) -> Result<(), JsErrorBox> {
+    Err(JsErrorBox::generic("snapshot_op_unavailable"))
+}
+
 deno_core::extension!(
     functions_bridge,
-    ops = [op_worker_call, op_worker_failure, op_worker_body_read]
+    ops = [
+        op_worker_call,
+        op_worker_failure,
+        op_worker_body_read,
+        op_worker_resource,
+        op_worker_resource_write
+    ]
 );
 
 fn main() {
@@ -60,6 +87,13 @@ fn main() {
                 let bootstrap_source = include_str!("src/bootstrap.js")
                     .replace("delete globalThis.Deno;", "")
                     .replace("delete globalThis.__bootstrap;", "");
+                let module_clients =
+                    include_str!("../functions-runner-wasm/guest/module-clients.js").replace(
+                        "export function attachModuleClients",
+                        "function attachModuleClients",
+                    );
+                let bootstrap_source =
+                    format!("(() => {{\n{module_clients}\nreturn {bootstrap_source};\n}})()");
                 let bootstrap = runtime
                     .execute_script("worker:bootstrap", bootstrap_source)
                     .expect("execute runner bootstrap");
@@ -81,4 +115,5 @@ fn main() {
     fs::write(out.join("startup_snapshot.bin"), snapshot.output)
         .expect("write runner startup snapshot");
     println!("cargo:rerun-if-changed=src/bootstrap.js");
+    println!("cargo:rerun-if-changed=../functions-runner-wasm/guest/module-clients.js");
 }

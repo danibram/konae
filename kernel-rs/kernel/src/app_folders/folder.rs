@@ -135,6 +135,16 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     } else {
         None
     };
+    let destinations_source = if candidate_sources || rebuilt || fresh_sources {
+        let source = optional_text(&sources.join(crate::files::DECLARATION_FILE)).await?;
+        if source.is_some() {
+            crate::files::require_destination_modules(&settings.modules)?;
+        }
+        crate::files::pin_destinations(&mut manifest, source.as_deref(), &program)?;
+        source
+    } else {
+        None
+    };
     let visibility = if candidate_sources || rebuilt { settings.visibility.as_str() } else { released.as_ref().map(|snapshot| snapshot.visibility.as_str()).unwrap_or(&settings.visibility) };
     if let Some(object) = manifest.as_object_mut() {
         object.insert("visibility".into(), Value::String(visibility.to_owned()));
@@ -154,6 +164,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
                 if let Some(document) = &schema_transforms { files.insert("schema-transforms.json".to_owned(), document.clone()); }
                 if let Some(source) = intake_source { files.insert(crate::file_intake::DECLARATION_FILE.to_owned(), source); }
                 if let Some(source) = ftps_source { files.insert(crate::ftps_declaration::DECLARATION_FILE.to_owned(), source); }
+                if let Some(source) = destinations_source { files.insert(crate::files::DECLARATION_FILE.to_owned(), source); }
                 if candidate_sources || rebuilt || fresh_sources {
                     let function_source = optional_text(&sources.join("functions.json")).await?;
                     let cron_source = optional_text(&sources.join("crons.json")).await?;
@@ -757,9 +768,10 @@ mod tests {
         assert_eq!(listed["modules"]["actions"]["state"]["on"], false);
         let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(layout::settings(&root, "app_legacy_modules")).unwrap()).unwrap();
         assert_eq!(rewritten["modules"]["files"]["on"], false);
-        assert_eq!(rewritten["modules"].as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "seo"].into());
+        assert_eq!(rewritten["modules"].as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "ocr", "seo"].into());
         assert!(!layout::database(&root, "app_legacy_modules").exists());
         assert_eq!(rewritten["modules"]["seo"]["on"], false);
+        assert_eq!(rewritten["modules"]["ocr"]["on"], false);
         std::fs::remove_dir_all(root).unwrap();
     }
 

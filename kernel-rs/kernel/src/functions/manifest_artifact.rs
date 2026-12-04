@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use anyhow::Result;
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
@@ -49,6 +49,12 @@ impl Manifest {
         if self.functions.values().any(|function| !function.actions.is_empty()) {
             crate::modules::check_requires("functions", "actions", crate::modules::is_on(modules, "actions"))?;
         }
+        for (name, function) in &self.functions {
+            for operation in &function.operations {
+                let required = &check_operation(operation, name, &function.access, &function.methods)?.module;
+                crate::modules::check_requires("functions", required, crate::modules::is_on(modules, required))?;
+            }
+        }
         Ok(())
     }
 }
@@ -69,7 +75,30 @@ pub struct Function {
     pub methods: Vec<String>,
     pub access: String,
     pub actions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) client: Option<FunctionClient>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FunctionClient {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    method: Option<String>,
+    input: ClientFields,
+    responses: BTreeMap<String, Option<ClientFields>>,
+}
+
+type ClientFields = BTreeMap<String, ClientField>;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum ClientField {
+    String,
+    Number,
+    Boolean,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerArtifact {
@@ -108,6 +137,90 @@ fn mount_path(path: &str) -> bool {
 pub fn overlaps(a: &str, b: &str) -> bool {
     a == b || a.strip_prefix(b).is_some_and(|tail| tail.starts_with('/')) || b.strip_prefix(a).is_some_and(|tail| tail.starts_with('/'))
 }
+
+#[derive(Deserialize)]
+struct Operation {
+    module: String,
+    triggers: Vec<String>,
+    #[serde(default)]
+    authenticated: bool,
+    method: Option<String>,
+}
+
+fn operation_contract() -> &'static BTreeMap<String, Operation> {
+    #[derive(Deserialize)]
+    struct Contract {
+        operations: BTreeMap<String, Operation>,
+    }
+
+    static CONTRACT: OnceLock<Contract> = OnceLock::new();
+    &CONTRACT.get_or_init(|| serde_json::from_str(include_str!("../function-operations.json"))
+        .expect("function-operations.json contains Function operation contracts")).operations
+}
+
+fn check_operation(operation: &str, name: &str, access: &str, methods: &[String]) -> Checked<&'static Operation> {
+    let contract = operation_contract().get(operation)
+        .ok_or_else(|| refuse("function.operation-unknown", format!("Function {name} names unknown operation {operation}.")))?;
+    let trigger = match access {
+        "scheduled" if contract.triggers.iter().any(|trigger| trigger == "intake") => "intake",
+        "scheduled" => "scheduled",
+        _ => "http",
+    };
+    if !contract.triggers.iter().any(|allowed| allowed == trigger) {
+        return Err(refuse("function.operation-trigger", format!("Function {name} cannot use operation {operation} with the {trigger} trigger.")));
+    }
+    if trigger == "http" && contract.authenticated && access != "authenticated" {
+        return Err(refuse("function.operation-access", format!("Function {name} must use authenticated access for operation {operation}.")));
+    }
+    if let Some(method) = &contract.method
+        && !methods.contains(method)
+    {
+        return Err(refuse("function.operation-method", format!("Function {name} must allow {method} for operation {operation}.")));
+    }
+    Ok(contract)
+}
+
+fn read_operations(value: Option<&Value>, name: &str, access: &str, methods: &[String]) -> Checked<Vec<String>> {
+    let Some(value) = value else { return Ok(Vec::new()); };
+    let invalid = || refuse("function.operations-invalid", format!("Function {name} operations must be an array of unique operation names."));
+    let entries = value.as_array().ok_or_else(invalid)?;
+    let mut operations = BTreeSet::new();
+    for entry in entries {
+        if !entry.as_str().is_some_and(|operation| !operation.is_empty() && operations.insert(operation)) {
+            return Err(invalid());
+        }
+    }
+    for operation in &operations {
+        check_operation(operation, name, access, methods)?;
+    }
+    Ok(operations.into_iter().map(str::to_owned).collect())
+}
+
+fn read_client(value: Option<&Value>, name: &str, access: &str, methods: &[String]) -> Checked<Option<FunctionClient>> {
+    let Some(value) = value else { return Ok(None) };
+    let invalid = || refuse("function.client-invalid", format!("Function {name} client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205."));
+    let valid_method = value.get("method").map_or(methods.len() == 1, |method| {
+        method.as_str().is_some_and(|method| methods.iter().any(|allowed| allowed == method))
+    });
+    if access == "scheduled" || !valid_method {
+        return Err(invalid());
+    }
+    let client: FunctionClient = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    if !client.input.keys().all(|field| identifier(field))
+        || client.responses.is_empty()
+        || !client.responses.iter().all(|(status, fields)| {
+            status.len() == 3 && status.starts_with('2') && status.bytes().all(|byte| byte.is_ascii_digit())
+                && match fields {
+                    None => matches!(status.as_str(), "204" | "205"),
+                    Some(fields) => !matches!(status.as_str(), "204" | "205") && fields.keys().all(|field| identifier(field)),
+                }
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(Some(client))
+}
+
 pub fn read(source: &str) -> Checked<Manifest> {
     let value: Value = serde_json::from_str(source).map_err(|_| refuse("function.invalid", "functions.json must be a JSON object with version 1 and a functions object."))?;
     if !value.is_object() || value["version"] != 1 || !value["functions"].is_object() {
@@ -120,7 +233,7 @@ pub fn read(source: &str) -> Checked<Manifest> {
     for (name, value) in declarations {
         if !identifier(name) { return Err(refuse("function.name-invalid", format!("Function {name} must have a name of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter."))); }
         if !value.is_object() { return Err(refuse("function.definition-invalid", format!("Function {name} must be an object."))); }
-        keys(value, &["entry", "mount", "methods", "access", "actions"], &format!("Function {name}"))?;
+        keys(value, &["entry", "mount", "methods", "access", "actions", "operations", "client"], &format!("Function {name}"))?;
         let entry = value["entry"].as_str().unwrap_or("");
         if !entry_path(entry) { return Err(refuse("function.entry-invalid", format!("Function {name} entry must name a .ts, .js, .mts or .mjs file under functions/."))); }
         let access = value.get("access").map_or(Some("authenticated"), Value::as_str).unwrap_or("");
@@ -156,7 +269,10 @@ pub fn read(source: &str) -> Checked<Manifest> {
                 seen.into_iter().map(str::to_owned).collect()
             }
         };
-        functions.insert(name.clone(), Function { entry: entry.into(), mount: mount.into(), methods: methods.into_iter().map(str::to_owned).collect(), access: access.into(), actions });
+        let methods: Vec<String> = methods.into_iter().map(str::to_owned).collect();
+        let operations = read_operations(value.get("operations"), name, access, &methods)?;
+        let client = read_client(value.get("client"), name, access, &methods)?;
+        functions.insert(name.clone(), Function { entry: entry.into(), mount: mount.into(), methods, access: access.into(), actions, operations, client });
     }
     let manifest = Manifest { version: 1, functions, crons: Arc::default() };
     check_manifest_size(&manifest)?;
@@ -487,7 +603,17 @@ pub async fn stage(root: &Path, artifact: Option<&ServerArtifact>) -> Result<()>
 pub fn published_use(root: &Path, id: &str, module: &str) -> bool {
     let settings = crate::Settings::read(root, id).ok();
     let Some(published) = settings.and_then(|s| s.released).and_then(|s| s.server) else { return false };
-    published.manifest.functions.values().any(|f| match module { "functions" => true, "auth" => f.access == "authenticated", "actions" => !f.actions.is_empty(), _ => false })
+    published.manifest.functions.values().any(|function| {
+        let legacy_use = match module {
+            "functions" => true,
+            "auth" => function.access == "authenticated",
+            "actions" => !function.actions.is_empty(),
+            _ => false,
+        };
+        legacy_use || function.operations.iter().any(|operation| {
+            operation_contract().get(operation).is_some_and(|contract| contract.module == module)
+        })
+    })
 }
 
 
@@ -567,7 +693,7 @@ pub(crate) mod tests {
                 files.insert(entry.clone(), case["source"].as_str().unwrap().to_owned());
                 if let Some(helper) = case["helper"].as_str() { files.insert("functions/helper.js".into(), helper.to_owned()); }
             }
-            let manifest = Manifest { version: 1, crons: Default::default(), functions: BTreeMap::from([("test".into(), Function { entry, mount: "/api/test".into(), methods: vec!["GET".into()], access: "anonymous".into(), actions: vec![] })]) };
+            let manifest = Manifest { version: 1, crons: Default::default(), functions: BTreeMap::from([("test".into(), Function { entry, mount: "/api/test".into(), methods: vec!["GET".into()], access: "anonymous".into(), actions: vec![], operations: vec![], client: None })]) };
             let result = validate_function_sources(&manifest, &files);
             if let Some(module) = case["module"].as_str() {
                 let error = result.unwrap_err();

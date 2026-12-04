@@ -122,7 +122,8 @@ Turn on `functions`, `auth` and `actions`. Save this declaration as `app/functio
 Save the handler as `app/functions/import.ts`.
 
 ```ts
-import { actions, type FunctionContext } from "konae:actions";
+import type { FunctionContext } from "konae:functions";
+import { actions } from "konae:actions";
 
 export async function handle(request: Request, context: FunctionContext<"import">) {
 	const titles = (await request.text()).split("\n").map((line) => line.trim()).filter(Boolean);
@@ -137,7 +138,7 @@ export async function handle(request: Request, context: FunctionContext<"import"
 }
 ```
 
-The Kernel binds `tasks.add` to the signed-in user and commits the rows together after a successful response. Send an `Idempotency-Key` with the POST. If you lose the response, repeat the same request with the same key. If the rows committed, the Kernel answers `409 idempotency_replay`. [Function transactions and retries](./functions.md#transactions-and-retries)
+The Kernel binds `tasks.add` to the signed-in user and commits the rows together after a successful response. Send an `Idempotency-Key` with the POST. If you lose the response, repeat the same request with the same key. If the rows committed, the Kernel answers `409 idempotency_replay`. [Function transactions and retries](./functions.md#what-each-await-guarantees)
 
 ## Run work on a timer: schedule or cron
 

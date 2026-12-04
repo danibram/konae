@@ -132,18 +132,20 @@ fn validate_release_inner(
                 && path != "mcp"
                 && path != "server" && !path.starts_with("server/")
                 && path != "functions" && !path.starts_with("functions/")
-                && (path != "crons.json" || !input.project.files.contains_key("crons.json")),
+                && (path != "crons.json" || !input.project.files.contains_key("crons.json"))
+                && (path != crate::files::DECLARATION_FILE || !input.project.files.contains_key(path)),
             "Invalid or reserved artifact path."
         );
     }
     let artifact_files = crate::artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
-    let uses_files = crate::modules::artifact_uses_files(artifact_files.values().map(Vec::as_slice))
+    let destinations = input.project.files.get(crate::files::DECLARATION_FILE).map(String::as_str);
+    let uses_files = destinations.is_some() || crate::modules::artifact_uses_files(artifact_files.values().map(Vec::as_slice))
         || crate::modules::sources_use_files(input.project.files.values().map(String::as_bytes))
         || input.project.manifest["fileAccess"] == "app-users";
-    let uses_auth = crate::modules::sources_use_auth(input.project.files.values().map(String::as_bytes))
+    let uses_auth = destinations.is_some() || crate::modules::sources_use_auth(input.project.files.values().map(String::as_bytes))
         || crate::modules::artifact_uses_auth(artifact_files.values().map(Vec::as_slice));
     let action_files = input.project.files.iter().map(|(name, text)| (name.as_str(), text.as_bytes())).collect::<Vec<_>>();
-    let uses_actions = crate::modules::named_sources_use_actions(action_files.iter().copied());
+    let uses_actions = destinations.is_some() || crate::modules::named_sources_use_actions(action_files.iter().copied());
     let uses_http = crate::modules::sources_use_http(action_files.iter().copied());
     let uses_calls = crate::modules::sources_use_calls(action_files.iter().copied());
     let intake_source = input.project.files.get(crate::file_intake::DECLARATION_FILE);
@@ -205,9 +207,14 @@ fn validate_release_inner(
         if used { crate::modules::require_on(&candidate_modules, &module).map_err(anyhow::Error::new)?; }
     }
     let program = crate::action_shape::read(actions_source)?;
+    if let Some(source) = destinations {
+        crate::files::require_destination_modules(&candidate_modules)?;
+        crate::files::pin_destinations(&mut json!({}), Some(source), &program)?;
+    }
     if let Some(raw) = intake_source {
         let declaration = crate::file_intake::validate_declaration(raw)?;
         crate::file_intake::validate_consumers(&declaration, &program)?;
+        crate::file_intake::validate_function_consumers(&declaration, functions.as_ref(), ftps_declaration.as_ref())?;
     }
     if input.visibility != "public" && !crate::modules::is_on(&candidate_modules, "auth") {
         return Err(anyhow::Error::new(crate::modules::check_private_auth(false).unwrap_err()));

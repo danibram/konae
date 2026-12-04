@@ -528,15 +528,19 @@ A trusted proxy must append the address it received the request from to `X-Forwa
 
 Each app database is capped at 256 MiB and each identity database at 64 MiB. Writes past that fail with "database or disk is full".
 
-## Configure Documents, FTPS and App MCP
+## Configure Documents, OCR, FTPS and App MCP
 
 - [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
+- [OCR](./functions.md#compose-files-ocr-and-documents) uses Poppler and Tesseract. The images include English and Spanish language data. For native installations, set `KONAE_OCR_PDFINFO_BIN`, `KONAE_OCR_PDFTOTEXT_BIN`, `KONAE_OCR_PDFTOPPM_BIN` or `KONAE_OCR_TESSERACT_BIN` to override the corresponding executable. `KONAE_OCR_LANGUAGES` defaults to `eng`. Combine installed languages with `+`, such as `spa+eng`.
+- [Email intake](./file-intake.md#receive-email-attachments) maps IMAP mailboxes to published File intake sources. Keep the receiver settings and passwords in the installation's private `email-intake.json`.
 - [FTP / FTPS](./ftps.md) reads listener and TLS settings from `$KONAE_DATA_DIR/ftp.json`. The operator exposes the control port and the full passive range. Publish the app to apply destinations in `app/ftp.json`. Credential changes take effect on the running listener. Enable `allowPlainFtp` only for destinations that declare `transport: "plain-allowed"`. Omit both TLS files for an FTP-only listener, or configure both for FTPS. Existing credentials bound to File intake still require TLS.
 - [App MCP](./mcp-app-tools.md#connect-an-external-client) reads public client registrations from `mcp-app-clients.json` in `KONAE_DATA_DIR`. Each app user signs in and grants specific Action tools.
 
 ## Function workers
 
 ### TypeScript function workers
+
+The repository integration tests use `KONAE_TEST_FUNCTION_WORKER` to name the runner executable they exercise.
 
 The product images package both runners and the matching Wasm preparer. StarlingMonkey is the default. Set `KONAE_FUNCTIONS_RUNNER_KIND=deno` to select deno_core. If the installation sets `KONAE_FUNCTIONS_RUNNER` explicitly, update that path when you switch engines.
 

@@ -127,6 +127,128 @@ test("CLI and folder builds check imports of a declared Function without relying
   expect(narrowConfig.stderr).toContain("TS2322");
 });
 
+test("all builders accept the canonical type and the legacy helper and preserve a Files grant", async () => {
+  const root = await folder();
+  const manifest = JSON.parse(source);
+  manifest.functions.orders.operations = ["files.open"];
+  await writeFile(path.join(root, "app/functions.json"), JSON.stringify(manifest));
+  const settings = JSON.parse(await readFile(path.join(root, "konae.json"), "utf8"));
+  settings.modules.files = { on: true };
+  await writeFile(path.join(root, "konae.json"), JSON.stringify(settings));
+  const handler = `
+    import type { FunctionContext } from "konae:functions";
+    import { actions, type FunctionContext as LegacyContext } from "konae:actions";
+    export async function handle(request: Request, ctx: FunctionContext<"orders">) {
+      const legacy: LegacyContext<"orders"> = ctx;
+      const file = await legacy.files.open(new URL(request.url).searchParams.get("id") ?? "");
+      if (!file) return new Response(null, { status: 404 });
+      return Response.json({ id: file.id, sameActions: actions(legacy) === ctx.actions });
+    }
+  `;
+  await writeFile(path.join(root, "app/functions/orders.ts"), handler);
+
+  const local = await buildLocal(root);
+  const browser = await buildProjectInBrowser({ ...project, modules: settings.modules, files: {
+    ...files, "functions.json": JSON.stringify(manifest), "functions/orders.ts": handler,
+  } });
+  for (const artifact of [local.serverArtifact, browser.serverArtifact]) {
+    expect(artifact?.manifest.functions.orders.operations).toEqual(["files.open"]);
+    expect(artifact?.bundles.orders).toContain("sameActions");
+    expect(artifact?.bundles.orders).not.toContain("konae:functions");
+    expect(artifact?.bundles.orders).not.toContain("konae:actions");
+  }
+
+  const output = path.join(root, "export");
+  await exportLocal(root, output);
+  await symlink(path.resolve("node_modules"), path.join(output, "node_modules"));
+  const build = async () => {
+    const process = Bun.spawn(["node", "scripts/build.mjs"], { cwd: output, stdout: "pipe", stderr: "pipe" });
+    const [code, stderr] = await Promise.all([process.exited, new Response(process.stderr).text()]);
+    return { code, stderr };
+  };
+  expect(await build()).toEqual({ code: 0, stderr: "" });
+  const serverManifest = path.join(output, "server/manifest.json");
+  const published = await readFile(serverManifest, "utf8");
+  expect(JSON.parse(published)).toMatchObject({
+    version: 1,
+    abi: "konae-functions/1",
+    manifest: { functions: { orders: { operations: ["files.open"] } } },
+  });
+
+  const unauthorized = handler.replace("const file = await legacy.files.open", "const file = await legacy.files.save");
+  await writeFile(path.join(output, "app/functions/orders.ts"), unauthorized);
+  const denied = await build();
+  expect(denied.code).toBe(1);
+  expect(denied.stderr).toContain("Property 'save' does not exist");
+  await writeFile(path.join(output, "app/functions/orders.ts"), handler);
+
+  settings.modules.files.on = false;
+  await writeFile(path.join(output, "konae.json"), JSON.stringify(settings));
+  const disabled = await build();
+  expect(disabled.code).not.toBe(0);
+  expect(disabled.stderr).toContain("Module functions requires files, which is off. Turn files on first.");
+  expect(await readFile(serverManifest, "utf8")).toBe(published);
+});
+
+test("the browser, CLI and exported folder build the same typed Function client", async () => {
+  const root = await folder();
+  const declaration = JSON.parse(source);
+  const orders = declaration.functions.orders;
+  orders.methods = ["GET", "POST"];
+  orders.client = { method: "POST", input: { id: "string" }, responses: { 200: { path: "string", fileId: "string" }, 204: null } };
+  const functions = JSON.stringify(declaration);
+  const entry = '<main id="app"></main>';
+  const page = `
+    async function scan() {
+      const result = await miniapp.functions.call("orders", { id: "document" }, { idempotencyKey: "document-scan" });
+      return result.status === 200 ? result.data.path + result.data.fileId : "No text";
+    }
+    void scan();
+  `;
+  const frontend = {
+    "functions.json": functions,
+    "index.html": entry,
+    "src/main.ts": page,
+  };
+  await mkdir(path.join(root, "app/src"));
+  for (const [file, contents] of Object.entries(frontend)) await writeFile(path.join(root, "app", file), contents);
+
+  const local = await buildLocal(root);
+  const browser = await buildProjectInBrowser({ ...project, files: { ...files, ...frontend } });
+  expect(browser.serverArtifact?.manifest).toEqual(local.serverArtifact?.manifest);
+  for (const artifact of [local.artifact, browser]) {
+    expect(artifact.files["index.html"]).toContain('"orders":{"mount":"/api/orders","method":"POST"');
+  }
+
+  const output = path.join(root, "export");
+  await exportLocal(root, output);
+  await symlink(path.resolve("node_modules"), path.join(output, "node_modules"));
+  const build = async () => {
+    const child = Bun.spawn(["node", "scripts/build.mjs"], { cwd: output, stdout: "pipe", stderr: "pipe" });
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    return { code, stderr };
+  };
+  expect(await build()).toEqual({ code: 0, stderr: "" });
+  expect(await readFile(path.join(output, "dist/index.html"), "utf8")).toContain('"orders":{"mount":"/api/orders","method":"POST"');
+
+  const invalid = page.replace('{ id: "document" }', '{ documentId: "document" }')
+    .replace('result.status === 200 ? result.data.path + result.data.fileId : "No text"', "result.data.path");
+  await writeFile(path.join(root, "app/src/main.ts"), invalid);
+  await expect(buildLocal(root)).rejects.toThrow(/TS2353[\s\S]*TS2339/);
+  await writeFile(path.join(output, "app/src/main.ts"), invalid);
+  const refusal = await build();
+  expect(refusal.code).toBe(1);
+  expect(refusal.stderr).toMatch(/TS2353[\s\S]*TS2339/);
+
+  await writeFile(path.join(output, "app/src/main.ts"), page);
+  orders.client.responses[200] = { title: "string", fileId: "string" };
+  await writeFile(path.join(output, "app/functions.json"), JSON.stringify(declaration));
+  const changed = await build();
+  expect(changed.code).toBe(1);
+  expect(changed.stderr).toContain("Property 'path' does not exist");
+  expect(await readFile(path.join(output, "function-client.d.ts"), "utf8")).toContain('"title": string');
+});
+
 test("browser entries cannot import server sources", async () => {
   const frontend = { ...project, files: {
     ...files,

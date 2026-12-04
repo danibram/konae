@@ -284,6 +284,90 @@ pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FunctionRender {
+    template: String,
+    snapshot: Value,
+    #[serde(default)]
+    resources: std::collections::BTreeMap<String, String>,
+    name: Option<String>,
+}
+
+struct FunctionScratch(std::path::PathBuf);
+
+impl Drop for FunctionScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct FunctionPdf {
+    file: tokio::fs::File,
+    _scratch: FunctionScratch,
+}
+
+impl tokio::io::AsyncRead for FunctionPdf {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().file).poll_read(cx, buffer)
+    }
+}
+
+pub(crate) async fn render_for_function(
+    state: &crate::AppState,
+    args: Value,
+    budget: &konae_functions_executor::Budget,
+) -> std::result::Result<crate::files::OpenFile, String> {
+    static SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
+        std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
+    let _slot = SLOTS.try_acquire().map_err(|_| "function.document-limit")?;
+    let request: FunctionRender = serde_json::from_value(args)
+        .map_err(|_| "function.document-input")?;
+    let name = request.name.unwrap_or_else(|| "document.pdf".into());
+    if !request.snapshot.is_object()
+        || name.is_empty()
+        || name.chars().count() > 180
+        || name.chars().any(|character| character.is_control() || matches!(character, '/' | '\\'))
+        || request.resources.keys().any(|key| {
+            key.split('/').next().is_some_and(|part| matches!(part, "document.typ" | "typst.log" | "result.pdf"))
+        })
+    {
+        return Err("function.document-input".into());
+    }
+    let directory = state.data_root.join("transfers").join("function-documents");
+    tokio::fs::create_dir_all(&directory).await.map_err(|_| "function.document-render-failed")?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let scratch = FunctionScratch(directory.join(&id));
+    tokio::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&scratch.0)
+        .await
+        .map_err(|_| "function.document-render-failed")?;
+    let output = scratch.0.join("result.pdf");
+    let input = RenderInput {
+        template: request.template,
+        snapshot: request.snapshot,
+        resources: request.resources,
+        typst_version: DEFAULT_TYPST_VERSION.into(),
+    };
+    let deadline = tokio::time::Instant::from_std(budget.deadline());
+    tokio::time::timeout_at(deadline, render(input, &output, &scratch.0))
+        .await
+        .map_err(|_| "deadline_exceeded")?
+        .map_err(|_| "function.document-render-failed")?;
+    let file = tokio::fs::File::open(output).await.map_err(|_| "function.document-render-failed")?;
+    let length = file.metadata().await.map_err(|_| "function.document-render-failed")?.len();
+    let blob = crate::file_store::Blob {
+        length,
+        reader: Box::pin(FunctionPdf { file, _scratch: scratch }),
+    };
+    Ok(crate::files::OpenFile::from_blob(id, name, "application/pdf".into(), None, blob))
+}
+
 pub async fn render(input: RenderInput, output: &Path, scratch: &Path) -> Result<()> {
     let serialized = serde_json::to_vec(&input)?;
     ensure!(
