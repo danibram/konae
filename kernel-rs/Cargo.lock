@@ -1594,6 +1594,7 @@ dependencies = [
  "hex",
  "konae-backup",
  "konae-functions-executor",
+ "konae-processing",
  "lettre",
  "libc",
  "memchr",
@@ -1673,6 +1674,23 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "konae-processing"
+version = "0.15.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http-body-util",
+ "hyper 1.11.1",
+ "hyper-util",
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "uuid",
 ]
 
 [[package]]

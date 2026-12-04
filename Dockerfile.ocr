@@ -1,0 +1,25 @@
+FROM rust:1.91-bookworm AS build
+WORKDIR /src
+COPY kernel-rs/Cargo.toml kernel-rs/Cargo.lock ./
+COPY kernel-rs/backup/Cargo.toml backup/Cargo.toml
+COPY kernel-rs/functions-executor/Cargo.toml functions-executor/Cargo.toml
+COPY kernel-rs/kernel/Cargo.toml kernel/Cargo.toml
+COPY kernel-rs/konae/Cargo.toml konae/Cargo.toml
+COPY kernel-rs/vendor/thirtyftp vendor/thirtyftp
+COPY kernel-rs/processing processing
+RUN mkdir backup/src functions-executor/src kernel/src konae/src \
+  && touch backup/src/lib.rs functions-executor/src/lib.rs kernel/src/lib.rs \
+  && printf 'fn main() {}\n' > kernel/src/main.rs \
+  && printf 'fn main() {}\n' > konae/src/main.rs \
+  && cargo build --release --locked -p konae-processing
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-spa \
+  && rm -rf /var/lib/apt/lists/* \
+  && mkdir /run/konae-ocr \
+  && chown 10003:10001 /run/konae-ocr \
+  && chmod 0750 /run/konae-ocr
+COPY --from=build /src/target/release/konae-processing /usr/local/bin/konae-ocr
+USER 10003:10001
+ENTRYPOINT ["/usr/local/bin/konae-ocr"]

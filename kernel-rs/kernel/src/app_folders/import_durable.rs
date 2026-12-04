@@ -350,11 +350,10 @@ async fn replace_configured(
             }).await??;
         }
         fill_missing_blobs(state,id,&stage).await?;
-        let release = match release {
+        let (release, prepared_functions) = match release {
             Some(release) => {
-                crate::deployments::stage_import_release(
-                    &stage, deployment, &crate::domain::Rules::of(state), &state.functions,
-                    state.accounts.verification, release.input,
+                let prepared = crate::deployments::stage_import_release(
+                    &stage, deployment, state, release.input,
                 ).await?;
                 let reference = crate::installation::source_objects::capture_configured(&stage, id, config).await?;
                 fs::create_dir_all(build.join(".konae"))?;
@@ -364,9 +363,9 @@ async fn replace_configured(
                     let from = layout::folder(&stage,id).join(name);
                     if from.exists() { fs::rename(from, build.join(name))?; }
                 }
-                Some(ReleaseReference { owner: release.owner, revision: release.revision, metadata: release.metadata, reference })
+                (Some(ReleaseReference { owner: release.owner, revision: release.revision, metadata: release.metadata, reference }), Some(prepared))
             }
-            None => None,
+            None => (None, None),
         };
         let settings=Settings::read(&stage,id)?;
         let released=settings.released.as_ref().context("Import target has no published settings.")?;
@@ -382,9 +381,9 @@ async fn replace_configured(
             &stage, "installation app import package",
             serde_json::Map::from_iter([("appId".into(), json!(id))]),
         ).await?;
-        Ok::<_,anyhow::Error>((change,Pending {version:1,operation:Uuid::new_v4().to_string(),app:id.clone(),package,cut,maintenance:previous.clone(),release}))
+        Ok::<_,anyhow::Error>((change,Pending {version:1,operation:Uuid::new_v4().to_string(),app:id.clone(),package,cut,maintenance:previous.clone(),release}, prepared_functions))
     }.await;
-    let (change, pending) = match prepared {
+    let (change, pending, prepared_functions) = match prepared {
         Ok(value) => value,
         Err(error) => {
             restore_maintenance(&state.data_root, id, previous.as_deref())?;
@@ -393,7 +392,7 @@ async fn replace_configured(
     };
     let confirmed = ConfirmedImport::register(state, pending)?;
     apply(state, &config, &confirmed).await?;
-    if confirmed.0.release.is_some() {
+    if let Some(prepared) = prepared_functions {
         let activated = async {
             ensure!(
                 crate::deployments::retain_recovered_build(
@@ -409,8 +408,6 @@ async fn replace_configured(
                 .into_values()
                 .find(|app| &app.id == id)
                 .context("The imported publication remains unavailable.")?;
-            let artifact = functions::read_artifact(&layout::server(&state.data_root, id))?;
-            let prepared = functions::prepare_artifact(state, artifact.as_ref()).await?;
             state.functions.retain_prepared(id, prepared);
             state
                 .deployments

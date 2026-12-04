@@ -1,0 +1,17 @@
+[package]
+name = "konae-processing"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true

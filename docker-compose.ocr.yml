@@ -1,0 +1,38 @@
+services:
+  kernel:
+    build:
+      args:
+        KONAE_INCLUDE_LOCAL_OCR: "0"
+    environment:
+      KONAE_OCR_SOCKET: /run/konae-ocr/ocr.sock
+    volumes:
+      - ocr-socket:/run/konae-ocr:ro
+    depends_on:
+      ocr:
+        condition: service_healthy
+
+  ocr:
+    profiles: [ocr]
+    build:
+      context: .
+      dockerfile: Dockerfile.ocr
+    network_mode: none
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 3g
+    cpus: 2
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    volumes:
+      - ocr-socket:/run/konae-ocr
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/konae-ocr", "--check"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  ocr-socket:
