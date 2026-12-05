@@ -177,6 +177,7 @@ In the editor, open App settings > **Modules** on a published app, find **File s
 
 ## Read next
 
+- [Extract text from files](./extract-text-from-files.md)
 - [Add a Server Action](./add-a-server-action.md)
 - [Take the app elsewhere](./take-the-app-elsewhere.md)
 - [Limits](../limits.md)
