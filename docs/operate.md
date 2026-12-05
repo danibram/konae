@@ -529,7 +529,7 @@ Each app database is capped at 256 MiB and each identity database at 64 MiB. Wri
 ## Configure Documents, OCR, FTPS and App MCP
 
 - [Documents](./documents.md#renderer-setup-and-limits) uses the Typst version bundled in the images. Native Kernels can set `KONAE_DOCUMENTS_TYPST_BIN` to the executable path.
-- [OCR](./functions.md#compose-files-ocr-and-documents) uses Poppler and Tesseract. The default images and the OCR sidecar include English and Spanish language data. For native installations, set `KONAE_OCR_PDFINFO_BIN`, `KONAE_OCR_PDFTOTEXT_BIN`, `KONAE_OCR_PDFTOPPM_BIN` or `KONAE_OCR_TESSERACT_BIN` to override the corresponding executable. `KONAE_OCR_LANGUAGES` defaults to `eng`. Combine installed languages with `+`, such as `spa+eng`.
+- [OCR](./guides/extract-text-from-files.md) uses Poppler and Tesseract. The default images and the OCR sidecar include English and Spanish language data. For native installations, set `KONAE_OCR_PDFINFO_BIN`, `KONAE_OCR_PDFTOTEXT_BIN`, `KONAE_OCR_PDFTOPPM_BIN` or `KONAE_OCR_TESSERACT_BIN` to override the corresponding executable. `KONAE_OCR_LANGUAGES` defaults to `eng`. Combine installed languages with `+`, such as `spa+eng`.
 
 ### Deploy OCR as a sidecar
 

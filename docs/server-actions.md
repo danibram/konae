@@ -85,7 +85,11 @@ Three keys have their own pages. `page` on an anonymous query answers a page pat
 
 ## Search text in a table
 
-To set up shared indexes for queries in a new app, [configure Search app data](guides/manage-modules.md#search-app-data).
+For a new query, declare an index in `app/search.json` and use `MATCH` in a Server Action. The `search` module maintains these indexes as rows change. See [Search app data](./guides/search-app-data.md).
+
+### Search declared on an individual action
+
+Existing apps can also keep a `search` object on an individual query. The following limits and preview behavior apply to that form.
 
 Declare `search` on a query action. Name a table with `id INTEGER PRIMARY KEY`, up to eight `TEXT` columns and a required string input. The Kernel uses SQLite FTS5 to match that input as a phrase. The match uses whole words and ignores case.
 
