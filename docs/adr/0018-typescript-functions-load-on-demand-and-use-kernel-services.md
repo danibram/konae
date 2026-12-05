@@ -1,6 +1,6 @@
 # Las funciones TypeScript se cargan bajo demanda y usan los servicios del Kernel
 
-Estado experimental. El Kernel ejecuta funciones con un runner configurado por el operador. La adopción en producción sigue pendiente.
+Estado experimental. El Kernel ejecuta funciones con un runner configurado por el operador. La instalación usa StarlingMonkey por defecto y puede elegir deno_core. [Política del runner](./0020-wasm-functions-runner.md)
 
 Una persona que no escribe código debe poder describir una app y obtener un backend que aplique validación, identidad, autorización y cambios de datos coherentes. Una persona que escribe código debe poder entender y modificar esas mismas funciones. El código generado por un agente no sustituye las restricciones que impone el Kernel.
 
@@ -22,7 +22,7 @@ Las Server Actions actuales expresan consultas y mutaciones declarativas. Alguna
 - El Kernel admite hasta 64 peticiones de Functions por instalación y ocho por Deployment. El operador fija esos límites con `KONAE_FUNCTIONS_ADMISSION` y `KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION`. Una petición admitida puede esperar el cuerpo o un worker. Al llenarse cualquiera de las dos colas, el Kernel devuelve `503 queue_full`. Las Functions autenticadas comprueban acceso antes de admitir trabajo. Una Function anónima de una app pública puede reservar un hueco antes de leer el cuerpo.
 - El Kernel mantiene hasta ocho procesos en la instalación y dos por Deployment, con `KONAE_FUNCTIONS_INSTANCES` y `KONAE_FUNCTIONS_APP_SLOTS`. Un worker atiende una petición a la vez y termina cuando vence su TTL, cede su sitio o cambia la versión publicada. `Invoke` identifica la función. StarlingMonkey enlaza el componente preparado cuando lo necesita, puede conservar varios componentes enlazados y crea un Store por petición. deno_core evalúa el bundle en un realm nuevo desde su snapshot de V8.
 - El supervisor configura 64 MiB de heap y un límite de memoria de 256 MiB por hijo según la política del operador. ADR-0019 fija el límite HTTP actual en 100000000 bytes decimales, entregados por stream al worker. El Kernel conserva el límite de 64 operaciones nativas por petición, hasta 16 KiB de cabeceras de respuesta y hasta 1 MiB para la respuesta codificada. Los 256 MiB se observan por RSS en el modo de desarrollo. El límite de respuesta y el límite de cuerpo son independientes.
-- El runner descarta el isolate o el Store de cada petición en cuanto envía su respuesta. Ninguna instancia JavaScript sobrevive a su petición. Las capacidades del actor vencen al terminar su petición. La app guarda el estado duradero mediante Server Actions, y ese estado vive solo en su SQLite.
+- El runner descarta el isolate o el Store de cada petición en cuanto envía su respuesta. Ninguna instancia JavaScript sobrevive a su petición. Las capacidades del actor vencen al terminar su petición. Las Server Actions guardan las filas de la app en una transacción. Files confirma cada `files.save` por separado. Un fallo posterior de una Action conserva el archivo.
 - Una versión nueva no comparte instancias con la anterior. Las llamadas pendientes terminan o se cancelan de forma definida antes de liberar sus recursos.
 - El código del motor puede aumentar el tamaño del binario y conservar recursos compartidos. No se promete RSS cero ni devolución inmediata de todas las páginas al sistema operativo.
 
@@ -36,6 +36,12 @@ Las Server Actions actuales expresan consultas y mutaciones declarativas. Alguna
 - Las consultas con parámetros, los límites de lectura y las transacciones siguen siendo responsabilidad del camino de datos del Kernel. Los errores conocidos mantienen códigos y mensajes compartidos. Un fallo inesperado no devuelve secretos ni una traza interna al cliente.
 - Un POST con acciones permitidas exige `Idempotency-Key`. SQLite guarda el recibo junto a los cambios. Si el Kernel pierde la confirmación después de que pueda haber ocurrido el commit, devuelve 409 con `mutation_outcome_unknown`. Si hubo commit, repetir la misma petición con la misma clave devuelve `409 idempotency_replay`. El cliente consulta el estado mediante una lectura con los permisos vigentes.
 - No se expone acceso general a archivos, procesos, red o secretos. Las capacidades admitidas pasan por las restricciones de la app y del Kernel.
+
+### La Function coordina el trabajo de la app
+
+Una petición HTTP, un cron o un consumidor de File intake pueden invocar una Function. El adaptador de entrada recibe el mensaje SMTP, el webhook o la subida FTPS. Intake guarda la entrega y encola el trabajo antes de confirmar la recepción. Una Function con acceso `scheduled` procesa esa entrega sin sesión de usuario. Para un destino FTPS de dispositivo, consume la versión de `ftps:<destino>`. Para una fuente de eventos de correo, recibe metadatos y puede abrir los adjuntos de ese evento si declara `files.open`. Un destino FTPS de miembro guarda en Files para quien subió el archivo. [Contrato de recepción y reintentos](../file-intake.md)
+
+El catálogo `function-operations.json` fija qué módulo y qué tipo de invocación admite cada operación. La Function decide qué operación llamar. El módulo comprueba el permiso y posee el efecto. Los dos runners usan los mismos clientes de módulos. [Mapa de arquitectura](../architecture.md)
 
 ### El motor queda detrás del conector
 

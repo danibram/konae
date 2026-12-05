@@ -47,7 +47,7 @@ The Kernel captures them under the app's locks, so no write lands halfway. Secre
 
 Read each download with `transfer_read` until `nextOffset` equals `size`, check its SHA-256, and cancel it. The downloads expire after an hour and need `export_data`. The audit log records `project_export` for the export. For each component read, it records `package_download` when the requested offset is zero or the read is refused.
 
-To move a live app, put the source in maintenance before the final export. Resume delivery on one installation only. Export refuses while a call attempt is in flight, or while a notice awaits a terminal result in the installation mail queue. Pending notice intents that the queue has yet to accept can resume after import.
+To move a live app, put the source in maintenance before the final export. Resume delivery on one installation only. Export refuses while a call attempt is in flight, or while a notice awaits a terminal result in the installation mail queue. Pending notice intents that the queue has yet to accept can resume after import. Before the final export, check that expected Intake Function effects have reached the app rows. The export carries the accepted bytes and outcomes but pauses pending Function attempts and marks their jobs failed. A pending direct Action can run on the destination. [Intake outcomes](../file-intake.md#how-a-version-is-accepted)
 
 A package with pending notice intents requires the original app ID. If a pending intent already has a receipt, let the source finish handing off the intent to its mail queue before you export again.
 
@@ -121,7 +121,7 @@ A schema change that loses data answers `{ imported: false, replace, schema }` a
 
 ## Export and pull with the CLI
 
-`konae export --dir <folder> --out <empty folder> --with-data` writes the local app folder and rebuilds `dist/`.
+`konae export --dir <folder> --out <empty folder> --with-data` downloads the saved sources, published artifacts and app data. The CLI writes the published `dist/` and Function bundles as exported. A later `konae dev` builds from the saved sources, which can include unpublished edits.
 
 `konae pull` stages the saved sources, published artifacts, settings, and data in `.konae/pull/`. It records the observed source revision and digest for that installation and project.
 
