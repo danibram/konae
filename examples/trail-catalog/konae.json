@@ -1,0 +1,21 @@
+{
+  "id": "app_trail_catalog_example",
+  "slug": "trail-catalog",
+  "name": "Catálogo de senderos",
+  "visibility": "public",
+  "signupPolicy": {
+    "mode": "closed"
+  },
+  "kernel": "0.16.0",
+  "manifest": {
+    "version": 1
+  },
+  "modules": {
+    "actions": {
+      "on": true
+    },
+    "search": {
+      "on": true
+    }
+  }
+}
