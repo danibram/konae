@@ -404,7 +404,7 @@ For an HTTP POST, retry the same method, path, permitted headers and body with t
 
 #### `files.open`
 
-Opens a reader for an authorized file and returns metadata with a byte stream. Returns `null` for a missing or unreadable file.
+Opens a reader for an authorized file and returns metadata with a byte stream. Returns `null` for a missing or unreadable file. Intake can only open its accepted file or its email attachments.
 
 Read the stream to receive its bytes. Cancel it when finished early. The reader belongs to the invocation.
 
@@ -420,7 +420,7 @@ Reuse the same `idempotencyKey` in `files.save` with the same actor, bytes and o
 
 #### `ocr.scan`
 
-Returns the extracted text. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function gets `null` for an ID other than its event version.
+Returns the extracted text. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.
 
 The scan produces text in the invocation. The app decides where to store the text.
 
