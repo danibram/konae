@@ -905,18 +905,14 @@ pub(super) async fn invoke(
             crate::modules::require_on(&deployment.modules, "actions")
                 .map_err(|refused| crate::refusal_error(&refused))?;
         }
+        let trigger_name = match trigger {
+            Trigger::Http => "http",
+            Trigger::Intake(_) => "intake",
+            Trigger::Cron { .. } => "scheduled",
+        };
         for operation in &function.operations {
-            if !(matches!(trigger, Trigger::Http)
-                || matches!(trigger, Trigger::Intake(_)) && matches!(operation.as_str(), OCR_SCAN | FILES_OPEN))
-            {
-                return Err(executor_failure("function.operation-forbidden"));
-            }
-            let module = match operation.as_str() {
-                FILES_OPEN | FILES_SAVE => "files",
-                OCR_SCAN => "ocr",
-                DOCUMENTS_RENDER => "documents",
-                _ => return Err(executor_failure("function.operation-forbidden")),
-            };
+            let module = super::module_for_trigger(operation, trigger_name)
+                .ok_or_else(|| executor_failure("function.operation-forbidden"))?;
             crate::modules::check_requires(
                 "functions",
                 module,

@@ -51,7 +51,8 @@ describe("system prompt", () => {
       "# Server functions",
       "functions.json",
       "handle(request, context)",
-      "entry, methods, mount, access and an actions allowlist",
+      "HTTP Functions declare entry, methods, mount, access and an actions allowlist",
+      "Cron and Intake Functions declare scheduled access and omit methods and mount",
       "functions module must be on",
       "Authenticated access also needs auth",
       "a nonempty allowlist also needs actions",
@@ -60,7 +61,7 @@ describe("system prompt", () => {
       "context.actions.call(name, input)",
       "Never put SQL in a function",
       "no fetch",
-      "If a declared Server Action with an http route can answer, use that instead",
+      "Use an HTTP Server Action for a single SQL statement",
       "StarlingMonkey is the default production runner",
       "new Hono({ router: new TrieRouter() })",
     ]) {

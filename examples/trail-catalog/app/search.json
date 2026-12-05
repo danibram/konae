@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "indexes": {
+    "routes": {
+      "table": "routes",
+      "key": "id",
+      "columns": [
+        "title",
+        "terrain"
+      ]
+    }
+  }
+}

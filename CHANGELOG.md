@@ -6,10 +6,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-05
+
 ### Added
 
 - TypeScript Functions can compose Files, OCR, document rendering and Server Actions through typed clients. HTTP Functions can declare typed browser inputs and responses.
 - File Intake can invoke Functions on arrival and receive attachments from configured IMAP accounts. Files destinations can resolve upload folders and read access through app queries.
+- Apps can receive whole email messages through SMTP or an authenticated webhook. A scheduled Function receives the envelope and can open attachments belonging to that delivery. A device FTPS destination can also feed an Intake Function.
 - Apps can declare SQLite FTS5 indexes in `app/search.json` and query them from Server Actions. The editor can configure and preview the indexes. The [Fieldnotes example](examples/fts5-notes/) resets to four searchable Markdown samples every hour.
 
 ### Changed
@@ -19,6 +22,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
+- Local development waits for the app HTTP listener when SMTP starts first.
+- The editor and Kernel check the same Intake declaration and OCR module dependencies. Intake jobs use the release that accepted the delivery. Both Function runners use the same module clients.
 - Published app imports preserve Files destination policies. Copies retain the rollback database recorded with a source backup. Public app folders can omit account settings.
 
 ## [0.15.0] - 2026-12-02

@@ -62,6 +62,7 @@ fn main() -> Result<()> {
     ));
     ensure_sha(&wizer, wizer_sha256)?;
     copy(&wizer, &out.join("wizer"))?;
+    println!("cargo:rerun-if-changed=../functions-guest/module-clients.cjs");
     let adapter_source = guest.join("starling-runtime.js");
     let esbuild = tools.join("node_modules/.bin/esbuild");
     let outfile = format!("--outfile={}", out.join("adapter.mjs").display());
@@ -110,7 +111,6 @@ fn main() -> Result<()> {
         "starling-runtime.js",
         "starling-crypto.js",
         "dispatch.js",
-        "module-clients.js",
         "web.js",
         "text.js",
         "abort.js",
@@ -179,7 +179,7 @@ fn fingerprint(
         guest.join("starling-runtime.js"),
         guest.join("starling-crypto.js"),
         guest.join("dispatch.js"),
-        guest.join("module-clients.js"),
+        root.join("../functions-guest/module-clients.cjs"),
         guest.join("web.js"),
         guest.join("text.js"),
         guest.join("abort.js"),

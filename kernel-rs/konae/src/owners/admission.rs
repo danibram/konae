@@ -413,14 +413,12 @@ mod tests {
         let root = std::env::temp_dir().join(format!("konae-admission-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let mailbox = Arc::new(MemoryMailbox::default());
-        let kernel = AppState {
-            accounts: AccountSettings {
-                verification,
-                mail: Some(mailbox.clone() as Arc<dyn AccountMail>),
-                queue: None,
-                google: Arc::new(crate::google::Google::real()),
-            },
-            ..AppState::for_test(&root)
+        let mut kernel = AppState::for_test(&root);
+        kernel.accounts = AccountSettings {
+            verification,
+            mail: Some(mailbox.clone() as Arc<dyn AccountMail>),
+            queue: None,
+            google: Arc::new(crate::google::Google::real()),
         };
         let state = Konae { setup_key: key.into(), ..Konae::for_test(kernel) };
         Fixture { state, mailbox, root }

@@ -32,6 +32,8 @@ Publishing a Capsule with a cron job enables Functions and the Actions its targe
 
 Turn on `search` alongside `actions` to index selected columns for full-text search inside the app. Follow [Search app data](./search-app-data.md) to choose columns in the editor, write a query, and check its results.
 
+Try the [trail catalog](../../examples/trail-catalog/README.md) for a small FTS5 index with fixed sample data. Searching for `bosque` returns two routes.
+
 ## Extract text from files
 
 Turn on `ocr` alongside `files` and `functions` to read text from PDFs and images. Follow [Extract text from files](./extract-text-from-files.md) to scan an upload or a File intake version.

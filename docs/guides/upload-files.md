@@ -122,7 +122,7 @@ The editor preview keeps files in browser storage, refuses a file over 2 MiB and
 
 ## How it works
 
-The Kernel stores small files for one Deployment, in its file store. A file is private to the person who uploaded it unless the upload asks for `"public"`. The `files` module option `fileAccess` can let every signed-in app user read every file. Large bytes do not belong in a SQLite column. Keep the file's ID in a row and let the Kernel keep the bytes.
+The Kernel stores small files for one Deployment, in its file store. A file is private to the person who uploaded it unless the upload asks for `"public"`. The `files` module option `fileAccess` can let every signed-in app user read ordinary uploads. Member FTPS uploads remain private to the uploader and a destination can define its own read query. Large bytes do not belong in a SQLite column. Keep the file's ID in a row and let the Kernel keep the bytes.
 
 ```mermaid
 sequenceDiagram
@@ -151,7 +151,7 @@ The SDK opens an upload and sends the bytes in a second request. The Kernel chec
 
 ## Share every file with the app's users
 
-The `files` module option `fileAccess` decides who reads files across the whole app. Set it to `"app-users"` with `module_set`. The option applies at once, including to existing files. Leave it unset to keep each file's own visibility.
+The `files` module option `fileAccess` shares ordinary uploads with signed-in users. The destination read query and uploader-only FTPS rule take precedence for those files. Set it to `"app-users"` with `module_set`. The option applies at once, including to existing files. Leave it unset to keep each file's own visibility.
 
 ```json
 { "module": "files", "options": { "fileAccess": "app-users" } }

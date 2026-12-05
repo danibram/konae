@@ -217,8 +217,8 @@ async fn smtp_enforces_the_actual_message_size_and_recipient_rate() {
 
     let mut client = connect(&smtp).await;
     send(&mut client, "HELO sender.example.invalid", "250").await;
-    send_message(&mut client, &[INBOX], &"x".repeat(257), "552").await;
-    let mut client = connect(&smtp).await;
+    send_message(&mut client, &[INBOX], &"x".repeat(20_000), "552").await;
+    send(&mut client, "NOOP", "250").await;
     send(&mut client, "EHLO sender.example.invalid", "250").await;
     send(&mut client, "MAIL FROM:<sender@example.invalid>", "250").await;
     send(&mut client, &format!("RCPT TO:<{INBOX}>"), "250").await;
@@ -244,6 +244,13 @@ async fn smtp_reads_dot_stuffed_data_without_consuming_the_next_command() {
     }
     let mut empty = BufReader::new(&b".\r\n"[..]);
     assert!(read_data(&mut empty, 10).await.unwrap().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn smtp_stops_discarding_an_oversized_message_at_its_byte_limit() {
+    let wire = vec![b'x'; MAX_DISCARD_BYTES + 512];
+    let mut stream = BufReader::with_capacity(256, wire.as_slice());
+    assert_eq!(read_data(&mut stream, 128).await.unwrap_err().kind(), io::ErrorKind::InvalidData);
 }
 
 #[tokio::test]
@@ -457,12 +464,12 @@ async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachment
         1
     );
     assert!(
-        crate::file_intake::worker::run_one(&state, &app)
+        crate::file_intake::worker::run_one(&state, &app.id)
             .await
             .unwrap()
     );
     assert!(
-        !crate::file_intake::worker::run_one(&state, &app)
+        !crate::file_intake::worker::run_one(&state, &app.id)
             .await
             .unwrap()
     );
@@ -493,7 +500,7 @@ async fn smtp_and_webhook_deliver_one_normalized_event_and_stream_its_attachment
     )
     .unwrap();
     assert!(
-        crate::file_intake::worker::run_one(&state, &app)
+        crate::file_intake::worker::run_one(&state, &app.id)
             .await
             .unwrap()
     );
@@ -593,7 +600,7 @@ async fn the_worker_refuses_a_same_size_change_to_an_accepted_email() {
     std::fs::write(&blob, bytes).unwrap();
 
     assert!(
-        crate::file_intake::worker::run_one(&state, &app)
+        crate::file_intake::worker::run_one(&state, &app.id)
             .await
             .unwrap()
     );

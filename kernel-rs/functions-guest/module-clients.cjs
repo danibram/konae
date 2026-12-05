@@ -3,7 +3,7 @@ const includes = Function.call.bind(Array.prototype.includes);
 const chunkBytes = 64 * 1024;
 const stringChunkUnits = Math.floor(chunkBytes / 3);
 
-export function attachModuleClients(context, operations = [], Stream, call, read, close, write) {
+function attachModuleClients(context, operations = [], Stream, call, read, close, write) {
   function fileWithBody(file) {
     const { handle, id, name, type, size, folder } = file;
     const body = new Stream({
@@ -114,3 +114,5 @@ export function attachModuleClients(context, operations = [], Stream, call, read
     });
   }
 }
+
+module.exports = { attachModuleClients };

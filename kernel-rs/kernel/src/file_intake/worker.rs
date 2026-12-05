@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::functions::intake::{IntakeBody, IntakeEvent, IntakeResult};
 use crate::{
-    AppState, Deployment, Operation,
+    AppState, Operation,
     execution::{AppTimers, WorkResource},
 };
 
@@ -46,19 +46,18 @@ pub(crate) fn spawn_worker(state: AppState) {
                 .next_due_turn(WorkResource::FileIntake, &mut timers)
                 .await;
             let app = turn.app().to_owned();
-            let deployment = state
+            let served = state
                 .deployments
                 .read()
                 .await
                 .values()
-                .find(|deployment| deployment.id == app)
-                .cloned();
-            let Some(deployment) = deployment else {
+                .any(|deployment| deployment.id == app);
+            if !served {
                 timers.cancel(&app);
                 timers.reset_retries(&app);
                 continue;
-            };
-            match run_one(&state, &deployment).await {
+            }
+            match run_one(&state, &app).await {
                 Ok(true) => {
                     timers.reset_retries(&app);
                     state
@@ -85,29 +84,29 @@ pub(crate) fn spawn_worker(state: AppState) {
     });
 }
 
-pub(super) async fn run_one(state: &AppState, deployment: &Deployment) -> Result<bool> {
-    state.app_recovery.ensure_available(&deployment.id)?;
+pub(super) async fn run_one(state: &AppState, app: &str) -> Result<bool> {
+    state.app_recovery.ensure_available(app)?;
     let operation = Operation(std::sync::Arc::new(
         state.copies.operations.clone().read_owned().await,
     ));
-    if crate::maintenance::pause(&state.data_root, &deployment.id).is_some() {
+    if crate::maintenance::pause(&state.data_root, app).is_some() {
         return Ok(false);
     }
-    if let Some(job) = claim_function(state, &deployment.id).await? {
+    if let Some(job) = claim_function(state, app).await? {
         let result =
-            crate::functions::intake::run_intake(state, deployment, operation.clone(), &job).await;
-        finish_function(state, &deployment.id, job.job_id, result).await?;
+            crate::functions::intake::run_intake(state, app, operation.clone(), &job).await;
+        finish_function(state, app, job.job_id, result).await?;
         return Ok(true);
     }
-    let _write = crate::database_lock(state, &deployment.id).await;
-    if crate::maintenance::pause(&state.data_root, &deployment.id).is_some() {
+    let _write = crate::database_lock(state, app).await;
+    if crate::maintenance::pause(&state.data_root, app).is_some() {
         return Ok(false);
     }
     let state = state.clone();
-    let deployment = deployment.clone();
+    let app = app.to_owned();
     tokio::task::spawn_blocking(move || {
         let (_operation, _write) = (operation, _write);
-        run_one_blocking(&state, &deployment)
+        run_one_blocking(&state, &app)
     })
     .await?
 }
@@ -244,8 +243,8 @@ fn has_function_jobs(connection: &Connection) -> rusqlite::Result<bool> {
     )
 }
 
-fn run_one_blocking(state: &AppState, deployment: &Deployment) -> Result<bool> {
-    let path = crate::layout::database(&state.data_root, &deployment.id);
+fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
+    let path = crate::layout::database(&state.data_root, app);
     if !path.is_file() {
         return Ok(false);
     }

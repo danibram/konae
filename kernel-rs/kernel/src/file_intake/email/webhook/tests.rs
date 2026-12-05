@@ -173,13 +173,13 @@ async fn authenticated_webhook_handles_a_partial_commit_and_exact_replay() {
 
     for _ in 0..3 {
         assert!(
-            crate::file_intake::worker::run_one(&app.state, &app.deployment)
+            crate::file_intake::worker::run_one(&app.state, &app.deployment.id)
                 .await
                 .unwrap()
         );
     }
     assert!(
-        !crate::file_intake::worker::run_one(&app.state, &app.deployment)
+        !crate::file_intake::worker::run_one(&app.state, &app.deployment.id)
             .await
             .unwrap()
     );
@@ -396,12 +396,12 @@ async fn webhook_runs_the_published_function_with_ocr_over_http() {
     );
 
     assert!(
-        crate::file_intake::worker::run_one(&app.state, &app.deployment)
+        crate::file_intake::worker::run_one(&app.state, &app.deployment.id)
             .await
             .unwrap()
     );
     assert!(
-        !crate::file_intake::worker::run_one(&app.state, &app.deployment)
+        !crate::file_intake::worker::run_one(&app.state, &app.deployment.id)
             .await
             .unwrap()
     );

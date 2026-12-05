@@ -1066,8 +1066,11 @@ if (process.argv.includes("capabilities")) { console.log(JSON.stringify({executi
 if (process.argv.includes("secret")) { process.stdout.write('{"secrets":[]}'); process.exit(0); }
 if (process.argv.includes("test")) { process.stdout.write('{"callsRetired":0,"mailRetired":0}'); process.exit(0); }
 fs.appendFileSync(process.env.KONAE_DATA_DIR + "/stub-started", "x");
-console.log("Serving app at http://localhost:8898/");
-console.log("Kernel listening on 8898");
+console.error("SMTP intake listening on 127.0.0.1:2525.");
+setTimeout(() => {
+  console.log("Serving app at http://localhost:8898/");
+  console.log("Kernel listening on 8898");
+}, 150);
 setInterval(() => {}, 1000);
 `);
     await chmod(binary, 0o755);
