@@ -8,6 +8,7 @@ import sys
 import unicodedata
 from email import policy
 from email.errors import MessageError
+from email.message import EmailMessage
 from email.parser import BytesParser
 from pathlib import Path
 
@@ -122,7 +123,7 @@ def filename(part):
     return "attachment"
 
 
-def attachment_parts(part):
+def classify_parts(part):
     for field in ("Content-Type", "Content-Disposition", "Content-Transfer-Encoding"):
         headers = part.get_all(field, [])
         if len(headers) > 1 or any(header.defects for header in headers):
@@ -132,10 +133,12 @@ def attachment_parts(part):
         or part.get_filename() is not None
         or part.get_content_type() == "message/rfc822"
     ):
-        yield part
+        yield "attachment", part
     elif part.get_content_maintype() == "multipart":
         for child in part.iter_parts():
-            yield from attachment_parts(child)
+            yield from classify_parts(child)
+    elif part.get_content_type() in ("text/plain", "text/html"):
+        yield part.get_content_subtype(), part
 
 
 def attachment_bytes(part):
@@ -153,13 +156,29 @@ def attachment_bytes(part):
     return part.get_payload(decode=True)
 
 
-def stage_message(raw, uid, directory, file_limit, message_limit):
+def stage_message(
+    raw, uid, directory, file_limit, message_limit, attachment_limit=MAX_ATTACHMENTS,
+    mime_parts_limit=None, include_event=False,
+):
+    def make_part(policy):
+        nonlocal part_count
+        part_count += 1
+        if mime_parts_limit is not None and part_count > mime_parts_limit:
+            raise PollError("attachmentLimit")
+        return EmailMessage(policy=policy)
+
+    part_count = 0
     attachments = []
+    bodies = {}
     total = 0
     try:
-        message = BytesParser(policy=MIME_POLICY).parsebytes(raw)
-        for index, part in enumerate(attachment_parts(message), start=1):
-            if index > MAX_ATTACHMENTS:
+        message = BytesParser(_class=make_part, policy=MIME_POLICY).parsebytes(raw)
+        for kind, part in classify_parts(message):
+            if kind != "attachment":
+                bodies.setdefault(kind, part)
+                continue
+            index = len(attachments) + 1
+            if index > attachment_limit:
                 raise PollError("attachmentLimit")
             data = attachment_bytes(part)
             total += len(data)
@@ -167,10 +186,35 @@ def stage_message(raw, uid, directory, file_limit, message_limit):
                 raise PollError("attachmentLimit")
             with (directory / f"{uid}.{index}").open("xb") as staged:
                 staged.write(data)
-            attachments.append({"name": filename(part)})
-    except (MessageError, ValueError, UnicodeError, RecursionError) as error:
+            attachments.append({
+                "name": filename(part),
+                "contentType": part.get_content_type(),
+                "size": len(data),
+            })
+        result = {"uid": uid, "attachments": attachments}
+        if include_event:
+            headers = {}
+            for name, value in message.items():
+                headers.setdefault(name.lower(), []).append(str(value))
+            result["email"] = {
+                "messageId": str(message["Message-ID"]) if message["Message-ID"] is not None else None,
+                "subject": str(message["Subject"]) if message["Subject"] is not None else "",
+                "headers": headers,
+                "text": event_body(bodies.get("plain")),
+                "html": event_body(bodies.get("html")),
+            }
+            if len(json.dumps(result, ensure_ascii=False).encode("utf-8")) > 256 * 1024:
+                raise PollError("messageLimit")
+    except (MessageError, ValueError, UnicodeError, LookupError, RecursionError) as error:
         raise PollError("mime") from error
-    return {"uid": uid, "attachments": attachments}
+    return result
+
+
+def event_body(body):
+    if body is None:
+        return None
+    charset = body.get_content_charset() or "utf-8"
+    return body.get_payload(decode=True).decode(charset, errors="replace")
 
 
 def poll(request, directory, context):
@@ -207,5 +251,19 @@ def poll(request, directory, context):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    request = json.load(sys.stdin)
-    print(json.dumps(poll(request, Path.cwd(), ssl.create_default_context())))
+    if sys.argv[1:] and sys.argv[1] in ("--message", "--email-event"):
+        file_limit, message_limit, attachment_limit = map(int, sys.argv[2:])
+        raw = sys.stdin.buffer.read(message_limit + 1)
+        if not raw or len(raw) > message_limit:
+            raise SystemExit(1)
+        try:
+            result = stage_message(
+                raw, 1, Path.cwd(), file_limit, message_limit, attachment_limit, 128,
+                include_event=sys.argv[1] == "--email-event",
+            )
+        except PollError:
+            result = {"attachments": None}
+        print(json.dumps(result))
+    else:
+        request = json.load(sys.stdin)
+        print(json.dumps(poll(request, Path.cwd(), ssl.create_default_context())))

@@ -38,9 +38,11 @@ oxc_syntax = "=0.67.0"
 serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 sha2.workspace = true
+smtp-proto = "0.2.5"
 subtle = "2"
 time = "0.3"
 tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util.workspace = true
 thirtyftp = { path = "../vendor/thirtyftp" }
 tower.workspace = true

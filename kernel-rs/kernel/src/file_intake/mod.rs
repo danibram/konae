@@ -46,7 +46,7 @@ pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String
 }
 
 pub(crate) use worker::spawn_worker;
-pub(crate) use email::start as start_email;
+pub(crate) use email::{EmailIndex, SmtpRuntime, Webhooks as EmailWebhooks, routes as email_routes, start as start_email};
 pub(crate) use worker::{check_pending, pause_export, prepare_transfer, resume_import};
 
 #[cfg(test)]

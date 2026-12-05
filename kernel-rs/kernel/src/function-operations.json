@@ -12,10 +12,11 @@
     "files.open": {
       "module": "files",
       "triggers": [
-        "http"
+        "http",
+        "intake"
       ],
       "await": {
-        "resolves": "Opens a reader for an authorized file and returns metadata with a byte stream. Returns `null` for a missing or unreadable file.",
+        "resolves": "Opens a reader for an authorized file and returns metadata with a byte stream. Returns `null` for a missing or unreadable file. Intake can only open its accepted file or its email attachments.",
         "effect": "Read the stream to receive its bytes. Cancel it when finished early. The reader belongs to the invocation.",
         "retry": "Open the file again before the Action boundary. The Kernel checks current file access each time."
       }
@@ -42,7 +43,7 @@
       "authenticated": true,
       "method": "POST",
       "await": {
-        "resolves": "Returns the extracted text. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function gets `null` for an ID other than its event version.",
+        "resolves": "Returns the extracted text. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.",
         "effect": "The scan produces text in the invocation. The app decides where to store the text.",
         "retry": "Call again with the same ID and options to run OCR again. The Kernel checks access to the input on each call."
       }
