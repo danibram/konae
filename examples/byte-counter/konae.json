@@ -1,0 +1,24 @@
+{
+  "id": "app_byte_counter_example",
+  "slug": "byte-counter",
+  "name": "Contador de bytes",
+  "visibility": "public",
+  "signupPolicy": {
+    "mode": "closed"
+  },
+  "kernel": "0.16.0",
+  "manifest": {
+    "version": 1
+  },
+  "modules": {
+    "actions": {
+      "on": true
+    },
+    "functions": {
+      "on": true
+    },
+    "file-intake": {
+      "on": true
+    }
+  }
+}
