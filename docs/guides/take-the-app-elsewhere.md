@@ -123,10 +123,12 @@ That writes `kernel-rs/target/debug/kernel`.
 
 ### On this machine
 
-`dev` serves the folder in place, with its `data/`, and restarts the Kernel when `app/` changes. The compiled CLI downloads the matching Kernel binary and verifies its checksum. Set `KONAE_KERNEL_BIN` to a local binary to use it instead. From a repository checkout without that variable, `dev` builds the Kernel with Cargo.
+To try the saved draft, use a separate copy. `dev` rebuilds from `app/` and restarts the Kernel when those files change. The compiled CLI downloads the matching Kernel binary and verifies its checksum. Set `KONAE_KERNEL_BIN` to a local binary to use it instead. From a repository checkout without that variable, `dev` builds the Kernel with Cargo.
 
 ```sh
-KONAE_KERNEL_BIN="$PWD/kernel-X.Y.Z-darwin-arm64" bun run konae -- dev --dir /tmp/my-app-export
+draft=$(mktemp -d)
+cp -R /tmp/my-app-export/. "$draft/"
+KONAE_KERNEL_BIN="$PWD/kernel-X.Y.Z-darwin-arm64" bun run konae -- dev --dir "$draft"
 ```
 
 A server that serves several app folders with one `kernel` needs the other layout. Put the folder at `apps/<id>/` of a data directory, where `<id>` is the `id` in its `konae.json`, and start the binary. It needs no checkout:
