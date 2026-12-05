@@ -43,9 +43,9 @@ Añade la tabla a `app/schema.sql`.
 ```sql
 CREATE TABLE IF NOT EXISTS inbox_messages (
 	id TEXT PRIMARY KEY NOT NULL,
-	sender TEXT NOT NULL,
-	subject TEXT NOT NULL,
-	body TEXT NOT NULL
+	sender TEXT,
+	subject TEXT,
+	body TEXT
 );
 ```
 
@@ -61,9 +61,9 @@ Añade la Action a `app/actions.json`.
 			"statement": "INSERT INTO inbox_messages (id, sender, subject, body) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO NOTHING",
 			"bindings": [
 				{"source": "input", "key": "id", "type": "string"},
-				{"source": "input", "key": "sender", "type": "string"},
-				{"source": "input", "key": "subject", "type": "string"},
-				{"source": "input", "key": "body", "type": "string"}
+				{"source": "input", "key": "sender", "type": "string", "nullable": true},
+				{"source": "input", "key": "subject", "type": "string", "nullable": true},
+				{"source": "input", "key": "body", "type": "string", "maxLength": 10000, "nullable": true}
 			]
 		}
 	}
@@ -75,19 +75,23 @@ Crea `app/functions/receive-mail.ts`.
 ```ts
 import type { EmailEvent, FunctionContext } from "konae:functions";
 
+function excerpt(value: string | null | undefined) {
+	return value?.slice(0, 10000).replace(/[\uD800-\uDBFF]$/, "").trim() || null;
+}
+
 export async function handle(request: Request, ctx: FunctionContext<"receiveMail">) {
 	const { email }: EmailEvent = await request.json();
 	await ctx.actions.call("inbox.record", {
 		id: email.id,
-		sender: email.from,
-		subject: email.subject,
-		body: email.text ?? "",
+		sender: email.from || null,
+		subject: excerpt(email.subject),
+		body: excerpt(email.text),
 	});
 	return new Response(null, { status: 204 });
 }
 ```
 
-Publica la app. Usa su **ID publicado** para formar la dirección `entrada.<appId>@inbox.konae.es`. Este ejemplo guarda el texto plano cuando el mensaje incluye esa parte. Konae conserva el evento y sus adjuntos en el almacenamiento privado de la app.
+Publica la app. Usa su **ID publicado** para formar la dirección `entrada.<appId>@inbox.konae.es`. Esta tabla guarda hasta 10.000 unidades UTF-16 por campo para el asunto y el texto plano. Un mensaje sin esa parte o con remitente de sobre vacío guarda NULL en el campo correspondiente. Konae conserva el evento y sus adjuntos en el almacenamiento privado de la app.
 
 ## 2. Prueba SMTP en el propio servidor
 
@@ -105,13 +109,15 @@ Guarda esta configuración en `$KONAE_DATA_DIR/email-intake.json`. Si el archivo
 }
 ```
 
-En Docker Compose, el directorio de datos habitual es `/data` dentro del servicio `kernel`. Si usas un volumen con nombre, instala el JSON completo desde el directorio donde ejecutas Compose.
+El Compose del repositorio usa `/data`. El de una app exportada usa `/kernel`. Con el servicio arrancado, lee el propietario de su directorio de datos e instala el JSON completo con ese UID y GID.
 
 ```sh
-docker compose exec -T --user konae kernel sh -ec '
-	temp=$(mktemp /data/.email-intake.XXXXXX)
+kernel_owner=$(docker compose exec -T kernel sh -ec 'stat -c %u:%g "$KONAE_DATA_DIR"')
+docker compose exec -T --user "$kernel_owner" kernel sh -ec '
+	umask 077
+	temp=$(mktemp "$KONAE_DATA_DIR/.email-intake.XXXXXX")
 	cat > "$temp"
-	mv "$temp" /data/email-intake.json
+	mv "$temp" "$KONAE_DATA_DIR/email-intake.json"
 ' < email-intake.json
 ```
 
@@ -129,6 +135,7 @@ En una instalación nativa, usa `127.0.0.1:2525` como `smtp.bind` para la prueba
 En el servidor, envía un mensaje de prueba con Python. Cambia el destinatario por la dirección calculada en el paso anterior.
 
 ```python
+import email.policy
 import smtplib
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
@@ -152,6 +159,10 @@ Comprueba que la app tiene una fila. Puedes consultar su base con las herramient
 ```sql
 SELECT sender, subject, body FROM inbox_messages ORDER BY rowid DESC LIMIT 5;
 ```
+
+Para probar un mensaje solo HTML, quita la cabecera Subject del ejemplo y usa `message.set_content("<p>Prueba</p>", subtype="html")`. Envía el segundo mensaje y comprueba que su fila tiene `subject` y `body` a NULL.
+
+Para probar ambos límites, usa `message.set_content("a" * 10001)` y sustituye `smtp.send_message(message)` por `smtp.sendmail("", [message["To"]], message.as_bytes(policy=email.policy.SMTP))`. Comprueba con SQL que el remitente es NULL y que `length(body)` vale 10000.
 
 El éxito de SMTP confirma que Konae guardó el evento y encoló la Function. La fila confirma que la Function también terminó.
 

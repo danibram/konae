@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "functions": {
+    "measure": {
+      "entry": "functions/measure.js",
+      "access": "anonymous",
+      "mount": "/api/measure",
+      "methods": [
+        "POST"
+      ],
+      "actions": []
+    },
+    "receive": {
+      "entry": "functions/receive.js",
+      "access": "scheduled",
+      "actions": [
+        "receipts.record"
+      ]
+    }
+  }
+}

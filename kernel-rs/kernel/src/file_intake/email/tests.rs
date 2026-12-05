@@ -130,9 +130,9 @@ async fn retries_after_a_partial_message_and_a_failed_checkpoint_without_duplica
     );
 
     for _ in 0..3 {
-        assert!(worker::run_one(&state, &deployment).await.unwrap());
+        assert!(worker::run_one(&state, &deployment.id).await.unwrap());
     }
-    assert!(!worker::run_one(&state, &deployment).await.unwrap());
+    assert!(!worker::run_one(&state, &deployment.id).await.unwrap());
     {
         let connection = Connection::open(&database).unwrap();
         let counts: (u32, u32) = connection

@@ -61,6 +61,7 @@ Each record states one standing decision as it holds now, with its reason and th
 | When does a search engine list an app, and under which address? | 0016 |
 | How does a row get its own address, title and card? | 0017 |
 | ¿Cómo ejecutar funciones TypeScript sin mantener activas las apps que no las usan? | 0018 |
+| How can incoming mail or a device upload invoke a Function? | [0018](./0018-typescript-functions-load-on-demand-and-use-kernel-services.md#la-function-coordina-el-trabajo-de-la-app) |
 | How does a protected database recover after the node loses its disk? | 0021 |
 | How does one S3 bucket preserve Konae, its apps and historical copies? | 0021 |
 | Why can recovery rebuild a publication without publishing its draft? | 0021 |

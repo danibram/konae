@@ -113,6 +113,14 @@ describe("validation gate", () => {
     expect(result.errors[0]).toMatchObject({ code: "module.off", message: "Module auth is off. Turn it on with module_set or App settings for a published app, or in the folder's konae.json for a local run." });
   });
 
+  test("OCR checks the declared Files dependency when the module state is known", async () => {
+    const files = { "index.html": "<!doctype html><title>OCR</title>" };
+    const off = await validator.validate(files, undefined, { modules: { ocr: { on: true }, files: { on: false } } });
+    expect(off.errors[0]).toMatchObject({ code: "module.requires", message: "Module ocr requires files, which is off. Turn files on first." });
+    const unknown = await validator.validate(files, undefined, { modules: { ocr: { on: true } } });
+    expect(unknown.ok).toBe(true);
+  });
+
   test("file storage requires auth when the app turns it on", async () => {
     const result = await validator.validate(capsule({ "app.js": "await miniapp.files.upload(file);" }), undefined, { modules: { files: { on: true }, auth: { on: false } } });
     expect(result.errors[0]).toMatchObject({ code: "module.requires", message: "Module files requires auth, which is off. Turn auth on first." });
