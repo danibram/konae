@@ -2020,12 +2020,10 @@ mod tests {
         use tower::ServiceExt;
         let root = std::env::temp_dir().join(format!("konae-path-admin-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = AppState {
-            public_origin: "https://app.konae.es".into(),
-            host_suffix: "konae.es".into(),
-            path_origin: Some("https://konae.es".into()),
-            ..AppState::for_test(&root)
-        };
+        let mut state = AppState::for_test(&root);
+        state.public_origin = "https://app.konae.es".into();
+        state.host_suffix = "konae.es".into();
+        state.path_origin = Some("https://konae.es".into());
         let konae = Konae::for_test(state.clone());
         for (path, body) in [("/mcp", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string()), ("/_konae/owner/login", "{}".to_owned())] {
             let request = Request::builder().method("POST").uri(path).header(header::HOST, "konae.es")
@@ -2045,11 +2043,9 @@ mod tests {
         use tower::ServiceExt;
         let root = std::env::temp_dir().join(format!("konae-expired-token-{}", Uuid::new_v4()));
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = AppState {
-            public_origin: "https://app.konae.es".into(),
-            host_suffix: "konae.es".into(),
-            ..AppState::for_test(&root)
-        };
+        let mut state = AppState::for_test(&root);
+        state.public_origin = "https://app.konae.es".into();
+        state.host_suffix = "konae.es".into();
         let konae = Konae::for_test(state.clone());
         let expired = 1_700_000_000_000u64;
         let db = store(&konae).unwrap();
@@ -2863,10 +2859,9 @@ mod tests {
             let name = case["case"].as_str().unwrap();
             let root = std::env::temp_dir().join(format!("konae-google-cases-{}", Uuid::new_v4()));
             std::fs::create_dir_all(&root).unwrap();
-            let state = Konae::for_test(AppState {
-                public_origin: "http://localhost:8790".into(),
-                ..AppState::for_test(&root)
-            });
+            let mut kernel = AppState::for_test(&root);
+            kernel.public_origin = "http://localhost:8790".into();
+            let state = Konae::for_test(kernel);
             let mut deployment: Deployment = serde_json::from_value(json!({
                 "id": "p1", "projectId": "p1", "projectName": "Practice", "slug": "practice", "artifactVersion": "v1", "signupPolicy": {"mode": "closed"}, "signInMethods": ["password"], "url": "http://practice.localhost:8790", "createdAt": 0,
                 "manifest": {"visibility": "private"}, "hostname": "practice.localhost", "actions": "{\"version\":1,\"actions\":{}}"
@@ -2903,10 +2898,9 @@ mod tests {
     fn auth_sign_in_methods_keep_password_and_refuse_google_without_the_apps_client() {
         let root = std::env::temp_dir().join(format!("konae-methods-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
-        let state = Konae::for_test(AppState {
-            public_origin: "http://localhost:8790".into(),
-            ..AppState::for_test(&root)
-        });
+        let mut kernel = AppState::for_test(&root);
+        kernel.public_origin = "http://localhost:8790".into();
+        let state = Konae::for_test(kernel);
         let mut deployment: Deployment = serde_json::from_value(json!({
             "id": "p1", "projectId": "p1", "projectName": "Practice", "slug": "practice", "artifactVersion": "v1", "signupPolicy": {"mode": "closed"}, "signInMethods": ["password"], "url": "http://practice.localhost:8790", "createdAt": 0,
             "manifest": {"visibility": "private"}, "hostname": "practice.localhost", "actions": "{}"
