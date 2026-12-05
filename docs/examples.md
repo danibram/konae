@@ -59,6 +59,8 @@ bun run examples/product-fit/smoke.ts
 
 ## Search and OCR
 
+- [Trail catalog](../examples/trail-catalog/README.md) searches three sample routes with an FTS5 index.
+- [Byte counter](../examples/byte-counter/README.md) counts a request body and records deliveries from an FTPS device through a scheduled Function.
 - [Fieldnotes](../examples/fts5-notes/README.md) searches the titles and bodies of a public notebook through the `search` module.
 - [Knowledge base](../examples/knowledge-base/README.md) uses OCR to read a private upload and saves the text as Markdown.
 

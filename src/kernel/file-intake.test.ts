@@ -2,15 +2,20 @@ import { describe, expect, test } from "bun:test";
 import cases from "../../kernel-rs/kernel/src/file-intake-cases.json";
 import initSqlJs from "sql.js";
 import { createCapsuleValidator } from "../agent/gate";
-import { validateFileIntake } from "./file-intake";
+import { parseFileIntake } from "./file-intake";
 import ftpsCases from "../../kernel-rs/kernel/src/ftps-cases.json";
 import { validateFtpsDeclaration } from "./ftps";
+
+function intakeSource(item: { value?: unknown; raw?: string; paddedBytes?: number }) {
+  const raw = item.raw ?? JSON.stringify(item.value);
+  return raw.padEnd(item.paddedBytes ?? raw.length);
+}
 
 describe("file intake declaration shared cases", () => {
   for (const item of cases) {
     test(item.case, () => {
-      if (item.valid) expect(() => validateFileIntake(item.value)).not.toThrow();
-      else expect(() => validateFileIntake(item.value)).toThrow("message" in item ? item.message : undefined);
+      if (item.valid) expect(() => parseFileIntake(intakeSource(item))).not.toThrow();
+      else expect(() => parseFileIntake(intakeSource(item))).toThrow("message" in item ? item.message : undefined);
     });
   }
 });
@@ -26,7 +31,7 @@ test("the Validation Gate uses the shared declaration cases", async () => {
       "functions.json": JSON.stringify({
         version: 1, functions: { parse: { entry: "functions/read.ts", access: "scheduled" } },
       }),
-      "file-intake.json": JSON.stringify(item.value),
+      "file-intake.json": intakeSource(item),
     }, { state: "absent" }, { modules: { actions: { on: true }, functions: { on: true }, "file-intake": { on: true } } });
     expect(result.errors.some((error) => error.message.includes("file-intake.json") || error.message.includes("File intake")), item.case).toBe(!item.valid);
     if ("message" in item) expect(result.errors.map(({ message }) => message)).toContain(item.message);
@@ -119,7 +124,7 @@ test("the Validation Gate applies every shared FTPS refusal", async () => {
     const result = await gate.validate({
       "index.html": "<!doctype html><title>FTPS</title>",
       "schema.sql": "",
-      "ftp.json": JSON.stringify(item.value),
+      "ftp.json": intakeSource(item),
     }, { state: "absent" }, { modules: { auth: { on: true }, files: { on: true } } });
     const refusal = result.errors.find((error) => error.code === "ftps.invalid");
     if (item.valid) expect(refusal, item.case).toBeUndefined();

@@ -1,4 +1,4 @@
-import { attachModuleClients } from './module-clients.js';
+import { attachModuleClients } from '../../functions-guest/module-clients.cjs';
 
 export function dispatch(call, read, writeResponse, failure, resources) {
   const parse = JSON.parse;
