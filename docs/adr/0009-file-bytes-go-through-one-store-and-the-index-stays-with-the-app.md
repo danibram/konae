@@ -9,7 +9,7 @@ Apps take uploads: photos, attachments, avatars. Who may read a file is the app'
 ### A file belongs to its uploader and has a visibility
 
 - `miniapp.files.upload` requires a signed-in app user for both public and private files. A file is private to its uploader by default. A visitor on a public app may list and read public files.
-- Set the Files module option `fileAccess` to `app-users` to share all files with signed-in users. The Kernel applies the policy to existing IDs, new uploads, lists, byte reads and visibility changes. File API keys cannot read these files.
+- Set the Files module option `fileAccess` to `app-users` to share ordinary uploads with signed-in users. FTPS member uploads remain private to their uploader. A Files destination can also use an app query to decide who may read an upload. The Kernel applies the policy to existing IDs, new uploads, lists, byte reads and visibility changes. File API keys cannot read these files.
 - The uploader alone may change a file's visibility or delete it, with `files_update` and `files_delete`. A deleted file frees its share of the quota, and its ID answers `File not found.` through every door.
 - A caller who may not read a file gets 404, as for a missing one. A visitor without a session on a private app gets 401 before any lookup.
 - `miniapp.files.url` returns `/_konae/files/<id>`, which a page reads over its own origin with the session cookie. An API key may use the same path. It reads what a visitor reads, plus the visibilities it names (ADR-0013). There is no unauthenticated object URL.

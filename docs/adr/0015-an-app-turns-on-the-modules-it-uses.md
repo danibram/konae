@@ -21,9 +21,9 @@ Before module switches, a static app carried declarations and loaded the SDK eve
 
 ### The published app never uses a module that is off
 
-- A release is refused when the Capsule uses a module that is off. The Validation Gate and the Kernel answer `module.off` with the same sentence, which names the module and says where to turn it on.
+- A release is refused when the Capsule uses a module that is off. The Gate uses the project state when it is available. If a dependency state is unknown, publication checks it against the installation. The Gate and Kernel read module dependencies from the generated `modules.json` catalog. Both answer `module.off` with the same sentence, which names the module and says where to turn it on.
 - Turning a module off is refused with `module.in-use` while the published app uses it.
-- Turning a module on is refused with `module.requires` while a module it requires is off. `http`, `calls` and a page route (ADR-0017) require `actions`. A private app requires `auth`.
+- Turning a module on is refused with `module.requires` while a module it requires is off. `http`, `calls` and a page route (ADR-0017) require `actions`. OCR requires Files, which requires Auth. This applies when a Function scans an Intake version without a user session. A private app requires `auth`.
 - `http` is in use when the installed release declares an HTTP route. `calls` is in use when the installed release declares a call action. A source save after release does not change either decision.
 - An API key needs the modules of its scopes. A key with action scopes needs `actions` and `http`. A key scoped only to files needs `files`. Listing and revoking keys remain available while `http` is off.
 
@@ -45,7 +45,7 @@ Before module switches, a static app carried declarations and loaded the SDK eve
 
 ### The files module owns file access
 
-- `fileAccess` is an option of `files`, not the Capsule manifest. Setting it takes effect at once, including on files already uploaded. The option keeps the prior access rule that every signed-in app user may read every file.
+- `fileAccess` is an option of `files`, not the Capsule manifest. Setting it takes effect at once, including on files already uploaded. It shares ordinary uploads with signed-in users. A destination read query and the uploader-only rule for member FTPS uploads take precedence. [File ownership](./0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
 - `files` requires `auth` because an upload needs a signed-in app user. A later decision may allow uploads without an account, with its own rules for ownership and access.
 - `connects` stays in the Capsule manifest. It adds origins to the page's `connect-src` and does not govern what a call action can reach.
 

@@ -40,19 +40,13 @@ An export never moves sessions, email links, live API keys or signing secrets. P
     bun run konae -- login --dir /tmp/my-app --url http://localhost:4173 --manage-users --export-data
     ```
 
-2. **Export the folder with its data.** This writes the folder, with the published app's data, into an empty folder.
+2. **Export the folder with its data.** For a live move, verify the expected rows from Intake Functions before the final export. The export carries accepted messages and files but pauses pending Function attempts. [Pending work at cutover](../reference/export-and-import.md). This writes the folder, with the published app's data, into an empty folder.
 
     ```sh
     bun run konae -- export --dir /tmp/my-app --out /tmp/my-app-export --with-data
     ```
 
-3. **Try the export.** `dev` serves the folder in place on this machine, with its `data/`. To serve it on a server, run the `kernel` binary or the container, as [Run it without Konae](#run-it-without-konae) shows.
-
-    ```sh
-    bun run konae -- dev --dir /tmp/my-app-export
-    ```
-
-    To put the app into another Konae instead, follow [Import on the destination](#import-on-the-destination).
+3. **Verify the published app.** Start Compose or the standalone Kernel on the exported artifacts as described in [Run it without Konae](#run-it-without-konae). Open a published page or call a published Function and check its result. To test draft edits, make a separate copy for `konae dev`, which rebuilds from `app/`. To move into another Konae installation, follow [Import on the destination](#import-on-the-destination).
 4. **Set each signing secret and issue new API keys.** Secrets never travel, and each API key arrives revoked.
 
 ## Check it worked

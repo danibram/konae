@@ -56,7 +56,7 @@ if (phrase) {
 
 To remove an index, remove its references from Server Actions and publish the updated declaration. The original rows stay in place. To switch the module off, first publish Actions that no longer use search indexes. An export carries the declaration and rows so the destination Kernel can rebuild the indexes.
 
-For a runnable public example with sample notes, follow [Fieldnotes](../../examples/fts5-notes/README.md).
+Use the [trail catalog](../../examples/trail-catalog/README.md) to try the index with three fixed routes. Search for `bosque` to see two routes and `costa` for one. For an editable notebook with an hourly reset, follow [Fieldnotes](../../examples/fts5-notes/README.md).
 
 ## Read next
 

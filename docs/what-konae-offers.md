@@ -74,7 +74,7 @@ Small additions to an action cover the common needs, with no code:
 
 ## Server Actions or Functions
 
-A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request or a cron job. Use one when you need to parse input, use an npm package or run several Actions in one transaction. The Kernel applies each Action's rules to the caller the Function represents.
+A Function is JavaScript or TypeScript that the Kernel runs for an HTTP request, a cron job or a File intake delivery. Use one when you need to parse input, use an npm package or run several Actions in one transaction. The Kernel applies each Action's rules to the caller the Function represents.
 
 ```mermaid
 flowchart TB
@@ -87,12 +87,12 @@ flowchart TB
   Q3 -->|"no"| SA2["Two Server Actions"]
 ```
 
-Start with a Server Action. Use a Function when the work needs code between the request and the rows, or when several Actions must commit together.
+A device upload or incoming email can trigger a [File intake Function](./file-intake.md#process-a-version-with-a-function). The Function can scan the accepted file and record the result through an Action. In an HTTP Function, a successful `files.save` persists independently of later SQL changes. Use its idempotency key if the handler may retry.
 
 | | Server Action | Function |
 | --- | --- | --- |
 | What you write | One SQL statement per query or mutation in `actions.json` | A JavaScript or TypeScript handler in `app/functions/` |
-| Who calls it | The page, an HTTP route, the timer, an MCP client | An HTTP request to its mount, or a cron job |
+| Who calls it | The page, an HTTP route, the timer, an MCP client | An HTTP request to its mount, a cron job or a File intake consumer |
 | Reaches the database | Directly, with its one statement | Only through allowlisted Server Actions |
 | Checked before Apply | Yes, against `schema.sql` | Its declaration. A local build also type-checks TypeScript handlers and their imports |
 | Runs in the editor preview | Yes | No. Use `konae dev` or a Deployment |
