@@ -41,6 +41,8 @@ Read `ftps_credentials_list` after you create, rotate or revoke a device credent
 | `{"kind":"member"}` | A signed-in app user with an active session | The app's session issues a credential that expires after 10 minutes. It accepts one confirmed upload. The upload goes into Files and stays private to the app user who uploaded it, even when `files.fileAccess` is `app-users`. |
 | `{"kind":"device"}` | A device or team that holds the owner's credential | The owner issues a permanent credential for this one destination. It accepts many uploads and has no human actor. Konae records each upload internally as durable Intake data. The app does not need the `file-intake` or `actions` module for this destination. |
 
+To process each new device version, turn on Actions, File intake and Functions. Declare a consumer whose source is `ftps:<destination>` and whose Function has scheduled access. Receipt of the upload and completion of the Function are separate. The [byte counter](../examples/byte-counter/README.md) records the number of bytes accepted for each version.
+
 ## Declare destinations
 
 - `app/ftp.json` has `version` 1 and declares between 1 and 32 destinations. The file holds at most 65536 bytes.

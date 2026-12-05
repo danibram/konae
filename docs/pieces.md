@@ -21,7 +21,7 @@ Pick the smallest piece that does the job. Prefer a declaration inside the Capsu
 | Uploaded files | `miniapp.files` | Large bytes in a SQLite column |
 | Issue a private PDF | Documents, an `issue` mutation and a named download query | A public Files upload |
 | Give an external MCP client read access to app rows | App MCP and an authenticated query with an `mcp` declaration | Owner MCP credentials |
-| Accept file versions from a device or test fixture | File intake with a declared source and optional Actions consumer | A browser Files upload |
+| Accept file versions from a device or test fixture | File intake with a declared source and an optional Action or Function consumer | A browser Files upload |
 | Receive files over FTPS | `app/ftp.json` destinations and the installation's FTPS listener | A File intake source for the new device path |
 | Keep a legacy FTPS intake binding | An existing installation credential bound to a published File intake source | A new app destination |
 | Every signed-in user reads every uploaded file | `files.fileAccess` set to `app-users` | Each upload as public |

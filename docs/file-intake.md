@@ -2,7 +2,7 @@
 
 File intake stores each new version of a file that arrives from a declared source. A consumer can record the version with a mutation or process it with a TypeScript Function.
 
-Pick File intake when a source, such as a camera, sends new versions of the same path and each new version must become a row exactly once, even after a crash or a retry. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
+Pick File intake when a source sends new versions of a path. Choose a direct Action for a SQL mutation that must commit exactly once per version and consumer. A Function gets one automatic attempt. If that attempt is interrupted after it starts, inspect its outcome before reprocessing. Retrying the same delivery recovers the version without enqueuing a second attempt. A person on the app's page uses Files, and a device that only speaks FTP uses an [FTP destination that allows unencrypted transfers](./ftps.md#declare-destinations). [What Konae offers](./what-konae-offers.md#get-files-into-the-app) compares the three.
 
 The Kernel stores each accepted version in the app's shared blob store. File intake works with the Files, Functions and Calls modules turned off. It adds no `miniapp.files` SDK method, and it defines no transport or network listener. This page describes version 1 of the declaration.
 
@@ -80,19 +80,22 @@ The Kernel uses the installation's OCR adapter for this call. With a sidecar, th
 
 ## Accept bytes
 
-1. **Prepare the app.** Run `konae dev --dir ./my-app` once, then stop the development server.
-2. **Submit a test file.** Send a completed file with the local CLI.
+From a Konae checkout, use the [byte counter example](../examples/byte-counter/README.md). Its `fixture` source and its FTPS device destination feed the same Function. The Function counts the bytes and calls a scheduled Action that records one row per version.
+
+1. Run `konae dev --dir examples/byte-counter` once with the [runner, preparer and Wasm cache configured](./functions.md#add-a-function). Stop the server and keep the same environment for the following commands.
+2. Stage three bytes and repeat the delivery.
 
     ```sh
-    konae test --dir ./my-app intake camera --path incoming/photo.jpg --file /tmp/photo.jpg --delivery-key camera-00042
+    printf abc > /tmp/meter.txt
+    konae test --dir examples/byte-counter intake fixture --path meter.txt --file /tmp/meter.txt --delivery-key meter-1
+    konae test --dir examples/byte-counter intake fixture --path meter.txt --file /tmp/meter.txt --delivery-key meter-1
     ```
 
-3. **Check the replay.** Run the command again with the same file, path and delivery key. The second response should have the same `versionId` and `created: false`.
-4. **Run the consumers.** Start `konae dev` again to pick up any pending consumers.
+3. Check that the second receipt has the same `versionId` and `created: false`. Restart `konae dev`.
 
 ## Check it worked
 
-Verify each consumer's effect through an authorized query of the app rows.
+Open the example app at the URL printed by the CLI. After the worker finishes, reload the page. A fresh app shows one delivery and three bytes. Its `receipts.summary` query reads the committed row.
 
 ## How a version is accepted
 
@@ -149,7 +152,7 @@ The receiver opens the folder read-only and fetches messages without changing fl
 
 The receiver downloads up to `maxMessageBytes` plus one byte per message to detect oversize messages. The limit defaults to 16 MiB and accepts values up to 64 MiB. A message may carry up to 64 attachments. Each attachment must fit the Kernel file-size limit, and the decoded attachments together must fit `maxMessageBytes`. File intake also applies the app quota. The Kernel logs the UID when it encounters a message or attachment it cannot accept and stops at that UID for the pass. Check that message and resolve the error before later messages can proceed.
 
-The Kernel saves the cursor in the app database after File intake confirms every attachment in the message. Keep messages in the mailbox until the app confirms receipt. If the Kernel stops halfway through a message, the next pass fetches that UID again. File intake returns the same version IDs for attachments it already accepted and queues consumers only for new versions. If the server changes UIDVALIDITY, the Kernel starts at the lowest UID in the new generation. Mail retained across a generation change may arrive as new versions. The app folder carries the cursor and deliveries. Set up the private mailbox binding separately on the destination installation.
+The Kernel saves the cursor in the app database after File intake confirms every attachment in the message. A message without attachments advances the cursor without creating a version. Keep messages in the mailbox until the app confirms receipt. If the Kernel stops halfway through a message, the next pass fetches that UID again. File intake returns the same version IDs for attachments it already accepted and queues consumers only for new versions. If the server changes UIDVALIDITY, the Kernel starts at the lowest UID in the new generation. Mail retained across a generation change may arrive as new versions. The app folder carries the cursor and deliveries. Set up the private mailbox binding separately on the destination installation.
 
 The loopback tests use a temporary TLS certificate and a MIME fixture. The Kernel test uses the same fixture and interrupts acceptance before all attachments and before the cursor commit.
 
@@ -184,7 +187,7 @@ Set `appId` to the published app ID and `sourceId` to the source ID in `app/file
 
 Configure the receiving mail provider or gateway to accept mail for the chosen address and send the raw RFC822 message over HTTPS to `/_konae/email/inbound/invoices`. Send `Authorization: Bearer <token>` and `Content-Type: message/rfc822`. The binding routes the request to its app and source. Email headers have no authority over the destination.
 
-To test a configured endpoint with a message you control, set the shell variable `KONAE_EMAIL_WEBHOOK_TOKEN` to its token and run:
+For an attachment source without an `email` declaration, use the binding above. To test it with a message you control, set the shell variable `KONAE_EMAIL_WEBHOOK_TOKEN` to its token and run:
 
 ```sh
 curl -fsS "https://konae.example.invalid/_konae/email/inbound/invoices" \
@@ -193,7 +196,18 @@ curl -fsS "https://konae.example.invalid/_konae/email/inbound/invoices" \
   --data-binary @message.eml
 ```
 
-For a source declared with `email`, set `address` to the full recipient address on the webhook binding. Send the envelope addresses in `X-Konae-Mail-From` and `X-Konae-Mail-To`. A `200` then returns an `event` object with the accepted `versionId` and `created` flag. This enqueues one job per message. [Declare an email trigger](#declare-the-email-trigger-in-the-app) describes the Function contract.
+For a source declared with `email`, set `address` to the full recipient address on the webhook binding. Send the envelope addresses in `X-Konae-Mail-From` and `X-Konae-Mail-To`. For example, with `address` set to `invoices@inbox.example.net`, send the same message file with its envelope:
+
+```sh
+curl -fsS "https://konae.example.invalid/_konae/email/inbound/invoices" \
+  -H "Authorization: Bearer $KONAE_EMAIL_WEBHOOK_TOKEN" \
+  -H "Content-Type: message/rfc822" \
+  -H "X-Konae-Mail-From: sender@example.net" \
+  -H "X-Konae-Mail-To: invoices@inbox.example.net" \
+  --data-binary @message.eml
+```
+
+A `200` then returns an `event` object with the accepted `versionId` and `created` flag. This enqueues one job per message. [Declare an email trigger](#declare-the-email-trigger-in-the-app) describes the Function contract.
 
 For a legacy attachment source, a `200` response contains an `attachments` array with a `versionId` and `created` flag for each accepted attachment. A message without attachments returns an empty array. Intake enqueues consumers only for new versions. The response confirms receipt of the attachments. It does not report whether their consumers finished.
 

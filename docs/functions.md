@@ -10,7 +10,7 @@ The Kernel checks which Server Actions and module operations each invocation may
 
 This example answers `GET /api/hello` with JSON. You can run it on a public app with the Functions module on.
 
-1. **Turn on the module.** For an anonymous function with no action calls, make the local app public and turn on `functions` in `konae.json`.
+1. **Turn on the module.** To run the example curl without signing in, make the app public and turn on `functions` in `konae.json`.
 
     ```json
     {
@@ -75,7 +75,7 @@ This example answers `GET /api/hello` with JSON. You can run it on a public app 
 - For HTTP Functions in an app without cron jobs, turn on `functions` in the app's module settings. For a local run, set these modules in `konae.json` under `modules`.
 - A function with `access: "authenticated"` also requires `auth`.
 - A function that names Server Actions requires `actions`.
-- An anonymous function also requires a public Deployment. A private Deployment requires an app user session, even for a function whose `access` is `anonymous`.
+- A private Deployment permits an anonymous Function declaration. It returns 401 to a caller without a session. Sign in to the app and open `/api/hello` to see the handler response. On a public Deployment that same route needs no session.
 
 ### Declaration rules
 
@@ -440,7 +440,7 @@ The Kernel authenticates each retry before looking up its receipt. A confirmed r
 
 ### Request state and workers
 
-Each request gets fresh JavaScript state, even when the Kernel reuses the worker process. The runner drops that state as soon as it sends the response, so no global, timer or allocation outlives its request. Store durable state through Server Actions, since it lives only in the app's SQLite. The supervisor can kill a worker that fails to respond to cancellation.
+Each request gets fresh JavaScript state, even when the Kernel reuses the worker process. The runner drops that state as soon as it sends the response, so no global, timer or allocation outlives its request. Use Server Actions to commit rows in the app database. Files saves are independent. A saved file survives a later SQL rollback. The supervisor can kill a worker that fails to respond to cancellation.
 
 A worker that retires runs no app code. The supervisor kills and reaps the process. The runner calls only `handle`, so an export named `shutdown` is an ordinary export that never runs. Killing a worker does not roll back a transaction that already committed.
 

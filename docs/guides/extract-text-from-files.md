@@ -1,10 +1,10 @@
 # Extract text from files
 
-Use the `ocr` module to read text from an uploaded PDF or image. A Function receives the extracted text. To keep it, save it with a Server Action or write a new file.
+Use the `ocr` module to read text from an uploaded PDF or image. A Function receives the extracted text. An Intake Function can record the text with a Server Action. An authenticated HTTP POST Function can also save a new file if it declares `files.save`. Cron Functions cannot declare `ocr.scan`.
 
 ## Before you start
 
-- Turn on `files`, `ocr`, and `functions`. For the signed-in upload example, also turn on `auth`. In a local app, set each module's `on` field in `konae.json`. For a published app, use [App settings or the owner's MCP](./manage-modules.md#turn-on-an-app-module).
+- Enable `auth`, then `files`, then `ocr`. Enable `functions` for the handler. Files requires Auth even for Intake, whose handler runs without a signed-in user. The owner enables Files in App settings or through owner MCP. Changing Auth requires `manage_users`. Changing Files and OCR requires `publish`. In a local app, set each module's `on` field in `konae.json`. For a published app, use [App settings or the owner's MCP](./manage-modules.md#turn-on-an-app-module).
 - Run the app on `konae dev` or a Deployment with a configured Functions runner. The installation needs an [OCR adapter and language models](../operate.md#configure-documents-ocr-ftps-and-app-mcp). The default images include English and Spanish.
 - Upload a PDF, PNG, JPEG, TIFF, or WebP file through [Files](./upload-files.md). Use a file ID returned by the upload. OCR accepts up to 64 MiB per file and 32 pages per PDF, and returns up to 512 KiB of text. The installation's upload limit still applies.
 
