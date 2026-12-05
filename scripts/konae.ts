@@ -1626,14 +1626,15 @@ export async function main() {
         const decoder = new TextDecoder();
         for await (const block of started.stderr as ReadableStream<Uint8Array>) { const text = decoder.decode(block); output += text; process.stderr.write(text); }
       })();
+      const httpListening = /^Kernel listening on [0-9]+$/m;
       const functionCount = Object.keys(serverArtifact?.bundles ?? {}).length;
       const startupDeadline = performance.now() + 15_000 + 180_000 * functionCount;
-      while (performance.now() < startupDeadline && !/listening on/.test(output) && !shuttingDown) {
+      while (performance.now() < startupDeadline && !httpListening.test(output) && !shuttingDown) {
         if (started.exitCode !== null) break;
         await Bun.sleep(100);
       }
       if (shuttingDown) return undefined;
-      if (!/listening on/.test(output)) {
+      if (!httpListening.test(output)) {
         const message = started.exitCode === null ? "The Kernel took too long to start." : "The Kernel stopped before it served the app.";
         throw Error(`${message}\n${output.trim()}`);
       }
