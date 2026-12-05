@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "actions": {
+    "receipts.record": {
+      "kind": "mutation",
+      "access": "scheduled",
+      "statement": "INSERT INTO receipts (version, bytes) VALUES (?1, ?2) ON CONFLICT(version) DO NOTHING",
+      "bindings": [
+        {
+          "source": "input",
+          "key": "version",
+          "type": "string"
+        },
+        {
+          "source": "input",
+          "key": "bytes",
+          "type": "number"
+        }
+      ]
+    },
+    "receipts.summary": {
+      "kind": "query",
+      "access": "anonymous",
+      "statement": "SELECT COUNT(*) AS deliveries, COALESCE(SUM(bytes), 0) AS bytes FROM receipts LIMIT 1",
+      "bindings": []
+    }
+  }
+}

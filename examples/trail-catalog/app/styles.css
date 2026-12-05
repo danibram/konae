@@ -1,0 +1,6 @@
+body { background: #f5f2e9; color: #242d23; font: 1.1rem/1.6 system-ui, sans-serif; }
+main { max-width: 40rem; margin: 8vh auto; padding: 1.5rem; }
+h1 { font: 2.8rem Georgia, serif; }
+input, button { font: inherit; padding: .35rem .65rem; }
+button { background: #234b39; color: white; border: 0; cursor: pointer; }
+output { display: block; margin-top: 1rem; }

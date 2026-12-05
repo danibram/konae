@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "fixture",
+      "version": 1,
+      "replay": "delivery-key-or-current-path-sha256"
+    }
+  ],
+  "consumers": [
+    {
+      "id": "device",
+      "source": "ftps:meter",
+      "function": "receive"
+    },
+    {
+      "id": "local",
+      "source": "fixture",
+      "function": "receive"
+    }
+  ]
+}

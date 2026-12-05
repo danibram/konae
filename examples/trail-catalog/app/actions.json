@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "actions": {
+    "routes.samples": {
+      "kind": "mutation",
+      "access": "anonymous",
+      "statement": "INSERT OR IGNORE INTO routes (id,title,terrain) VALUES (1,'Senda de los pinos','bosque'),(2,'Paseo del puerto','costa'),(3,'Camino del hayedo','bosque')",
+      "bindings": []
+    },
+    "routes.search": {
+      "kind": "query",
+      "access": "anonymous",
+      "statement": "SELECT routes.title FROM __konae_fts_routes JOIN routes ON routes.id = __konae_fts_routes.rowid WHERE __konae_fts_routes MATCH ?1 ORDER BY routes.id LIMIT 10",
+      "bindings": [
+        {
+          "source": "input",
+          "key": "query",
+          "type": "string"
+        }
+      ]
+    }
+  }
+}
