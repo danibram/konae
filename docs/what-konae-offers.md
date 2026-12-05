@@ -184,9 +184,17 @@ The three store bytes in the same app file store, so an export carries them all.
 | --- | --- | --- | --- |
 | [Files](./guides/upload-files.md) | A person on the app's page | A file ID the page saves in a row | A profile photo |
 | [FTP / FTPS](./ftps.md) | A signed-in app user with a 10-minute credential, or a device with a permanent credential the owner issues | The upload, kept in the app's file store | A meter that uploads a reading file every hour |
-| [File intake](./file-intake.md) | A declared source. Today its bytes arrive through a legacy FTPS binding or `konae test intake` | One version per new content, and a mutation that records it in a row | A camera that overwrites `latest.jpg`, where each new image becomes a row |
+| [File intake](./file-intake.md) | A declared source such as an IMAP mailbox | Each new version can run a mutation or a Function | Read the text of each PDF attached to an email |
 
-Use Files for uploads from an app page. FTP / FTPS destinations receive files from devices and tools. The destination requires TLS by default. A sender can use plain FTP when both its destination and the installation allow it. Use File intake when the app must keep each new version and run a mutation once for that version.
+Use Files for uploads from an app page. FTP / FTPS destinations receive files from devices and tools. The destination requires TLS by default. A sender can use plain FTP when both its destination and the installation allow it. Use File intake when the app needs to keep and process each new version. See [Receive email attachments](./file-intake.md#receive-email-attachments) for mailbox setup.
+
+## Search rows and read text from files
+
+| You need | Use | Example |
+| --- | --- | --- |
+| Find words in app rows | [Search app data](./guides/search-app-data.md) | Find a note by its title or body |
+| Read text from a PDF or image | [OCR](./guides/extract-text-from-files.md) in a Function | Extract the text of a scanned receipt |
+| List public pages in web search engines | [Search listing](./guides/manage-modules.md#configure-search-listing) | Add article pages to the app's sitemap |
 
 ## Send things out of the app
 
