@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import recipeCases from "../../kernel-rs/kernel/src/build-recipe-cases.json";
 import { SETTINGS_FILE } from "./app-folder";
-import { createProjectExport } from "./export-project";
+import { createProjectExport, exportedMessage } from "./export-project";
 import { createTar, readTar } from "./tar";
 import { encodeBase64, type Transfer } from "../mcp/client";
 
@@ -81,6 +82,16 @@ test("a published function app export selects the StarlingMonkey runner in Compo
   const result = await createProjectExport(draft, "app_1", { mcp: functionMcp, build: async () => { throw Error("published export must not build the draft"); } });
   const compose = readTar(new Uint8Array(await result.blob.arrayBuffer())).find((entry) => entry.path === "notes/compose.yaml")!;
   expect(new TextDecoder().decode(compose.contents)).toContain("KONAE_FUNCTIONS_RUNNER_KIND: ${KONAE_FUNCTIONS_RUNNER_KIND:-wasm}");
+});
+
+test("a custom draft exports its recipe and sources for a local build", async () => {
+  const project = { ...draft, files: { ...draft.files, ...recipeCases[0].files } };
+  const result = await createProjectExport(project, undefined, { mcp, build: async () => { throw Error("unexpected standard build"); } });
+  const paths = readTar(new Uint8Array(await result.blob.arrayBuffer())).map(({ path }) => path);
+  expect(paths).toContain("notes/app/build.json");
+  expect(paths).toContain("notes/package-lock.json");
+  expect(paths.some(path => path.startsWith("notes/dist/") || path.startsWith("notes/server/"))).toBe(false);
+  expect(exportedMessage(result.filename, false, false, result.sourcesOnly)).toContain("`npm ci` and then `konae build`");
 });
 
 test("a draft is built for its export, and a draft that does not build says why", async () => {

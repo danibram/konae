@@ -35,7 +35,7 @@ class Worker {
     this.number = 0;
     this.tail = Promise.resolve();
     this.send({
-      kind: 'Init', abi: 'konae-functions-ipc/4', generation: this.generation,
+      kind: 'Init', abi: 'konae-functions-ipc/6', generation: this.generation,
       bundles: { orders: bundle('orders'), preferences: bundle('preferences') },
       limits,
     });

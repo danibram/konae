@@ -182,7 +182,7 @@ impl LocalImport {
         self.check_backup(&snapshot)?;
         let mut previous = self.previous.clone();
         previous.released_schema.clone_from(&self.schema);
-        let publication = prepare_source_restore(state, app, backup)
+        let publication = prepare_source_restore(state, app, backup, RestorePurpose::Rollback)
             .await?
             .context("The local import backup has no publication.")?;
         restore_backup_held(

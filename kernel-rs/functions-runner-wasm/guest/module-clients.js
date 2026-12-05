@@ -1,0 +1,116 @@
+const freeze = Object.freeze;
+const includes = Function.call.bind(Array.prototype.includes);
+const chunkBytes = 64 * 1024;
+const stringChunkUnits = Math.floor(chunkBytes / 3);
+
+export function attachModuleClients(context, operations = [], Stream, call, read, close, write) {
+  function fileWithBody(file) {
+    const { handle, id, name, type, size, folder } = file;
+    const body = new Stream({
+      pull(controller) {
+        const { bytes, done } = read(handle);
+        if (bytes.length) controller.enqueue(bytes);
+        if (done) controller.close();
+      },
+      cancel() { close(handle); },
+    }, { highWaterMark: 0 });
+    return { id, name, type, size, ...(folder === undefined ? {} : { folder }), body };
+  }
+
+  const canOpen = includes(operations, 'files.open');
+  const canSave = includes(operations, 'files.save');
+  const files = {};
+  if (canOpen) {
+    files.open = async function open(id) {
+      const file = call('files.open', { id });
+      return file === null ? null : fileWithBody(file);
+    };
+  }
+  if (canSave) {
+    files.save = async function save(name, content, options) {
+      const { idempotencyKey, type, folder, visibility, to, input } = options ?? {};
+      if (typeof name !== 'string' || typeof idempotencyKey !== 'string') {
+        throw new TypeError('Files save requires a name and an idempotency key.');
+      }
+      if (typeof content !== 'string' && !(content instanceof Uint8Array) &&
+          !(content instanceof Stream)) {
+        throw new TypeError('Files save expects a string, Uint8Array or ReadableStream.');
+      }
+      const { handle } = call('files.save.begin', {
+        name, idempotencyKey,
+        ...(type === undefined ? {} : { type }),
+        ...(folder === undefined ? {} : { folder }),
+        ...(visibility === undefined ? {} : { visibility }),
+        ...(to === undefined ? {} : { to }),
+        ...(input === undefined ? {} : { input }),
+      });
+      const writeChunks = bytes => {
+        for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
+          write(handle, bytes.subarray(offset, offset + chunkBytes));
+        }
+      };
+      let reader;
+      let eof = false;
+      let finished = false;
+      try {
+        if (typeof content === 'string') {
+          const encoder = new TextEncoder();
+          for (let start = 0; start < content.length;) {
+            let end = Math.min(start + stringChunkUnits, content.length);
+            const last = content.charCodeAt(end - 1);
+            if (end < content.length && last >= 0xd800 && last <= 0xdbff) end--;
+            write(handle, encoder.encode(content.slice(start, end)));
+            start = end;
+          }
+        } else if (content instanceof Uint8Array) {
+          writeChunks(content);
+        } else {
+          reader = content.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {
+              eof = true;
+              break;
+            }
+            if (!(value instanceof Uint8Array)) {
+              throw new TypeError('Files save expects Uint8Array stream chunks.');
+            }
+            writeChunks(value);
+          }
+        }
+        const file = call('files.save.finish', { handle });
+        finished = true;
+        return file;
+      } finally {
+        if (!finished) {
+          try { close(handle); } catch {}
+        }
+        if (reader) {
+          if (!eof) void reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+      }
+    };
+  }
+  if (canOpen || canSave) context.files = freeze(files);
+  if (includes(operations, 'ocr.scan')) {
+    context.ocr = freeze({
+      async scan(id, options) {
+        const language = options?.language;
+        return call('ocr.scan', language === undefined ? { id } : { id, language });
+      },
+    });
+  }
+  if (includes(operations, 'documents.render')) {
+    context.documents = freeze({
+      async render(template, snapshot, options) {
+        const { name, resources } = options ?? {};
+        return fileWithBody(call('documents.render', {
+          template, snapshot,
+          ...(name === undefined ? {} : { name }),
+          ...(resources === undefined ? {} : { resources }),
+        }));
+      },
+    });
+  }
+}

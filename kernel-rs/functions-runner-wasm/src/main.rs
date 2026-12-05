@@ -34,6 +34,11 @@ fn main() -> Result<()> {
     match args.next().as_deref() {
         Some("--function-worker") => worker(),
         #[cfg(feature = "starling-runner")]
+        Some("--functions-ipc-abi") => {
+            println!("{}", protocol::ABI);
+            Ok(())
+        }
+        #[cfg(feature = "starling-runner")]
         Some("--native-target") => native_target(),
         #[cfg(feature = "starling-runner")]
         Some("--compile-component") => compile_component(std::path::Path::new(
@@ -204,7 +209,9 @@ fn worker() -> Result<()> {
                         break;
                     }
                 }
-                ParentMessage::OperationResult { .. } | ParentMessage::BodyChunk { .. } => {
+                ParentMessage::OperationResult { .. }
+                | ParentMessage::BodyChunk { .. }
+                | ParentMessage::ResourceChunk { .. } => {
                     if replies_tx.try_send(message).is_err() {
                         break;
                     }

@@ -55,6 +55,16 @@
           ]
         },
         "call": { "$ref": "#/$defs/call" },
+        "search": {
+          "type": "object",
+          "required": ["table", "columns", "input"],
+          "additionalProperties": false,
+          "properties": {
+            "table": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" },
+            "columns": { "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,62}$" } },
+            "input": { "type": "string" }
+          }
+        },
         "thenOf": { "type": "string" },
         "page": {
           "type": "object",

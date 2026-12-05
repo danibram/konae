@@ -7,7 +7,7 @@ import { cloneStarter } from "../lib/starter";
 import { checkModuleChange } from "../lib/module-state";
 import { runtimeClient } from "../runtime/preview";
 import { internalKernelModules, sdkContract, type SdkContract, type SdkError } from "./contract";
-import { renderAll, renderedPaths, renderPromptSection, renderSdkReferences } from "./render";
+import { functionAwaitSection, renderFunctionAwaitSection, renderAll, renderedPaths, renderPromptSection, renderSdkReferences } from "./render";
 
 const root = path.resolve(import.meta.dir, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -58,9 +58,9 @@ describe("the SDK contract", () => {
       ],
     });
     expect(seo?.uses).toBeDefined();
-    expect(sdkContract.modules.map((module) => module.title)).toEqual(["App accounts", "Data and actions", "Page address values", "File storage", "Outgoing calls", "Incoming routes", "Search listing", "Server functions", "App MCP", "Documents", "File intake"]);
+    expect(sdkContract.modules.map((module) => module.title)).toEqual(["App accounts", "Data and actions", "Page address values", "File storage", "Outgoing calls", "Incoming routes", "Search listing", "Server functions", "App MCP", "Documents", "OCR", "Search app data", "File intake"]);
     expect(seo?.options[0].valueLabels).toEqual({ domain: "Custom domain", hostname: "Generated hostname", path: "Path address" });
-    expect(sdkContract.modules.filter((module) => module.switch).map((module) => module.name)).toEqual(["auth", "actions", "files", "calls", "http", "seo", "functions", "mcp", "documents", "file-intake"]);
+    expect(sdkContract.modules.filter((module) => module.switch).map((module) => module.name)).toEqual(["auth", "actions", "files", "calls", "http", "seo", "functions", "mcp", "documents", "ocr", "search", "file-intake"]);
     const files = sdkContract.modules.find((module) => module.name === "files");
     expect(files).toMatchObject({ title: "File storage", switch: true, requires: ["auth"], options: [{ key: "fileAccess", label: "Who can read Files uploads", valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader" }] });
     expect(Object.keys(renderAll())).toContain("kernel-rs/kernel/src/modules.json");
@@ -69,6 +69,10 @@ describe("the SDK contract", () => {
     expect(modules.modules.files.switch).toBe(true);
     expect(modules.modules.seo.switch).toBe(true);
     expect(modules.modules.seo.options).toEqual(seo?.options);
+  });
+
+  test("renders the Functions guide await guarantees from the shared operation contract", () => {
+    expect(read("docs/functions.md").match(functionAwaitSection)?.[0]).toBe(renderFunctionAwaitSection());
   });
 
   test("renders owner-facing module titles and enum labels in the generated docs", () => {
@@ -87,7 +91,7 @@ describe("the SDK contract", () => {
   test("lists each module and call once, with a signature and an example that name it", () => {
     const calls = contractCallNames();
     expect(new Set(calls).size).toBe(calls.length);
-    expect(calls).toEqual(["auth.session", "auth.signIn", "auth.signInWithGoogle", "auth.signOut", "actions.call", "page.params", "page.url", "files.list", "files.upload", "files.url", "files.update", "files.delete"]);
+    expect(calls).toEqual(["auth.session", "auth.signIn", "auth.signInWithGoogle", "auth.signOut", "actions.call", "page.params", "page.url", "files.list", "files.upload", "files.url", "files.update", "files.delete", "functions.call"]);
     for (const module of sdkContract.modules) {
       for (const call of module.calls) {
         const name = `miniapp.${module.name}.${call.name}`;

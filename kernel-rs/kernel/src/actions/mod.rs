@@ -12,6 +12,7 @@ mod model;
 pub(crate) use model::mcp_query_description;
 mod program_cache;
 mod results;
+pub(crate) mod search;
 pub mod shape;
 pub mod sql_rules;
 mod sql;

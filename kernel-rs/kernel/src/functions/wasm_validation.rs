@@ -232,7 +232,35 @@ fn host_interface_matches(types: TypesRef<'_>) -> bool {
         return false;
     };
     let exports = &types[instance].exports;
-    exports.len() == 6
+    let resources_match = match exports.len() {
+        6 => true,
+        9 | 10 => {
+            function_matches(
+                types,
+                exports.get("op-worker-operation"),
+                &[(&["operation"], "string"), (&["args"], "string")],
+                Some("string"),
+            ) && function_matches(
+                types,
+                exports.get("op-worker-resource-read"),
+                &[(&["handle"], "u32")],
+                Some("bytes-done"),
+            ) && function_matches(
+                types,
+                exports.get("op-worker-resource-close"),
+                &[(&["handle"], "u32")],
+                None,
+            ) && (exports.len() == 9
+                || function_matches(
+                    types,
+                    exports.get("op-worker-resource-write"),
+                    &[(&["handle"], "u32"), (&["bytes"], "bytes")],
+                    None,
+                ))
+        }
+        _ => false,
+    };
+    resources_match
         && function_matches(
             types,
             exports.get("op-worker-call"),
@@ -366,6 +394,15 @@ fn value_matches(types: TypesRef<'_>, actual: ComponentValType, expected: &str) 
             types[id],
             ComponentDefinedType::List(P(PrimitiveValType::U8))
         ),
+        (T(id), "bytes-done") => {
+            let ComponentDefinedType::Tuple(tuple) = &types[id] else {
+                return false;
+            };
+            let [bytes, P(PrimitiveValType::Bool)] = tuple.types.as_ref() else {
+                return false;
+            };
+            value_matches(types, *bytes, "bytes")
+        }
         (T(id), "option-string") => matches!(
             types[id],
             ComponentDefinedType::Option(P(PrimitiveValType::String))
@@ -544,7 +581,125 @@ mod tests {
         verify_component(&manifest, &manifest.input_sha256, &bytes).unwrap();
     }
 
+    #[test]
+    fn resource_host_imports_require_the_complete_typed_interface() {
+        let imports = ALLOWED_COMPONENT_IMPORTS.map(str::to_owned);
+        let close = Some("op-worker-resource-close");
+        let bytes = EncodedValType::Type(0);
+        let bool_type = EncodedPrimitive::Bool.into();
+        let string = EncodedPrimitive::String.into();
+        let handle = EncodedPrimitive::U32.into();
+        let chunk = [bytes, bool_type];
+        let cases = [
+            ("read operations", close, handle, &chunk[..], None, true),
+            (
+                "read and write operations",
+                close,
+                handle,
+                &chunk,
+                Some(bytes),
+                true,
+            ),
+            (
+                "wrong write bytes",
+                close,
+                handle,
+                &chunk,
+                Some(string),
+                false,
+            ),
+            ("missing close", None, handle, &chunk, None, false),
+            (
+                "wrong close name",
+                Some("op-worker-resource-done"),
+                handle,
+                &chunk,
+                None,
+                false,
+            ),
+            (
+                "wrong handle type",
+                close,
+                EncodedPrimitive::U64.into(),
+                &chunk,
+                None,
+                false,
+            ),
+            ("missing done field", close, handle, &[bytes], None, false),
+            (
+                "wrong byte field",
+                close,
+                handle,
+                &[string, bool_type],
+                None,
+                false,
+            ),
+            (
+                "wrong done field",
+                close,
+                handle,
+                &[bytes, handle],
+                None,
+                false,
+            ),
+        ];
+        for (case, close, handle_type, chunk, write_bytes, accepted) in cases {
+            let mut host = host_fixture(false);
+            let chunk_type = host.type_count();
+            host.ty().defined_type().tuple(chunk.iter().copied());
+            let operation = host.type_count();
+            host.ty()
+                .function()
+                .params([("operation", string), ("args", string)])
+                .result(Some(string));
+            host.export("op-worker-operation", ComponentTypeRef::Func(operation));
+            let read = host.type_count();
+            host.ty()
+                .function()
+                .params([("handle", handle_type)])
+                .result(Some(EncodedValType::Type(chunk_type)));
+            host.export("op-worker-resource-read", ComponentTypeRef::Func(read));
+            if let Some(close) = close {
+                let index = host.type_count();
+                host.ty()
+                    .function()
+                    .params([("handle", handle)])
+                    .result(None);
+                host.export(close, ComponentTypeRef::Func(index));
+            }
+            if let Some(write_bytes) = write_bytes {
+                let index = host.type_count();
+                host.ty()
+                    .function()
+                    .params([("handle", handle), ("bytes", write_bytes)])
+                    .result(None);
+                host.export("op-worker-resource-write", ComponentTypeRef::Func(index));
+            }
+            let component = component_with_host(&imports, "", &host);
+            let manifest = WasmManifest {
+                abi: ABI.into(),
+                input_sha256: "00".repeat(32),
+                component_sha256: format!("{:x}", Sha256::digest(&component)),
+            };
+            let result = verify_component(&manifest, &manifest.input_sha256, &component);
+            if accepted {
+                assert!(result.is_ok(), "{case}: {result:?}");
+            } else {
+                let failure = result.unwrap_err();
+                assert_eq!(
+                    failure.downcast_ref::<Refusal>().unwrap().code,
+                    "function.wasm-import",
+                    "{case}",
+                );
+            }
+        }
+    }
+
     fn component_with_imports(import_names: &[String], fixture: &str) -> Vec<u8> {
+        component_with_host(import_names, fixture, &host_fixture(false))
+    }
+
+    fn component_with_host(import_names: &[String], fixture: &str, host: &InstanceType) -> Vec<u8> {
         let mut crypto = InstanceType::new();
         let bytes = EncodedValType::Type(0);
         let string = EncodedValType::Primitive(EncodedPrimitive::String);
@@ -594,43 +749,6 @@ mod tests {
             crypto.export("extra", ComponentTypeRef::Func(4));
         }
 
-        let mut host = InstanceType::new();
-        host.ty().defined_type().list(EncodedPrimitive::U8);
-        host.ty().defined_type().option(EncodedPrimitive::String);
-        host.ty()
-            .function()
-            .params([("args", EncodedPrimitive::String)])
-            .result(Some(EncodedPrimitive::String.into()));
-        host.export("op-worker-call", ComponentTypeRef::Func(2));
-        host.ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(Some(EncodedValType::Type(0)));
-        host.export("op-worker-body-read", ComponentTypeRef::Func(3));
-        host.ty()
-            .function()
-            .params([("bytes", EncodedValType::Type(0))])
-            .result(Some(EncodedPrimitive::Bool.into()));
-        host.export("op-worker-response-chunk", ComponentTypeRef::Func(4));
-        host.ty()
-            .function()
-            .params([
-                ("code", EncodedValType::Primitive(EncodedPrimitive::String)),
-                ("detail", EncodedValType::Type(1)),
-            ])
-            .result(None);
-        host.export("op-worker-failure", ComponentTypeRef::Func(5));
-        host.ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(Some(EncodedPrimitive::F64.into()));
-        host.export("now-ms", ComponentTypeRef::Func(6));
-        host.ty()
-            .function()
-            .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(Some(EncodedPrimitive::U64.into()));
-        host.export("random-seed", ComponentTypeRef::Func(7));
-
         let mut runner = InstanceType::new();
         runner
             .ty()
@@ -649,7 +767,7 @@ mod tests {
         runner.export("spin", ComponentTypeRef::Func(1));
 
         let mut types = ComponentTypeSection::new();
-        types.ty().instance(&host);
+        types.ty().instance(host);
         types.ty().instance(&runner);
         types.ty().instance(&InstanceType::new());
         types.ty().instance(&crypto);
@@ -691,7 +809,7 @@ mod tests {
         component.finish()
     }
 
-    fn component_fixture(wrong_host: bool, wrong_exports: bool) -> Vec<u8> {
+    fn host_fixture(wrong_host: bool) -> InstanceType {
         let mut host = InstanceType::new();
         host.ty().defined_type().list(EncodedPrimitive::U8);
         host.ty().defined_type().option(EncodedPrimitive::String);
@@ -735,7 +853,11 @@ mod tests {
             .params(std::iter::empty::<(&str, EncodedValType)>())
             .result(Some(EncodedPrimitive::U64.into()));
         host.export("random-seed", ComponentTypeRef::Func(7));
+        host
+    }
 
+    fn component_fixture(wrong_host: bool, wrong_exports: bool) -> Vec<u8> {
+        let host = host_fixture(wrong_host);
         let mut types = ComponentTypeSection::new();
         types.ty().instance(&host);
         if wrong_exports {

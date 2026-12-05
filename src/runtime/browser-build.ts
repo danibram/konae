@@ -7,6 +7,8 @@ import { normalizeProjectPath } from "../lib/project-files";
 import { sourceBytes, sourceContents, textFiles } from "../lib/source-files";
 import { hostedRuntime, type BuildArtifact } from "./artifact";
 import { appEntry, assembleStaticArtifact, isDocument, resolveReference, rewriteScriptSources, runtimeFile, servedPath } from "../lib/static-artifact.js";
+import { renderFunctionClientRuntime } from "../lib/function-client";
+import { requireStandardRecipe } from "../lib/build-project";
 import { sdkRequired } from "../lib/module-use";
 import { nodeCompatBuildError, nodeCompatGlobals, nodeCompatPlugin } from "../lib/node-compat.js";
 import { actionsModuleBody } from "../sdk/functions";
@@ -14,6 +16,7 @@ import { actionsModuleBody } from "../sdk/functions";
 let initialized: Promise<void> | undefined;
 
 export async function buildProjectInBrowser(project: MiniAppProject): Promise<BuildArtifact> {
+  requireStandardRecipe(project);
   const manifest = parseFunctionSources(project.files["functions.json"], project.files["crons.json"]);
   const actions = JSON.parse(project.files["actions.json"] ?? '{"actions":{}}').actions ?? {};
   const modules = withCronModules(manifest, project.modules, actions);
@@ -23,13 +26,14 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
     validateFunctions(manifest, context);
   }
   const files = textFiles(project);
+  const runtime = renderFunctionClientRuntime(hostedRuntime, manifest);
   const artifact = await assembleStaticArtifact({
     paths: Object.keys(project.files),
     read: async (path) => sourceContents(project, path),
     compile: () => compileAppEntry(project, files, true),
     bundle: (path) => bundleInBrowser(project, files, path, true),
-    runtime: hostedRuntime,
-    sdk: sdkRequired(context.modules, project.files, project.manifest.visibility as string | undefined),
+    runtime,
+    sdk: runtime !== hostedRuntime || sdkRequired(context.modules, project.files, project.manifest.visibility as string | undefined),
     routing: project.manifest.routing,
   });
   if (!manifest || !Object.keys(manifest.functions).length) return artifact;
@@ -54,6 +58,7 @@ async function compileAppEntry(project: MiniAppProject, files: Record<string, st
 }
 
 export async function compileProjectInBrowser(project: MiniAppProject): Promise<{ body: string; styles: string; script: string }> {
+  requireStandardRecipe(project);
   const body = project.files["index.html"] ?? project.files["public/index.html"] ?? "<main id=app></main>";
   const files = textFiles(project);
   let compiled: ReturnType<typeof compileAppEntry> | undefined;

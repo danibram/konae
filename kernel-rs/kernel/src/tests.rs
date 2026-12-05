@@ -1044,7 +1044,7 @@ fn mutation_returning_fails_schema_validation_without_executing() {
     ] {
         let program = ActionProgram {
             version: 1,
-            actions: HashMap::from([("notes.write".into(), action("mutation", sql, vec![]))]),
+                actions: HashMap::from([("notes.write".into(), action("mutation", sql, vec![]))]),
         };
         assert!(
             apply_schema(&path, schema, &program)
@@ -1060,7 +1060,7 @@ fn mutation_returning_fails_schema_validation_without_executing() {
     ] {
         let program = ActionProgram {
             version: 1,
-            actions: HashMap::from([("notes.write".into(), action("mutation", sql, vec![]))]),
+                actions: HashMap::from([("notes.write".into(), action("mutation", sql, vec![]))]),
         };
         apply_schema(&path, schema, &program).unwrap();
     }
@@ -3755,4 +3755,114 @@ async fn an_http_route_answers_a_refused_statement_with_the_rate_limited_respons
         "rate-limited"
     );
     let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn search_module_publishes_queries_and_rebuilds_exported_indexes() -> Result<()> {
+    let source = std::env::temp_dir().join(format!("konae-search-source-{}", Uuid::new_v4()));
+    let destination = std::env::temp_dir().join(format!("konae-search-destination-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(layout::apps(&source))?;
+    let state = AppState::for_test(&source);
+    let id = "app_search_notes";
+    let schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL);";
+    let indexes = json!({"version":1,"indexes":{"notes":{"table":"notes","key":"id","columns":["title"]}}});
+    let queries = json!({
+        "notes.find": {
+            "kind": "query", "access": "authenticated",
+            "statement": "SELECT notes.id FROM notes JOIN __konae_fts_notes ON __konae_fts_notes.rowid=notes.id WHERE __konae_fts_notes MATCH ?1 AND notes.actor=?2 LIMIT 20",
+            "bindings": [{"source":"input","key":"q","type":"string","maxLength":160},{"source":"actor","field":"id"}]
+        },
+        "notes.replace": {
+            "kind": "mutation", "access": "authenticated",
+            "statement": "REPLACE INTO notes VALUES(1, ?1, 'Otro', 'memorando')",
+            "bindings": [{"source":"actor","field":"id"}]
+        }
+    });
+    let mut body = release_body(id, schema, json!({}), "<main>Notes</main>", None);
+    body["project"]["files"]["search.json"] = json!(indexes.to_string());
+    body["initialModules"] = json!({"actions":{"on":true},"auth":{"on":true},"search":{"on":false}});
+    let installed = deploy(&state, body.to_string().as_bytes()).await;
+    assert_eq!(installed.status(), StatusCode::OK, "{:?}", installed.into_body());
+    let path = database_path(&state, id);
+    run_admin_sql(&path, "INSERT INTO notes VALUES (1,'alice','Canción','secreto'),(2,'bob','Canción','secreto')")?;
+    crate::modules::set_for_app(&state, id, "search", Some(true), None, Some(&json!({"on":false}))).await?;
+    assert!(app_data::search::has_indexes(&Connection::open(&path)?)?);
+    crate::modules::set_for_app(&state, id, "search", Some(false), None, Some(&json!({"on":true}))).await?;
+    assert!(!app_data::search::has_indexes(&Connection::open(&path)?)?);
+    crate::modules::set_for_app(&state, id, "search", Some(true), None, None).await?;
+
+    body["initialModules"] = Value::Null;
+    body["project"]["files"]["actions.json"] = json!(json!({"version":1,"actions":queries}).to_string());
+    let publish = async |body: &Value| {
+        let response = deploy(&state, body.to_string().as_bytes()).await;
+        let status = response.status();
+        let data = axum::body::to_bytes(response.into_body(), 100_000).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&data));
+    };
+    publish(&body).await;
+    let read = crate::action_shape::read(body["project"]["files"]["actions.json"].as_str().unwrap())?;
+    let query = &read.actions["notes.find"];
+    let find = |path: &Path, phrase: &str, actor: &str| {
+        actions::run_query(path, query, vec![SqlValue::Text(phrase.into()), SqlValue::Text(actor.into())])
+    };
+    assert_eq!(find(&path, "cancion", "alice")?, vec![json!({"id":1})]);
+    assert_eq!(find(&path, "cancion", "bob")?, vec![json!({"id":2})]);
+    let denied = crate::modules::set_for_app(&state, id, "search", Some(false), None, None).await.unwrap_err();
+    assert_eq!(crate::refusal::of(&denied).unwrap().code, "module.in-use");
+
+    actions::run_mutation(&path, &read.actions["notes.replace"], vec![SqlValue::Text("alice".into())], None)?;
+    assert!(find(&path, "cancion", "alice")?.is_empty());
+    assert_eq!(find(&path, "otro", "alice")?, vec![json!({"id":1})]);
+    let title_release = state.deployments.read().await.values().find(|app| app.id == id).unwrap().clone();
+    let source_backup = {
+        let locks = crate::import::ProjectImport::lock(&state, &title_release).await?;
+        crate::import::backup_sources(&locks).await?
+    };
+    let mut changed = indexes;
+    changed["indexes"]["notes"]["columns"] = json!(["body"]);
+    body["project"]["files"]["search.json"] = json!(changed.to_string());
+    publish(&body).await;
+    assert!(find(&path, "otro", "alice")?.is_empty());
+    assert_eq!(find(&path, "memorando", "alice")?, vec![json!({"id":1})]);
+    crate::app_data::restore_backup(&state, id, source_backup["id"].as_str().unwrap()).await?;
+    assert_eq!(find(&path, "otro", "alice")?, vec![json!({"id":1})]);
+    assert!(find(&path, "memorando", "alice")?.is_empty());
+    publish(&body).await;
+
+    app_data::search::remove(&Connection::open(&path)?)?;
+    publish(&body).await;
+    assert_eq!(find(&path, "memorando", "alice")?, vec![json!({"id":1})]);
+    run_admin_sql(&path, "UPDATE notes SET body='frase' WHERE id=1; DELETE FROM notes WHERE id=2")?;
+    assert!(find(&path, "secreto", "bob")?.is_empty());
+    assert_eq!(find(&path, "frase", "alice")?, vec![json!({"id":1})]);
+
+    let current = state.deployments.read().await.values().find(|app| app.id == id).unwrap().clone();
+    let backup = crate::import::backup_data_held(&state, &current, "Before edit").await?;
+    run_admin_sql(&path, "UPDATE notes SET body='despues' WHERE id=1")?;
+    crate::app_data::restore_backup(&state, id, backup["id"].as_str().unwrap()).await?;
+    assert_eq!(find(&path, "frase", "alice")?, vec![json!({"id":1})]);
+    assert!(find(&path, "despues", "alice")?.is_empty());
+
+    let root = &destination;
+    let data = layout::data(root, id);
+    let from = layout::data(&source, id);
+    let deployment = state.deployments.read().await.values().find(|app| app.id == id).unwrap().clone();
+    let store = state.files.store.clone();
+    let modules = deployment.modules;
+    let copy_id = id.to_owned();
+    crate::file_store::BlockingFiles::run(store, id, move |blobs| {
+        crate::package::snapshot(&from, &data, &blobs, &modules)
+    }).await??;
+    let copied = layout::database(root, id);
+    assert!(!app_data::search::has_indexes(&Connection::open(&copied)?)?);
+    std::fs::copy(layout::settings(&source, id), layout::settings(root, id))?;
+    std::fs::create_dir_all(layout::dist(root, id))?;
+    std::fs::write(layout::dist(root, id).join("index.html"), "<main>Notes</main>")?;
+    let restored = AppState::for_test(root);
+    crate::folder::open(&restored, &copy_id, None).await?;
+    assert_eq!(find(&copied, "frase", "alice")?, vec![json!({"id":1})]);
+    assert!(find(&copied, "frase", "bob")?.is_empty());
+    std::fs::remove_dir_all(&source)?;
+    std::fs::remove_dir_all(&destination)?;
+    Ok(())
 }

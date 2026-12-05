@@ -78,20 +78,25 @@ fn execute_sql(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, ex
             let connection = crate::app_recovery::open_read_for_response(path)?;
             crate::app_data::restrict_app_database(&connection, Default::default())?;
             crate::app_data::arm_deadline(&connection)?;
-            query_answer(&connection, action, params)
+            query_answer(|| query_protected(&connection, action, params))
+        }
+        ("query", _) if super::search::declared(action) && crate::app_recovery::protects_path(path) => {
+            let connection = crate::app_recovery::open_read_only(path)?;
+            crate::app_data::restrict_app_database(&connection, Default::default())?;
+            query_answer(|| query_protected(&connection, action, params))
         }
         ("query", _) => {
             let connection = app_db::open(path)?;
-            query_answer(&connection, action, params)
+            query_answer(|| run_query_on_connection(&connection, action, params))
         }
         (_, SqlExecution::MutationWithEffects(context)) => run_mutation(path, action, params, Some(context)),
         _ => run_mutation(path, action, params, None),
     }
 }
 
-fn query_answer(connection: &Connection, action: &ActionDefinition, params: Vec<SqlValue>) -> Result<Ran> {
+fn query_answer(run: impl FnOnce() -> Result<Vec<Value>>) -> Result<Ran> {
     let started = std::time::Instant::now();
-    let rows = run_query_on_connection(connection, action, params)?;
+    let rows = run()?;
     Ok(Ran {
         answer: Value::from(rows),
         rows: Vec::new(),
@@ -105,11 +110,42 @@ pub fn run_query(
     action: &ActionDefinition,
     params: Vec<SqlValue>,
 ) -> Result<Vec<Value>> {
+    if super::search::declared(action) && crate::app_recovery::protects_path(path) {
+        let connection = crate::app_recovery::open_read_only(path)?;
+        crate::app_data::restrict_app_database(&connection, Default::default())?;
+        return query_protected(&connection, action, params);
+    }
     let connection = app_db::open(path)?;
     run_query_on_connection(&connection, action, params)
 }
 
+pub(super) fn query_protected(
+    connection: &crate::app_recovery::ProtectedConnection,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+) -> Result<Vec<Value>> {
+    if let Some((search, binding)) = super::search::read(action, "<query>")? {
+        return super::search::query_protected(connection, search, binding, params, |connection, params| {
+            query_rows(connection, action, params)
+        });
+    }
+    query_rows(connection, action, params)
+}
+
 pub fn run_query_on_connection(
+    connection: &Connection,
+    action: &ActionDefinition,
+    params: Vec<SqlValue>,
+) -> Result<Vec<Value>> {
+    if let Some((search, binding)) = super::search::read(action, "<query>")? {
+        return super::search::query(connection, search, binding, params, |connection, params| {
+            query_rows(connection, action, params)
+        });
+    }
+    query_rows(connection, action, params)
+}
+
+fn query_rows(
     connection: &Connection,
     action: &ActionDefinition,
     params: Vec<SqlValue>,

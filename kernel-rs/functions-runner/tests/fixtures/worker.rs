@@ -47,3 +47,211 @@ pub fn resident_kib_within(pid: u32, limit_kib: usize) -> usize {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
+
+pub const MODULE_CLIENTS: &str = include_str!("module_clients.js");
+pub const MODULE_SAVE: &str = include_str!("module_save.js");
+
+struct EmptyBody;
+impl konae_functions_executor::RequestBody for EmptyBody {
+    fn read_chunk(&self, _: usize) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+        Ok(konae_functions_executor::RequestBodyChunk::new(
+            Vec::new(),
+            true,
+        ))
+    }
+
+    fn complete(&self) -> bool {
+        true
+    }
+}
+
+pub fn verify_module_clients(
+    worker: &mut konae_functions_executor::Worker,
+    mut input: konae_functions_executor::Input,
+    timeout: std::time::Duration,
+) {
+    use konae_functions_executor::{
+        Budget, InvocationResources, RequestBodyChunk, error_detail,
+        protocol::{BODY_CHUNK_BYTES, FILES_OPEN},
+    };
+    use serde_json::{Value, json};
+    use std::{cell::RefCell, sync::Arc};
+
+    #[derive(Default)]
+    struct Resources {
+        reads: RefCell<Vec<u32>>,
+        closes: RefCell<Vec<u32>>,
+    }
+    impl InvocationResources for Resources {
+        fn read(&self, handle: u32, maximum: usize) -> Result<RequestBodyChunk, String> {
+            assert_eq!(handle, 7);
+            assert_eq!(maximum, BODY_CHUNK_BYTES);
+            let mut reads = self.reads.borrow_mut();
+            reads.push(handle);
+            Ok(match reads.len() {
+                1 => RequestBodyChunk::new(vec![0, 0xff], false),
+                2 => RequestBodyChunk::new(vec![0x80], true),
+                _ => panic!("read past EOF"),
+            })
+        }
+        fn close(&self, handle: u32) {
+            self.closes.borrow_mut().push(handle);
+        }
+    }
+
+    let resources = Resources::default();
+    input.operations.push(FILES_OPEN.into());
+    let reply = worker
+        .invoke_with_resources(
+            "orders",
+            input,
+            Arc::new(EmptyBody),
+            &resources,
+            &Budget::new(timeout),
+            &mut |operation, args| {
+                if operation == "action" {
+                    assert_eq!(
+                        args,
+                        json!({"name": "verify", "input": {
+                            "id": "read", "name": "file.bin", "type": "application/octet-stream",
+                            "size": 3, "bytes": [0, 0xff, 0x80],
+                        }})
+                    );
+                    assert_eq!(&*resources.closes.borrow(), &[7, 8]);
+                    return Ok(json!({"verified": true}));
+                }
+                assert_eq!(operation, FILES_OPEN);
+                let id = args["id"].as_str().unwrap();
+                let handle = match id {
+                    "missing" => return Ok(Value::Null),
+                    "read" => 7,
+                    "cancel" => 8,
+                    "drop" => 9,
+                    _ => panic!("unexpected file id"),
+                };
+                Ok(json!({"handle": handle, "id": id, "name": "file.bin",
+                "type": "application/octet-stream", "size": 3}))
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error:#}; detail={:?}", error_detail(&error)));
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap(),
+        json!({"verified": true})
+    );
+    assert_eq!(&*resources.reads.borrow(), &[7, 7]);
+    assert_eq!(&*resources.closes.borrow(), &[7, 8, 9]);
+}
+
+pub fn verify_module_save(
+    worker: &mut konae_functions_executor::Worker,
+    mut input: konae_functions_executor::Input,
+    timeout: std::time::Duration,
+) {
+    use konae_functions_executor::{
+        Budget, InvocationResources, RequestBodyChunk, error_detail,
+        protocol::{
+            BODY_CHUNK_BYTES, DOCUMENTS_RENDER, FILES_SAVE, FILES_SAVE_BEGIN, FILES_SAVE_FINISH,
+            OCR_SCAN,
+        },
+    };
+    use serde_json::{Value, json};
+    use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
+
+    #[derive(Default)]
+    struct Resources {
+        staged: RefCell<BTreeMap<u32, Vec<u8>>>,
+        closed: RefCell<Vec<u32>>,
+    }
+    impl InvocationResources for Resources {
+        fn read(&self, handle: u32, _: usize) -> Result<RequestBodyChunk, String> {
+            assert_eq!(handle, 5);
+            Ok(RequestBodyChunk::new(b"%PDF".to_vec(), true))
+        }
+
+        fn write(&self, handle: u32, bytes: &[u8]) -> Result<(), String> {
+            assert!((1..=BODY_CHUNK_BYTES).contains(&bytes.len()));
+            self.staged
+                .borrow_mut()
+                .get_mut(&handle)
+                .unwrap()
+                .extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn close(&self, handle: u32) {
+            if handle != 5 {
+                self.staged.borrow_mut().remove(&handle).unwrap();
+            }
+            self.closed.borrow_mut().push(handle);
+        }
+    }
+
+    let resources = Resources::default();
+    let mut next = 0;
+    input.method = "POST".into();
+    input.operations = vec![FILES_SAVE.into(), OCR_SCAN.into(), DOCUMENTS_RENDER.into()];
+    let reply = worker
+        .invoke_with_resources(
+            "orders",
+            input,
+            Arc::new(EmptyBody),
+            &resources,
+            &Budget::new(timeout),
+            &mut |operation, args| match operation {
+                FILES_SAVE_BEGIN => {
+                    if args["name"] == "text" {
+                        assert_eq!(
+                            args,
+                            json!({"name":"text", "idempotencyKey":"text-key",
+                            "type":"text/plain", "folder":"notes", "visibility":"private",
+                            "to":"reports", "input":{"period":"2026-12"}})
+                        );
+                    }
+                    next += 1;
+                    resources.staged.borrow_mut().insert(next, Vec::new());
+                    Ok(json!({"handle": next}))
+                }
+                FILES_SAVE_FINISH => {
+                    let handle = args["handle"].as_u64().unwrap() as u32;
+                    let staged = resources.staged.borrow();
+                    let bytes = &staged[&handle];
+                    match handle {
+                        1 => assert_eq!(bytes, format!("{}𐍈!", "x".repeat(21844)).as_bytes()),
+                        2 => {
+                            assert_eq!(bytes.len(), BODY_CHUNK_BYTES + 2);
+                            assert_eq!(bytes[0], 0xff);
+                            assert_eq!(bytes[bytes.len() - 1], 0x80);
+                        }
+                        3 => assert_eq!(bytes, &[0, 0xff, 0x80]),
+                        _ => panic!("An invalid stream must not be published"),
+                    }
+                    Ok(json!({"id": format!("saved-{handle}")}))
+                }
+                OCR_SCAN if args["id"] == "missing" => {
+                    assert_eq!(args, json!({"id": "missing"}));
+                    Ok(Value::Null)
+                }
+                OCR_SCAN => {
+                    assert_eq!(args, json!({"id": "saved-1", "language": "eng"}));
+                    assert!(resources.staged.borrow().is_empty());
+                    Ok(json!("words"))
+                }
+                DOCUMENTS_RENDER => {
+                    assert_eq!(
+                        args,
+                        json!({"template":"statement", "snapshot":{"total":17},
+                        "name":"statement.pdf", "resources":{"logo":"saved-1"}})
+                    );
+                    Ok(json!({"handle":5, "id":"render-1", "name":"statement.pdf",
+                        "type":"application/pdf", "size":4}))
+                }
+                _ => panic!("unexpected operation {operation}"),
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error:#}; detail={:?}", error_detail(&error)));
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap(),
+        json!({"scan":"words","missing":null,"pdf":"%PDF"})
+    );
+    assert_eq!(&*resources.closed.borrow(), &[1, 2, 3, 4, 5]);
+}
