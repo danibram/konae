@@ -26,6 +26,7 @@
       "guides/email-when-a-row-changes.md",
       "guides/run-work-on-a-schedule.md",
       "guides/receive-a-webhook.md",
+      "guides/receive-email-smtp.md",
       "guides/call-another-service.md",
       "guides/upload-files.md",
       "guides/invite-people.md",
