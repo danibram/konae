@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Knowledge base</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Knowledge base</h1>
+    <button id="account" type="button" hidden>Sign in</button>
+  </header>
+  <main id="workspace" hidden>
+    <aside aria-label="Notes">
+      <form id="search">
+        <label for="terms">Search notes</label>
+        <div class="row"><input id="terms" type="search" maxlength="256"><button>Search</button></div>
+      </form>
+      <button id="new-note" type="button">New note</button>
+      <ul id="notes"></ul>
+    </aside>
+    <section>
+      <form id="editor" aria-label="Edit note">
+        <label for="path">Markdown path</label>
+        <input id="path" placeholder="projects/field-notes.md" maxlength="320" required>
+        <label for="markdown">Markdown</label>
+        <textarea id="markdown" rows="16"></textarea>
+        <button>Save note</button>
+      </form>
+      <div class="imports">
+        <form id="import-notes">
+          <label for="directory">Import Markdown folder</label>
+          <input id="directory" type="file" webkitdirectory multiple required>
+          <button>Import notes</button>
+        </form>
+        <form id="upload">
+          <label for="document">Upload a PDF or image</label>
+          <input id="document" type="file" accept="application/pdf,image/png,image/jpeg,image/tiff,image/webp" required>
+          <label><input id="scan" type="checkbox"> Save extracted text as Markdown</label>
+          <button>Upload document</button>
+        </form>
+      </div>
+    </section>
+  </main>
+  <p id="status" role="status"></p>
+</body>
+</html>

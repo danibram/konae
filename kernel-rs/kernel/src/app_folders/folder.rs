@@ -121,6 +121,10 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     };
     let mut manifest = if candidate_sources || rebuilt { settings.manifest.clone() } else { released.as_ref().map(|snapshot| snapshot.manifest.clone()).unwrap_or_else(|| settings.manifest.clone()) };
     manifest = crate::sources::manifest_without_runtime(&manifest);
+    if candidate_sources || rebuilt || fresh_sources {
+        let source = optional_text(&sources.join(crate::app_data::search::FILE)).await?;
+        crate::app_data::search::pin(&mut manifest, source.as_deref())?;
+    }
     let intake_source = if candidate_sources || rebuilt || fresh_sources {
         let source = optional_text(&sources.join(crate::file_intake::DECLARATION_FILE)).await?;
         crate::file_intake::pin_declaration(&mut manifest, source.as_deref())?;
@@ -131,6 +135,16 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     let ftps_source = if candidate_sources || rebuilt || fresh_sources {
         let source = optional_text(&sources.join(crate::ftps_declaration::DECLARATION_FILE)).await?;
         crate::ftps_declaration::pin_declaration(&mut manifest, source.as_deref())?;
+        source
+    } else {
+        None
+    };
+    let destinations_source = if candidate_sources || rebuilt || fresh_sources {
+        let source = optional_text(&sources.join(crate::files::DECLARATION_FILE)).await?;
+        if source.is_some() {
+            crate::files::require_destination_modules(&settings.modules)?;
+        }
+        crate::files::pin_destinations(&mut manifest, source.as_deref(), &program)?;
         source
     } else {
         None
@@ -152,8 +166,10 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
                 files.insert("actions.json".to_owned(), actions.clone());
                 files.insert("schema.sql".to_owned(), schema.clone());
                 if let Some(document) = &schema_transforms { files.insert("schema-transforms.json".to_owned(), document.clone()); }
+                if let Some(search) = manifest.get(crate::app_data::search::MANIFEST) { files.insert(crate::app_data::search::FILE.into(), search.to_string()); }
                 if let Some(source) = intake_source { files.insert(crate::file_intake::DECLARATION_FILE.to_owned(), source); }
                 if let Some(source) = ftps_source { files.insert(crate::ftps_declaration::DECLARATION_FILE.to_owned(), source); }
+                if let Some(source) = destinations_source { files.insert(crate::files::DECLARATION_FILE.to_owned(), source); }
                 if candidate_sources || rebuilt || fresh_sources {
                     let function_source = optional_text(&sources.join("functions.json")).await?;
                     let cron_source = optional_text(&sources.join("crons.json")).await?;
@@ -191,7 +207,13 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     };
     if candidate_sources || rebuilt || fresh_sources { runtime::validate_release(state, &input, None).await?; }
     else { crate::deployments::validate_published_release(state, &input, None).await?; }
-    let program: crate::ActionProgram = serde_json::from_str(&actions)?;
+    let search = crate::app_data::search::Search::from_manifest(&input.project.manifest, crate::modules::is_on(&settings.modules, "search"))?;
+    let target_schema = || schema_change::TargetSchema {
+        definition: &schema,
+        actions: &program,
+        transforms: schema_transforms.as_deref(),
+        search: &search,
+    };
     let _database = crate::database_lock(state, id).await;
     let database = layout::database(root, id);
     if actions_enabled || auth_enabled || server.is_some() {
@@ -200,7 +222,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     if actions_enabled && !database.exists() {
         initialize_database(&database)?;
     }
-    let plan = if actions_enabled { plan(state, &database, &schema, &program, schema_transforms.as_deref())? } else { schema_change::Change::default() };
+    let plan = if actions_enabled { plan(state, &database, target_schema())? } else { schema_change::Change::default() };
     if let Some(expected) = plan.confirmation() {
         if confirmation != Some(expected.as_str()) {
             let mut effects = plan.losses.iter().map(|loss| loss.sentence.clone()).collect::<Vec<_>>();
@@ -213,7 +235,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
             bail!("app/schema.sql asks for a change that loses data. {} To apply it, start the Kernel with {CONFIRM_SCHEMA}={expected}.", effects.join(" "));
         }
     }
-    if actions_enabled { schema_change::apply_with_transforms(&database, &schema, &program, schema_transforms.as_deref(), schema_change::Mode::Apply(plan.confirmation().as_deref()))?; }
+    if actions_enabled { schema_change::apply_target(&database, target_schema(), schema_change::Mode::Apply(plan.confirmation().as_deref()))?; }
     let existing = find_project_deployment(&*state.deployments.read().await, id);
     let (hostname, created_at, _taking) = match existing.as_ref() {
         Some(deployment) => (deployment.hostname.clone(), deployment.created_at, None),
@@ -316,11 +338,11 @@ async fn optional_text(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn plan(state: &AppState, database: &Path, schema: &str, program: &crate::ActionProgram, transforms: Option<&str>) -> Result<schema_change::Change> {
+fn plan(state: &AppState, database: &Path, target: schema_change::TargetSchema<'_>) -> Result<schema_change::Change> {
     let copy = state.data_root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
     let result = (|| {
         crate::copies::vacuum_into(database, &copy)?;
-        schema_change::apply_with_transforms(&copy, schema, program, transforms, schema_change::Mode::Plan)
+        schema_change::apply_target(&copy, target, schema_change::Mode::Plan)
     })();
     let _ = std::fs::remove_file(&copy);
     result
@@ -614,6 +636,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_public_folder_opens_without_account_settings() {
+        let root = scratch();
+        let id = "shared_notes";
+        write_folder(&root, id, "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);");
+        let path = layout::settings(&root, id);
+        let mut settings: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let fields = settings.as_object_mut().unwrap();
+        fields.remove("signupPolicy");
+        fields.remove("signInMethods");
+        fields.insert("modules".into(), json!({"actions":{"on":true}}));
+        std::fs::write(path, serde_json::to_vec(&settings).unwrap()).unwrap();
+
+        let app = open(&AppState::for_test(&root), id, None).await.unwrap();
+        assert!(!crate::modules::is_on(&app.modules, "auth"));
+        assert!(!layout::identity(&root, id).exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_static_folder_without_actions_or_schema_creates_no_databases_or_sdk() {
         use axum::{extract::{Path as AxumPath, State}, http::{HeaderMap, HeaderValue, StatusCode, header}, Json};
         let root = scratch();
@@ -757,9 +798,10 @@ mod tests {
         assert_eq!(listed["modules"]["actions"]["state"]["on"], false);
         let rewritten: serde_json::Value = serde_json::from_slice(&std::fs::read(layout::settings(&root, "app_legacy_modules")).unwrap()).unwrap();
         assert_eq!(rewritten["modules"]["files"]["on"], false);
-        assert_eq!(rewritten["modules"].as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "seo"].into());
+        assert_eq!(rewritten["modules"].as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "ocr", "search", "seo"].into());
         assert!(!layout::database(&root, "app_legacy_modules").exists());
         assert_eq!(rewritten["modules"]["seo"]["on"], false);
+        assert_eq!(rewritten["modules"]["ocr"]["on"], false);
         std::fs::remove_dir_all(root).unwrap();
     }
 

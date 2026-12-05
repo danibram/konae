@@ -109,21 +109,28 @@ pub(crate) fn invalidate_file_indexes(data_root: &Path) {
 }
 
 pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let Some(deployment) = deployment_for(&state, &headers).await else {
+    list_files_in(&state, &headers, None).await
+}
+
+pub(crate) async fn list_files_in(state: &AppState, headers: &HeaderMap, folder: Option<&str>) -> Response {
+    let Some(deployment) = deployment_for(state, headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
     if let Err(refused) = modules::require_on(&deployment.modules, "files") { return refusal_error(&refused); }
-    let actor = match authenticate_deployment(&state, &deployment, &headers).await {
+    let actor = match authenticate_deployment(state, &deployment, headers).await {
         Ok(actor) => actor,
         Err(response) => return response,
     };
     let reader = FileReader::session(actor.as_ref());
     if let Err(response) = reader.admit(&deployment) {
-        return response;
+        return response.into_response();
     }
-    let _index = match lock_published_index(&state, &deployment.id).await {
+    if folder.is_some_and(|value| !valid_folder(value)) {
+        return error(StatusCode::BAD_REQUEST, INVALID_FOLDER);
+    }
+    let _index = match lock_published_index(state, &deployment.id).await {
         Ok(guard) => guard,
-        Err(response) => return response,
+        Err(failure) => return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()),
     };
     let actor_id = actor.as_ref().map(|user| user.user_id.as_str());
     let directory = crate::layout::files(&state.data_root, &deployment.id);
@@ -131,9 +138,13 @@ pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Re
         Ok(files) => files,
         Err(response) => return response,
     };
-    let visible = files
-        .iter()
-        .filter(|file| reader.can_read(&deployment, file))
+    let candidates = files
+        .into_iter()
+        .filter(|file| folder.is_none_or(|value| file["folder"].as_str().unwrap_or("") == value))
+        .filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file))
+        .collect();
+    let files = super::destinations::filter_readable(&state, &deployment, actor_id, candidates).await;
+    let visible = files.iter()
         .map(|file| file_view(&deployment, file, actor_id))
         .collect::<Vec<_>>();
     Json(json!({"result": visible})).into_response()
@@ -141,31 +152,34 @@ pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Re
 
 pub(super) async fn lock_published_index(
     state: &AppState, app_id: &str,
-) -> Result<Option<NamedLockGuard>, Response> {
+) -> anyhow::Result<Option<NamedLockGuard>> {
     if !state.app_recovery.protects(app_id) {
         return Ok(None);
     }
     let guard = crate::named_lock(state, app_id, false).await;
-    state.app_recovery.ensure_available(app_id)
-        .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))?;
+    state.app_recovery.ensure_available(app_id)?;
     Ok(Some(guard))
 }
 
-pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &str) -> Option<Value> {
+pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &str) -> anyhow::Result<Option<Value>> {
     if !valid_file_id(id) {
-        return None;
+        return Ok(None);
     }
     let path = crate::layout::files(&state.data_root, deployment).join("index.json");
-    let mut file = tokio::fs::File::open(&path).await.ok()?;
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(failure) => return Err(failure.into()),
+    };
     let version = file.metadata().await.ok().and_then(|metadata| index_version(&metadata));
     if let Some(version) = version {
-        if let Some(file) = cached_file(&path, version, id) { return file; }
+        if let Some(file) = cached_file(&path, version, id) { return Ok(file); }
     }
     let mut bytes = Vec::new();
-    tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await.ok()?;
-    let rows = serde_json::from_slice::<Vec<Value>>(&bytes).ok()?;
+    tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes).await?;
+    let rows = serde_json::from_slice::<Vec<Value>>(&bytes)?;
     let Some(version) = version.filter(|_| bytes.len() <= INDEX_CACHE_BYTES) else {
-        return rows.into_iter().find(|row| row["id"].as_str() == Some(id));
+        return Ok(rows.into_iter().find(|row| row["id"].as_str() == Some(id)));
     };
     let mut files = HashMap::with_capacity(rows.len());
     for row in rows {
@@ -175,7 +189,7 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
     }
     let found = files.get(id).cloned();
     cache_index(&path, version, files, bytes.len());
-    found
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -202,8 +216,12 @@ pub(super) struct WritableFileIndex<'a> {
 
 impl<'a> WritableFileIndex<'a> {
     pub(super) async fn open(state: &'a AppState, deployment: &'a Deployment) -> Result<Self, Response> {
+        let guard = database_lock(state, &deployment.id).await;
+        Self::open_locked(state, deployment, guard).await
+    }
+
+    pub(super) async fn open_locked(state: &'a AppState, deployment: &'a Deployment, guard: NamedLockGuard) -> Result<Self, Response> {
         let app = &deployment.id;
-        let guard = database_lock(state, app).await;
         reconcile_ftps_uploads(state, deployment).await
             .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?;
         let directory = crate::layout::files(&state.data_root, app);
@@ -300,13 +318,13 @@ mod tests {
         let directory = crate::layout::files(&root, "app");
         tokio::fs::create_dir_all(&directory).await.unwrap();
         tokio::fs::write(directory.join("index.json"), json!([{"id":id,"name":"warm","size":4}]).to_string()).await.unwrap();
-        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap()["name"], "warm");
+        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap().unwrap()["name"], "warm");
         let path = directory.join("index.json");
         assert_eq!(cached_hits(&path), 0);
-        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap()["name"], "warm");
+        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap().unwrap()["name"], "warm");
         assert_eq!(cached_hits(&path), usize::from(cfg!(unix)));
         let absent = Uuid::new_v4().to_string();
-        assert!(find_file_metadata(&state, "app", &absent).await.is_none());
+        assert!(find_file_metadata(&state, "app", &absent).await.unwrap().is_none());
         assert_eq!(cached_hits(&path), 2 * usize::from(cfg!(unix)));
         invalidate_file_index(&directory);
         let _ = tokio::fs::remove_dir_all(root).await;
@@ -321,10 +339,10 @@ mod tests {
         tokio::fs::create_dir_all(&directory).await.unwrap();
         let path = directory.join("index.json");
         tokio::fs::write(&path, json!([{"id":id,"name":"old","visibility":"private"}]).to_string()).await.unwrap();
-        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap()["visibility"], "private");
+        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap().unwrap()["visibility"], "private");
         tokio::fs::write(&path, json!([{"id":id,"name":"new","visibility":"public"}]).to_string()).await.unwrap();
         invalidate_file_index(&directory);
-        let changed = find_file_metadata(&state, "app", &id).await.unwrap();
+        let changed = find_file_metadata(&state, "app", &id).await.unwrap().unwrap();
         assert_eq!(changed["name"], "new");
         assert_eq!(changed["visibility"], "public");
         invalidate_file_index(&directory);
@@ -340,11 +358,11 @@ mod tests {
         tokio::fs::create_dir_all(&directory).await.unwrap();
         let path = directory.join("index.json");
         tokio::fs::write(&path, json!([{"id":id,"name":"before restore"}]).to_string()).await.unwrap();
-        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap()["name"], "before restore");
+        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap().unwrap()["name"], "before restore");
 
         tokio::fs::write(&path, json!([{"id":id,"name":"restored"}]).to_string()).await.unwrap();
         invalidate_file_indexes(&root);
-        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap()["name"], "restored");
+        assert_eq!(find_file_metadata(&state, "app", &id).await.unwrap().unwrap()["name"], "restored");
 
         invalidate_file_index(&directory);
         let _ = tokio::fs::remove_dir_all(root).await;
@@ -367,7 +385,7 @@ mod tests {
         assert_eq!(old_bytes.len(), new_bytes.len());
         tokio::fs::write(&path, old_bytes).await.unwrap();
         let before = tokio::fs::metadata(&path).await.unwrap();
-        let cached = find_file_metadata(&state, &deployment.id, &id).await.unwrap();
+        let cached = find_file_metadata(&state, &deployment.id, &id).await.unwrap().unwrap();
         assert_eq!(cached["ownerId"], "alice");
         assert!(file_readable(&deployment, &cached, Some("alice")));
 
@@ -382,7 +400,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         assert_ne!((before.dev(), before.ino()), (after.dev(), after.ino()));
 
-        let replaced = find_file_metadata(&state, &deployment.id, &id).await.unwrap();
+        let replaced = find_file_metadata(&state, &deployment.id, &id).await.unwrap().unwrap();
         assert_eq!(replaced["ownerId"], "bobby");
         assert_eq!(replaced["visibility"], "private");
         assert!(!file_readable(&deployment, &replaced, Some("alice")));
@@ -413,13 +431,13 @@ mod tests {
         for _ in 0..15 {
             invalidate_file_index(&directory);
             let started = Instant::now();
-            assert!(find_file_metadata(&state, "app", &id).await.is_some());
+            assert!(find_file_metadata(&state, "app", &id).await.unwrap().is_some());
             cold.push(started.elapsed());
         }
         let mut hot = Vec::with_capacity(200);
         for _ in 0..200 {
             let started = Instant::now();
-            assert!(find_file_metadata(&state, "app", &id).await.is_some());
+            assert!(find_file_metadata(&state, "app", &id).await.unwrap().is_some());
             hot.push(started.elapsed());
         }
         cold.sort_unstable();

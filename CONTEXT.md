@@ -66,6 +66,10 @@ _Avoid_: migration, schema diff
 The types of `miniapp.actions.call` by action name, input and returned columns, generated from the Action Contract into the app folder by `konae init`, `konae contract`, `konae dev` and an export. It is never edited (ADR-0005).
 _Avoid_: SDK types, API client
 
+**Search Index**:
+A lookup derived from selected columns of one app table. The Capsule declares which rows and columns the index refers to. A Server Action decides who may read matching rows.
+_Avoid_: search listing, search data
+
 **Build Artifact**:
 The static files in `dist/` with a manifest of their paths, hashes, types, `encodings` and `routing`. Any builder may write it; the Kernel checks it and serves it under its Content Security Policy. `src/lib/static-artifact.js` decides which files of the Capsule it holds (ADR-0006).
 _Avoid_: project source, build cache

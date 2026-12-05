@@ -30,24 +30,46 @@ pub(crate) enum FileReader<'a> {
     ApiKey(&'a [String]),
 }
 
+#[derive(Debug)]
+pub(super) enum ReadAccess {
+    AuthenticationRequired,
+    NotFound,
+}
+
+impl ReadAccess {
+    pub(super) fn into_response(self) -> Response {
+        match self {
+            Self::AuthenticationRequired => error(StatusCode::UNAUTHORIZED, "authentication-required"),
+            Self::NotFound => error(StatusCode::NOT_FOUND, "File not found."),
+        }
+    }
+}
+
 impl<'a> FileReader<'a> {
     pub(super) fn session(actor: Option<&'a crate::auth::AuthUser>) -> Self {
-        actor.map_or(Self::Visitor, |user| Self::AppUser(&user.user_id))
+        Self::from_actor_id(actor.map(|user| user.user_id.as_str()))
     }
 
-    pub(super) fn admit(self, deployment: &Deployment) -> Result<(), Response> {
+    pub(super) fn from_actor_id(actor: Option<&'a str>) -> Self {
+        actor.map_or(Self::Visitor, Self::AppUser)
+    }
+
+    pub(super) fn admit(self, deployment: &Deployment) -> Result<(), ReadAccess> {
         match self {
             Self::Visitor if is_private(deployment) => {
-                Err(error(StatusCode::UNAUTHORIZED, "authentication-required"))
+                Err(ReadAccess::AuthenticationRequired)
             }
             Self::ApiKey(_) if app_user_files(deployment) => {
-                Err(error(StatusCode::NOT_FOUND, "File not found."))
+                Err(ReadAccess::NotFound)
             }
             _ => Ok(()),
         }
     }
 
     pub(super) fn can_read(self, deployment: &Deployment, file: &Value) -> bool {
+        if file.get(super::FILE_DESTINATION).is_some() {
+            return false;
+        }
         match self {
             Self::Visitor => file_readable(deployment, file, None),
             Self::AppUser(id) => file_readable(deployment, file, Some(id)),
@@ -60,9 +82,22 @@ impl<'a> FileReader<'a> {
         }
     }
 
+    pub(super) async fn readable(self, state: &AppState, deployment: &Deployment, file: &Value) -> bool {
+        match file.get(super::FILE_DESTINATION) {
+            None => self.can_read(deployment, file),
+            Some(destination) => match self {
+                Self::AppUser(actor) => super::destinations::readable(state, deployment, actor, destination).await,
+                _ => false,
+            },
+        }
+    }
+
 }
 
 pub fn file_readable(deployment: &Deployment, file: &Value, actor_id: Option<&str>) -> bool {
+    if file.get(super::FILE_DESTINATION).is_some() {
+        return false;
+    }
     if file.get("ownerOnly").and_then(Value::as_bool) == Some(true) {
         return actor_id.is_some() && file_owner(file) == actor_id;
     }
@@ -81,6 +116,13 @@ pub fn file_view(deployment: &Deployment, file: &Value, actor_id: Option<&str>) 
         object.remove("url");
         object.remove("sha256");
         object.remove("ftpsUploadId");
+        object.remove(super::save::SAVE_KEY);
+        object.remove(super::save::SAVE_FINGERPRINT);
+        if let Some(binding) = object.remove(super::FILE_DESTINATION) {
+            if let Some(id) = binding["id"].as_str() {
+                object.insert("destination".into(), json!(id));
+            }
+        }
         if app_user_files(deployment) && file.get("ownerOnly").and_then(Value::as_bool) != Some(true) {
             object.insert("visibility".into(), json!("app-users"));
         }
@@ -89,4 +131,18 @@ pub fn file_view(deployment: &Deployment, file: &Value, actor_id: Option<&str>) 
         }
     }
     view
+}
+
+pub(crate) const INVALID_FOLDER: &str =
+    "A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.";
+
+pub(crate) fn valid_folder(folder: &str) -> bool {
+    folder.is_empty()
+        || (folder.len() <= 256
+            && folder.split('/').all(|segment| {
+                !matches!(segment, "" | "." | "..")
+                    && segment.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
+                    })
+            }))
 }

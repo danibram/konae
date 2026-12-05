@@ -143,7 +143,7 @@ pub fn sql_tokens(sql: &str) -> Vec<SqlTok> {
             }
             let span_end = (end + 1).min(chars.len());
             tokens.push(if char == '\'' {
-                SqlTok { kind: SqlTokKind::String, text: String::new(), depth, start: index }
+                SqlTok { kind: SqlTokKind::String, text, depth, start: index }
             } else {
                 SqlTok { kind: SqlTokKind::Ident, text, depth, start: index }
             });

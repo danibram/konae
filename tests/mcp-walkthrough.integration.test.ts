@@ -210,7 +210,7 @@ describe("the MCP walkthrough", () => {
     expect((described.result as any).guideTopics).toEqual(["rules", "pieces", "credentials", "development", "actions", "sdk", "publishing", "users", "portability", "refusals"]);
     expect((described.result as any).yardstick).toContain("take it to another machine");
     const rules = await callTool(`${a.url}/mcp`, { authorization: `Bearer ${s.token}` }, "platform_guide", { topic: "rules" });
-    expect((rules.result as any).readBack.map.release_apply).toBe("project_inspect");
+    expect((rules.result as any).readBack.map.release_apply).toBe("release_read");
     expect((rules.result as any).firstRun.mcp).toHaveLength(3);
     r.step("guide");
     await tool("platform_guide", { topic: "credentials" });

@@ -171,6 +171,9 @@ pub fn read(
         if target.is_none_or(|target| target.access != "scheduled") {
             return Err(refuse("cron.target-invalid", format!("Cron {id} must name a Function with access scheduled in functions.json. Check {function}.")));
         }
+        if target.is_some_and(|target| !target.operations.is_empty()) {
+            return Err(refuse("cron.target-invalid", format!("Cron {id} cannot invoke Function {function} because it declares Intake operations.")));
+        }
         Ok((id.clone(), Cron { cron, function: function.to_owned() }))
     }).collect()
 }
@@ -288,12 +291,10 @@ pub(crate) async fn run(
     let at = crate::now_ms();
     let folder = crate::layout::data(&state.data_root, &deployment.id);
     let name = run_name(id);
-    let error = (status >= 400).then(
-        || match response.extensions().get::<ResponseCode>() {
-            Some(code) => format!("Function failed with {} ({status}).", code.0),
-            None => format!("Function returned status {status}."),
-        },
-    );
+    let error = (status >= 400).then(|| match response.extensions().get::<ResponseCode>() {
+        Some(code) => format!("Function failed with {} ({status}).", code.0),
+        None => format!("Function returned status {status}."),
+    });
     let recorded_error = error.clone();
     tokio::task::spawn_blocking(move || {
         let _operation = operation;

@@ -62,6 +62,7 @@ pub fn stack(state: AppState, extra: Router<AppState>) -> tower::util::BoxCloneS
         .merge(invitations::routes())
         .merge(enter::routes())
         .merge(mail::routes())
+        .merge(crate::file_intake::email_routes())
         .route("/_konae/{*path}", axum::routing::any(|| async { error(StatusCode::GONE, "Use authenticated MCP for platform operations.") }))
         .route("/{*path}", get(http::get_route).post(http::post_route))
         .route("/", get(serve_root))

@@ -49,6 +49,9 @@ pub async fn upload_file(
             );
         }
     };
+    if input.get("folder").is_some_and(|value| !value.is_string()) {
+        return error(StatusCode::BAD_REQUEST, INVALID_FOLDER);
+    }
     let scratch = state.data_root.join("transfers");
     let source = scratch.join(format!(".upload-{}", Uuid::new_v4()));
     let written = async {
@@ -64,6 +67,7 @@ pub async fn upload_file(
         name: input.get("name").and_then(Value::as_str),
         content_type: input.get("type").and_then(Value::as_str),
         visibility: input.get("visibility").and_then(Value::as_str),
+        folder: input.get("folder").and_then(Value::as_str),
     };
     let response = upload_from_path(&state, &headers, upload, &source).await;
     let _ = tokio::fs::remove_file(&source).await;
@@ -74,6 +78,7 @@ pub struct Upload<'a> {
     pub name: Option<&'a str>,
     pub content_type: Option<&'a str>,
     pub visibility: Option<&'a str>,
+    pub folder: Option<&'a str>,
 }
 
 enum StoredVisibility {
@@ -81,21 +86,22 @@ enum StoredVisibility {
     Public,
 }
 
-struct PreparedUpload<'a> {
+pub(super) struct PreparedUpload<'a> {
     name: String,
     content_type: &'a str,
     visibility: StoredVisibility,
+    folder: Option<&'a str>,
 }
 
 impl<'a> Upload<'a> {
-    fn prepare(self, deployment: &Deployment) -> Result<PreparedUpload<'a>, Response> {
+    pub(super) fn prepare(self, deployment: &Deployment) -> Result<PreparedUpload<'a>, &'static str> {
         let visibility = match (app_user_files(deployment), self.visibility) {
             (true, None | Some("app-users")) | (false, None | Some("private")) =>
                 StoredVisibility::Private,
             (true, Some("private" | "public")) =>
-                return Err(error(StatusCode::BAD_REQUEST, super::FIXED_VISIBILITY)),
+                return Err(super::FIXED_VISIBILITY),
             (false, Some("public")) => StoredVisibility::Public,
-            (_, Some(_)) => return Err(error(StatusCode::BAD_REQUEST, super::change::BAD_VISIBILITY)),
+            (_, Some(_)) => return Err(super::change::BAD_VISIBILITY),
         };
         let name = self.name.unwrap_or("file")
             .replace(['/', '\\'], "-")
@@ -103,20 +109,28 @@ impl<'a> Upload<'a> {
         let content_type = self.content_type.filter(|value| {
             value.len() < 128 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"!#$&^_.+-/".contains(&byte))
         }).unwrap_or("application/octet-stream");
-        Ok(PreparedUpload { name, content_type, visibility })
+        let folder = self.folder.filter(|value| !value.is_empty());
+        if folder.is_some_and(|value| !valid_folder(value)) {
+            return Err(INVALID_FOLDER);
+        }
+        Ok(PreparedUpload { name, content_type, visibility, folder })
     }
 }
 
 impl PreparedUpload<'_> {
-    fn metadata(self, id: &str, owner_id: &str, size: u64, sha256: &str) -> Value {
+    pub(super) fn metadata(self, id: &str, owner_id: &str, size: u64, sha256: &str) -> Value {
         let visibility = match self.visibility {
             StoredVisibility::Private => "private",
             StoredVisibility::Public => "public",
         };
-        json!({
+        let mut metadata = json!({
             "id": id, "name": self.name, "type": self.content_type, "size": size,
             "sha256": sha256, "visibility": visibility, "ownerId": owner_id, "createdAt": now_ms(),
-        })
+        });
+        if let Some(folder) = self.folder {
+            metadata["folder"] = json!(folder);
+        }
+        metadata
     }
 }
 
@@ -127,8 +141,17 @@ async fn publish_upload(
     size: u64,
     metadata: Value,
 ) -> Result<Value, Response> {
-    let mut index = WritableFileIndex::open(state, deployment).await?;
+    let index = WritableFileIndex::open(state, deployment).await?;
     index.check_room(size).await?;
+    publish_index_entry(index, deployment, owner_id, metadata).await
+}
+
+pub(super) async fn publish_index_entry(
+    mut index: WritableFileIndex<'_>,
+    deployment: &Deployment,
+    owner_id: &str,
+    metadata: Value,
+) -> Result<Value, Response> {
     let view = file_view(deployment, &metadata, Some(owner_id));
     index.files.insert(0, metadata);
     index.publish().await?;
@@ -150,7 +173,7 @@ pub async fn upload_body(
     if size == 0 || size > state.files.limits.max_file_bytes {
         return Err(error(StatusCode::PAYLOAD_TOO_LARGE, &state.files.limits.file_size_refused()));
     }
-    let upload = upload.prepare(deployment)?;
+    let upload = upload.prepare(deployment).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
     let directory = crate::layout::files(&state.data_root, &deployment.id);
     {
         let index = WritableFileIndex::open(state, deployment).await?;
@@ -197,7 +220,7 @@ pub async fn upload_from_path(state: &AppState, headers: &HeaderMap, upload: Upl
     };
     let upload = match upload.prepare(&deployment) {
         Ok(upload) => upload,
-        Err(response) => return response,
+        Err(message) => return error(StatusCode::BAD_REQUEST, message),
     };
     let size = match tokio::fs::metadata(source).await {
         Ok(metadata) => metadata.len(),

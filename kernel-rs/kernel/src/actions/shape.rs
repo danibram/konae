@@ -211,7 +211,7 @@ fn document_path(value: &str) -> bool {
 
 fn allowed_keys(kind: &str) -> &'static [&'static str] {
     match kind {
-        "query" => &["kind", "access", "statement", "bindings", "http", "page", "mcp"],
+        "query" => &["kind", "access", "statement", "bindings", "http", "page", "mcp", "search"],
         "mutation" => &["kind", "access", "statement", "bindings", "http", "page", "signal", "guard", "notify", "schedule", "issue"],
         "signal" => &["kind", "access", "statement", "bindings", "signal", "page"],
         _ => &["kind", "access", "statement", "bindings", "url", "method", "body", "headers", "auth", "then", "page"],
@@ -219,6 +219,9 @@ fn allowed_keys(kind: &str) -> &'static [&'static str] {
 }
 
 pub fn check_keys(name: &str, action: &ActionDefinition) -> Result<(), Refusal> {
+    if action.kind == "query" {
+        super::search::read(action, name)?;
+    }
     if let Some(mcp) = action.extra.get("mcp").filter(|value| !value.is_null()) {
         let valid = action.kind == "query"
             && action.access == "authenticated"

@@ -23,6 +23,7 @@ type Props = {
   onSectionChange: (section: Section) => void;
   modules?: Record<string, { on: boolean; [key: string]: unknown }>;
   files?: string[];
+  search?: { schema: string; source?: string; onSave: (source: string) => void };
 
   importTarget?: { project: { id: string; name: string; slug: string }; visibility: "public" | "private"; onImported: () => void };
   deploymentId?: string;
@@ -45,7 +46,7 @@ const sections: { id: Section; label: string }[] = [
 
 export type AppSettingsSection = Section;
 
-export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
+export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, search, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
   const initialModules = modules ?? Object.fromEntries(sdkContract.modules.filter((module) => module.switch).map((module) => [module.name, { on: false, ...Object.fromEntries(module.options.map((option) => [option.key, option.default])) }]));
   const [view, setView] = useState<DomainView | null>(null);
   const [hostname, setHostname] = useState("");
@@ -161,7 +162,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
         <p>Deploy this app first. Then its addresses appear here.</p>
         </div>
         <div className="app-settings-section" role="tabpanel" id="app-settings-modules" aria-labelledby="app-settings-tab-modules" hidden={section !== "modules"}>
-          <ModulesSettings projectId={null} initial={initialModules} files={files} onSignedOut={onSignedOut} />
+          <ModulesSettings projectId={null} initial={initialModules} files={files} search={search} onSignedOut={onSignedOut} />
         </div>
       </> : <>
       <div className="app-settings-section" role="tabpanel" id="app-settings-addresses" aria-labelledby="app-settings-tab-addresses" hidden={section !== "addresses"}>
@@ -220,7 +221,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
         <AppContactEmail key={`contact-${deploymentId}`} deploymentId={deploymentId} onSignedOut={onSignedOut} />
       </div>
       <div className="app-settings-section" role="tabpanel" id="app-settings-modules" aria-labelledby="app-settings-tab-modules" hidden={section !== "modules"}>
-        <ModulesSettings key={`modules-${deploymentId}`} projectId={deploymentId} initial={initialModules} files={files} onSignedOut={onSignedOut} />
+        <ModulesSettings key={`modules-${deploymentId}`} projectId={deploymentId} initial={initialModules} files={files} search={search} onSignedOut={onSignedOut} />
       </div>
       <div className="app-settings-section" role="tabpanel" id="app-settings-move" aria-labelledby="app-settings-tab-move" hidden={section !== "move"}>
         <p>To take this app to another machine with its accounts, rows and rules, export its folder here and import it there. Pause it first so nothing changes in between.</p>

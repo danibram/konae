@@ -80,7 +80,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
       anchor.download = result.filename;
       anchor.click();
       URL.revokeObjectURL(url);
-      toast(exportedMessage(result.filename, Boolean(entry.deployment), result.sourcesAhead));
+      toast(exportedMessage(result.filename, Boolean(entry.deployment), result.sourcesAhead, result.sourcesOnly));
     } catch (error) {
       toast(`Export failed: ${error instanceof Error ? error.message : String(error)}`, "danger");
     } finally {

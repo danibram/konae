@@ -109,6 +109,7 @@ mod tests {
 
     const GROUPS: &[&str] = &[
         "action",
+        "build",
         "call",
         "connects",
         "domain",
@@ -135,7 +136,9 @@ mod tests {
         "function",
         "cron",
         "documents",
+        "files",
         "ftps",
+        "search",
     ];
 
     fn refusal_cases() -> Vec<(String, String, Option<String>)> {

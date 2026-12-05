@@ -1,3 +1,4 @@
+import functionContract from "../../kernel-rs/kernel/src/function-operations.json" with { type: "json" };
 import { internalKernelModules, sdkContract, type SdkCall, type SdkContract, type SdkError, type SdkModule } from "./contract";
 
 export const renderedPaths = {
@@ -227,4 +228,33 @@ export function renderAll(contract: SdkContract = sdkContract): Record<SdkArtifa
     [renderedPaths.docs]: renderDocs(contract),
     [renderedPaths.modules]: renderModuleManifest(contract),
   };
+}
+
+export const functionAwaitSection = /<!-- BEGIN function await contract -->.*?<!-- END function await contract -->/s;
+
+export function renderFunctionAwaitSection(): string {
+  const { actions, operations } = functionContract;
+  const entries = [
+    ["actions.call", actions.await] as const,
+    ...Object.entries(operations).map(([name, operation]) => [name, operation.await] as const),
+  ];
+  return [
+    "<!-- BEGIN function await contract -->",
+    "",
+    actions.firstPostCall,
+    "",
+    actions.protectedGet,
+    "",
+    ...entries.flatMap(([name, guarantee]) => [
+      `#### \`${name}\``,
+      "",
+      guarantee.resolves,
+      "",
+      guarantee.effect,
+      "",
+      guarantee.retry,
+      "",
+    ]),
+    "<!-- END function await contract -->",
+  ].join("\n");
 }

@@ -179,6 +179,7 @@ fn input(path: &str, actor: &str) -> Input {
         headers: Vec::new(),
         body: Vec::new(),
         body_len: 0,
+        operations: Vec::new(),
         actor: actor.into(),
     }
 }
@@ -200,6 +201,27 @@ fn invoke_function(
     worker.invoke_with(function, request, &Budget::new(timeout), &mut |_, _| {
         Err("forbidden".into())
     })
+}
+
+#[cfg(feature = "starling-runner")]
+#[test]
+fn module_clients_save_scan_and_render_binary_resources() {
+    let timeout = Duration::from_secs(10);
+    let mut worker = worker(&Bundle::new(fixtures::MODULE_SAVE), timeout);
+    fixtures::verify_module_save(&mut worker, input("/", "alice"), timeout);
+}
+
+#[cfg(feature = "starling-runner")]
+#[test]
+fn module_clients_use_binary_resources_and_close_readers() {
+    let timeout = Duration::from_secs(10);
+    let mut worker = worker(&Bundle::new(fixtures::MODULE_CLIENTS), timeout);
+    let legacy = invoke(&mut worker, input("/legacy", "alice"), timeout).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&legacy.body).unwrap(),
+        json!({"files": false})
+    );
+    fixtures::verify_module_clients(&mut worker, input("/", "alice"), timeout);
 }
 
 #[cfg(feature = "starling-runner")]

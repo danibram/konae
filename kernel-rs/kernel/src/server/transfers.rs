@@ -315,6 +315,10 @@ pub async fn transfer_call(
             body["name"] = a["name"].clone();
             body["type"] = a.get("type").cloned().unwrap_or(json!("application/octet-stream"));
             body["visibility"] = a.get("visibility").cloned().unwrap_or(Value::Null);
+            if let Some(folder) = a["folder"].as_str() {
+                anyhow::ensure!(crate::files::valid_folder(folder), "{}", crate::files::INVALID_FOLDER);
+                body["folder"] = json!(folder);
+            }
         }
         if let Some(component) = component {
             crate::package::ensure_upload_space(state, size)?;

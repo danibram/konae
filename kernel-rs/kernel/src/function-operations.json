@@ -1,0 +1,65 @@
+{
+  "actions": {
+    "await": {
+      "resolves": "Returns rows for a query or the changes reported by a mutation. Later Actions in the same POST see those changes.",
+      "effect": "The Kernel commits pending mutations and the request receipt together after a valid response below 400 within the deadline. Action failures, handler errors, invalid responses and status 400 or higher roll back pending changes. A timeout before commit rolls back pending changes. A caught Action error still aborts the transaction.",
+      "retry": "For an HTTP POST, retry the same method, path, permitted headers and body with the same HTTP `Idempotency-Key`. A confirmed receipt returns `409 idempotency_replay`. Reusing the key for a different request returns `409 idempotency_conflict`. For `409 mutation_outcome_unknown`, repeat the original request with the same key."
+    },
+    "firstPostCall": "An HTTP POST with an Actions allowlist requires an `Idempotency-Key` of 1 to 128 visible ASCII bytes. Consume the full request body before the first Action. The first Action opens the write transaction even when it is a query. Finish Files, OCR and Documents calls and stream reads before it. The Kernel closes the module streams and refuses further module I/O with `function.files-after-action`.",
+    "protectedGet": "A GET in a recovery-protected app takes the database lock exclusively on the first Action. Finish module I/O and close the streams before that query."
+  },
+  "operations": {
+    "files.open": {
+      "module": "files",
+      "triggers": [
+        "http",
+        "intake"
+      ],
+      "await": {
+        "resolves": "Opens a reader for an authorized file and returns metadata with a byte stream. Returns `null` for a missing or unreadable file. Intake can only open its accepted file or its email attachments.",
+        "effect": "Read the stream to receive its bytes. Cancel it when finished early. The reader belongs to the invocation.",
+        "retry": "Open the file again before the Action boundary. The Kernel checks current file access each time."
+      }
+    },
+    "files.save": {
+      "module": "files",
+      "triggers": [
+        "http"
+      ],
+      "authenticated": true,
+      "method": "POST",
+      "await": {
+        "resolves": "Returns the file ID and metadata after Files confirms the bytes and catalog entry.",
+        "effect": "Files commits independently. A later Action refusal, handler error, or response with status 400 or higher leaves the file saved.",
+        "retry": "Reuse the same `idempotencyKey` in `files.save` with the same actor, bytes and options. Files returns the original ID while the entry exists and the current policy permits the save. The same key with changed bytes or options returns `409 function.files-save-conflict`."
+      }
+    },
+    "ocr.scan": {
+      "module": "ocr",
+      "triggers": [
+        "http",
+        "intake"
+      ],
+      "authenticated": true,
+      "method": "POST",
+      "await": {
+        "resolves": "Returns the extracted text. An HTTP Function gets `null` for a missing or unreadable file. An Intake Function can scan its accepted file or its email attachments. Other IDs return `null`.",
+        "effect": "The scan produces text in the invocation. The app decides where to store the text.",
+        "retry": "Call again with the same ID and options to run OCR again. The Kernel checks access to the input on each call."
+      }
+    },
+    "documents.render": {
+      "module": "documents",
+      "triggers": [
+        "http"
+      ],
+      "authenticated": true,
+      "method": "POST",
+      "await": {
+        "resolves": "Returns metadata and a byte stream for the rendered PDF.",
+        "effect": "The rendered PDF belongs to the invocation. Call `files.save` to publish a file or use a Documents issue Action outside the Function to record an issuance.",
+        "retry": "Call again with the same inputs to render a new PDF. To retry saving a PDF, reuse the same file save key, bytes and options."
+      }
+    }
+  }
+}

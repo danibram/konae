@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import recipeCases from "../kernel-rs/kernel/src/build-recipe-cases.json";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -107,6 +108,41 @@ function cli(...args: string[]) {
 }
 
 const rootPackage = JSON.parse(await readFile(path.join(import.meta.dir, "../package.json"), "utf8")) as { version: string };
+
+for (const { name, files, code, message } of recipeCases) {
+  test("standard recipe conformance: " + name, async () => {
+    for (const [file, contents] of Object.entries(files)) {
+      const target = path.join(directory, "app", file);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, contents);
+    }
+    await expect(buildLocal(directory, { recipe: "standard" })).rejects.toMatchObject(code ? { code, message } : { message });
+    expect(await Bun.file(path.join(directory, "package.json")).exists()).toBe(false);
+  });
+}
+
+test("a legacy root script requires its installation, while --standard only compiles the Capsule", async () => {
+  await writeFile(path.join(directory, "app/app.js"), "document.title = 'konae-standard';");
+  await writeFile(path.join(directory, "package.json"), JSON.stringify({ scripts: { build: "node legacy.js" } }));
+  await expect(buildLocal(directory)).rejects.toThrow("Install the root package dependencies");
+  await mkdir(path.join(directory, "dist"));
+  await writeFile(path.join(directory, "dist/index.html"), "old build");
+  const config = { url: origin(), project: { id: "app_test", name: "Test", slug: "test", manifest: {} } };
+  await expect(publishLocal(directory, config, "token", undefined, undefined, true)).rejects.toThrow("Install the root package dependencies");
+  expect(calls).toEqual([]);
+  await mkdir(path.join(directory, "node_modules"));
+  const child = cli("build", "--standard", "--dir", directory);
+  expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+  expect(await readFile(path.join(directory, "dist/index.html"), "utf8")).toContain("konae-standard");
+});
+
+test("a declared build names npm ci when its root dependencies need installing", async () => {
+  await mkdir(path.join(directory, "app/build"));
+  await writeFile(path.join(directory, "app/build.json"), JSON.stringify({ version: 1, files: ["package.json", "package-lock.json"] }));
+  await writeFile(path.join(directory, "app/build/package.json"), JSON.stringify({ devDependencies: { tool: "1.0.0" }, scripts: { build: "tool" } }));
+  await writeFile(path.join(directory, "app/build/package-lock.json"), "{}");
+  await expect(buildLocal(directory)).rejects.toThrow("Run `npm ci` in the app folder");
+});
 
 test("the version init writes is the one package.json and kernel-rs/Cargo.toml name", async () => {
   const cargo = await readFile(path.join(import.meta.dir, "../kernel-rs/Cargo.toml"), "utf8");
@@ -294,7 +330,6 @@ describe("konae CLI", () => {
     await writeFile(path.join(directory, "app/build/package.json"), JSON.stringify({ scripts: { build: "node scripts/build.mjs" } }));
     await writeFile(path.join(directory, "app/build/package-lock.json"), "{}");
     await writeFile(path.join(directory, "app/build/scripts/build.mjs"), "await Bun.write('custom-build-ran', 'yes');");
-    await mkdir(path.join(directory, "node_modules"));
     await mkdir(path.join(directory, "dist"));
     await writeFile(path.join(directory, "dist/index.html"), "prepared release");
     const config = { url: origin(), project: { id: "app_test", name: "Test", slug: "test", manifest: {} } };

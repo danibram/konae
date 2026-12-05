@@ -54,7 +54,9 @@ pub struct Settings {
     pub name: String,
     pub slug: String,
     pub visibility: String,
+    #[serde(default)]
     pub signup_policy: SignupPolicy,
+    #[serde(default = "default_sign_in_methods")]
     pub sign_in_methods: Vec<SignInMethod>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contact_email: Option<String>,

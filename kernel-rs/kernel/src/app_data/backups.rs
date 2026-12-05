@@ -118,7 +118,7 @@ impl<'a> BackupRestore<'a> {
             anyhow::bail!("Invalid backup ID.");
         }
         let record = recovered_record(state, id, backup_id).await?;
-        let publication = import::prepare_source_restore(state, id, &record).await?;
+        let publication = import::prepare_source_restore(state, id, &record, import::RestorePurpose::Requested).await?;
         Ok(Self { state, id, record, publication })
     }
 
@@ -130,6 +130,7 @@ impl<'a> BackupRestore<'a> {
         let _project = AppLock::Project.acquire(state, project, true).await;
         let _publication = AppLock::Publication.acquire(state, id, true).await;
         let _switch = lock_release_switch(state, id).await;
+        let active = deployment(state, id).await;
         let current = copies::history::checked_record(&backup_dir(state, id), backup_id)?;
         anyhow::ensure!(record == current, "Backup {backup_id} changed while preparing restore.");
         if !record.holds.is_empty() {
@@ -148,6 +149,12 @@ impl<'a> BackupRestore<'a> {
         if integrity != "ok" {
             let _ = tokio::fs::remove_file(&temp_path).await;
             anyhow::bail!("The backup failed SQLite's integrity check.");
+        }
+        if let Some(app) = &active {
+            if let Err(failure) = super::search::restore_projection(&temp_path, app) {
+                let _ = tokio::fs::remove_file(&temp_path).await;
+                return Err(failure.context("Could not rebuild search indexes for the backup."));
+            }
         }
         let _generation = state.copies.generations.read().await;
         replace_database_file(&temp_path, &database_path(state, id))?;

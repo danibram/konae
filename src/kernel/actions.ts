@@ -4,8 +4,10 @@ import { assertRuntimeSql, validateRuntimeParams } from "../runtime/security";
 import { parseRouteFields, parseRouteSignature, type RouteSignature } from "./route-declaration";
 import { refusal } from "./refusal";
 import { assertActionStatement } from "./sql-rules";
+import { checkSearchStatement } from "./search-index";
 import { sqlTokens } from "../lib/sql-tokens";
 import { assertCallTargets, assertNoCallKeys, parseCall, type CallDeclaration } from "./calls";
+import { readSearch, type SearchDeclaration } from "./search";
 
 type ActionBinding =
   | { source: "input"; key: string; type: "string"; maxLength?: number; nullable?: boolean }
@@ -55,6 +57,7 @@ export type ServerActionDefinition = RuntimeActionDeclaration & {
   mcp?: { description: string };
   issue?: IssueDeclaration;
   call?: CallDeclaration;
+  search?: SearchDeclaration;
 };
 
 export type ScheduleDeclaration = { every: string } | { daily: string };
@@ -133,7 +136,7 @@ export function resolveServerAction(
 }
 
 const ACTION_KEYS: Record<ServerActionDefinition["kind"], readonly string[]> = {
-  query: ["kind", "access", "statement", "bindings", "http", "page", "mcp"],
+  query: ["kind", "access", "statement", "bindings", "http", "page", "mcp", "search"],
   mutation: ["kind", "access", "statement", "bindings", "http", "page", "signal", "guard", "notify", "schedule", "issue"],
   signal: ["kind", "access", "statement", "bindings", "signal", "page"],
   call: ["kind", "access", "statement", "bindings", "url", "method", "body", "headers", "auth", "then", "page"],
@@ -192,6 +195,7 @@ function parseActionBody(name: string, value: unknown): ServerActionDefinition {
   const statement = candidate.statement as string;
   assertActionStatement(name, kind === "query" ? "query" : "mutation", statement);
   assertNoReservedKernelTable(name, statement);
+  checkSearchStatement(name, kind, statement);
   assertRuntimeSql(kind === "query" ? "query" : "execute", statement);
   if (kind === "query") {
     const reason = unboundedQueryReason(statement);
@@ -207,9 +211,11 @@ function parseActionBody(name: string, value: unknown): ServerActionDefinition {
   const schedule = parseSchedule(name, kind, bindings, candidate.schedule);
   const notify = parseNotify(name, kind, bindings, candidate.notify);
   const issue = parseIssue(name, kind, access, bindings, candidate.issue);
+  const search = kind === "query" ? readSearch(name, candidate.search, statement, bindings) : undefined;
   return {
     name, kind, access, statement: statement.trim(), bindings,
     ...(candidate.mcp ? { mcp: candidate.mcp as { description: string } } : {}),
+    ...(search ? { search } : {}),
     ...(signal ? { signal } : {}), ...(http ? { http } : {}), ...(page ? { page } : {}), ...(guard ? { guard } : {}), ...(notify ? { notify } : {}), ...(schedule ? { schedule } : {}), ...(issue ? { issue } : {}),
   };
 }

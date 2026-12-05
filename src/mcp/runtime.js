@@ -2,6 +2,7 @@
   const prefix = /^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);
   const base = prefix ? '/p/' + prefix[1] : '';
   const endpoint = base + '/_konae/mcp';
+  const functionClients = /* konae:function-clients */ {};
   let connected;
 
   async function rpc(method, params, notification = false) {
@@ -94,6 +95,7 @@
       name: file.name ?? 'file',
       type: file.type || 'application/octet-stream',
       visibility: chosen,
+      folder: options?.folder,
     };
     const transfer = await call('transfer_begin', {
       size: bytes.length, sha256: await checksum(bytes), ...metadata,
@@ -114,7 +116,62 @@
     } finally { await call('transfer_cancel', { transferId: transfer.transferId }).catch(() => {}); }
   }
 
+  function matchesFields(value, fields) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+      Object.keys(value).length === Object.keys(fields).length &&
+      Object.entries(fields).every(([name, type]) => Object.hasOwn(value, name) &&
+        typeof value[name] === type && (type !== 'number' || Number.isFinite(value[name])));
+  }
+
+  async function callFunction(name, input, options) {
+    if (!Object.hasOwn(functionClients, name)) throw Error(`Function ${name} has no browser client contract.`);
+    const contract = functionClients[name];
+    if (!matchesFields(input, contract.input)) {
+      throw Object.assign(Error(`Input does not match the client contract for Function ${name}.`), {
+        code: 'function.client-input',
+      });
+    }
+    const fields = Object.fromEntries(Object.keys(contract.input).map(key => [key, input[key]]));
+    const post = contract.method === 'POST';
+    const query = post ? '' : new URLSearchParams(Object.entries(fields)).toString();
+    const response = await fetch(base + contract.mount + (query ? '?' + query : ''), {
+      method: contract.method,
+      credentials: 'same-origin',
+      redirect: 'error',
+      headers: {
+        accept: 'application/json',
+        ...(post && { 'content-type': 'application/json' }),
+        ...(post && options?.idempotencyKey !== undefined && { 'idempotency-key': options.idempotencyKey }),
+      },
+      ...(post && { body: JSON.stringify(fields) }),
+    });
+    const status = response.status;
+    if (!response.ok) {
+      const problem = await response.json().catch(() => undefined);
+      const message = [problem?.error, problem?.message].find(value => typeof value === 'string');
+      throw Object.assign(Error(message ?? `Function ${name} returned HTTP ${status}.`), {
+        status,
+        ...(typeof problem?.code === 'string' && { code: problem.code }),
+      });
+    }
+    const mismatch = () => Object.assign(Error(`HTTP ${status} does not match the response contract for Function ${name}.`), {
+      status, code: 'function.response-mismatch',
+    });
+    if (!Object.hasOwn(contract.responses, status)) throw mismatch();
+    const shape = contract.responses[status];
+    if (shape === null) {
+      if (await response.text().catch(() => undefined) !== '') throw mismatch();
+      return { status };
+    }
+    const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+    if (contentType !== 'application/json') throw mismatch();
+    const data = await response.json().catch(() => undefined);
+    if (!matchesFields(data, shape)) throw mismatch();
+    return { status, data };
+  }
+
   window.miniapp = {
+    functions: { call: callFunction },
     page: {
       get params() {
         const value = typeof document === 'undefined' ? undefined : document.querySelector?.('meta[name="konae-page-params"]')?.getAttribute("content");
@@ -147,9 +204,9 @@
       },
     },
     files: {
-      list: async () => {
+      list: async (options) => {
         const result = [];
-        for (const file of await call('files_list')) result.push({ ...file, url: fileUrl(file.id) });
+        for (const file of await call('files_list', { folder: options?.folder })) result.push({ ...file, url: fileUrl(file.id) });
         return result;
       },
       upload,
