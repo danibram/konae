@@ -47,6 +47,7 @@
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
     "@konae/pi-ai-durable": "npm:@earendil-works/pi-ai@1.5.2",
     "esbuild-wasm": "0.25.12",
+    "jsonc-parser": "3.3.1",
     "lucide-react": "^0.468.0",
     "marked": "18.2.0",
     "react": "^19.0.0",

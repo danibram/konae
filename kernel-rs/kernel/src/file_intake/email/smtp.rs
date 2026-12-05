@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use smtp_proto::{MAIL_BODY_7BIT, MAIL_BODY_8BITMIME, Request, request::receiver::DataReceiver};
+use smtp_proto::{MAIL_BODY_7BIT, MAIL_BODY_8BITMIME, Request, request::receiver::{DataReceiver, DummyDataReceiver}};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -29,6 +29,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(180);
 const DATA_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_COMMAND_BYTES: usize = 512;
+const MAX_DISCARD_BYTES: usize = 64 * 1024;
 const MAX_SESSION_COMMANDS: usize = 256;
 const MAX_RECIPIENTS: usize = 100;
 
@@ -369,7 +370,7 @@ impl Listener {
         let raw = match timeout(DATA_TIMEOUT, read_data(stream, self.max_message_bytes)).await {
             Ok(Ok(Some(raw))) if !raw.is_empty() => raw,
             Ok(Ok(Some(_))) => return Ok(("554 5.6.0 Empty email message", false)),
-            Ok(Ok(None)) => return Ok((OVERSIZE, true)),
+            Ok(Ok(None)) => return Ok((OVERSIZE, false)),
             Ok(Err(failure)) => return Err(failure),
             Err(_) => return Ok(("421 4.4.2 Email upload timed out", true)),
         };
@@ -518,20 +519,32 @@ async fn read_data(
     let mut raw = Vec::new();
     receiver.ingest(&mut b"\r\n".iter(), &mut raw);
     raw.clear();
+    let mut discard: Option<DummyDataReceiver> = None;
+    let mut discarded = 0;
     loop {
         let chunk = stream.fill_buf().await?;
         if chunk.is_empty() {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         let mut bytes = chunk.iter();
-        let done = receiver.ingest(&mut bytes, &mut raw);
+        let done = match &mut discard {
+            Some(sink) => sink.ingest(&mut bytes),
+            None => receiver.ingest(&mut bytes, &mut raw),
+        };
         let consumed = chunk.len() - bytes.len();
         stream.consume(consumed);
-        if raw.len() > maximum && (done || raw.len() > maximum + 1) {
-            return Ok(None);
+        if discard.is_some() {
+            discarded += consumed;
+        } else if raw.len() > maximum + 1 {
+            discarded = raw.len() - maximum;
+            discard = Some(DummyDataReceiver::new_data(&receiver));
+            raw = Vec::new();
+        }
+        if discarded > MAX_DISCARD_BYTES {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "SMTP discard limit exceeded."));
         }
         if done {
-            return Ok(Some(raw));
+            return Ok((discard.is_none() && raw.len() <= maximum).then_some(raw));
         }
     }
 }
