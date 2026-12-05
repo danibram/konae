@@ -66,6 +66,10 @@ impl RateLimiter {
     }
 
     fn check_at(&self, key: &str, now: Instant) -> Result<(), Duration> {
+        self.check_units(key, 1, now)
+    }
+
+    pub(crate) fn check_units(&self, key: &str, units: u32, now: Instant) -> Result<(), Duration> {
         let mut buckets = self
             .buckets
             .lock()
@@ -79,22 +83,27 @@ impl RateLimiter {
         });
         bucket.tokens = self.refilled(bucket, now);
         bucket.updated = now;
-        self.require_token(bucket.tokens)?;
-        bucket.tokens -= 1.0;
+        self.require_units(bucket.tokens, units)?;
+        bucket.tokens -= f64::from(units);
         Ok(())
     }
 
     fn peek_at(&self, key: &str, now: Instant) -> Result<(), Duration> {
-        let buckets = self.buckets.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(bucket) = buckets.get(key) else { return Ok(()) };
-        self.require_token(self.refilled(bucket, now))
+        self.peek_units(key, 1, now)
     }
 
-    fn require_token(&self, tokens: f64) -> Result<(), Duration> {
-        if tokens >= 1.0 {
+    pub(crate) fn peek_units(&self, key: &str, units: u32, now: Instant) -> Result<(), Duration> {
+        let buckets = self.buckets.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let available = buckets.get(key).map_or(self.capacity, |bucket| self.refilled(bucket, now));
+        self.require_units(available, units)
+    }
+
+    fn require_units(&self, tokens: f64, units: u32) -> Result<(), Duration> {
+        let needed = f64::from(units);
+        if tokens >= needed {
             Ok(())
         } else {
-            Err(Duration::from_secs_f64((1.0 - tokens) / self.per_second))
+            Err(Duration::from_secs_f64((needed - tokens) / self.per_second))
         }
     }
 

@@ -109,12 +109,7 @@ impl LocalFolder {
         let directory = target.parent().context("A file has no folder.")?;
         let stream = UploadStream { body, size: expected_size, sha256: expected_sha256 };
         let (staged, output) = receive_stream(directory, file, stream).await?;
-        output.sync_all().await?;
-        drop(output);
-        tokio::fs::rename(staged.path(), &target).await?;
-        let directory = directory.to_owned();
-        tokio::task::spawn_blocking(move || std::fs::File::open(directory)?.sync_all()).await??;
-        Ok(())
+        staged.commit(output, &target).await
     }
 }
 
@@ -123,6 +118,21 @@ struct StagedBlob(PathBuf);
 impl StagedBlob {
     fn path(&self) -> &Path {
         &self.0
+    }
+
+    async fn commit(self, file: tokio::fs::File, target: &Path) -> Result<()> {
+        file.sync_all().await?;
+        drop(file);
+        tokio::fs::rename(self.path(), target).await?;
+        let directory = target.parent().context("A file has no folder.")?.to_owned();
+        tokio::task::spawn_blocking(move || {
+            std::fs::File::open(&directory)?.sync_all()?;
+            if let Some(parent) = directory.parent() {
+                std::fs::File::open(parent)?.sync_all()?;
+            }
+            Ok::<_, std::io::Error>(())
+        }).await??;
+        Ok(())
     }
 
     async fn create(path: PathBuf) -> Result<(Self, tokio::fs::File)> {
@@ -193,16 +203,10 @@ impl FileStore for LocalFolder {
             let directory = target.parent().context("A file has no folder.")?;
             tokio::fs::create_dir_all(directory).await?;
             let temp = directory.join(format!(".{file}.blob.tmp-{}", uuid::Uuid::new_v4()));
-            let copied = async {
-                tokio::fs::copy(source, &temp).await?;
-                tokio::fs::File::open(&temp).await?.sync_all().await?;
-                tokio::fs::rename(&temp, &target).await
-            }
-            .await;
-            if copied.is_err() {
-                let _ = tokio::fs::remove_file(&temp).await;
-            }
-            Ok(copied?)
+            let (staged, mut output) = StagedBlob::create(temp).await?;
+            let mut input = tokio::fs::File::open(source).await?;
+            tokio::io::copy(&mut input, &mut output).await?;
+            staged.commit(output, &target).await
         })
     }
 

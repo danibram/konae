@@ -7,6 +7,7 @@ struct Case {
     case: String,
     value: Value,
     valid: bool,
+    message: Option<String>,
 }
 
 #[test]
@@ -15,6 +16,9 @@ fn declaration_cases_match_shared_file() {
     for case in cases {
         let result = super::validate_declaration(&case.value.to_string());
         assert_eq!(result.is_ok(), case.valid, "{}: {result:?}", case.case);
+        if let Some(message) = case.message {
+            assert_eq!(result.unwrap_err().to_string(), message);
+        }
     }
 }
 
@@ -33,7 +37,7 @@ fn consumer_actions_refuse_effects_the_worker_does_not_run() {
     );
 }
 
-fn function_release(id: &str, bundle: &str, ocr: bool) -> Value {
+pub(super) fn function_release(id: &str, bundle: &str, ocr: bool) -> Value {
     use serde_json::json;
     let mut payload = crate::functions::tests::release(id, bundle);
     let mut function = json!({

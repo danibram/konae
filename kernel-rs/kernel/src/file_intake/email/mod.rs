@@ -1,5 +1,14 @@
 mod checkpoint;
 mod config;
+mod event;
+mod message;
+mod smtp;
+mod webhook;
+
+pub(crate) use event::EmailIndex;
+pub(super) use event::event_byte_limit;
+pub(crate) use smtp::Runtime as SmtpRuntime;
+pub(crate) use webhook::{Webhooks, routes};
 
 use std::{
     path::{Path, PathBuf},
@@ -25,15 +34,15 @@ const HELPER: &str = include_str!("imap.py");
 const STAGE_PREFIX: &str = ".email-intake-";
 const POLL_TIMEOUT: Duration = Duration::from_secs(90);
 
-pub(crate) async fn start(state: &AppState) -> Result<()> {
-    if state.execution_mode.is_test() {
-        return Ok(());
-    }
-    let Some(config) = Config::load(&state.data_root)? else {
-        return Ok(());
+pub(crate) async fn start(state: &mut AppState) -> Result<Option<SmtpRuntime>> {
+    let Some(mut config) = Config::load(&state.data_root)? else {
+        return Ok(None);
     };
-    if config.accounts.is_empty() {
-        return Ok(());
+    if state.execution_mode.is_test() {
+        config.accounts.clear();
+    }
+    if config.accounts.is_empty() && config.webhooks.is_empty() && config.smtp.is_none() {
+        return Ok(None);
     }
     let status = timeout(
         Duration::from_secs(5),
@@ -49,6 +58,14 @@ pub(crate) async fn start(state: &AppState) -> Result<()> {
     let staging = state.data_root.join("transfers");
     tokio::fs::create_dir_all(&staging).await?;
     clear_stale_staging(&staging).await?;
+    state.email_webhooks = std::sync::Arc::new(Webhooks::new(config.webhooks));
+    let smtp = match config.smtp {
+        Some(settings) => Some(smtp::start(state, settings).await?),
+        None => None,
+    };
+    if config.accounts.is_empty() {
+        return Ok(smtp);
+    }
     let state = state.clone();
     tokio::spawn(async move {
         loop {
@@ -60,7 +77,7 @@ pub(crate) async fn start(state: &AppState) -> Result<()> {
             sleep(Duration::from_secs(config.poll_seconds)).await;
         }
     });
-    Ok(())
+    Ok(smtp)
 }
 
 fn python() -> Command {
@@ -122,6 +139,20 @@ struct Message {
 #[derive(Deserialize)]
 struct Attachment {
     name: String,
+    #[serde(default, rename = "contentType")]
+    content_type: String,
+    #[serde(default)]
+    size: u64,
+}
+
+impl Attachment {
+    fn name(&self) -> Result<&str> {
+        ensure!(
+            !self.name.is_empty() && self.name.len() <= 180 && !self.name.contains(['/', '\\']),
+            "The email intake helper returned an invalid attachment name."
+        );
+        Ok(&self.name)
+    }
 }
 
 #[derive(Deserialize)]
@@ -187,8 +218,16 @@ async fn poll_account(state: &AppState, account: &Account, staging: &Path) -> Re
     accept_batch(state, &binding, &staging.0, cursor, batch).await
 }
 
-async fn run_helper(mut command: Command, input: &[u8]) -> Result<Batch> {
-    let output = timeout(POLL_TIMEOUT, async {
+async fn run_helper(command: Command, input: &[u8]) -> Result<Batch> {
+    let output = helper_output(command, input, POLL_TIMEOUT)
+        .await
+        .context("The email intake IMAP helper failed.")?;
+    serde_json::from_slice(&output)
+        .map_err(|_| anyhow::anyhow!("The email intake helper returned an invalid batch."))
+}
+
+async fn helper_output(mut command: Command, input: &[u8], deadline: Duration) -> Result<Vec<u8>> {
+    let output = timeout(deadline, async {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -202,13 +241,12 @@ async fn run_helper(mut command: Command, input: &[u8]) -> Result<Batch> {
         Ok::<_, anyhow::Error>(child.wait_with_output().await?)
     })
     .await
-    .context("The IMAP poll timed out.")??;
+    .context("The email intake helper timed out.")??;
     ensure!(
         output.status.success(),
-        "The email intake helper stopped before returning a batch."
+        "The email intake helper exited unsuccessfully."
     );
-    serde_json::from_slice(&output.stdout)
-        .map_err(|_| anyhow::anyhow!("The email intake helper returned an invalid batch."))
+    Ok(output.stdout)
 }
 
 async fn accept_batch(
@@ -275,11 +313,7 @@ async fn accept_message(
     for (offset, attachment) in message.attachments.iter().enumerate() {
         let part = offset + 1;
         let file = staging.join(format!("{uid}.{part}"));
-        let name = &attachment.name;
-        ensure!(
-            !name.is_empty() && name.len() <= 180 && !name.contains(['/', '\\']),
-            "The email intake helper returned an invalid attachment name."
-        );
+        let name = attachment.name()?;
         let path = format!("email/{mailbox}/{epoch}/{uid}/{part}-{name}");
         let key = format!("imap-v1:{mailbox}:{epoch}:{uid}:{part}");
         let outcome = super::accept_declared_staged(

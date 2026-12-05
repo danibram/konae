@@ -10,7 +10,7 @@ describe("file intake declaration shared cases", () => {
   for (const item of cases) {
     test(item.case, () => {
       if (item.valid) expect(() => validateFileIntake(item.value)).not.toThrow();
-      else expect(() => validateFileIntake(item.value)).toThrow();
+      else expect(() => validateFileIntake(item.value)).toThrow("message" in item ? item.message : undefined);
     });
   }
 });
@@ -22,9 +22,14 @@ test("the Validation Gate uses the shared declaration cases", async () => {
       "index.html": "<!doctype html><title>Intake</title>",
       "schema.sql": "",
       "actions.json": JSON.stringify({ version: 1, actions: {} }),
+      "functions/read.ts": "export function handle() { return new Response(); }",
+      "functions.json": JSON.stringify({
+        version: 1, functions: { parse: { entry: "functions/read.ts", access: "scheduled" } },
+      }),
       "file-intake.json": JSON.stringify(item.value),
-    }, { state: "absent" }, { modules: { actions: { on: true }, "file-intake": { on: true } } });
+    }, { state: "absent" }, { modules: { actions: { on: true }, functions: { on: true }, "file-intake": { on: true } } });
     expect(result.errors.some((error) => error.message.includes("file-intake.json") || error.message.includes("File intake")), item.case).toBe(!item.valid);
+    if ("message" in item) expect(result.errors.map(({ message }) => message)).toContain(item.message);
   }
 });
 

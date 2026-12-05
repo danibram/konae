@@ -145,27 +145,59 @@ impl<'a> FileResources<'a> {
         Ok(json!(text))
     }
 
+    pub(super) fn open_intake(
+        &self,
+        event: &super::intake::IntakeEvent,
+        args: Value,
+    ) -> Result<Value, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct OpenArgs { id: String }
+
+        let mut resources = self.resources.borrow_mut();
+        resources.check_storage()?;
+        let args: OpenArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
+        let handle = resources.reserve_handle()?;
+        let remaining = RESOURCE_BYTE_LIMIT as u64 - resources.opened_bytes;
+        let Some(file) = self.wait_for_storage(self.intake_file(event, &args.id, remaining))?? else {
+            return Ok(Value::Null);
+        };
+        resources.open_reader(handle, file)
+    }
+
+    async fn intake_file(
+        &self,
+        event: &super::intake::IntakeEvent,
+        id: &str,
+        maximum: u64,
+    ) -> Result<Option<OpenFile>, String> {
+        if let Some(email) = event.email_index() {
+            return email.open(id, maximum);
+        }
+        if id != event.version_id {
+            return Ok(None);
+        }
+        if event.size > maximum {
+            return Err(LIMIT.into());
+        }
+        let blob = event.open_blob(self.state, self.deployment).await.map_err(|_| UNAVAILABLE)?;
+        let name = event.path.rsplit('/').next().unwrap_or(&event.path);
+        Ok(Some(OpenFile::from_blob(
+            event.version_id.clone(), name.to_owned(), event.content_type().to_owned(), None, blob
+        )))
+    }
+
     pub(super) fn scan_intake(
         &self,
-        event: &super::cron::IntakeEvent,
+        event: &super::intake::IntakeEvent,
         args: Value,
     ) -> Result<Value, String> {
         self.resources.borrow().check_storage()?;
         let args: ScanArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
-        if args.id != event.version_id {
-            return Ok(Value::Null);
-        }
         let text = self.wait_for_storage(async {
-            let blob = event.open_blob(self.state, self.deployment).await
-                .map_err(|_| UNAVAILABLE.to_owned())?;
-            let name = event.path.rsplit('/').next().unwrap_or(&event.path);
-            let file = OpenFile::from_blob(
-                event.version_id.clone(),
-                name.to_owned(),
-                event.content_type().to_owned(),
-                None,
-                blob,
-            );
+            let Some(file) = self.intake_file(event, &args.id, u64::MAX).await? else {
+                return Ok(None);
+            };
             crate::ocr::scan_input(self.state, file, args.language.as_deref(), self.budget).await
         })??;
         Ok(json!(text))
@@ -191,7 +223,11 @@ impl<'a> FileResources<'a> {
         self.actor.ok_or_else(|| "authentication-required".into())
     }
 
-    pub(super) fn close_before_actions(&self) {
+    pub(super) fn enter_actions(&self, method: &str) {
+        if method == "GET" && !self.state.app_recovery.protects(&self.deployment.id) {
+            return;
+        }
+
         let mut resources = self.resources.borrow_mut();
         resources.closed_for_actions = true;
         resources.readers.clear();
@@ -323,5 +359,50 @@ impl InvocationResources for FileResources<'_> {
         let mut resources = self.resources.borrow_mut();
         resources.readers.remove(&handle);
         resources.writers.remove(&handle);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_protected_query_retires_readers_when_entering_actions() {
+        let root =
+            std::env::temp_dir().join(format!("konae-action-readers-{}", uuid::Uuid::new_v4()));
+        let (state, _) = crate::tests::login_test_state(&root, "private").await;
+        let deployment = state
+            .deployments
+            .read()
+            .await
+            .values()
+            .next()
+            .unwrap()
+            .clone();
+        let budget = Budget::new(Duration::from_secs(5));
+        let files = FileResources::new(&state, &deployment, None, false, &budget);
+        let blob = crate::file_store::Blob {
+            length: 1,
+            reader: Box::pin(std::io::Cursor::new([1u8])),
+        };
+        let file = OpenFile::from_blob(
+            "fixture".into(),
+            "fixture".into(),
+            "application/octet-stream".into(),
+            None,
+            blob,
+        );
+        files.resources.borrow_mut().open_reader(1, file).unwrap();
+
+        files.enter_actions("GET");
+        assert!(files.resources.borrow().readers.contains_key(&1));
+        state.app_recovery.mark_unavailable(&deployment.id);
+        files.enter_actions("GET");
+        assert!(files.resources.borrow().readers.is_empty());
+        assert_eq!(
+            files.resources.borrow().check_storage().unwrap_err(),
+            AFTER_ACTION
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

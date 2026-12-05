@@ -16,6 +16,24 @@ from imap import PollError, poll, stage_message
 FIXTURE = Path(__file__).with_name("mixed.eml").read_bytes().replace(b"\n", b"\r\n")
 
 
+class EmailMetadataTests(unittest.TestCase):
+    def test_named_inline_parts_are_never_message_bodies(self):
+        raw = (
+            b"Subject: Fixture\r\nContent-Type: multipart/mixed; boundary=test\r\n\r\n"
+            b"--test\r\nContent-Type: text/plain\r\n"
+            b"Content-Disposition: inline; filename=private.txt\r\n\r\nPrivate text\r\n"
+            b"--test\r\nContent-Type: text/html\r\n"
+            b"Content-Disposition: inline; filename=private.html\r\n\r\n<p>Private</p>\r\n"
+            b"--test--\r\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            result = stage_message(raw, 1, Path(directory), 1024, 4096, include_event=True)
+            self.assertIsNone(result["email"]["text"])
+            self.assertIsNone(result["email"]["html"])
+            self.assertEqual(len(result["attachments"]), 2)
+            self.assertEqual((Path(directory) / "1.1").read_bytes(), b"Private text")
+
+
 class FixtureImap(socketserver.StreamRequestHandler):
     def handle(self):
         self.wfile.write(b"* OK IMAP fixture ready\r\n")

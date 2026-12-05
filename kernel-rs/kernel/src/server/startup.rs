@@ -43,6 +43,7 @@ pub struct Running {
     pub _lock: std::fs::File,
     copy_config: Option<copies::CopyConfig>,
     _ftps: Option<crate::ftps::Runtime>,
+    _smtp: Option<crate::file_intake::SmtpRuntime>,
 }
 
 pub async fn start(
@@ -76,7 +77,7 @@ pub async fn start_locked(
 ) -> Result<Running> {
     tokio::fs::create_dir_all(crate::layout::apps(&startup.data_root)).await?;
     let schedule_clock = schedule::Clock::from_env(&startup.bind)?;
-    let (state, copy_config) = state_from_env(startup, installation, mail_key, own_origins, audit).await?;
+    let (mut state, copy_config) = state_from_env(startup, installation, mail_key, own_origins, audit).await?;
     if state.deployments.read().await.values().any(|deployment| crate::modules::is_on(&deployment.modules, "documents")) {
         state.documents.check().await?;
     }
@@ -112,7 +113,7 @@ pub async fn start_locked(
     }
 
     let ftps = crate::ftps::start(&state).await?;
-    crate::file_intake::start_email(&state).await?;
+    let smtp = crate::file_intake::start_email(&mut state).await?;
     schedule::spawn(state.clone(), schedule_clock);
     if let Some(queue) = state.accounts.queue.clone() {
 
@@ -127,7 +128,7 @@ pub async fn start_locked(
         mail::spawn_worker(queue, state.copies.clone(), state.clone());
     }
     crate::modules::start_durable_work(&state);
-    Ok(Running { state, _lock: lock, copy_config, _ftps: ftps })
+    Ok(Running { state, _lock: lock, copy_config, _ftps: ftps, _smtp: smtp })
 }
 
 pub async fn state_from_env(
@@ -245,6 +246,7 @@ async fn state_from_configuration(
         )?)),
         accounts: account_settings,
         functions: Arc::new(functions::runtime::Runtime::from_env()?),
+        email_webhooks: Arc::default(),
         ocr: crate::ocr::configured(&data_root)?,
         documents: crate::documents::local_renderer(&data_root),
         dispatcher: Arc::new(execution::Dispatcher::default()),
