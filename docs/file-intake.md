@@ -143,7 +143,7 @@ Create `$KONAE_DATA_DIR/email-intake.json` as a regular file owned by the instal
 }
 ```
 
-The receiver uses IMAP over implicit TLS with certificate and hostname verification. It authenticates with IMAP LOGIN. The `port` defaults to 993, and `mailbox` defaults to `INBOX`. The user name, password and mailbox use printable ASCII. You can configure up to 32 bindings and set `pollSeconds` from 10 to 3600. The Kernel waits that long after each pass through the accounts. Kernel test mode leaves the receiver off.
+The mailbox receiver uses IMAP over implicit TLS with certificate and hostname verification. It authenticates with IMAP LOGIN. The `port` defaults to 993, and `mailbox` defaults to `INBOX`. The user name, password and mailbox use printable ASCII. You can configure up to 32 bindings and set `pollSeconds` from 10 to 3600. The Kernel waits that long after each pass through the accounts. Kernel test mode leaves IMAP polling off.
 
 The receiver opens the folder read-only and fetches messages without changing flags or deleting mail. The first pass starts at the lowest UID in the folder. Each pass handles up to four messages per account, starting after the last confirmed UID. Each named MIME part or explicit attachment becomes a File intake version, including inline parts with a filename and attached messages. The path is `email/<mailbox-key>/<uid-validity>/<uid>/<part>-<filename>`. The mailbox key comes from the configured IMAP host, port, user name and folder.
 
@@ -157,6 +157,122 @@ The loopback tests use a temporary TLS certificate and a MIME fixture. The Kerne
 python3 -B kernel-rs/kernel/src/file_intake/email/test_imap.py
 cargo test --manifest-path kernel-rs/Cargo.toml -p kernel file_intake::email
 ```
+
+## Receive email through a webhook
+
+Publish the app with File intake on and a declared source. To run TypeScript for each attachment, point that source at a [Function consumer](#process-a-version-with-a-function).
+
+Add a `webhooks` entry to the installation's private `$KONAE_DATA_DIR/email-intake.json`, with mode `0600`. Keep any existing `accounts` entries to continue polling those IMAP mailboxes. Generate a different token for each webhook with `openssl rand -hex 32`. Restart the Kernel after editing the file.
+
+```json
+{
+  "version": 1,
+  "webhooks": [
+    {
+      "id": "invoices",
+      "appId": "my-app",
+      "sourceId": "mail",
+      "token": "<64 lowercase hexadecimal characters>",
+      "maxMessageBytes": 8388608,
+      "messagesPerMinute": 6
+    }
+  ]
+}
+```
+
+Set `appId` to the published app ID and `sourceId` to the source ID in `app/file-intake.json`. Use a separate source for each webhook. This binding belongs to the installation. Configure it again when moving the app. Each installation accepts up to 32 webhook bindings.
+
+Configure the receiving mail provider or gateway to accept mail for the chosen address and send the raw RFC822 message over HTTPS to `/_konae/email/inbound/invoices`. Send `Authorization: Bearer <token>` and `Content-Type: message/rfc822`. The binding routes the request to its app and source. Email headers have no authority over the destination.
+
+To test a configured endpoint with a message you control, set the shell variable `KONAE_EMAIL_WEBHOOK_TOKEN` to its token and run:
+
+```sh
+curl -fsS "https://konae.example.invalid/_konae/email/inbound/invoices" \
+  -H "Authorization: Bearer $KONAE_EMAIL_WEBHOOK_TOKEN" \
+  -H "Content-Type: message/rfc822" \
+  --data-binary @message.eml
+```
+
+For a source declared with `email`, set `address` to the full recipient address on the webhook binding. Send the envelope addresses in `X-Konae-Mail-From` and `X-Konae-Mail-To`. A `200` then returns an `event` object with the accepted `versionId` and `created` flag. This enqueues one job per message. [Declare an email trigger](#declare-the-email-trigger-in-the-app) describes the Function contract.
+
+For a legacy attachment source, a `200` response contains an `attachments` array with a `versionId` and `created` flag for each accepted attachment. A message without attachments returns an empty array. Intake enqueues consumers only for new versions. The response confirms receipt of the attachments. It does not report whether their consumers finished.
+
+Keep the exact raw bytes until confirmation. After a timeout, `429`, or `503`, retry with backoff and honor `Retry-After` when present. For an email trigger, keep the same envelope and raw bytes. For a legacy source, each attachment is deduplicated by the raw message and its position. If a failure interrupted legacy acceptance, the repeat recovers the missing attachments. Changes to headers or body make a new message. For `401`, `403`, `413`, `415`, or `422`, correct the request or message before resending.
+
+### Limit unwanted mail
+
+Apply spam filtering and any sender restrictions at the receiving provider before it calls Konae. A valid webhook token lets the provider deliver messages from any sender. The Kernel treats message headers as untrusted content.
+
+The Kernel checks the token before reading the body. It admits one upload per webhook and two per installation at a time. Rate limits refill continuously and allow a burst up to the configured per-webhook capacity, with a default of six messages per minute and a range of one to 30. The installation has a shared burst and refill limit of 30 per minute. Limits apply in memory and reset on restart. A reverse proxy can also limit requests that reach the Kernel, including attempts with invalid credentials.
+
+The raw body defaults to an 8 MiB limit, configurable up to 16 MiB. The Kernel gives the upload and MIME parser 10 seconds each. It accepts up to eight attachments per message and applies the Kernel file-size limit to each attachment. For a source with `email`, the stored event must also fit that limit, including its metadata and attachments. File intake also enforces the app's file quota and its limit of 1,000 pending consumer jobs.
+
+## Receive email over SMTP
+
+To set up one address and save incoming messages, follow [Recibir correo en Konae](./guides/receive-email-smtp.md).
+
+The installation can receive email directly. The Kernel listens for SMTP, routes each envelope recipient to a published app and accepts a durable email event before replying `250`. SMTP and [authenticated webhooks](#receive-email-through-a-webhook) use the same event contract. Each declared recipient gets one Function job per message, including messages without attachments.
+
+### Declare the email trigger in the app
+
+Turn on File Intake and Functions. Add an email alias to a source in `app/file-intake.json` and give that source one Function consumer.
+
+```json
+{
+  "version": 1,
+  "sources": [{"id": "mailbox", "version": 1, "email": "invoices"}],
+  "consumers": [{"id": "parse-invoices", "source": "mailbox", "function": "parseInvoices"}]
+}
+```
+
+With a published app ID of `finance`, the declared address is `invoices.finance@inbox.example.net` on an installation that serves `inbox.example.net`. Konae uses the published app ID so apps can reuse aliases. An alias uses up to 24 lowercase letters, digits or hyphens. The alias, dot and app ID together must fit in the 64-byte local part. The operator can bind a shorter address explicitly.
+
+Declare the Function with scheduled access in `app/functions.json`. To read attachments, turn on Files and its dependencies and grant `files.open`. The Kernel passes the same typed metadata for SMTP and HTTP delivery. `from` and `to` describe the envelope. The MIME headers and text remain untrusted. SMTP delivery does not verify SPF, DKIM or DMARC and the event reports these fields as `unverified`.
+
+```ts
+import type { EmailEvent, FunctionContext } from "konae:functions";
+
+export async function handle(request: Request, ctx: FunctionContext<"parseInvoices">) {
+  const event: EmailEvent = await request.json();
+  for (const attachment of event.email.attachments) {
+    if (attachment.contentType !== "application/pdf") continue;
+    const file = await ctx.files.open(attachment.id);
+    if (!file) continue;
+    await consumePdf(file.body);
+  }
+  return new Response(null, { status: 204 });
+}
+```
+
+Implement `consumePdf` in the app to consume the stream. The Kernel checks the digest of the stored event before running the Function. The Function can open its attachments in any order and receives `null` for IDs outside its event. It can also grant `ocr.scan` and pass an attachment ID to it. Finish reading streams or scanning before calling the first Server Action. The email Function has scheduled authority. Use a scheduled Action to commit app rows.
+
+### Configure the installation
+
+Add `smtp` to the private `$KONAE_DATA_DIR/email-intake.json`. Set mode `0600` and restart the Kernel.
+
+```json
+{
+  "version": 1,
+  "smtp": {
+    "bind": "0.0.0.0:2525",
+    "hostname": "mx.inbox.example.net",
+    "domains": ["inbox.example.net"],
+    "maxMessageBytes": 8388608,
+    "certificate": "certs/smtp-cert.pem",
+    "privateKey": "certs/smtp-key.pem"
+  }
+}
+```
+
+Point the domain's MX record at the SMTP hostname and point that hostname at the installation. Expose TCP port 25 on that machine. In Docker, publish port 25 to the configured container port 2525. Choose a certificate valid for the SMTP hostname to offer STARTTLS. Use paths relative to `KONAE_DATA_DIR` and set the private key to mode `0600`. You can omit both TLS paths for a loopback test.
+
+To add a custom address, add an `addresses` entry to `smtp` with `address`, `appId` and `sourceId`. For example, bind `facturas@inbox.example.net` to app `finance` and source `mailbox`. The installation administrator controls these aliases and the MX records for any additional domains. Apps declare their sources and keep those declarations across export and import. The destination installation chooses which email domains it serves.
+
+### Admission and retries
+
+SMTP rejects unknown recipients before reading the message and accepts mail only for the published sources it serves. The listener limits connections to 32 at a time, with an IP rate limit. At most two SMTP messages are processed concurrently. It can receive four message bodies at once. The installation can admit a burst of 100 recipient deliveries and refills its budget at 30 deliveries per minute. Each recipient binding defaults to six deliveries per minute. A message defaults to 8 MiB and may be configured up to 16 MiB. File Intake accepts up to eight attachments. The stored event, including its metadata and attachments, must fit the installation file-size limit and app quota. The app also has a pending-job limit. Public addresses can still receive unwanted mail. The receiver applies these limits and does not classify spam.
+
+Konae returns temporary SMTP failures when it cannot durably accept an event. The sending server can retry. Repeating the exact message bytes with the same envelope for the same source recovers the original event, even if the first delivery arrived by the other transport. The receipt covers the accepted message and enqueued job. The job uses the existing Intake Function policy, with one automatic attempt and a recorded outcome. An interruption after the start leaves an uncertain outcome to inspect before reprocessing.
 
 ## Read next
 
