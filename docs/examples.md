@@ -57,6 +57,11 @@ bun run examples/showcase/replay-all.ts
 bun run examples/product-fit/smoke.ts
 ```
 
+## Search and OCR
+
+- [Fieldnotes](../examples/fts5-notes/README.md) searches the titles and bodies of a public notebook through the `search` module.
+- [Knowledge base](../examples/knowledge-base/README.md) uses OCR to read a private upload and saves the text as Markdown.
+
 ## Probes
 
 `examples/probes/` holds eleven small Capsules. Each has a replay that proves one kind of app works on the Kernel where no showcase replay does, or pins the refusal both doors give. Among them are `notify` (email when a row changes), `schedule` (work the timer runs) and `calls` (a tasks app that escalates to a desk app). [The probes README](../examples/probes/README.md) says what each one proves.

@@ -200,7 +200,7 @@ export async function handle(request: Request, ctx: FunctionContext<"archive">) 
 
 - Documents uses the installation's Typst renderer.
 - Files accepts UTF-8 text, a `Uint8Array` or a byte stream.
-- OCR accepts a PDF or a supported image. The installation provides Poppler and Tesseract. Use `{ language: "spa+eng" }` as a second argument when those models are installed.
+- [OCR](./guides/extract-text-from-files.md) accepts a PDF or a supported image. The installation provides Poppler and Tesseract. Use `{ language: "spa+eng" }` as a second argument when those models are installed.
 
 A folder is a relative path in the Files catalog. It travels with the file on disk and S3. Files URLs and blob keys use stable IDs. Write paths and folder names through the Files client. For a folder decided by an app policy, pass `{ to, input }` instead of `folder`. [Authorized destinations](./guides/upload-files.md#use-an-authorized-destination) explains the declaration.
 
