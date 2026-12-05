@@ -30,30 +30,11 @@ Publishing a Capsule with a cron job enables Functions and the Actions its targe
 
 ## Search app data
 
-In App settings, open **Modules → Search app data → Choose searchable columns**. Choose a table and its columns, then save. The editor writes `app/search.json` in the app folder. An owner MCP client can save the same declaration with `project_sources_save` and read it back with `project_sources_read`. Publish to apply a new selection.
+Turn on `search` alongside `actions` to index selected columns for full-text search inside the app. Follow [Search app data](./search-app-data.md) to choose columns in the editor, write a query, and check its results.
 
-For example, index `title` and `body` in a `notes` table whose `id` is an `INTEGER PRIMARY KEY`.
+## Extract text from files
 
-```json
-{
-  "version": 1,
-  "indexes": {
-    "notes": { "table": "notes", "key": "id", "columns": ["title", "body"] }
-  }
-}
-```
-
-Name the index `__konae_fts_notes` in the query. Bind the search text as an input string. For private notes, bind the signed-in actor's ID and filter the original table in the same query.
-
-```sql
-SELECT notes.id, notes.title
-FROM notes
-JOIN __konae_fts_notes ON __konae_fts_notes.rowid = notes.id
-WHERE __konae_fts_notes MATCH ?1 AND notes.owner_id = ?2
-LIMIT 20
-```
-
-The `search` module requires `actions`. On the first publish, declaring an index turns search on unless the app explicitly sets it to off. For local runs, turn it on under `modules` in `konae.json`. On a published app, use `module_set` and read back with `modules_read`. Konae refuses to turn it off while a published query uses an index. Removing an index leaves the original rows in place. An exported app carries the declaration and rows so the destination can rebuild the indexes.
+Turn on `ocr` alongside `files` and `functions` to read text from PDFs and images. Follow [Extract text from files](./extract-text-from-files.md) to scan an upload or a File intake version.
 
 ## Configure search listing
 

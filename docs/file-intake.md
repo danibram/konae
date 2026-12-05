@@ -61,7 +61,7 @@ In this example, `scanner` is a `device` destination in `ftp.json`. To process a
 
 The handler receives a POST. Its request body contains the accepted bytes. The URL query contains `versionId`, `sourceId`, `sourceVersion`, `path`, `sha256`, `size` and `acceptedAt` in Unix milliseconds. The request has no signed-in actor. Give an Action `access: "scheduled"` to reserve it for scheduled Functions, including Intake.
 
-To scan the accepted file, turn on `ocr` with its module dependencies and add `"operations": ["ocr.scan"]` to the Function. The grant lets the handler pass the event's `versionId` to `ctx.ocr.scan`. The client returns `null` for any other ID. A Function with this grant cannot be a cron target. Scan before calling the first Action.
+To scan the accepted file, turn on `files` and `ocr`, then add `"operations": ["ocr.scan"]` to the Function. See [Extract text from files](./guides/extract-text-from-files.md) for supported formats, limits, and adapter setup. The grant lets the handler pass the event's `versionId` to `ctx.ocr.scan`. The client returns `null` for any other ID. A Function with this grant cannot be a cron target. Scan before calling the first Action.
 
 ```ts
 import type { FunctionContext } from "konae:functions";
