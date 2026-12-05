@@ -1,5 +1,12 @@
 [
   {"case":"one source","value":{"version":1,"sources":[{"id":"camera","version":1,"replay":"delivery-key-or-current-path-sha256"}],"consumers":[]},"valid":true},
+  {"case":"duplicate source field","raw":"{\"version\":1,\"sources\":[{\"id\":\"a\",\"id\":\"b\",\"version\":1}],\"consumers\":[]}","valid":false,"message":"file-intake.json is not valid JSON."},
+  {"case":"decimal declaration version","raw":"{\"version\":1.0,\"sources\":[{\"id\":\"a\",\"version\":1}],\"consumers\":[]}","valid":false,"message":"file-intake.json is not valid JSON."},
+  {"case":"exponent source version","raw":"{\"version\":1,\"sources\":[{\"id\":\"a\",\"version\":1e0}],\"consumers\":[]}","valid":false,"message":"file-intake.json is not valid JSON."},
+  {"case":"unknown source field","value":{"version":1,"sources":[{"id":"mailbox","version":1,"emailAddress":"entrada"}],"consumers":[]},"valid":false,"message":"file-intake.json is not valid JSON."},
+  {"case":"unknown consumer field","value":{"version":1,"sources":[{"id":"camera","version":1}],"consumers":[{"id":"parse","source":"camera","functions":"parse"}]},"valid":false,"message":"file-intake.json is not valid JSON."},
+  {"case":"last accepted declaration byte","paddedBytes":65536,"value":{"version":1,"sources":[{"id":"camera","version":1}],"consumers":[]},"valid":true},
+  {"case":"oversized declaration","paddedBytes":65537,"value":{"version":1,"sources":[{"id":"camera","version":1}],"consumers":[]},"valid":false,"message":"file-intake.json exceeds 65536 bytes."},
   {"case":"empty sources","value":{"version":1,"sources":[],"consumers":[]},"valid":false},
   {"case":"unsupported declaration version","value":{"version":2,"sources":[{"id":"camera","version":1}],"consumers":[]},"valid":false},
   {"case":"duplicate source ID","value":{"version":1,"sources":[{"id":"camera","version":1},{"id":"camera","version":1}],"consumers":[]},"valid":false},

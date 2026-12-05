@@ -9,11 +9,11 @@ import { entryNeverRunsMessage, rootRelativeWarnings } from "../lib/static-artif
 import { releaseRefusal, type ReleaseFacts } from "./release-check";
 import { hintOf, ownerFixes, refusalOf } from "../kernel/refusal";
 import { checkSearchSchema, previewSearchUnavailable } from "../kernel/search";
-import { checkModuleChange, moduleCheckOrder } from "../lib/module-state";
+import { checkModuleChange, checkModuleRequirements, moduleCheckOrder } from "../lib/module-state";
 import { sdkRequired, sourcesUseActions, sourcesUseAuth, sourcesUseCalls, sourcesUseDocuments, sourcesUseFiles, sourcesUseHttp, sourcesUseMcp } from "../lib/module-use";
 import { checkSourceFiles } from "../lib/source-rules";
 import { SCHEMA_TRANSFORMS_FILE, schemaTransformsRefusal } from "./schema-transforms";
-import { validateFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions, type FileIntakeDeclaration } from "../kernel/file-intake";
+import { parseFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions, type FileIntakeDeclaration } from "../kernel/file-intake";
 import { parseFtpsDeclaration } from "../kernel/ftps";
 import { parseFileDestinations, validateFileDestinationActions } from "../kernel/file-destinations";
 import { isEncoded } from "../lib/source-files";
@@ -97,7 +97,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     let intakeDeclaration: FileIntakeDeclaration | undefined;
     if (files["file-intake.json"] !== undefined) {
       try {
-        intakeDeclaration = validateFileIntake(JSON.parse(files["file-intake.json"]));
+        intakeDeclaration = parseFileIntake(files["file-intake.json"]);
       } catch (error) {
         return failure({ stage: "actions", message: describe(error), detail: "Declare version 1 sources and consumers in file-intake.json." }, ["sources"]);
       }
@@ -135,30 +135,13 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       const off = state ? checkModuleChange({ rule: "on", module, state }) : null;
       if (off) return failure({ stage: "actions", message: off.message, code: "module.off", hint: hintOf("module.off") }, ["sources"]);
     }
-    const actionsState = modules?.actions;
-    for (const module of ["http", "calls", "mcp", "documents", "file-intake", "search"] as const) {
-      const state = modules?.[module];
-      if (state?.on === true) {
-        const required = checkModuleChange({ rule: "requires", module, required: "actions", requiredState: actionsState });
-        if (required) return failure({ stage: "actions", message: required.message, code: "module.requires", hint: hintOf("module.requires") }, ["sources"]);
-      }
-    }
-    const filesState = modules?.files;
     const authState = modules?.auth;
     if (facts.visibility === "private" && authState && authState.on !== true) {
       const required = checkModuleChange({ rule: "private-auth", module: "auth", requiredState: authState });
       if (required) return failure({ stage: "actions", message: required.message, code: required.code as "module.requires", hint: hintOf(required.code as "module.requires") }, ["sources"]);
     }
-    if (filesState?.on === true && authState && authState.on !== true) {
-      const required = checkModuleChange({ rule: "requires", module: "files", required: "auth", requiredState: authState });
-      if (required) return failure({ stage: "actions", message: required.message, code: "module.requires", hint: hintOf("module.requires") }, ["sources"]);
-    }
-    for (const module of ["mcp", "documents"] as const) {
-      if (modules?.[module]?.on === true && authState && authState.on !== true) {
-        const required = checkModuleChange({ rule: "requires", module, required: "auth", requiredState: authState });
-        if (required) return failure({ stage: "actions", message: required.message, code: "module.requires", hint: hintOf("module.requires") }, ["sources"]);
-      }
-    }
+    const required = checkModuleRequirements(modules);
+    if (required) return failure({ stage: "actions", message: required.message, code: "module.requires", hint: hintOf("module.requires") }, ["sources"]);
     const authOff = authState ? checkModuleChange({ rule: "on", module: "auth", state: authState }) : null;
     if (sourcesUseAuth(Object.values(files)) && authOff) {
       return failure({ stage: "actions", message: authOff.message, code: authOff.code as "module.off", hint: hintOf(authOff.code as "module.off") }, ["sources"]);

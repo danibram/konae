@@ -6,6 +6,7 @@ on:
       - .github/workflows/functions-runner.yml
       - kernel-rs/Cargo.toml
       - kernel-rs/functions-executor/**
+      - kernel-rs/functions-guest/**
       - kernel-rs/functions-runner/**
       - kernel-rs/functions-runner-wasm/**
       - kernel-rs/functions-prepare/**
@@ -14,6 +15,7 @@ on:
       - kernel-rs/kernel/src/app_accounts/**
       - kernel-rs/kernel/src/deployments/**
       - kernel-rs/kernel/src/execution.rs
+      - kernel-rs/kernel/src/function-operations.json
       - kernel-rs/kernel/src/functions/**
       - kernel-rs/kernel/src/server/http.rs
       - kernel-rs/kernel/src/server/operator.rs

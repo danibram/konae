@@ -105,23 +105,24 @@ pub(crate) enum IntakeResult {
 
 pub(crate) async fn run_intake(
     state: &AppState,
-    deployment: &Deployment,
+    app: &str,
     operation: Operation,
     event: &IntakeEvent,
 ) -> IntakeResult {
-    if deployment.artifact_version != event.release_id {
+    let Some(deployment) = crate::deployment_by_id(state, app).await
+        .filter(|deployment| deployment.artifact_version == event.release_id) else {
         return IntakeResult::Blocked(format!(
             "The accepted release {} is no longer active.",
             event.release_id
         ));
-    }
+    };
     let mut event = event.clone();
     if matches!(event.body, IntakeBody::Email) {
         let index = tokio::time::timeout(state.functions.deadline, async {
             let (_, digest) = event.stored_blob_summary().ok_or_else(|| {
                 anyhow::anyhow!("The accepted email event has an invalid digest.")
             })?;
-            let blob = event.open_blob(state, deployment).await?;
+            let blob = event.open_blob(state, &deployment).await?;
             EmailIndex::read_verified(blob, &event.version_id, digest).await
         })
         .await;
@@ -144,7 +145,7 @@ pub(crate) async fn run_intake(
             }
         };
     }
-    let request = match intake_request(state, deployment, &event).await {
+    let request = match intake_request(state, &deployment, &event).await {
         Ok(request) => request,
         Err(error) => return IntakeResult::Failed(None, error.to_string()),
     };
@@ -152,7 +153,7 @@ pub(crate) async fn run_intake(
     request.extensions_mut().insert(operation);
     let Ok(response) = invoke(
         state,
-        deployment,
+        &deployment,
         event.function.clone(),
         request,
         Trigger::Intake(&event),

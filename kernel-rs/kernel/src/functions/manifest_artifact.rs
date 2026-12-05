@@ -158,6 +158,11 @@ fn operation_contract() -> &'static BTreeMap<String, Operation> {
         .expect("function-operations.json contains Function operation contracts")).operations
 }
 
+pub(super) fn module_for_trigger(operation: &str, trigger: &str) -> Option<&'static str> {
+    let contract = operation_contract().get(operation)?;
+    contract.triggers.iter().any(|allowed| allowed == trigger).then_some(contract.module.as_str())
+}
+
 fn check_operation(operation: &str, name: &str, access: &str, methods: &[String]) -> Checked<&'static Operation> {
     let contract = operation_contract().get(operation)
         .ok_or_else(|| refuse("function.operation-unknown", format!("Function {name} names unknown operation {operation}.")))?;

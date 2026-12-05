@@ -5,16 +5,23 @@ use serde_json::Value;
 #[derive(Deserialize)]
 struct Case {
     case: String,
-    value: Value,
+    value: Option<Value>,
+    raw: Option<String>,
     valid: bool,
     message: Option<String>,
+    #[serde(rename = "paddedBytes")]
+    padded_bytes: Option<usize>,
 }
 
 #[test]
 fn declaration_cases_match_shared_file() {
     let cases: Vec<Case> = serde_json::from_str(include_str!("../file-intake-cases.json")).unwrap();
     for case in cases {
-        let result = super::validate_declaration(&case.value.to_string());
+        let mut raw = case.raw.unwrap_or_else(|| case.value.unwrap().to_string());
+        if let Some(size) = case.padded_bytes {
+            raw.extend(std::iter::repeat_n(' ', size - raw.len()));
+        }
+        let result = super::validate_declaration(&raw);
         assert_eq!(result.is_ok(), case.valid, "{}: {result:?}", case.case);
         if let Some(message) = case.message {
             assert_eq!(result.unwrap_err().to_string(), message);
@@ -142,7 +149,7 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
     let active = crate::folder::open(&restarted, &deployment.id, None)
         .await
         .unwrap();
-    assert!(!super::worker::run_one(&restarted, &active).await.unwrap());
+    assert!(!super::worker::run_one(&restarted, &active.id).await.unwrap());
     assert_eq!(
         outcome(&database, &first.version_id),
         (
@@ -200,7 +207,7 @@ async fn intake_function_keeps_its_version_and_pauses_work_after_interruption_or
     payload.as_object_mut().unwrap().remove("initialModules");
     let replacement = crate::functions::tests::publish(&state, &payload).await;
     assert_ne!(replacement.artifact_version, deployment.artifact_version);
-    assert!(super::worker::run_one(&state, &replacement).await.unwrap());
+    assert!(super::worker::run_one(&state, &replacement.id).await.unwrap());
     let (attempts, result, reason) = outcome(&database, &second.version_id);
     assert_eq!((attempts, result.as_str()), (1, "blocked"));
     assert!(reason.contains(&deployment.artifact_version));
@@ -244,7 +251,7 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
             return new Response(null, {status: 204});
         }
     "#;
-    let payload = function_release("intake-runner", handler, true);
+    let mut payload = function_release("intake-runner", handler, true);
     let sidecar = if use_sidecar {
         use konae_processing::sidecar::{UnixOcr, listen, serve};
         tokio::fs::create_dir(&root).await.unwrap();
@@ -262,7 +269,10 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
     } else {
         None
     };
+    let previous = crate::functions::tests::publish(&state, &payload).await;
+    payload.as_object_mut().unwrap().remove("initialModules");
     let deployment = crate::functions::tests::publish(&state, &payload).await;
+    assert_ne!(previous.artifact_version, deployment.artifact_version);
     let pdf = state.documents.execute(
         crate::documents::RenderInput {
             template: "Konae Intake fixture.".into(),
@@ -310,8 +320,8 @@ async fn ftps_intake_ocr(use_sidecar: bool) {
     .unwrap();
     assert_eq!(replay.version_id, accepted.version_id);
     assert!(!replay.created);
-    assert!(super::worker::run_one(&state, &deployment).await.unwrap());
-    assert!(!super::worker::run_one(&state, &deployment).await.unwrap());
+    assert!(super::worker::run_one(&state, &previous.id).await.unwrap());
+    assert!(!super::worker::run_one(&state, &deployment.id).await.unwrap());
     let database =
         rusqlite::Connection::open(crate::layout::database(&root, &deployment.id)).unwrap();
     let received: (String, String) = database
@@ -695,7 +705,7 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     connection.execute_batch("CREATE TRIGGER fail_intake_effect BEFORE INSERT ON __konae_intake_effects BEGIN SELECT RAISE(ABORT,'simulated interrupted consumer'); END;").unwrap();
     drop(connection);
     super::worker::resume_import(&database).unwrap();
-    assert!(super::worker::run_one(&state, &deployment).await.is_err());
+    assert!(super::worker::run_one(&state, &deployment.id).await.is_err());
     let connection = Connection::open(&database).unwrap();
     assert_eq!(
         connection
@@ -710,7 +720,7 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     drop(connection);
     super::worker::resume_import(&database).unwrap();
     for _ in 0..2 {
-        assert!(super::worker::run_one(&state, &deployment).await.unwrap());
+        assert!(super::worker::run_one(&state, &deployment.id).await.unwrap());
     }
     let connection = Connection::open(&database).unwrap();
     assert_eq!(
@@ -808,13 +818,13 @@ async fn accept_replays_replacements_and_commits_one_action_effect_per_version()
     moved_deployment.project_id = "moved-project".into();
     for _ in 0..3 {
         assert!(
-            super::worker::run_one(&moved_state, &moved_deployment)
+            super::worker::run_one(&moved_state, &moved_deployment.id)
                 .await
                 .unwrap()
         );
     }
     assert!(
-        !super::worker::run_one(&moved_state, &moved_deployment)
+        !super::worker::run_one(&moved_state, &moved_deployment.id)
             .await
             .unwrap()
     );

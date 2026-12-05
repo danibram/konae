@@ -1,4 +1,5 @@
 export type ModuleRefusal = { code: string; message: string };
+import registry from "../../kernel-rs/kernel/src/modules.json";
 import moduleCases from "../../kernel-rs/kernel/src/module-cases.json";
 
 export const moduleCheckOrder = (moduleCases as Array<{ rule: string; order?: string[] }>).find((item) => item.rule === "release-order")?.order ?? [];
@@ -20,6 +21,21 @@ type ModuleCase = {
   value?: unknown;
   options?: Array<{ key: string; type: string; values?: string[]; default?: unknown }>;
 };
+
+const dependencies = Object.entries(registry.modules)
+  .filter(([, description]) => description.switch)
+  .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+
+export function checkModuleRequirements(modules: Record<string, { on: boolean }> | undefined): ModuleRefusal | null {
+  for (const [module, description] of dependencies) {
+    if (!modules?.[module]?.on) continue;
+    for (const required of description.requires) {
+      const requiredState = modules[required];
+      if (requiredState?.on === false) return checkModuleChange({ rule: "requires", module, required, requiredState });
+    }
+  }
+  return null;
+}
 
 function stable(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stable);

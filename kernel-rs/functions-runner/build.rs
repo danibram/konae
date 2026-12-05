@@ -87,13 +87,10 @@ fn main() {
                 let bootstrap_source = include_str!("src/bootstrap.js")
                     .replace("delete globalThis.Deno;", "")
                     .replace("delete globalThis.__bootstrap;", "");
-                let module_clients =
-                    include_str!("../functions-runner-wasm/guest/module-clients.js").replace(
-                        "export function attachModuleClients",
-                        "function attachModuleClients",
-                    );
-                let bootstrap_source =
-                    format!("(() => {{\n{module_clients}\nreturn {bootstrap_source};\n}})()");
+                let module_clients = include_str!("../functions-guest/module-clients.cjs");
+                let bootstrap_source = format!(
+                    "(() => {{ const module = {{ exports: {{}} }}; {{ {module_clients} }} const {{ attachModuleClients }} = module.exports; return {bootstrap_source}; }})()"
+                );
                 let bootstrap = runtime
                     .execute_script("worker:bootstrap", bootstrap_source)
                     .expect("execute runner bootstrap");
@@ -115,5 +112,5 @@ fn main() {
     fs::write(out.join("startup_snapshot.bin"), snapshot.output)
         .expect("write runner startup snapshot");
     println!("cargo:rerun-if-changed=src/bootstrap.js");
-    println!("cargo:rerun-if-changed=../functions-runner-wasm/guest/module-clients.js");
+    println!("cargo:rerun-if-changed=../functions-guest/module-clients.cjs");
 }
