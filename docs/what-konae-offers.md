@@ -186,7 +186,7 @@ The three store bytes in the same app file store, so an export carries them all.
 | [FTP / FTPS](./ftps.md) | A signed-in app user with a 10-minute credential, or a device with a permanent credential the owner issues | The upload, kept in the app's file store | A meter that uploads a reading file every hour |
 | [File intake](./file-intake.md) | A declared source such as an IMAP mailbox | Each new version can run a mutation or a Function | Read the text of each PDF attached to an email |
 
-Use Files for uploads from an app page. FTP / FTPS destinations receive files from devices and tools. The destination requires TLS by default. A sender can use plain FTP when both its destination and the installation allow it. Use File intake when the app needs to keep and process each new version. See [Receive email attachments](./file-intake.md#receive-email-attachments) for mailbox setup.
+Use Files for uploads from an app page. FTP / FTPS destinations receive files from devices and tools. The destination requires TLS by default. A sender can use plain FTP when both its destination and the installation allow it. Use File intake when the app needs to keep and process each new version. To receive mail directly, [set up SMTP](./guides/receive-email-smtp.md). To read attachments from an existing mailbox, [connect it over IMAP](./file-intake.md#receive-email-attachments).
 
 ## Search rows and read text from files
 

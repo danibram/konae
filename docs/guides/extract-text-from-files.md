@@ -56,7 +56,7 @@ With no language argument, the scan uses the installation default, usually `eng`
 
 ## Scan files from a device or mailbox
 
-Use a [File intake Function](../file-intake.md#process-a-version-with-a-function) and pass its event's `versionId` to `ctx.ocr.scan`. The grant limits the scan to that version. Complete OCR before the first Server Action. See [what each await guarantees](../functions.md#what-each-await-guarantees) before you combine scanning, file writes, and row updates.
+For a file version from a device or an IMAP mailbox, use a [File intake Function](../file-intake.md#process-a-version-with-a-function) and pass its `versionId` to `ctx.ocr.scan`. For an [email event](../file-intake.md#declare-the-email-trigger-in-the-app), pass an ID from `email.attachments`. The grant limits each scan to the file or attachments of the current event. Complete OCR before the first Server Action. See [what each await guarantees](../functions.md#what-each-await-guarantees) before you combine scanning, file writes, and row updates.
 
 An app export carries the Function, its grants, and the app's data. Install a compatible Functions runner and OCR adapter at the destination before importing. If publication or import reports that the OCR adapter could not confirm the scan operation, ask the installation operator to check the adapter and the models for the configured default language. See [OCR setup](../operate.md#configure-documents-ocr-ftps-and-app-mcp).
 
