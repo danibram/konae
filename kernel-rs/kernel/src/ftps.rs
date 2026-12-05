@@ -7,7 +7,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -654,33 +653,10 @@ impl Events for OperatorEvents {
     }
 }
 
-fn tls_config(certificate: &Path, private_key: &Path) -> Result<rustls::ServerConfig> {
-    let certificates = CertificateDer::pem_file_iter(certificate)
-        .with_context(|| format!("Could not read FTPS certificate {}", certificate.display()))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    ensure!(
-        !certificates.is_empty(),
-        "FTPS certificate {} contains no certificates.",
-        certificate.display()
-    );
-    let key = PrivateKeyDer::from_pem_file(private_key)
-        .with_context(|| format!("Could not read FTPS private key {}", private_key.display()))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(certificates, key)
-        .context("FTPS certificate and private key do not match")?;
-    Ok(config)
-}
-
 fn load_tls(root: &Path, settings: &Settings) -> Result<Option<Arc<rustls::ServerConfig>>> {
     match (&settings.certificate, &settings.private_key) {
         (Some(certificate), Some(private_key)) => {
-            let certificate = installation_path(root, certificate)?;
-            let private_key = installation_path(root, private_key)?;
-            ensure_private_key(&private_key)?;
-            Ok(Some(Arc::new(tls_config(&certificate, &private_key)?)))
+            Ok(Some(crate::server::tls::load(root, certificate, private_key, "FTPS")?))
         }
         (None, None) => Ok(None),
         _ => bail!("FTPS certificate and privateKey must be configured together."),
@@ -961,45 +937,6 @@ fn advertised_endpoint(settings: &Settings, bound: std::net::SocketAddr) -> (Str
         }
     });
     (host, settings.advertised_port.unwrap_or(bound.port()))
-}
-
-fn installation_path(root: &Path, value: &Path) -> Result<PathBuf> {
-    ensure!(
-        !value.is_absolute(),
-        "FTPS TLS paths must be relative to the installation data directory."
-    );
-    let mut path = root.to_path_buf();
-    for component in value.components() {
-        match component {
-            Component::Normal(part) => path.push(part),
-            _ => bail!("FTPS TLS paths must stay inside the installation data directory."),
-        }
-    }
-    let canonical_root = std::fs::canonicalize(root)?;
-    let canonical_path = std::fs::canonicalize(path)?;
-    ensure!(
-        canonical_path.starts_with(&canonical_root),
-        "FTPS TLS files must stay inside the installation data directory."
-    );
-    ensure!(
-        !canonical_path.starts_with(canonical_root.join("apps")),
-        "FTPS TLS files must stay outside app folders."
-    );
-    Ok(canonical_path)
-}
-
-fn ensure_private_key(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
-        ensure!(
-            mode & 0o077 == 0,
-            "FTPS private key {} must be readable only by its owner.",
-            path.display()
-        );
-    }
-    Ok(())
 }
 
 fn ensure_settings_private(path: &Path) -> Result<()> {

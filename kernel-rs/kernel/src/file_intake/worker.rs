@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
-use crate::functions::cron::{IntakeEvent, IntakeResult};
+use crate::functions::intake::{IntakeBody, IntakeEvent, IntakeResult};
 use crate::{
     AppState, Deployment, Operation,
     execution::{AppTimers, WorkResource},
@@ -95,7 +95,7 @@ pub(super) async fn run_one(state: &AppState, deployment: &Deployment) -> Result
     }
     if let Some(job) = claim_function(state, &deployment.id).await? {
         let result =
-            crate::functions::cron::run_intake(state, deployment, operation.clone(), &job).await;
+            crate::functions::intake::run_intake(state, deployment, operation.clone(), &job).await;
         finish_function(state, &deployment.id, job.job_id, result).await?;
         return Ok(true);
     }
@@ -147,7 +147,7 @@ fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Optio
         [],
     )?;
     let job = transaction.query_row(
-        "SELECT j.id,f.function_name,f.release_id,v.id,v.source_id,v.source_version,v.path,v.sha256,v.size,v.created_at
+        "SELECT j.id,f.function_name,f.release_id,v.id,v.source_id,v.source_version,v.path,v.sha256,v.size,v.created_at,j.input
          FROM __konae_intake_jobs j JOIN __konae_intake_function_jobs f ON f.job_id=j.id JOIN __konae_intake_versions v ON v.id=j.version_id
          WHERE j.id=(
            SELECT id FROM __konae_intake_jobs
@@ -167,6 +167,14 @@ fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Optio
             sha256: row.get(7)?,
             size: row.get(8)?,
             accepted_at: row.get(9)?,
+            body: match row.get::<_, String>(10)?.as_str() {
+                "{}" => IntakeBody::File,
+                r#"{"event":"email"}"# => IntakeBody::Email,
+                _ => return Err(rusqlite::Error::FromSqlConversionFailure(
+                    10, rusqlite::types::Type::Text,
+                    std::io::Error::new(std::io::ErrorKind::InvalidData, "Unknown Intake event type.").into(),
+                )),
+            },
         }),
     ).optional()?;
     if let Some(job) = &job {

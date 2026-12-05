@@ -262,7 +262,9 @@ impl ActionResources {
         method: &str,
         budget: &Budget,
         trace: &TraceBuffer,
+        files: &FileResources<'_>,
     ) -> Result<Self, &'static str> {
+        files.enter_actions(method);
         tokio::runtime::Handle::current()
             .block_on(Self::acquire(state, deployment, method, budget, trace))
     }
@@ -669,7 +671,7 @@ async fn http_actor(
 pub(super) enum Trigger<'a> {
     Http,
     Cron { id: &'a str, at: u64, manual: bool },
-    Intake(&'a super::cron::IntakeEvent),
+    Intake(&'a super::intake::IntakeEvent),
 }
 
 #[derive(Clone)]
@@ -905,7 +907,7 @@ pub(super) async fn invoke(
         }
         for operation in &function.operations {
             if !(matches!(trigger, Trigger::Http)
-                || matches!(trigger, Trigger::Intake(_)) && operation == OCR_SCAN)
+                || matches!(trigger, Trigger::Intake(_)) && matches!(operation.as_str(), OCR_SCAN | FILES_OPEN))
             {
                 return Err(executor_failure("function.operation-forbidden"));
             }
@@ -1121,7 +1123,10 @@ pub(super) async fn invoke(
                     match operation {
                         FILES_OPEN if files_open => {
                             let _phase = action_trace.phase("konae.function.files_open");
-                            return files.open(args);
+                            return match &intake {
+                                Some(event) => files.open_intake(event, args),
+                                None => files.open(args),
+                            };
                         }
                         FILES_SAVE_BEGIN if files_save => {
                             let _phase = action_trace.phase("konae.function.files_save_begin");
@@ -1161,7 +1166,7 @@ pub(super) async fn invoke(
                     }
                     if invocation.is_none() {
                         let (body_len, body_digest) = if request_method == "POST" {
-                            let Some(summary) = intake.as_ref().and_then(|event| event.body_summary())
+                            let Some(summary) = intake.as_ref().and_then(|event| event.request_body_summary())
                                 .or_else(|| action_body.summary()) else {
                                 return Err("worker_protocol_error".into());
                             };
@@ -1186,13 +1191,7 @@ pub(super) async fn invoke(
                             }
                         };
                         if config.database.is_some() {
-                            if (resources.is_some() || ocr_scan)
-                                && (config.method == "POST" || state.app_recovery.protects(&deployment.id))
-                            {
-                                // Protected apps take the app database lock exclusively even for a query.
-                                files.close_before_actions();
-                            }
-                            match ActionResources::in_worker(&state, &deployment.id, &config.method, &budget, &action_trace) {
+                            match ActionResources::in_worker(&state, &deployment.id, &config.method, &budget, &action_trace, &files) {
                                 Ok(resources) => action_resources = Some(resources),
                                 Err(code) => {
                                     let error = function_data::Failure {
@@ -1296,7 +1295,7 @@ pub(super) async fn invoke(
                 let _admission = lease.take_admission();
                 drop(lease);
                 let ingress = body.drain().and_then(|()| {
-                    if intake.as_ref().is_some_and(|event| body.summary() != event.body_summary()) {
+                    if intake.as_ref().is_some_and(|event| body.summary() != event.request_body_summary()) {
                         Err("invalid_body".into())
                     } else {
                         Ok(())
@@ -1402,6 +1401,7 @@ pub(super) async fn invoke(
                             &config.method,
                             &budget,
                             &worker_trace,
+                            &files,
                         ) {
                             Ok(resources) => action_resources = Some(resources),
                             Err(code) => {

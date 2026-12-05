@@ -970,7 +970,7 @@
     "message": "Module functions requires files, which is off. Turn files on first."
   },
   {
-    "name": "Files operation in a scheduled Function",
+    "name": "Files read in an Intake Function",
     "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"access\":\"scheduled\",\"operations\":[\"files.open\"]}}}",
     "files": [
       "functions/orders.ts"
@@ -985,8 +985,38 @@
     },
     "actions": {},
     "staticPaths": [],
+    "expected": {
+      "version": 1,
+      "functions": {
+        "orders": {
+          "entry": "functions/orders.ts",
+          "mount": "/",
+          "methods": ["POST"],
+          "access": "scheduled",
+          "operations": ["files.open"],
+          "actions": []
+        }
+      }
+    }
+  },
+  {
+    "name": "Files save in a scheduled Function",
+    "source": "{\"version\":1,\"functions\":{\"orders\":{\"entry\":\"functions/orders.ts\",\"access\":\"scheduled\",\"operations\":[\"files.save\"]}}}",
+    "files": [
+      "functions/orders.ts"
+    ],
+    "modules": {
+      "functions": {
+        "on": true
+      },
+      "files": {
+        "on": true
+      }
+    },
+    "actions": {},
+    "staticPaths": [],
     "code": "function.operation-trigger",
-    "message": "Function orders cannot use operation files.open with the scheduled trigger."
+    "message": "Function orders cannot use operation files.save with the scheduled trigger."
   },
   {
     "name": "Files save with authenticated POST",

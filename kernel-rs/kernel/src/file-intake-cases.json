@@ -5,5 +5,11 @@
   {"case":"duplicate source ID","value":{"version":1,"sources":[{"id":"camera","version":1},{"id":"camera","version":1}],"consumers":[]},"valid":false},
   {"case":"unsupported replay rule","value":{"version":1,"sources":[{"id":"camera","version":1,"replay":"content-only"}],"consumers":[]},"valid":false},
   {"case":"consumer names unknown source","value":{"version":1,"sources":[{"id":"camera","version":1}],"consumers":[{"id":"index","source":"scanner","action":"files.record","input":{}}]},"valid":false},
-  {"case":"duplicate consumer ID","value":{"version":1,"sources":[{"id":"camera","version":1}],"consumers":[{"id":"index","source":"camera","action":"files.record","input":{}},{"id":"index","source":"camera","action":"files.record","input":{}}]},"valid":false}
+  {"case":"duplicate consumer ID","value":{"version":1,"sources":[{"id":"camera","version":1}],"consumers":[{"id":"index","source":"camera","action":"files.record","input":{}},{"id":"index","source":"camera","action":"files.record","input":{}}]},"valid":false},
+  {"case":"declared email trigger","value":{"version":1,"sources":[{"id":"mailbox","version":1,"email":"invoices"}],"consumers":[{"id":"parse","source":"mailbox","function":"parse"}]},"valid":true},
+  {"case":"email trigger with no consumer","value":{"version":1,"sources":[{"id":"mailbox","version":1,"email":"invoices"}],"consumers":[]},"valid":false},
+  {"case":"email trigger with case collision risk","value":{"version":1,"sources":[{"id":"mailbox","version":1,"email":"Invoices"}],"consumers":[{"id":"parse","source":"mailbox","function":"parse"}]},"valid":false},
+  {"case":"email trigger targets action","value":{"version":1,"sources":[{"id":"mailbox","version":1,"email":"invoices"}],"consumers":[{"id":"save","source":"mailbox","action":"docs.save"}]},"valid":false},
+  {"case":"email Function with a null action","value":{"version":1,"sources":[{"id":"mailbox","version":1,"email":"invoices"}],"consumers":[{"id":"parse","source":"mailbox","function":"parse","action":null}]},"valid":true},
+  {"case":"email alias must be a string","value":{"version":1,"sources":[{"id":"mailbox","version":1,"email":12}],"consumers":[{"id":"parse","source":"mailbox","function":"parse"}]},"valid":false,"message":"file-intake.json is not valid JSON."}
 ]
