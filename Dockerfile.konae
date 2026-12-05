@@ -10,7 +10,7 @@ COPY public ./public
 COPY src ./src
 COPY docs/documents.md docs/file-intake.md docs/ftps.md docs/mcp-app-tools.md ./docs/
 COPY docs/guides/schema-transformations.md ./docs/guides/
-COPY kernel-rs/kernel/src/refusal-codes.json kernel-rs/kernel/src/signature-presets.json kernel-rs/kernel/src/module-cases.json ./kernel-rs/kernel/src/
+COPY kernel-rs/kernel/src/refusal-codes.json kernel-rs/kernel/src/signature-presets.json kernel-rs/kernel/src/module-cases.json kernel-rs/kernel/src/function-operations.json ./kernel-rs/kernel/src/
 RUN bun run build
 
 FROM rust:1.91-bookworm AS build
