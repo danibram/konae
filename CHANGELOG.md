@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-05
+
 ### Added
 
 - TypeScript Functions can compose Files, OCR, document rendering and Server Actions through typed clients. HTTP Functions can declare typed browser inputs and responses.
