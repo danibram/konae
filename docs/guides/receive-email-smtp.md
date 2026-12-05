@@ -75,19 +75,23 @@ Crea `app/functions/receive-mail.ts`.
 ```ts
 import type { EmailEvent, FunctionContext } from "konae:functions";
 
+function excerpt(value: string | null | undefined) {
+	return value?.slice(0, 10000).replace(/[\uD800-\uDBFF]$/, "").trim() || null;
+}
+
 export async function handle(request: Request, ctx: FunctionContext<"receiveMail">) {
 	const { email }: EmailEvent = await request.json();
 	await ctx.actions.call("inbox.record", {
 		id: email.id,
 		sender: email.from || null,
-		subject: email.subject.trim() ? email.subject : null,
-		body: email.text?.slice(0, 10000).replace(/[\uD800-\uDBFF]$/, "").trim() || null,
+		subject: excerpt(email.subject),
+		body: excerpt(email.text),
 	});
 	return new Response(null, { status: 204 });
 }
 ```
 
-Publica la app. Usa su **ID publicado** para formar la dirección `entrada.<appId>@inbox.konae.es`. Esta tabla guarda hasta 10.000 unidades UTF-16 de texto plano. Un mensaje sin esa parte o con remitente de sobre vacío guarda NULL en el campo correspondiente. Konae conserva el evento y sus adjuntos en el almacenamiento privado de la app.
+Publica la app. Usa su **ID publicado** para formar la dirección `entrada.<appId>@inbox.konae.es`. Esta tabla guarda hasta 10.000 unidades UTF-16 por campo para el asunto y el texto plano. Un mensaje sin esa parte o con remitente de sobre vacío guarda NULL en el campo correspondiente. Konae conserva el evento y sus adjuntos en el almacenamiento privado de la app.
 
 ## 2. Prueba SMTP en el propio servidor
 
@@ -105,13 +109,15 @@ Guarda esta configuración en `$KONAE_DATA_DIR/email-intake.json`. Si el archivo
 }
 ```
 
-En Docker Compose, el directorio de datos habitual es `/data` dentro del servicio `kernel`. Si usas un volumen con nombre, instala el JSON completo desde el directorio donde ejecutas Compose.
+El Compose del repositorio usa `/data`. El de una app exportada usa `/kernel`. Con el servicio arrancado, lee el propietario de su directorio de datos e instala el JSON completo con ese UID y GID.
 
 ```sh
-docker compose exec -T --user konae kernel sh -ec '
-	temp=$(mktemp /data/.email-intake.XXXXXX)
+kernel_owner=$(docker compose exec -T kernel sh -ec 'stat -c %u:%g "$KONAE_DATA_DIR"')
+docker compose exec -T --user "$kernel_owner" kernel sh -ec '
+	umask 077
+	temp=$(mktemp "$KONAE_DATA_DIR/.email-intake.XXXXXX")
 	cat > "$temp"
-	mv "$temp" /data/email-intake.json
+	mv "$temp" "$KONAE_DATA_DIR/email-intake.json"
 ' < email-intake.json
 ```
 
