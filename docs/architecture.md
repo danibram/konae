@@ -59,13 +59,15 @@ An installation has a main server process and one data directory. Functions may 
 
 ## Kernel, Konae and the functions executor
 
-The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/4` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0020](./adr/0020-wasm-functions-runner.md)
+The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, the processing adapters and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/6` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0020](./adr/0020-wasm-functions-runner.md)
 
 ```text
 kernel-rs/
 ├── kernel/              the Kernel library and binary
 ├── konae/               the Konae binary, which links the Kernel
 ├── backup/              snapshot and copy formats and storage
+├── processing/          OCR and document render adapters
+├── functions-guest/     module clients shared by both JavaScript runners
 ├── functions-executor/  worker supervision and the IPC protocol
 ├── functions-runner/    the deno_core worker binary
 ├── functions-runner-wasm/ the StarlingMonkey worker binary
@@ -96,7 +98,10 @@ The Kernel groups code under `kernel-rs/kernel/src/` by the decisions it makes. 
 | `app_data/` | App database connections, schema changes, Owner SQL, and app database backups |
 | `actions/` | Action declarations, bindings, SQL rules, and execution |
 | `files/` | File access policy, the app's index, upload, listing, reads, and deletion |
-| `functions/` | Manifest and artifact checks, HTTP admission, worker reuse, and the Function-specific idempotency receipt |
+| `file_intake/` | Accepted file versions, email events, consumer jobs and their outcomes |
+| `ftps.rs` | FTPS listener and delivery to the declared device or member destination |
+| `ocr.rs`, `documents.rs` | Inputs and results for OCR and rendering. The processing adapters perform the calculation. Documents also owns its issued PDFs and read policy. |
+| `functions/`, `function-operations.json` | Function manifests, operation grants, admission of HTTP, cron and Intake invocations, worker reuse and idempotency receipts |
 | `execution.rs` | App, release and actor context, operation allowlists, transaction effects, and the bounded in-process dispatcher |
 | `server/state.rs`, `server/startup.rs` | Assembly of installation state, workers, and runtime admission |
 | `integrations/calls.rs` | Portable Calls records, accepted declaration and input, job handler, transport boundary, and guarded completion |
@@ -514,15 +519,19 @@ Documents and File intake register private blobs and durable work. FTPS feeds th
 
 ### Dependencies between app modules
 
+A Function coordinates the workflow its app declares. For example, an Intake Function can open its accepted file, extract text with OCR and pass the result to a named Action. For a signed-in request, Files checks the actor. For Intake, the accepted event determines which file or attachments the Function can open. The OCR adapter processes those bytes and Actions checks bindings and commits the rows. Finish module I/O before the first Action opens the POST transaction. A file saved earlier in the invocation has its own receipt and survives an Action rollback.
+
+Use a typed adapter when a module delegates an operation to another implementation, such as local OCR or the OCR sidecar. Keep delivery guarantees in the receiving module. SMTP and webhooks hand an event to File intake, which stores the bytes and job before acknowledging delivery. The email Function receives message metadata and can open attachments from that delivery. An FTPS device destination can also feed a Function through a declared consumer such as `ftps:scanner`. The Function receives the accepted file version and its bytes. [Function operation guarantees](./functions.md#what-each-await-guarantees)
+
 A dependency follows a declared operation. A Function that calls a Server Action needs Actions. One that returns text can run alone. A module that shares blob storage with Files can run with Files off.
 
-| Proposed operation | What happens |
+| Operation | What happens |
 | --- | --- |
 | Issue a document | An Actions mutation returns the document ID, recipient and snapshot. Before commit, Documents records the pending issue on the same SQLite connection and pins the template, fonts, assets and compiler version. Rollback cancels both writes. After commit a worker renders the PDF. Retries publish one result per issue ID. Downloads run the app's access query for the current actor and serve the stored PDF. |
 | Receive a file | One FTPS listener maps each credential to one app destination. A member destination requires auth and Files, issues a 10-minute credential for one confirmed upload, and keeps the Files object private to its owner. A device destination issues a permanent rotatable credential for one destination and records uploads as durable Intake data without enabling `file-intake` or `actions`. The legacy listener still accepts credentials bound to a published File intake source. |
-| Process a file | The app declares a consumer for the source. The dispatcher can redeliver after a crash. The consumer reads that version and records its result once per version and consumer. A JavaScript parser would require a narrowly scoped Function input for those bytes. Intake and Documents themselves both work with Functions off. |
+| Process a file | A direct Action consumer commits its mutation and completion in one transaction. A Function consumer gets one automatic attempt against the release recorded at acceptance. After an interrupted attempt, Intake records an uncertain outcome. |
 
-File intake v1 implements declared sources and consumers with reserved app tables, immutable shared-store blobs and a declared Actions mutation. The FTPS device destination uses durable Intake records without that app module or consumer. See [File intake v1](file-intake.md) for the legacy declaration and [FTPS](ftps.md) for destination rules.
+See [File intake](file-intake.md) for source and consumer declarations and [FTPS](ftps.md) for destination rules.
 
 Keep module records in Kernel-controlled tables. When a mutation promises an effect, give the module a typed way to append its record to that mutation's transaction. App SQL must have no direct write access to those tables. After a move, existing PDFs remain readable and pending work resumes once its required renderer is available. Configure the listener at the destination installation and issue device credentials there.
 
@@ -550,7 +559,7 @@ A self-hosted installation starts one serving process. Its Rust code uses Tokio 
 
 Use the existing dispatcher for durable work. Each module keeps its own job records and decides when work is complete. Give ready apps turns and bound concurrent jobs by app and installation. Functions and scheduled Functions share the same runner and the worker limits `KONAE_FUNCTIONS_INSTANCES` and `KONAE_FUNCTIONS_APP_SLOTS`. Keep the current cron order within an app.
 
-Documents runs up to two renders at a time and one per app. Its handler sends a local Typst process the frozen input, template and assets for one render attempt. The Kernel remains the sole writer of the app folder. It checks the result and commits it only while that attempt is current. A retry keeps the same emission ID. File intake v1 uses the shared dispatcher for pending Actions consumers. MCP reads continue through the app's Actions.
+Documents runs up to two renders at a time and one per app. Its handler sends a local Typst process the frozen input, template and assets for one render attempt. The Kernel remains the sole writer of the app folder. It checks the result and commits it only while that attempt is current. A retry keeps the same emission ID. File intake uses the shared dispatcher for Action and Function consumers. MCP reads continue through the app's Actions.
 
 Check this design by filling one app's render slots while another serves reads. Measure read latency and render wait time. Stop a render process mid-job, then check that a retry produces one PDF and that a late result cannot replace it. If render capacity later limits an installation, a remote worker can take the same render inputs and return the result to the owning Kernel. If contention comes from the app's database or its total load, [move the app to its own Kernel](#when-one-app-needs-its-own-kernel).
 

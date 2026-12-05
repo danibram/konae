@@ -1,3 +1,4 @@
+import { getNodeValue, parseTree, type Node, type ParseError } from "jsonc-parser";
 import type { ServerActionDefinition } from "./actions";
 import type { FunctionsManifest } from "./functions";
 import type { parseFtpsDeclaration } from "./ftps";
@@ -8,16 +9,57 @@ export type FileIntakeDeclaration = { version: number; sources: Array<{ id: stri
 
 const idPattern = /^[A-Za-z0-9_-]{1,64}$/;
 
-export function validateFileIntake(value: unknown): FileIntakeDeclaration {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("file-intake.json must be an object.");
-  const declaration = value as Partial<FileIntakeDeclaration>;
+const invalidJson = () => new Error("file-intake.json is not valid JSON.");
+
+function declarationFields(node: Node | undefined, allowed: string[], raw: string) {
+  if (node?.type !== "object") throw invalidJson();
+  const fields = new Map<string, Node>();
+  for (const property of node.children ?? []) {
+    const [key, field] = property.children ?? [];
+    const name = key?.value;
+    if (!field || !allowed.includes(name) || fields.has(name)) throw invalidJson();
+    if (name === "version") {
+      const literal = raw.slice(field.offset, field.offset + field.length);
+      if (field.type !== "number" || literal.length > 20 || !/^\d+$/.test(literal) ||
+          (literal.length === 20 && literal > "18446744073709551615")) throw invalidJson();
+    }
+    fields.set(name, field);
+  }
+  return fields;
+}
+
+function optionalString(node: Node | undefined) {
+  return !node || node.type === "null" || node.type === "string";
+}
+
+export function parseFileIntake(raw: string): FileIntakeDeclaration {
+  if (new TextEncoder().encode(raw).length > 65_536) throw new Error("file-intake.json exceeds 65536 bytes.");
+  const errors: ParseError[] = [];
+  const root = parseTree(raw, errors, { disallowComments: true, allowTrailingComma: false });
+  if (!root || errors.length) throw invalidJson();
+  const fields = declarationFields(root, ["version", "sources", "consumers"], raw);
+  const sourcesNode = fields.get("sources");
+  const consumersNode = fields.get("consumers");
+  if (!fields.has("version") || sourcesNode?.type !== "array" || consumersNode?.type !== "array") throw invalidJson();
+  for (const source of sourcesNode.children ?? []) {
+    const entry = declarationFields(source, ["id", "version", "replay", "email"], raw);
+    if (entry.get("id")?.type !== "string" || !entry.has("version") ||
+        (entry.has("replay") && entry.get("replay")?.type !== "string") ||
+        !optionalString(entry.get("email"))) throw invalidJson();
+  }
+  for (const consumer of consumersNode.children ?? []) {
+    const entry = declarationFields(consumer, ["id", "source", "action", "function", "input"], raw);
+    if (entry.get("id")?.type !== "string" || entry.get("source")?.type !== "string" ||
+        !optionalString(entry.get("action")) || !optionalString(entry.get("function"))) throw invalidJson();
+  }
+  const declaration: FileIntakeDeclaration = getNodeValue(root);
   if (declaration.version !== 1) throw new Error("file-intake.json version must be 1.");
-  if (!Array.isArray(declaration.sources) || declaration.sources.length > 32 || (declaration.sources.length === 0 &&
-      !(Array.isArray(declaration.consumers) && declaration.consumers.some((consumer) =>
-        typeof consumer?.function === "string" && typeof consumer.source === "string" && consumer.source.startsWith("ftps:"))))) {
+  if (declaration.sources.length > 32 || (declaration.sources.length === 0 &&
+      !declaration.consumers.some((consumer) =>
+        typeof consumer?.function === "string" && typeof consumer.source === "string" && consumer.source.startsWith("ftps:")))) {
     throw new Error("file-intake.json must declare between 1 and 32 sources.");
   }
-  if (!Array.isArray(declaration.consumers) || declaration.consumers.length > 32) throw new Error("file-intake.json may declare at most 32 consumers.");
+  if (declaration.consumers.length > 32) throw new Error("file-intake.json may declare at most 32 consumers.");
   const sources = new Set<string>();
   const emailAddresses = new Set<string>();
   for (const source of declaration.sources) {
@@ -25,7 +67,6 @@ export function validateFileIntake(value: unknown): FileIntakeDeclaration {
     if (source.version !== 1) throw new Error(`File intake source ${source.id} version must be 1.`);
     if (source.replay && source.replay !== "delivery-key-or-current-path-sha256") throw new Error(`File intake source ${source.id} has an unsupported replay rule.`);
     if (source.email !== undefined && source.email !== null) {
-      if (typeof source.email !== "string") throw new Error("file-intake.json is not valid JSON.");
       if (!/^[a-z0-9-]{1,24}$/.test(source.email)) {
         throw new Error(`File intake source ${source.id} email must use 1 to 24 lowercase ASCII letters, digits or hyphens.`);
       }

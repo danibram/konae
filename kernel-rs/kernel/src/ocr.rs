@@ -12,7 +12,7 @@ use konae_processing::{
 
 use crate::{
     AppState, Deployment,
-    files::{FileReads, OpenFile},
+    files::{FileReadError, FileReads, OpenFile},
 };
 
 pub(crate) type OcrAdapter = Arc<dyn Adapter<Scan>>;
@@ -45,7 +45,10 @@ pub(crate) async fn scan(
     let Some(file) = files
         .open_file(Some(actor), id, MAX_INPUT_BYTES)
         .await
-        .map_err(|_| "function.ocr-unavailable")?
+        .map_err(|failure| match failure {
+            FileReadError::Limit => "function.ocr-limit",
+            _ => "function.ocr-unavailable",
+        })?
     else {
         return Ok(None);
     };
@@ -106,6 +109,26 @@ mod tests {
     }
     use axum::{body::Body, extract::State, http::Request};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn oversized_files_and_intake_inputs_report_the_same_limit() {
+        let root = Scratch(std::env::temp_dir().join(format!("konae-ocr-limit-{}", uuid::Uuid::new_v4())));
+        let (state, _) = crate::tests::login_test_state(&root.0, "private").await;
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
+        let size = MAX_INPUT_BYTES + 1;
+        let id = uuid::Uuid::new_v4().to_string();
+        let directory = crate::layout::files(&root.0, &deployment.id);
+        tokio::fs::create_dir_all(&directory).await.unwrap();
+        let index = json!([{"id":id, "name":"scan.pdf", "size":size, "ownerId":"owner", "type":"application/pdf"}]);
+        tokio::fs::write(directory.join("index.json"), index.to_string()).await.unwrap();
+        let budget = Budget::new(std::time::Duration::from_secs(5));
+        let http = scan(&state, &deployment, "owner", &id, None, &budget).await;
+        let file = OpenFile::from_blob(id, "scan.pdf".into(), "application/pdf".into(), None,
+            crate::file_store::Blob { length: size, reader: Box::pin(tokio::io::empty()) });
+        let intake = scan_input(&state, file, None, &budget).await;
+        assert_eq!(http.unwrap_err(), "function.ocr-limit");
+        assert_eq!(intake.unwrap_err(), "function.ocr-limit");
+    }
 
     #[tokio::test]
     #[ignore = "requires Typst and the Poppler executables"]
