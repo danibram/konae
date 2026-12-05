@@ -1,6 +1,7 @@
 import { parseServerActionSource, type HttpBinding, type RouteCaller, type ScheduleDeclaration, type ServerActionDefinition, type ServerActionProgram } from "../kernel/actions";
 import type { RouteSignature, SignatureScheme } from "../kernel/route-declaration";
 import { thenOf, type CallDeclaration } from "../kernel/calls";
+import type { SearchDeclaration } from "../kernel/search";
 import { sdkContract, type SdkError } from "../sdk/contract";
 import { limitIndex } from "./query-bound";
 import { sqlStatementTokens, sqlTokens, type SqlToken } from "./sql-tokens";
@@ -113,6 +114,7 @@ export type ContractAction = {
   guard?: string;
   notify?: { to: "owner" | "actor" | { column: string }; changes?: string[]; subject: string; body: string };
   schedule?: ScheduleDeclaration;
+  search?: SearchDeclaration;
   call?: ContractCall;
   thenOf?: string;
   page?: { path: string; file: string; list?: string };
@@ -299,6 +301,7 @@ function contractAction(action: ServerActionDefinition, tables: SchemaTables, ca
     ...(action.guard ? { guard: action.guard } : {}),
     ...(action.notify ? { notify: { ...action.notify } } : {}),
     ...(action.schedule ? { schedule: { ...action.schedule } } : {}),
+    ...(action.search ? { search: { ...action.search, columns: [...action.search.columns] } } : {}),
     ...(action.call ? { call: contractCall(action.call) } : {}),
     ...(page ? { page: { ...page } } : {}),
     ...(callOf ? { thenOf: callOf } : {}),
@@ -746,6 +749,10 @@ export function renderActionContractMarkdown(contract: ActionContract): string {
   for (const action of contract.actions) {
     lines.push(`## ${action.name}`, "");
     lines.push(`A ${action.kind} declared ${action.access}.${action.actorBound ? " It binds the caller's ID, so a caller without one is refused." : ""}`, "");
+    if (action.search) {
+      const { table, columns, input } = action.search;
+      lines.push(`Matches the phrase in \`${input}\` against \`${table}\` columns ${columns.map((column) => `\`${column}\``).join(", ")}.`, "");
+    }
     if (action.kind !== "call") lines.push("```sql", action.statement, "```", "");
     lines.push("### Input", "");
     if (action.inputs.length === 0) lines.push("None. Send `{}`.", "");
@@ -947,6 +954,7 @@ export function programFromContract(contract: ActionContract): ServerActionProgr
       ...(action.guard ? { guard: action.guard } : {}),
       ...(action.notify ? { notify: { ...action.notify } } : {}),
       ...(action.schedule ? { schedule: { ...action.schedule } } : {}),
+      ...(action.search ? { search: { ...action.search, columns: [...action.search.columns] } } : {}),
       ...(action.page ? { page: { ...action.page } } : {}),
       ...(action.http ? {
         http: {

@@ -1,15 +1,21 @@
 import { refusal } from "./refusal";
 import { checksum } from "../mcp/client";
 import { parse as parseEsm } from "@babel/parser";
+import functionContract from "../../kernel-rs/kernel/src/function-operations.json" with { type: "json" };
+
+const operationContract = functionContract.operations;
 
 export const FUNCTIONS_ABI = "konae-functions/1";
-export type FunctionDefinition = { entry: string; mount: string; methods: ("GET" | "POST")[]; access: "authenticated" | "anonymous" | "scheduled"; actions: string[] };
+type FunctionOperation = keyof typeof operationContract;
+type FunctionFields = Record<string, "string" | "number" | "boolean">;
+type FunctionClient = { method?: "GET" | "POST"; input: FunctionFields; responses: Record<string, FunctionFields | null> };
+export type FunctionDefinition = { entry: string; mount: string; methods: ("GET" | "POST")[]; access: "authenticated" | "anonymous" | "scheduled"; actions: string[]; operations?: FunctionOperation[]; client?: FunctionClient };
 type CronDefinition = { cron: string; function: string };
 export type FunctionsManifest = { version: 1; functions: Record<string, FunctionDefinition>; crons?: Record<string, CronDefinition> };
 export type ServerArtifact = { version: 1; abi: typeof FUNCTIONS_ABI; manifest: FunctionsManifest; bundles: Record<string, string> };
 export type FunctionsContext = { files: Iterable<string>; modules?: Record<string, { on?: boolean }>; actions?: Record<string, unknown>; staticPaths?: string[] };
 
-function functionsContract(refuse: (code: Parameters<typeof refusal>[0], message: string) => Error = (code, message) => Object.assign(new Error(message), { code }), parseBundle: typeof parseEsm) {
+function functionsContract(refuse: (code: Parameters<typeof refusal>[0], message: string) => Error = (code, message) => Object.assign(new Error(message), { code }), parseBundle: typeof parseEsm, operationsByName: typeof operationContract) {
   const FUNCTIONS_ABI = "konae-functions/1";
   const refusal = refuse;
 function bundleAstNode(value: unknown): value is { type: string; [key: string]: unknown } {
@@ -180,6 +186,63 @@ function keys(value: Record<string, unknown>, allowed: string[], label: string) 
 function functionPathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
+function isOperation(name: string): name is FunctionOperation {
+  return Object.hasOwn(operationsByName, name);
+}
+function checkOperation(operation: string, name: string, access: FunctionDefinition["access"], methods: FunctionDefinition["methods"]): FunctionOperation {
+  if (!isOperation(operation)) throw refusal("function.operation-unknown", `Function ${name} names unknown operation ${operation}.`);
+  const contract = operationsByName[operation];
+  const trigger = access === "scheduled" ? (contract.triggers.includes("intake") ? "intake" : "scheduled") : "http";
+  if (!contract.triggers.includes(trigger)) {
+    throw refusal("function.operation-trigger", `Function ${name} cannot use operation ${operation} with the ${trigger} trigger.`);
+  }
+  if (trigger === "http" && "authenticated" in contract && contract.authenticated && access !== "authenticated") {
+    throw refusal("function.operation-access", `Function ${name} must use authenticated access for operation ${operation}.`);
+  }
+  if ("method" in contract && !methods.some((method) => method === contract.method)) {
+    throw refusal("function.operation-method", `Function ${name} must allow ${contract.method} for operation ${operation}.`);
+  }
+  return operation;
+}
+function readOperations(value: unknown, name: string, access: FunctionDefinition["access"], methods: FunctionDefinition["methods"]): FunctionOperation[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((operation): operation is string => typeof operation === "string" && operation.length > 0) || new Set(value).size !== value.length) {
+    throw refusal("function.operations-invalid", `Function ${name} operations must be an array of unique operation names.`);
+  }
+  return [...value].sort(byteOrder).map((operation) => checkOperation(operation, name, access, methods));
+}
+function clientFields(value: unknown): value is FunctionFields {
+  return object(value) && Object.entries(value).every(([key, type]) =>
+    /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(key) && (type === "string" || type === "number" || type === "boolean"));
+}
+
+function readClient(value: unknown, name: string, access: string, methods: string[]): FunctionClient | undefined {
+  if (value === undefined) return;
+  if (access === "scheduled" || !object(value) || Object.keys(value).some(key => !["method", "input", "responses"].includes(key))
+    || !clientFields(value.input) || !object(value.responses) || Object.keys(value.responses).length === 0) {
+    throw invalidClient(name);
+  }
+  const method = value.method;
+  if (method !== undefined && method !== "GET" && method !== "POST") throw invalidClient(name);
+  if (method === undefined ? methods.length !== 1 : !methods.includes(method)) throw invalidClient(name);
+  const responses: FunctionClient["responses"] = {};
+  for (const [status, body] of Object.entries(value.responses)) {
+    if (!/^2[0-9]{2}$/.test(status)) throw invalidClient(name);
+    if (status === "204" || status === "205") {
+      if (body !== null) throw invalidClient(name);
+      responses[status] = null;
+    } else {
+      if (!clientFields(body)) throw invalidClient(name);
+      responses[status] = body;
+    }
+  }
+  return { ...(method === undefined ? {} : { method }), input: value.input, responses };
+}
+
+function invalidClient(name: string) {
+  return refusal("function.client-invalid", `Function ${name} client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205.`);
+}
+
 function parseFunctions(source: string): FunctionsManifest {
   let value: unknown;
   try { value = JSON.parse(source); } catch { value = null; }
@@ -191,7 +254,7 @@ function parseFunctions(source: string): FunctionsManifest {
     const declaration = value.functions[name];
     if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw refusal("function.name-invalid", `Function ${name} must have a name of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter.`);
     if (!object(declaration)) throw refusal("function.definition-invalid", `Function ${name} must be an object.`);
-    keys(declaration, ["entry", "mount", "methods", "access", "actions"], `Function ${name}`);
+    keys(declaration, ["entry", "mount", "methods", "access", "actions", "operations", "client"], `Function ${name}`);
     const { entry } = declaration;
     if (typeof entry !== "string" || !entry.startsWith("functions/") || entry.includes("\\") || entry.split("/").some((part) => !part || part === "." || part === "..") || !/\.(ts|js|mts|mjs)$/.test(entry)) throw refusal("function.entry-invalid", `Function ${name} entry must name a .ts, .js, .mts or .mjs file under functions/.`);
     const access = declaration.access === undefined ? "authenticated" : declaration.access;
@@ -208,7 +271,12 @@ function parseFunctions(source: string): FunctionsManifest {
     if (access !== "authenticated" && access !== "anonymous" && access !== "scheduled") throw refusal("function.access-invalid", `Function ${name} access must be authenticated, anonymous or scheduled.`);
     const actions = declaration.actions === undefined ? [] : declaration.actions;
     if (!Array.isArray(actions) || !actions.every((action): action is string => typeof action === "string" && action.length > 0 && new TextEncoder().encode(action).length <= 128) || new Set(actions).size !== actions.length) throw refusal("function.actions-invalid", `Function ${name} actions must be an array of unique action names.`);
-    Object.defineProperty(functions, name, { value: { entry, mount, methods: [...methods].sort(byteOrder), access, actions: [...actions].sort(byteOrder) }, enumerable: true });
+    const operations = readOperations(declaration.operations, name, access, methods);
+    const definition: FunctionDefinition = { entry, mount, methods: [...methods].sort(byteOrder), access, actions: [...actions].sort(byteOrder) };
+    if (operations.length > 0) definition.operations = operations;
+    const client = readClient(declaration.client, name, access, methods);
+    if (client) definition.client = client;
+    Object.defineProperty(functions, name, { value: definition, enumerable: true });
   }
   const manifest: FunctionsManifest = { version: 1, functions };
   checkManifestSize(manifest);
@@ -256,6 +324,9 @@ function readCrons(value: unknown, manifest: FunctionsManifest | undefined): Rec
     if (!expression) throw refusal("cron.expression-invalid", `Cron ${id} must use a five-field UTC cron expression, such as "0 8 * * 1-5".`);
     if (!manifest || !Object.hasOwn(manifest.functions, entry.function) || manifest.functions[entry.function].access !== "scheduled") {
       throw refusal("cron.target-invalid", `Cron ${id} must name a Function with access scheduled in functions.json. Check ${entry.function}.`);
+    }
+    if (manifest.functions[entry.function].operations?.length) {
+      throw refusal("cron.target-invalid", `Cron ${id} cannot invoke Function ${entry.function} because it declares Intake operations.`);
     }
     return [id, { cron: expression, function: entry.function }];
   }));
@@ -310,6 +381,12 @@ function validateFunctions(manifest: FunctionsManifest, context: FunctionsContex
   for (const required of ["auth", "actions"] as const) {
     const needed = entries.some(([, fn]) => required === "auth" ? fn.access === "authenticated" : fn.actions.length > 0);
     if (needed && context.modules?.[required]?.on !== true) throw refusal("module.requires", `Module functions requires ${required}, which is off. Turn ${required} on first.`);
+  }
+  for (const [name, fn] of entries) {
+    for (const operation of fn.operations ?? []) {
+      const required = operationsByName[checkOperation(operation, name, fn.access, fn.methods)].module;
+      if (context.modules?.[required]?.on !== true) throw refusal("module.requires", `Module functions requires ${required}, which is off. Turn ${required} on first.`);
+    }
   }
   for (const [name, fn] of entries) {
     for (const action of fn.actions) {
@@ -381,7 +458,7 @@ function serverManifestText(manifest: FunctionsManifest, hashes: Record<string, 
   return { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources };
 }
 
-const { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources } = functionsContract(refusal, parseEsm);
+const { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources } = functionsContract(refusal, parseEsm, operationContract);
 export { parseFunctions, parseFunctionSources, withCronModules, validateFunctions, serverManifestText, validateServerArtifact, nodeModuleFromSource, validateFunctionSources };
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -422,5 +499,5 @@ export async function verifyServerFolder(files: Record<string, Uint8Array>): Pro
 
 export function functionsBuildSupport(): string {
   return `const parseEsm = createRequire(import.meta.url)('./babel-parser.cjs').parse;
-const { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources } = (${functionsContract.toString()})(undefined, parseEsm);`;
+const { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources } = (${functionsContract.toString()})(undefined, parseEsm, ${JSON.stringify(operationContract)});`;
 }

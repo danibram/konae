@@ -1,0 +1,36 @@
+From: Fixture <fixture@example.invalid>
+To: Intake <intake@example.invalid>
+Subject: Fixture with nested attachments
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mixed"
+
+--mixed
+Content-Type: text/plain
+
+The message body is not an attachment.
+--mixed
+Content-Type: multipart/related; boundary="related"
+
+--related
+Content-Type: application/octet-stream
+Content-Disposition: attachment; filename="../../sample.bin"
+Content-Transfer-Encoding: base64
+
+AAECA/8=
+--related
+Content-Type: text/plain
+Content-Disposition: inline; filename*=utf-8''caf%C3%A9.txt
+Content-Transfer-Encoding: quoted-printable
+
+caf=C3=A9
+--related--
+--mixed
+Content-Type: message/rfc822
+Content-Disposition: attachment; filename="forwarded.eml"
+
+From: Fixture <fixture@example.invalid>
+To: Intake <intake@example.invalid>
+Subject: Forwarded fixture
+
+Forwarded body.
+--mixed--

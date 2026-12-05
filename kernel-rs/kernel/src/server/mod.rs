@@ -7,6 +7,7 @@ pub mod security;
 pub mod transfers;
 
 mod startup;
+pub(crate) mod tls;
 mod http;
 mod mcp_protocol;
 

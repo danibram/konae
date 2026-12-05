@@ -1,8 +1,9 @@
 use crate::{
-    ExecutionBudget, Input, MemoryPolicy, Output, WorkerLimits,
+    ExecutionBudget, Input, InvocationResources, MemoryPolicy, Output, WorkerLimits,
     budget::AbortRegistration,
     containment::Containment,
     protocol::{self, Capability, ChildMessage, ParentMessage},
+    resources::Streams,
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -502,7 +503,7 @@ impl Worker {
         let failed = reader_failed.clone();
         let reader = thread::spawn(move || {
             loop {
-                match protocol::read::<_, ChildMessage>(&mut stdout) {
+                match protocol::read_child(&mut stdout) {
                     Ok(message) => {
                         if tx.try_send(message).is_err() {
                             failed.store(true, Ordering::SeqCst);
@@ -744,13 +745,35 @@ impl Worker {
             bytes: body,
             offset: 0,
         }));
-        self.execute(message, capability, body, budget, callback)
+        self.execute(message, capability, body, None, budget, callback)
     }
     pub fn invoke_with_body(
         &mut self,
         function: &str,
         input: Input,
         body: Arc<dyn crate::RequestBody>,
+        budget: &impl ExecutionBudget,
+        callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
+    ) -> Result<Output> {
+        self.invoke_streaming(function, input, body, None, budget, callback)
+    }
+    pub fn invoke_with_resources(
+        &mut self,
+        function: &str,
+        input: Input,
+        body: Arc<dyn crate::RequestBody>,
+        resources: &dyn InvocationResources,
+        budget: &impl ExecutionBudget,
+        callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
+    ) -> Result<Output> {
+        self.invoke_streaming(function, input, body, Some(resources), budget, callback)
+    }
+    fn invoke_streaming(
+        &mut self,
+        function: &str,
+        input: Input,
+        body: Arc<dyn crate::RequestBody>,
+        resources: Option<&dyn InvocationResources>,
         budget: &impl ExecutionBudget,
         callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
     ) -> Result<Output> {
@@ -771,7 +794,7 @@ impl Worker {
             function: function.to_owned(),
             input,
         };
-        self.execute(message, capability, body, budget, callback)
+        self.execute(message, capability, body, resources, budget, callback)
     }
     pub fn spin(&mut self, budget: &impl ExecutionBudget) -> Result<Output> {
         let capability = self.capability()?;
@@ -784,6 +807,7 @@ impl Worker {
                 bytes: Vec::new(),
                 offset: 0,
             })),
+            None,
             budget,
             &mut |_, _| Err("forbidden".into()),
         )
@@ -793,12 +817,22 @@ impl Worker {
         message: ParentMessage,
         capability: Capability,
         body: Arc<dyn crate::RequestBody>,
+        resources: Option<&dyn InvocationResources>,
         budget: &impl ExecutionBudget,
         callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
     ) -> Result<Output> {
         if self.busy {
             return Err(fail("worker_busy"));
         }
+        let grants = |operation| {
+            matches!(&message, ParentMessage::Invoke { input, .. }
+            if input.operations.iter().any(|grant| grant == operation))
+        };
+        let files_open = resources.is_some() && grants(protocol::FILES_OPEN);
+        let files_save = resources.is_some() && grants(protocol::FILES_SAVE);
+        let ocr_scan = grants(protocol::OCR_SCAN);
+        let documents_render = resources.is_some() && grants(protocol::DOCUMENTS_RENDER);
+        let mut streams = Streams::new(resources);
         self.busy = true;
         self.synchronized = false;
         let abort = self.pid().map(|pid| {
@@ -844,7 +878,37 @@ impl Worker {
                         } else if let Some(code) = &native_error {
                             Err(code.clone())
                         } else {
-                            callback(&operation, args)
+                            match operation.as_str() {
+                                "action" => callback(&operation, args),
+                                protocol::OCR_SCAN if ocr_scan => callback(&operation, args),
+                                protocol::DOCUMENTS_RENDER if documents_render => {
+                                    callback(&operation, args).and_then(|value| {
+                                        streams.opened(&value)?;
+                                        Ok(value)
+                                    })
+                                }
+                                protocol::FILES_OPEN if files_open => callback(&operation, args)
+                                    .and_then(|value| {
+                                        if !value.is_null() {
+                                            streams.opened(&value)?;
+                                        }
+                                        Ok(value)
+                                    }),
+                                protocol::FILES_SAVE_BEGIN if files_save => {
+                                    callback(&operation, args).and_then(|value| {
+                                        streams.began(&value)?;
+                                        Ok(value)
+                                    })
+                                }
+                                protocol::FILES_SAVE_FINISH if files_save => {
+                                    streams.writer(&args).and_then(|handle| {
+                                        let value = callback(&operation, args)?;
+                                        streams.finished(handle);
+                                        Ok(value)
+                                    })
+                                }
+                                _ => Err("function.operation-forbidden".into()),
+                            }
                         };
                         if interrupted.is_none() {
                             interrupted = remaining(budget).err();
@@ -900,6 +964,40 @@ impl Worker {
                         )?;
                         can_resynchronize = true;
                     }
+                    ChildMessage::Resource {
+                        capability: received,
+                        sequence,
+                        handle,
+                        request,
+                        bytes,
+                    } => {
+                        if received != capability || !(files_open || files_save || documents_render)
+                        {
+                            can_resynchronize = false;
+                            return Err(fail("worker_protocol_error"));
+                        }
+                        if let Some(code) = &native_error {
+                            can_resynchronize = false;
+                            return Err(fail(code));
+                        }
+                        remaining(budget)?;
+                        let mut chunk = streams
+                            .exchange(sequence, handle, request, &bytes)
+                            .map_err(|code| fail(&code))?;
+                        can_resynchronize = false;
+                        self.send(
+                            &ParentMessage::ResourceChunk {
+                                capability: capability.clone(),
+                                sequence,
+                                handle,
+                                body_len: chunk.bytes.len(),
+                                done: chunk.done,
+                                bytes: std::mem::take(&mut chunk.bytes),
+                            },
+                            budget,
+                        )?;
+                        can_resynchronize = true;
+                    }
                     ChildMessage::Reply {
                         capability: received,
                         output,
@@ -936,6 +1034,7 @@ impl Worker {
                 }
             }
         })();
+        drop(streams);
         let should_stop = if let Err(error) = &result {
             let code = error_code(error);
             let interrupted = matches!(code, "deadline_exceeded" | "cancelled");

@@ -1,10 +1,13 @@
 mod accept;
+mod email;
 mod worker;
 
 pub use accept::DECLARATION_FILE;
 pub(crate) use accept::accept_legacy_ftps_staged;
+pub(crate) use accept::accept_declared_staged;
 pub use accept::{
     AcceptOutcome, accept_ftps_staged, accept_staged, validate_consumers, validate_declaration,
+    validate_function_consumers,
 };
 
 pub(crate) fn pin_declaration(
@@ -43,6 +46,7 @@ pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String
 }
 
 pub(crate) use worker::spawn_worker;
+pub(crate) use email::{EmailIndex, SmtpRuntime, Webhooks as EmailWebhooks, routes as email_routes, start as start_email};
 pub(crate) use worker::{check_pending, pause_export, prepare_transfer, resume_import};
 
 #[cfg(test)]

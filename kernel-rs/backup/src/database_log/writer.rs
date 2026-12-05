@@ -160,6 +160,13 @@ impl Writer {
         Ok(self.sequence())
     }
 
+    pub(super) fn confirmed_read_revision(&self) -> Result<super::ReadRevision> {
+        Ok(super::ReadRevision {
+            sequence: self.confirmed_sequence()?,
+            snapshot_sha256: self.lease.snapshot_sha256().into(),
+        })
+    }
+
     pub async fn renew(&mut self) -> Result<()> {
         self.require_ready()?;
         self.repository.renew(&mut self.lease).await?;

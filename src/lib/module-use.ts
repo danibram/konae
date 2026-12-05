@@ -68,6 +68,6 @@ export function sdkRequired(modules: Record<string, { on?: boolean }> | undefine
   const moduleUsesSdk = on("actions", actionsUsed)
     || on("auth", visibility === "private" || authUsed)
     || on("files", filesUsed);
-  return browserCall("page")
+  return browserCall("page") || browserCall("functions")
     || (moduleUsesSdk && sdkMentions);
 }

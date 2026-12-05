@@ -1,4 +1,6 @@
-use anyhow::{Context, Result, bail, ensure};
+pub use konae_processing::typst::{DEFAULT_TYPST_VERSION, MAX_PDF_BYTES, MAX_RENDER_INPUT_BYTES, RENDER_TIMEOUT, RenderInput};
+
+use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     extract::{Path as AxumPath, Request, State},
@@ -6,27 +8,20 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use konae_processing::{Adapter, typst::{LocalTypst, Render, RenderError, RenderedPdf}};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
-pub const MAX_RENDER_INPUT_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_PDF_BYTES: u64 = 10 * 1024 * 1024;
-pub const MAX_RENDER_LOG_BYTES: usize = 64 * 1024;
-pub const RENDER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-pub const DEFAULT_TYPST_VERSION: &str = "0.14.2";
 const MAX_PENDING_PER_APP: u64 = 1_000;
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS __konae_documents (issue_key TEXT PRIMARY KEY, release TEXT NOT NULL, read_rule_json TEXT NOT NULL, snapshot_json TEXT NOT NULL, template TEXT NOT NULL, resources_json TEXT NOT NULL, typst_version TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','rendering','ready','failed','paused')), attempt INTEGER NOT NULL DEFAULT 0, attempt_token TEXT, pdf_blob TEXT, pdf_size INTEGER, error TEXT, created_at INTEGER NOT NULL) WITHOUT ROWID; CREATE INDEX IF NOT EXISTS __konae_documents_pending ON __konae_documents(state,created_at,issue_key);";
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct RenderInput {
-    pub snapshot: Value,
-    pub template: String,
-    pub resources: std::collections::BTreeMap<String, String>,
-    pub typst_version: String,
+pub(crate) type Renderer = Arc<dyn Adapter<Render>>;
+
+pub(crate) fn local_renderer(root: &Path) -> Renderer {
+    Arc::new(LocalTypst::new(root.join("transfers").join("documents")))
 }
 
 pub struct IssueEffect {
@@ -284,149 +279,54 @@ pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
-pub async fn render(input: RenderInput, output: &Path, scratch: &Path) -> Result<()> {
-    let serialized = serde_json::to_vec(&input)?;
-    ensure!(
-        serialized.len() <= MAX_RENDER_INPUT_BYTES,
-        "Document render input exceeds 2 MiB."
-    );
-    ensure!(
-        input.typst_version == DEFAULT_TYPST_VERSION,
-        "This Kernel supports Typst {} for Documents.",
-        DEFAULT_TYPST_VERSION
-    );
-    tokio::fs::create_dir_all(scratch).await?;
-    let source = scratch.join("document.typ");
-    let wrapped = format!(
-        "#let issue = json.decode({})\n{}",
-        typst_string(&serde_json::to_string(&input.snapshot)?),
-        input.template
-    );
-    tokio::fs::write(&source, wrapped).await?;
-    for (name, text) in &input.resources {
-        let relative = Path::new(name);
-        ensure!(
-            !relative.is_absolute()
-                && relative
-                    .components()
-                    .all(|c| matches!(c, std::path::Component::Normal(_))),
-            "Document resource path is invalid."
-        );
-        let bytes = if let Some(encoded) = text.strip_prefix("base64:") {
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .context("Document resource has invalid base64.")?
-        } else {
-            text.as_bytes().to_vec()
-        };
-        ensure!(
-            bytes.len() <= 256 * 1024,
-            "Document resource exceeds 256 KiB."
-        );
-        let path = scratch.join(relative);
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        tokio::fs::write(path, bytes).await?;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FunctionRender {
+    template: String,
+    snapshot: Value,
+    #[serde(default)]
+    resources: std::collections::BTreeMap<String, String>,
+    name: Option<String>,
+}
+
+pub(crate) async fn render_for_function(
+    state: &crate::AppState,
+    args: Value,
+    budget: &konae_functions_executor::Budget,
+) -> std::result::Result<crate::files::OpenFile, String> {
+    static SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
+        std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(2));
+    let _slot = SLOTS.try_acquire().map_err(|_| "function.document-limit")?;
+    let request: FunctionRender = serde_json::from_value(args)
+        .map_err(|_| "function.document-input")?;
+    let name = request.name.unwrap_or_else(|| "document.pdf".into());
+    if !request.snapshot.is_object()
+        || name.is_empty()
+        || name.chars().count() > 180
+        || name.chars().any(|character| character.is_control() || matches!(character, '/' | '\\'))
+        || request.resources.keys().any(|key| {
+            key.split('/').next().is_some_and(|part| matches!(part, "document.typ" | "typst.log" | "result.pdf"))
+        })
+    {
+        return Err("function.document-input".into());
     }
-    let binary = std::env::var_os("KONAE_DOCUMENTS_TYPST_BIN").unwrap_or_else(|| "typst".into());
-    let log_path = scratch.join("typst.log");
-    let log = std::fs::File::create(&log_path)?;
-    let mut command = Command::new(binary);
-    command
-        .args(["compile", "--root"])
-        .arg(scratch)
-        .arg("--font-path")
-        .arg(scratch)
-        .arg(&source)
-        .arg(output)
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .kill_on_drop(true)
-        .stdout(std::process::Stdio::null())
-        .stderr(log);
-    #[cfg(unix)]
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        command.as_std_mut().pre_exec(|| {
-            #[cfg(not(target_os = "macos"))]
-            if libc::setrlimit(
-                libc::RLIMIT_AS,
-                &libc::rlimit {
-                    rlim_cur: 1024 * 1024 * 1024,
-                    rlim_max: 1024 * 1024 * 1024,
-                },
-            ) != 0
-            {
-                return Err(std::io::Error::last_os_error());
-            }
-            let cpu = libc::setrlimit(
-                libc::RLIMIT_CPU,
-                &libc::rlimit {
-                    rlim_cur: 30,
-                    rlim_max: 31,
-                },
-            );
-            if cpu != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command
-        .spawn()
-        .context("Could not start the local Typst renderer.")?;
-    let deadline = tokio::time::Instant::now() + RENDER_TIMEOUT;
-    let status = loop {
-        if tokio::fs::metadata(output)
-            .await
-            .map(|meta| meta.len() > MAX_PDF_BYTES)
-            .unwrap_or(false)
-            || tokio::fs::metadata(&log_path)
-                .await
-                .map(|meta| meta.len() > MAX_RENDER_LOG_BYTES as u64)
-                .unwrap_or(false)
-        {
-            let _ = child.kill().await;
-            bail!("Typst exceeded the 10 MiB PDF or 64 KiB log limit.");
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(pid) = child.id() {
-            let rss = Command::new("/bin/ps")
-                .args(["-o", "rss=", "-p", &pid.to_string()])
-                .output()
-                .await?;
-            let kib = String::from_utf8_lossy(&rss.stdout)
-                .trim()
-                .parse::<u64>()
-                .unwrap_or_default();
-            if kib > 1024 * 1024 {
-                let _ = child.kill().await;
-                bail!("Typst exceeded the 1 GiB memory limit.");
-            }
-        }
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            let _ = child.kill().await;
-            bail!("Document rendering exceeded its 30 second deadline.");
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let input = RenderInput {
+        template: request.template,
+        snapshot: request.snapshot,
+        resources: request.resources,
+        typst_version: DEFAULT_TYPST_VERSION.into(),
     };
-    let stderr = tokio::fs::read(&log_path).await.unwrap_or_default();
-    ensure!(
-        status.success(),
-        "Typst failed: {}",
-        String::from_utf8_lossy(&stderr)
-    );
-    let size = tokio::fs::metadata(output).await?.len();
-    ensure!(
-        size > 0 && size <= MAX_PDF_BYTES,
-        "Rendered PDF must be between 1 byte and 10 MiB."
-    );
-    Ok(())
+    let deadline = tokio::time::Instant::from_std(budget.deadline());
+    let pdf = state.documents.execute(input, deadline).await.map_err(|error| match error {
+        RenderError::Deadline => "deadline_exceeded",
+        RenderError::Failed(_) => "function.document-render-failed",
+    })?;
+    let blob = crate::file_store::Blob {
+        length: pdf.length(),
+        reader: pdf.into_reader().await.map_err(|_| "function.document-render-failed")?,
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    Ok(crate::files::OpenFile::from_blob(id, name, "application/pdf".into(), None, blob))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -509,29 +409,6 @@ impl IssueEffect {
             created_at: context.at,
         }))
     }
-}
-
-fn typst_string(value: &str) -> String {
-    format!(
-        "{}",
-        serde_json::to_string(value).unwrap_or_else(|_| "\"{}\"".into())
-    )
-}
-
-pub async fn require_renderer() -> Result<()> {
-    let binary = std::env::var_os("KONAE_DOCUMENTS_TYPST_BIN").unwrap_or_else(|| "typst".into());
-    let output = tokio::time::timeout(RENDER_TIMEOUT, Command::new(binary).arg("--version").output()).await
-        .context("Could not check the Documents Typst renderer within 30 seconds.")?
-        .context("Documents is enabled, but Typst is unavailable. Install Typst 0.14.2 or set KONAE_DOCUMENTS_TYPST_BIN to its executable path.")?;
-    let version = String::from_utf8_lossy(&output.stdout);
-    ensure!(
-        output.status.success()
-            && version.split_whitespace().take(2).collect::<Vec<_>>()
-                == ["typst", DEFAULT_TYPST_VERSION],
-        "Documents needs Typst {}. Set KONAE_DOCUMENTS_TYPST_BIN to its executable path.",
-        DEFAULT_TYPST_VERSION
-    );
-    Ok(())
 }
 
 #[derive(Clone)]
@@ -759,47 +636,30 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
     let Some(RenderJob { attempt, input }) = job else {
         return Ok(false);
     };
-    let directory = state
-        .data_root
-        .join("transfers")
-        .join("documents")
-        .join(&attempt.token);
-    let pdf = directory.join("document.pdf");
-    let rendered = render(input, &pdf, &directory).await;
-    let result = async {
-        let _operation = state.copies.operations.read().await;
-        let _lock = crate::database_lock(state, app).await;
-        if !database.is_file() || crate::maintenance::pause(&state.data_root, app).is_some() {
-            return Ok(false);
-        }
-        let db = crate::app_recovery::open_read_write(&database)?;
-        if !table_exists(&db)? || !attempt.is_current(&db)? {
-            return Ok(true);
-        }
-        drop(db);
-
-        let result = match rendered {
-            Ok(()) => store_rendered(state, app, &database, &attempt, &pdf).await,
-            Err(error) => Err(error),
-        };
-        if let Err(error) = result {
-            state.app_recovery.ensure_available(app)?;
-            let db = crate::app_recovery::open_read_write(&database)?;
-            attempt.fail(&db, &error)?;
-            return Err(error);
-        }
-        Ok(true)
-    }.await;
-    match tokio::fs::remove_dir_all(&directory).await {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            eprintln!(
-                "Could not remove Documents scratch {}: {error}",
-                directory.display()
-            );
-        }
-        _ => {}
+    let deadline = tokio::time::Instant::now() + RENDER_TIMEOUT;
+    let rendered = state.documents.execute(input, deadline).await;
+    let _operation = state.copies.operations.read().await;
+    let _lock = crate::database_lock(state, app).await;
+    if !database.is_file() || crate::maintenance::pause(&state.data_root, app).is_some() {
+        return Ok(false);
     }
-    result
+    let db = crate::app_recovery::open_read_write(&database)?;
+    if !table_exists(&db)? || !attempt.is_current(&db)? {
+        return Ok(true);
+    }
+    drop(db);
+
+    let result = match rendered {
+        Ok(ref pdf) => store_rendered(state, app, &database, &attempt, pdf).await,
+        Err(error) => Err(error.into()),
+    };
+    if let Err(error) = result {
+        state.app_recovery.ensure_available(app)?;
+        let db = crate::app_recovery::open_read_write(&database)?;
+        attempt.fail(&db, &error)?;
+        return Err(error);
+    }
+    Ok(true)
 }
 
 async fn store_rendered(
@@ -807,9 +667,9 @@ async fn store_rendered(
     app: &str,
     database: &Path,
     attempt: &RenderAttempt,
-    pdf: &Path,
+    pdf: &RenderedPdf,
 ) -> Result<()> {
-    let size = tokio::fs::metadata(pdf).await?.len();
+    let size = pdf.length();
     let file_limit = MAX_PDF_BYTES.min(state.files.limits.max_file_bytes);
     ensure!(
         size <= file_limit,
@@ -826,7 +686,7 @@ async fn store_rendered(
     );
 
     let blob = uuid::Uuid::new_v4().to_string();
-    state.files.store.put(app, &blob, pdf).await?;
+    state.files.store.put(app, &blob, pdf.path()).await?;
     if state.app_recovery.protects(app) {
         let change = crate::app_recovery::repository::BlobChange {
             new_blob: Some(crate::modules::BlobReference {
@@ -1092,22 +952,32 @@ mod tests {
 
     #[tokio::test]
     async fn typst_renders_a_portable_issue_to_a_pdf() {
-        if require_renderer().await.is_err() {
-            return;
-        }
         let root =
             std::env::temp_dir().join(format!("konae-documents-render-{}", uuid::Uuid::new_v4()));
-        let output = root.join("issue.pdf");
+        let renderer = local_renderer(&root);
+        if renderer.check().await.is_err() {
+            return;
+        }
         let input = RenderInput {
             snapshot: json!({"id":"invoice-17","total":1700}),
             template: "#set page(paper: \"a4\")\n#text(issue.id)\n#text(str(issue.total))".into(),
             resources: Default::default(),
             typst_version: DEFAULT_TYPST_VERSION.into(),
         };
-        render(input, &output, &root).await.unwrap();
-        let bytes = tokio::fs::read(&output).await.unwrap();
+        let pdf = renderer
+            .execute(input, tokio::time::Instant::now() + RENDER_TIMEOUT)
+            .await
+            .unwrap();
+        let path = pdf.path().to_owned();
+        let length = pdf.length();
+        let mut reader = pdf.into_reader().await.unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.unwrap();
         assert!(bytes.starts_with(b"%PDF-"));
-        assert!(bytes.len() as u64 <= MAX_PDF_BYTES);
+        assert_eq!(bytes.len() as u64, length);
+        assert!(length <= MAX_PDF_BYTES);
+        drop(reader);
+        assert!(!path.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

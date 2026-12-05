@@ -1,0 +1,63 @@
+# Extract text from files
+
+Use the `ocr` module to read text from an uploaded PDF or image. A Function receives the extracted text. To keep it, save it with a Server Action or write a new file.
+
+## Before you start
+
+- Turn on `files`, `ocr`, and `functions`. For the signed-in upload example, also turn on `auth`. In a local app, set each module's `on` field in `konae.json`. For a published app, use [App settings or the owner's MCP](./manage-modules.md#turn-on-an-app-module).
+- Run the app on `konae dev` or a Deployment with a configured Functions runner. The installation needs an [OCR adapter and language models](../operate.md#configure-documents-ocr-ftps-and-app-mcp). The default images include English and Spanish.
+- Upload a PDF, PNG, JPEG, TIFF, or WebP file through [Files](./upload-files.md). Use a file ID returned by the upload. OCR accepts up to 64 MiB per file and 32 pages per PDF, and returns up to 512 KiB of text. The installation's upload limit still applies.
+
+## Scan an uploaded file
+
+1. Add this entry to the `functions` object in `app/functions.json`. The `ocr.scan` grant allows this authenticated POST to scan files the signed-in user can read.
+
+	```json
+	"scan": {
+		"entry": "functions/scan.ts",
+		"mount": "/api/scan",
+		"methods": ["POST"],
+		"access": "authenticated",
+		"actions": [],
+		"operations": ["ocr.scan"],
+		"client": {
+			"input": { "id": "string" },
+			"responses": { "200": { "text": "string" }, "204": null }
+		}
+	}
+	```
+
+2. Save the handler as `app/functions/scan.ts`.
+
+	```ts
+	import type { FunctionContext } from "konae:functions";
+
+	export async function handle(request: Request, ctx: FunctionContext<"scan">) {
+		const body: { id?: unknown } | null = await request.json().catch(() => null);
+		if (typeof body?.id !== "string") return new Response(null, { status: 400 });
+
+		const text = await ctx.ocr.scan(body.id);
+		if (text === null) return new Response(null, { status: 404 });
+		if (text.trim() === "") return new Response(null, { status: 204 });
+		return Response.json({ text });
+	}
+	```
+
+3. Call the Function from a signed-in app page. Pass the file ID returned by Files as `fileId`.
+
+	```js
+	const result = await miniapp.functions.call("scan", { id: fileId });
+	output.textContent = result.status === 200 ? result.data.text : "No text found.";
+	```
+
+Upload a small image with a word you can recognize and check that it appears in the page. A file the current user cannot read returns `404` in this example. See [the Function client](../functions.md#call-a-function-from-a-page) for HTTP errors and typed responses.
+
+With no language argument, the scan uses the installation default, usually `eng`. To read Spanish and English in the same file, pass `{ language: "spa+eng" }` when both models are installed.
+
+## Scan files from a device or mailbox
+
+For a file version from a device or an IMAP mailbox, use a [File intake Function](../file-intake.md#process-a-version-with-a-function) and pass its `versionId` to `ctx.ocr.scan`. For an [email event](../file-intake.md#declare-the-email-trigger-in-the-app), pass an ID from `email.attachments`. The grant limits each scan to the file or attachments of the current event. Complete OCR before the first Server Action. See [what each await guarantees](../functions.md#what-each-await-guarantees) before you combine scanning, file writes, and row updates.
+
+An app export carries the Function, its grants, and the app's data. Install a compatible Functions runner and OCR adapter at the destination before importing. If publication or import reports that the OCR adapter could not confirm the scan operation, ask the installation operator to check the adapter and the models for the configured default language. See [OCR setup](../operate.md#configure-documents-ocr-ftps-and-app-mcp).
+
+The [Knowledge base example](../../examples/knowledge-base/README.md) saves scanned text as Markdown and records it in a searchable row.

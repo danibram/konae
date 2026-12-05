@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "actions": {
+    "notes.list": {
+      "kind": "query",
+      "access": "authenticated",
+      "statement": "SELECT id, path, file_id, source_file_id FROM notes WHERE owner_id=?1 ORDER BY path LIMIT 100",
+      "bindings": [
+        {
+          "source": "actor",
+          "field": "id"
+        }
+      ]
+    },
+    "notes.search": {
+      "kind": "query",
+      "access": "authenticated",
+      "search": {
+        "table": "notes",
+        "columns": [
+          "path",
+          "body"
+        ],
+        "input": "terms"
+      },
+      "statement": "SELECT id, path, file_id, source_file_id FROM notes WHERE owner_id=?1 AND id IN (SELECT value FROM json_each(?2)) ORDER BY path LIMIT 100",
+      "bindings": [
+        {
+          "source": "actor",
+          "field": "id"
+        },
+        {
+          "source": "input",
+          "key": "terms",
+          "type": "string",
+          "maxLength": 256
+        }
+      ]
+    },
+    "notes.save": {
+      "kind": "mutation",
+      "access": "authenticated",
+      "statement": "INSERT INTO notes(owner_id,path,file_id,body,source_file_id) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(owner_id,path) DO UPDATE SET file_id=excluded.file_id, body=excluded.body, source_file_id=excluded.source_file_id",
+      "bindings": [
+        {
+          "source": "actor",
+          "field": "id"
+        },
+        {
+          "source": "input",
+          "key": "path",
+          "type": "string",
+          "maxLength": 320
+        },
+        {
+          "source": "input",
+          "key": "fileId",
+          "type": "string",
+          "maxLength": 64
+        },
+        {
+          "source": "input",
+          "key": "body",
+          "type": "string",
+          "maxLength": 100000
+        },
+        {
+          "source": "input",
+          "key": "sourceFileId",
+          "type": "string",
+          "maxLength": 64,
+          "nullable": true
+        }
+      ]
+    }
+  }
+}

@@ -1,4 +1,6 @@
-export function dispatch(call, read, writeResponse, failure) {
+import { attachModuleClients } from './module-clients.js';
+
+export function dispatch(call, read, writeResponse, failure, resources) {
   const parse = JSON.parse;
   const stringify = JSON.stringify;
   const freeze = Object.freeze;
@@ -58,6 +60,15 @@ export function dispatch(call, read, writeResponse, failure) {
         },
       }),
     };
+    if (resources) {
+      attachModuleClients(context, input.operations, ReadableStream,
+        (operation, args) => {
+          const result = parse(resources.call(operation, stringify(args)));
+          if ('Err' in result) throw new Error(result.Err);
+          return result.Ok;
+        },
+        resources.read, resources.close, resources.write);
+    }
     let response;
     try {
       response = await handler(request, context);

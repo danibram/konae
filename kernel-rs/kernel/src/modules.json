@@ -279,8 +279,34 @@
         "objects": "documents"
       }
     },
+    "ocr": {
+      "summary": "Read text from authorized Files and File intake versions through Functions.",
+      "switch": true,
+      "options": [],
+      "permission": "publish",
+      "agentRule": "after-owner-confirms",
+      "requires": [
+        "files"
+      ],
+      "uses": [
+        "functions.json ocr.scan"
+      ]
+    },
+    "search": {
+      "summary": "Index selected columns for full-text search in Server Actions.",
+      "switch": true,
+      "options": [],
+      "permission": "publish",
+      "agentRule": "after-owner-confirms",
+      "requires": [
+        "actions"
+      ],
+      "uses": [
+        "Server Actions that read a declared search index"
+      ]
+    },
     "file-intake": {
-      "summary": "Accepts immutable file versions from declared sources and queues declared app consumers.",
+      "summary": "Accepts immutable file versions from declared sources and queues app Actions and Functions.",
       "switch": true,
       "options": [],
       "permission": "publish",
@@ -302,7 +328,9 @@
           "__konae_intake_deliveries",
           "__konae_intake_current",
           "__konae_intake_jobs",
-          "__konae_intake_effects"
+          "__konae_intake_effects",
+          "__konae_intake_function_jobs",
+          "__konae_intake_email_checkpoints"
         ],
         "migrations": [
           "file-intake-v1"

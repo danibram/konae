@@ -11,6 +11,7 @@ const actionsSource = JSON.stringify({
   actions: {
     "tasks.list": { kind: "query", access: "authenticated", statement: "SELECT id, title, note FROM tasks WHERE owner_id = ?1 LIMIT 50", bindings: [{ source: "actor", field: "id" }] },
     "tasks.create": { kind: "mutation", access: "authenticated", statement: "INSERT INTO tasks(title, note, owner_id) VALUES (?1, ?2, ?3)", bindings: [{ source: "input", key: "title", type: "string", maxLength: 200 }, { source: "input", key: "note", type: "string", nullable: true }, { source: "actor", field: "id" }] },
+    "tasks.index": { kind: "mutation", access: "scheduled", statement: "DELETE FROM tasks WHERE note IS NULL", bindings: [] },
     "tasks.sweep": { kind: "mutation", access: "anonymous", statement: "DELETE FROM tasks WHERE note IS NULL", bindings: [], schedule: { every: "6h" } },
   },
 });
@@ -68,10 +69,12 @@ describe("actions.d.ts", () => {
   });
 });
 
-describe("konae:actions declarations", () => {
+describe("Function context declarations", () => {
   const manifest = parseFunctions(JSON.stringify({ version: 1, functions: {
-    orders: { entry: "functions/orders.ts", mount: "/orders", methods: ["GET", "POST"], access: "authenticated", actions: ["tasks.list", "tasks.create"] },
+    orders: { entry: "functions/orders.ts", mount: "/orders", methods: ["GET", "POST"], access: "authenticated", actions: ["tasks.list", "tasks.create"], operations: ["files.open"] },
     reader: { entry: "functions/reader.ts", mount: "/reader", methods: ["GET"], access: "authenticated", actions: ["tasks.list"] },
+    writer: { entry: "functions/writer.ts", mount: "/writer", methods: ["POST"], operations: ["files.save"] },
+    intake: { entry: "functions/intake.ts", access: "scheduled", actions: ["tasks.index"], operations: ["ocr.scan"] },
     empty: { entry: "functions/empty.ts", mount: "/empty", methods: ["GET"], access: "authenticated", actions: [] },
   } }));
   const declarations = renderFunctionContextTypes(generateActionContract({ actionsSource, schemaSource }).contract, manifest);
@@ -129,5 +132,56 @@ describe("konae:actions declarations", () => {
     expect(errors.join("\n")).toContain('"tasks.sweep"');
     expect(errors.join("\n")).toContain('"tasks.missing"');
     expect(errors.join("\n")).toContain("owner_id");
+  });
+
+  test("types the OCR and action clients for an Intake function", () => {
+    expect(checkFunction(`
+      import type { FunctionContext } from "konae:functions";
+      export async function handle(request: Request, ctx: FunctionContext<"intake">) {
+        const version = new URL(request.url).searchParams.get("versionId")!;
+        const text: string | null = await ctx.ocr.scan(version);
+        const result = await ctx.actions.call("tasks.index");
+        return Response.json({ text, changes: result.changes });
+      }
+    `)).toEqual([]);
+  });
+
+  test("types Files only for functions declaring files.open", () => {
+    expect(checkFunction(`
+      import { actions, type FunctionContext as LegacyContext } from "konae:actions";
+      import type { FunctionContext, FunctionFile } from "konae:functions";
+      export async function handle(_request: Request, context: FunctionContext<"orders">) {
+        const file: FunctionFile | null = await context.files.open("id");
+        if (file === null) return new Response(null, { status: 404 });
+        const { id, name, type, size } = file;
+        const body: ReadableStream<Uint8Array> = file.body;
+        const legacy: LegacyContext<"orders"> = context;
+        await actions(legacy).call("tasks.list");
+        // @ts-expect-error The handle is private to the runner.
+        file.handle;
+        // @ts-expect-error File IDs are strings.
+        await context.files.open(1);
+        // @ts-expect-error The reader does not have a save grant.
+        await context.files.save("summary.md", "Example", { idempotencyKey: "result" });
+        return new Response(body, { headers: { "content-type": type, "content-length": String(size) } });
+      }
+      async function save(writer: FunctionContext<"writer">, stream: ReadableStream<Uint8Array>) {
+        const saved = await writer.files.save("summary.md", stream, { folder: "notes", idempotencyKey: "draft-1" });
+        await writer.files.save("summary.md", "Draft", { to: "attachments", input: { patientId: "patient-1" }, idempotencyKey: "draft-2" });
+        // @ts-expect-error A destination chooses the folder.
+        await writer.files.save("summary.md", "Draft", { to: "attachments", input: {}, folder: "notes", idempotencyKey: "draft-3" });
+        // @ts-expect-error A write has to identify its intent.
+        await writer.files.save("summary.md", "Draft", {});
+        // @ts-expect-error A save grant does not grant reads.
+        await writer.files.open(saved.id);
+        return saved.id;
+      }
+      function denied(reader: FunctionContext<"reader">, mixed: FunctionContext<"reader" | "orders">) {
+        // @ts-expect-error This function does not declare files.open.
+        reader.files;
+        // @ts-expect-error The union includes a function without Files.
+        mixed.files;
+      }
+    `)).toEqual([]);
   });
 });

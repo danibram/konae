@@ -1,4 +1,6 @@
 pub mod cron;
+pub(crate) mod intake;
+mod file_resources;
 pub mod http;
 pub mod invocation;
 mod manifest_artifact;

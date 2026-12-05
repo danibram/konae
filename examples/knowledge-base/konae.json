@@ -1,0 +1,34 @@
+{
+  "id": "app_knowledge_base_example",
+  "slug": "knowledge-base",
+  "signInMethods": [
+    "password"
+  ],
+  "kernel": "0.15.0",
+  "manifest": {
+    "version": 1
+  },
+  "name": "Knowledge base",
+  "visibility": "private",
+  "signupPolicy": {
+    "mode": "invitation",
+    "allowlist": []
+  },
+  "modules": {
+    "auth": {
+      "on": true
+    },
+    "actions": {
+      "on": true
+    },
+    "functions": {
+      "on": true
+    },
+    "files": {
+      "on": true
+    },
+    "ocr": {
+      "on": true
+    }
+  }
+}

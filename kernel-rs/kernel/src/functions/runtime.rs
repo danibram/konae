@@ -1,9 +1,7 @@
-#[cfg(test)]
-use std::path::Path;
 use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -12,7 +10,8 @@ use std::{
 };
 
 use konae_functions_executor::{
-    Budget, Input, MemoryPolicy, Output, Worker, WorkerError, WorkerLimits,
+    Budget, Input, InvocationResources, MemoryPolicy, Output, RequestBody, Worker, WorkerError,
+    WorkerLimits,
 };
 use serde_json::Value;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
@@ -162,6 +161,12 @@ impl Runtime {
 
     pub(super) fn preparation_enabled(&self) -> bool {
         self.preparation_enabled
+    }
+
+    pub(super) fn preparation_runner(&self) -> Option<(&Path, bool)> {
+        self.config
+            .as_ref()
+            .map(|config| (config.executable.as_path(), config.wasm))
     }
 
     pub(crate) fn retain_prepared(&self, reference: &str, pin: PreparedPin) {
@@ -500,16 +505,24 @@ impl Lease {
         self.run_inner(function, &bundles, input, None, budget, callback)
     }
 
-    pub fn run_stream(
+    pub(crate) fn run_stream(
         &mut self,
         function: &str,
         bundles: &BTreeMap<String, String>,
         input: Input,
-        body: Arc<dyn konae_functions_executor::RequestBody>,
+        body: Arc<dyn RequestBody>,
+        resources: Option<&dyn InvocationResources>,
         budget: &Budget,
         callback: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
     ) -> RunResult {
-        self.run_inner(function, bundles, input, Some(body), budget, callback)
+        self.run_inner(
+            function,
+            bundles,
+            input,
+            Some((body, resources)),
+            budget,
+            callback,
+        )
     }
 
     fn run_inner(
@@ -517,7 +530,7 @@ impl Lease {
         function: &str,
         bundles: &BTreeMap<String, String>,
         input: Input,
-        body: Option<Arc<dyn konae_functions_executor::RequestBody>>,
+        body: Option<(Arc<dyn RequestBody>, Option<&dyn InvocationResources>)>,
         budget: &Budget,
         callback: &mut dyn FnMut(&str, Value) -> Result<Value, String>,
     ) -> RunResult {
@@ -580,7 +593,12 @@ impl Lease {
             self.progress.lock().unwrap().execution_started = Some(started);
             let worker = self.allocation.worker.as_mut().unwrap();
             let result = match body {
-                Some(body) => worker.invoke_with_body(function, input, body, budget, callback),
+                Some((body, Some(resources))) => {
+                    worker.invoke_with_resources(function, input, body, resources, budget, callback)
+                }
+                Some((body, None)) => {
+                    worker.invoke_with_body(function, input, body, budget, callback)
+                }
                 None => worker.invoke_with(function, input, budget, callback),
             };
             execution = started.elapsed();
@@ -876,6 +894,7 @@ mod tests {
             body: vec![],
             body_len: 0,
             actor: actor.into(),
+            operations: vec![],
         }
     }
 

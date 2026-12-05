@@ -30,6 +30,9 @@ pub struct AppState {
     pub installation: Arc<installation::Installation>,
     pub audit: Option<runtime::AuditSink>,
     pub functions: Arc<functions::runtime::Runtime>,
+    pub(crate) email_webhooks: Arc<crate::file_intake::EmailWebhooks>,
+    pub(crate) ocr: crate::ocr::OcrAdapter,
+    pub(crate) documents: crate::documents::Renderer,
     pub dispatcher: Arc<execution::Dispatcher>,
     pub otlp: Option<functions::otlp::Exporter>,
 }
@@ -61,6 +64,9 @@ impl AppState {
             installation: Arc::new(installation::Installation::for_test()),
             audit: None,
             functions: Arc::new(functions::runtime::Runtime::disabled()),
+            email_webhooks: Arc::default(),
+            ocr: crate::ocr::local(root),
+            documents: crate::documents::local_renderer(root),
             dispatcher: Arc::new(execution::Dispatcher::default()),
             otlp: None,
         }

@@ -9,7 +9,7 @@ import { platformMcp, decodeBase64, type Transfer } from "../mcp/client";
 import { createTar, readTar } from "./tar";
 import type { MiniAppProject } from "./types";
 import { sourceContents, sourceFilesFrom } from "./source-files";
-import { buildProjectEntries } from "./build-project";
+import { BUILD_PROJECT_FILE, buildProjectEntries } from "./build-project";
 import type { PackageComponentName } from "./portable-package";
 import {
   DIST_FOLDER, KERNEL_VERSION, SETTINGS_FILE, SOURCES_FOLDER, dataEntries, defaultModuleStates, generatedFiles, settingsForFolder,
@@ -22,10 +22,11 @@ export async function createProjectExport(
   project: MiniAppProject,
   deploymentId?: string,
   door: { mcp: Pick<typeof platformMcp, "call" | "download" | "cancel">; build: (project: MiniAppProject) => Promise<BuildArtifact> } = { mcp: platformMcp, build: buildDraft },
-): Promise<{ blob: Blob; filename: string; sourcesAhead: boolean }> {
+): Promise<{ blob: Blob; filename: string; sourcesAhead: boolean; sourcesOnly: boolean }> {
   let entries: FolderEntry[];
   let settings: AppSettings;
   let sourcesAhead = false;
+  const sourcesOnly = !deploymentId && Object.hasOwn(project.files, BUILD_PROJECT_FILE);
   if (deploymentId) {
     const exported = await door.mcp.call<Exported>("project_export", { projectId: deploymentId });
     try {
@@ -37,7 +38,7 @@ export async function createProjectExport(
     }
     settings = JSON.parse(new TextDecoder().decode(entries.find((entry) => entry.path === SETTINGS_FILE)!.contents as Uint8Array));
   } else {
-    const artifact = await door.build(project);
+    const artifact = sourcesOnly ? undefined : await door.build(project);
     const { visibility, ...manifest } = project.manifest;
     const modules = defaultModuleStates(project.modules);
     if (modules?.auth) modules.auth.signupPolicy = { mode: visibility === "public" ? "open" : "closed", allowlist: [] };
@@ -46,12 +47,12 @@ export async function createProjectExport(
       kernel: KERNEL_VERSION, modules, manifest,
     });
     entries = [
-      ...artifact.serverArtifact ? await serverFolderEntries(artifact.serverArtifact) : [],
+      ...artifact?.serverArtifact ? await serverFolderEntries(artifact.serverArtifact) : [],
       { path: SETTINGS_FILE, contents: `${JSON.stringify(settings, null, 2)}\n` },
       ...Object.keys(project.files).map((file) => ({ path: `${SOURCES_FOLDER}/${file}`, contents: sourceContents(project, file) })),
-      ...Object.entries(artifact.files).map(([file, contents]) => ({
+      ...Object.entries(artifact?.files ?? {}).map(([file, contents]) => ({
         path: `${DIST_FOLDER}/${file}`,
-        contents: artifact.encodings?.[file] === "base64" ? decodeBase64(contents) : contents,
+        contents: artifact?.encodings?.[file] === "base64" ? decodeBase64(contents) : contents,
       })),
     ];
   }
@@ -71,7 +72,7 @@ export async function createProjectExport(
   const archive = createTar(entries.map((entry) => ({ path: `${folder}/${entry.path}`, contents: entry.contents })));
   const bytes = new ArrayBuffer(archive.byteLength);
   new Uint8Array(bytes).set(archive);
-  return { blob: new Blob([bytes], { type: "application/x-tar" }), filename: `${folder}.tar`, sourcesAhead };
+  return { blob: new Blob([bytes], { type: "application/x-tar" }), filename: `${folder}.tar`, sourcesAhead, sourcesOnly };
 }
 
 async function buildDraft(project: MiniAppProject) {
@@ -79,7 +80,8 @@ async function buildDraft(project: MiniAppProject) {
   return buildProjectInBrowser(project);
 }
 
-export function exportedMessage(filename: string, published: boolean, sourcesAhead: boolean) {
+export function exportedMessage(filename: string, published: boolean, sourcesAhead: boolean, sourcesOnly = false) {
+  if (sourcesOnly) return `${filename} saved with the custom build sources. Run \`npm ci\` and then \`konae build\` in the extracted folder to create dist/ before importing it.`;
   if (!published) return `${filename} saved. It holds the app's files. A draft has no accounts or rows yet.`;
   return sourcesAhead
     ? `${filename} saved. It holds the app's accounts, rows and rules, and your edits; an app started from it runs your last deploy until you deploy again.`

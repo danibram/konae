@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import recipeCases from "../../kernel-rs/kernel/src/build-recipe-cases.json";
 import * as esbuild from "esbuild";
 import type { MiniAppProject } from "../lib/types";
 import { decodeBase64, encodeBase64 } from "../mcp/client";
@@ -22,6 +23,13 @@ function serve(modules: Record<string, string>) {
 
 function project(files: Record<string, string>): MiniAppProject {
   return { files: { "index.html": "<main id=app></main>", "styles.css": "", ...files }, manifest: {} } as unknown as MiniAppProject;
+}
+
+for (const { name, files, code, message } of recipeCases) {
+  test(name, async () => {
+    await expect(compileProjectInBrowser(project(files))).rejects.toMatchObject(code ? { code, message } : { message });
+    await expect(buildProjectInBrowser(project(files))).rejects.toMatchObject(code ? { code, message } : { message });
+  });
 }
 
 test("the editor previews and builds an HTML-only app without an app.js entry", async () => {

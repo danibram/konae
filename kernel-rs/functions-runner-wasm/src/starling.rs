@@ -2,7 +2,9 @@ use crate::bridge::Bridge;
 use anyhow::{Context, Result, bail, ensure};
 use konae_functions_executor::{
     WorkerError,
-    protocol::{BODY_CHUNK_BYTES, Input, MAX_OPERATION_BYTES, Output, WorkerLimits},
+    protocol::{
+        BODY_CHUNK_BYTES, Input, MAX_OPERATION_BYTES, Output, ResourceRequest, WorkerLimits,
+    },
 };
 use serde_json::Value;
 use std::{
@@ -55,16 +57,47 @@ impl Compiler {
 
 fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     let mut host = linker.instance("konae:worker/host")?;
+    host.func_wrap("op-worker-call", |mut store, (args,): (String,)| {
+        call_operation(store.data_mut(), "action", &args)
+    })?;
     host.func_wrap(
-        "op-worker-call",
-        |mut store, (args,): (String,)| -> Result<(String,)> {
+        "op-worker-operation",
+        |mut store, (operation, args): (String, String)| {
+            call_operation(store.data_mut(), &operation, &args)
+        },
+    )?;
+    host.func_wrap(
+        "op-worker-resource-read",
+        |mut store, (handle,): (u32,)| -> Result<((Vec<u8>, bool),)> {
+            let chunk = store.data_mut().resource(
+                handle,
+                ResourceRequest::Read {
+                    maximum: BODY_CHUNK_BYTES,
+                },
+                Vec::new(),
+            )?;
+            Ok(((chunk.bytes, chunk.done),))
+        },
+    )?;
+    host.func_wrap(
+        "op-worker-resource-close",
+        |mut store, (handle,): (u32,)| -> Result<()> {
+            store
+                .data_mut()
+                .resource(handle, ResourceRequest::Close, Vec::new())?;
+            Ok(())
+        },
+    )?;
+    host.func_wrap(
+        "op-worker-resource-write",
+        |mut store, (handle, bytes): (u32, Vec<u8>)| -> Result<()> {
             let bridge = store.data_mut();
-            if args.len() > MAX_OPERATION_BYTES {
-                bridge.failure("operation_too_large");
-                return Ok((r#"{"Err":"operation_too_large"}"#.into(),));
+            if bytes.is_empty() || bytes.len() > BODY_CHUNK_BYTES {
+                bridge.failure("worker_protocol_error");
+                bail!("worker_protocol_error");
             }
-            let bytes = bridge.call(serde_json::from_str::<Value>(&args)?)?;
-            Ok((String::from_utf8(bytes)?,))
+            bridge.resource(handle, ResourceRequest::Write, bytes)?;
+            Ok(())
         },
     )?;
     host.func_wrap("op-worker-body-read", |mut store, ()| {
@@ -118,6 +151,15 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
     })?;
     link_request_web_imports(linker)?;
     crate::crypto::link(linker)
+}
+
+fn call_operation(bridge: &mut Bridge, operation: &str, args: &str) -> Result<(String,)> {
+    if args.len() > MAX_OPERATION_BYTES {
+        bridge.failure("operation_too_large");
+        return Ok((r#"{"Err":"operation_too_large"}"#.into(),));
+    }
+    let bytes = bridge.call(operation, serde_json::from_str::<Value>(args)?)?;
+    Ok((String::from_utf8(bytes)?,))
 }
 
 const WORKER_OVERHEAD_RESERVE_BYTES: u64 = 16 * 1024 * 1024;

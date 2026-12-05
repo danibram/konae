@@ -24,6 +24,31 @@ async fn login_on(root: &std::path::Path, visibility: &str, s3: bool) -> (AppSta
     (state, visitor)
 }
 
+on_both_stores!(logical_folders_follow_file_access);
+
+async fn logical_folders_follow_file_access(s3: bool) {
+    let root = std::env::temp_dir().join(format!("konae-file-folders-{}", Uuid::new_v4()));
+    let (state, visitor) = login_on(&root, "public", s3).await;
+    let app = state.deployments.read().await.values().next().cloned().unwrap();
+    let (alice, _) = signed_in(&state, &app.id, &visitor, "alice@example.test");
+    let (bob, _) = signed_in(&state, &app.id, &visitor, "bob@example.test");
+    let upload = json!({"name":"notes.txt","dataUrl":encode_base64(b"notes"),"folder":"patients/p-42"});
+    let request = Request::new(Body::from(upload.to_string()));
+    let saved = response_json(upload_file(State(state.clone()), alice.clone(), request).await).await;
+    let file_id = saved["result"]["id"].as_str().unwrap();
+
+    let read = serve_file(State(state.clone()), AxumPath(file_id.to_owned()), alice.clone()).await;
+    assert_eq!(axum::body::to_bytes(read.into_body(), 5).await.unwrap().as_ref(), b"notes");
+    let listed = response_json(list_files_in(&state, &alice, Some("patients/p-42")).await).await;
+    assert_eq!(listed["result"][0]["id"], file_id);
+    assert_eq!(listed["result"][0]["folder"], "patients/p-42");
+    let other = response_json(list_files_in(&state, &bob, Some("patients/p-42")).await).await;
+    assert_eq!(other["result"], json!([]));
+    let ungrouped = response_json(list_files_in(&state, &alice, Some("")).await).await;
+    assert_eq!(ungrouped["result"], json!([]));
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
 #[tokio::test]
 async fn app_users_policy_covers_existing_and_new_files() {
     let root = std::env::temp_dir().join(format!("konae-file-policy-{}", Uuid::new_v4()));
@@ -213,7 +238,7 @@ async fn concurrent_streams_check_quota_again_before_publishing() {
             ready.wait().await;
             Ok::<_, std::io::Error>(Bytes::from_static(bytes))
         }));
-        let upload = Upload { name: Some("example"), content_type: None, visibility: None };
+        let upload = Upload { name: Some("example"), content_type: None, visibility: None, folder: None };
         super::upload::upload_body(&state, &deployment, &actor, upload, body, (id, size, &checksum))
     };
     let first_id = Uuid::new_v4().to_string();
@@ -583,7 +608,7 @@ async fn ftps_journal_recovery(s3: bool) {
         let _guard = database_lock(&state, &deployment.id).await;
         reconcile_ftps_uploads(&state, &deployment).await.unwrap();
     }
-    let recovered = find_file_metadata(&state, &deployment.id, &file_id).await.unwrap();
+    let recovered = find_file_metadata(&state, &deployment.id, &file_id).await.unwrap().unwrap();
     assert_eq!(recovered["ownerOnly"], true);
     let mut shared = deployment.clone();
     shared.modules.get_mut("files").unwrap()["fileAccess"] = json!("app-users");
@@ -597,6 +622,6 @@ async fn ftps_journal_recovery(s3: bool) {
         let _guard = database_lock(&state, &deployment.id).await;
         reconcile_ftps_uploads(&state, &deployment).await.unwrap();
     }
-    assert!(find_file_metadata(&state, &deployment.id, &file_id).await.is_none());
+    assert!(find_file_metadata(&state, &deployment.id, &file_id).await.unwrap().is_none());
     let _ = tokio::fs::remove_dir_all(root).await;
 }

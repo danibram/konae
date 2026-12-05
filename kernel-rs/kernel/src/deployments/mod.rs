@@ -5,6 +5,7 @@ mod release;
 mod rebuild;
 mod lookup;
 mod records;
+pub(crate) use records::persist_deployment_in_switch;
 mod candidate;
 mod failure;
 mod release_files;

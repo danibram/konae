@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "functions": {
+    "save-note": {
+      "entry": "functions/save-note.ts",
+      "access": "authenticated",
+      "methods": [
+        "POST"
+      ],
+      "mount": "/api/notes",
+      "actions": [
+        "notes.save"
+      ],
+      "operations": [
+        "files.save"
+      ]
+    },
+    "scan-document": {
+      "entry": "functions/scan-document.ts",
+      "access": "authenticated",
+      "methods": [
+        "POST"
+      ],
+      "mount": "/api/scan-document",
+      "actions": [
+        "notes.save"
+      ],
+      "operations": [
+        "files.open",
+        "files.save",
+        "ocr.scan"
+      ],
+      "client": {
+        "input": {
+          "id": "string"
+        },
+        "responses": {
+          "200": {
+            "path": "string",
+            "fileId": "string"
+          },
+          "204": null
+        }
+      }
+    }
+  }
+}

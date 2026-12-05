@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "indexes": {
+    "notes": { "table": "notes", "key": "id", "columns": ["title", "body"] }
+  }
+}

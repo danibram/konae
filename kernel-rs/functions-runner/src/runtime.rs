@@ -8,7 +8,7 @@ use deno_error::JsErrorBox;
 pub use konae_functions_executor::{Input, Output};
 use konae_functions_executor::{
     WorkerError,
-    protocol::{Capability, WorkerLimits},
+    protocol::{BODY_CHUNK_BYTES, Capability, ResourceRequest, WorkerLimits},
 };
 use std::{
     rc::Rc,
@@ -113,9 +113,63 @@ fn op_worker_body_read(
         .read_body(capability, sequence, maximum)
         .map_err(JsErrorBox::generic)
 }
+
+#[derive(serde::Serialize)]
+struct ResourceChunk {
+    bytes: deno_core::ToJsBuffer,
+    done: bool,
+}
+
+#[op2]
+#[serde]
+fn op_worker_resource(
+    state: &mut OpState,
+    #[serde] capability: Capability,
+    handle: u32,
+    #[number] maximum: usize,
+) -> Result<ResourceChunk, JsErrorBox> {
+    let request = if maximum == 0 {
+        ResourceRequest::Close
+    } else {
+        ResourceRequest::Read { maximum }
+    };
+    let chunk = state
+        .borrow::<Arc<ChildBridge>>()
+        .resource(capability, handle, request, Vec::new())
+        .map_err(JsErrorBox::generic)?;
+    Ok(ResourceChunk {
+        bytes: chunk.bytes.into(),
+        done: chunk.done,
+    })
+}
+
+#[op2]
+fn op_worker_resource_write(
+    state: &mut OpState,
+    #[serde] capability: Capability,
+    handle: u32,
+    #[buffer] bytes: &[u8],
+) -> Result<(), JsErrorBox> {
+    let bridge = state.borrow::<Arc<ChildBridge>>();
+    if bytes.is_empty() || bytes.len() > BODY_CHUNK_BYTES {
+        bridge.record_error("worker_protocol_error");
+        return Err(JsErrorBox::generic("worker_protocol_error"));
+    }
+    bridge
+        .resource(capability, handle, ResourceRequest::Write, bytes.to_vec())
+        .map_err(JsErrorBox::generic)?;
+    Ok(())
+}
+
 deno_core::extension!(
     functions_bridge,
-    ops = [op_worker_call, op_worker_failure, op_worker_body_read]
+    ops = [
+        op_worker_call,
+        op_worker_failure,
+        op_worker_body_read,
+        op_worker_resource,
+        op_worker_resource_write
+    ]
 );
 
 struct RejectUserModules {

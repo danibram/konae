@@ -362,6 +362,7 @@ pub fn check_dependent_requires(module: &str, dependent: &str, dependent_on: boo
 pub fn check_in_use_action(module: &str, action: &str) -> std::result::Result<(), crate::refusal::Refusal> {
     let message = match module {
         "http" => format!("Module http is in use by action {action}, which declares an HTTP route. Remove its route before turning it off."),
+        "search" => format!("Module search is in use by action {action}. Remove its search query before turning it off."),
         "calls" => format!("Module calls is in use by action {action}, which sends an outgoing call. Remove its call before turning it off."),
         _ => return Err(crate::refusal::refuse("module.unknown", format!("Unknown module {module}."))),
     };
@@ -502,6 +503,9 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
             collect_pages(&root, &root, &mut excluded);
             module["current"] = json!({"canonical":{"url":address.url,"reason":address.reason},"excluded":excluded});
         }
+        if name == "search" {
+            module["current"] = json!({"indexes": deployment.manifest.get(crate::app_data::search::MANIFEST).and_then(|search| search.get("indexes")).cloned().unwrap_or_else(|| json!({}))});
+        }
         if name == "functions" {
             let manifest = deployment.server.as_ref().map(|server| &server.manifest);
             let functions = manifest.into_iter().flat_map(|manifest| manifest.functions.keys()).collect::<Vec<_>>();
@@ -565,11 +569,38 @@ pub async fn set_for_app(
         crate::server::app_oauth::revoke_app_tokens_at(root, id)?;
     }
     if let Some(mut deployment) = deployment {
+        let switch = crate::app_data::lock_release_switch(state, id).await;
+        let search_change = if module == "search" {
+            let before = crate::app_data::search::Search::published(&deployment)?;
+            let after = crate::app_data::search::Search::from_manifest(&deployment.manifest, is_on(&settings.modules, "search"))?;
+            Some((crate::layout::database(root, id), before, after))
+        } else {
+            None
+        };
+        if let Some((path, _, after)) = &search_change
+            && after.active()
+        {
+            crate::app_data::search::synchronize(path, after)?;
+        }
         deployment.modules = settings.modules;
         deployment.signup_policy = settings.signup_policy;
         deployment.sign_in_methods = settings.sign_in_methods;
-        crate::persist_deployment(state, &deployment).await?;
+        if let Err(failure) = Box::pin(crate::deployments::persist_deployment_in_switch(state, &deployment, &switch)).await {
+            if let Some((path, before, after)) = search_change
+                && after.active()
+            {
+                crate::app_data::search::synchronize(&path, &before).with_context(|| {
+                    format!("Could not restore the search indexes after module configuration failed: {failure:#}")
+                })?;
+            }
+            return Err(failure);
+        }
         state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
+        if let Some((path, _, after)) = search_change
+            && !after.active()
+        {
+            crate::app_data::search::synchronize(&path, &after)?;
+        }
     } else {
         persist_draft_configuration(root, &settings).await?;
     }
@@ -648,6 +679,10 @@ fn prepare_change(
                 let action = released_action_name(root, id, |action| action["http"].is_object()).unwrap_or_else(|| "a published action".to_owned());
                 check_in_use_action(module, &action)?;
             }
+            if module == "search" && used {
+                let action = released_action_name(root, id, |action| action["statement"].as_str().is_some_and(|sql| !crate::app_data::search::references(sql).is_empty())).unwrap_or_else(|| "a published action".to_owned());
+                check_in_use_action(module, &action)?;
+            }
             if module == "calls" && used {
                 let action = released_action_name(root, id, |action| action["kind"] == "call").unwrap_or_else(|| "a published action".to_owned());
                 check_in_use_action(module, &action)?;
@@ -684,6 +719,10 @@ fn published_app_uses_module(root: &std::path::Path, settings: &Settings, deploy
     let id = &settings.id;
     let released_manifest = deployment.map(|app| &app.manifest).or_else(|| settings.released.as_ref().map(|release| &release.manifest));
     if crate::functions::published_use(root, id, module) { return true; }
+    if matches!(module, "files" | "actions" | "auth")
+        && released_manifest.is_some_and(crate::files::manifest_uses_destinations) {
+        return true;
+    }
     match module {
         "files" => uses_files(root, id, state) || released_manifest.is_some_and(crate::ftps_declaration::manifest_uses_member),
         "auth" => {
@@ -703,6 +742,7 @@ fn published_app_uses_module(root: &std::path::Path, settings: &Settings, deploy
         "actions" => uses_actions(root, id),
         "http" => uses_http(root, id),
         "calls" => uses_calls(root, id),
+        "search" => deployment.map(|app| app.actions.as_str()).or_else(|| settings.released.as_ref().map(|release| release.actions.as_str())).is_some_and(crate::app_data::search::used),
         "mcp" => released_action_use(root, id, |action| action["mcp"].is_object()),
         "documents" => uses_documents(root, id),
         "file-intake" => released_manifest.is_some_and(|manifest| manifest.get("fileIntake").is_some()),
@@ -1068,7 +1108,7 @@ mod tests {
     #[test]
     fn only_modules_with_switches_have_default_state() {
         let modules = defaults();
-        assert_eq!(modules.keys().map(String::as_str).collect::<Vec<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "seo"]);
+        assert_eq!(modules.keys().map(String::as_str).collect::<Vec<_>>(), ["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "ocr", "search", "seo"]);
         assert!(modules.values().all(|state| state["on"] == false));
         let mut partial = BTreeMap::from([("seo".to_owned(), json!({"on":true,"canonical":"path","image":null}))]);
         complete(&mut partial);

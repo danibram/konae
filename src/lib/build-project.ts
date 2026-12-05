@@ -1,3 +1,4 @@
+import { refusal } from "../kernel/refusal";
 import { sourceContents, type SourceFiles } from "./source-files";
 import type { FolderEntry } from "./app-folder";
 import { sourcePathHeld } from "./source-rules";
@@ -10,6 +11,12 @@ const sensitiveName = /(?:^|[._-])(credentials?|secrets?|tokens?|sessions?)(?:[.
 const sensitiveExtension = /\.(?:pem|key|p12|pfx|keystore)$/i;
 
 export type BuildProjectManifest = { version: 1; files: string[] };
+
+export function requireStandardRecipe(source: SourceFiles) {
+  if (Object.hasOwn(source.files, BUILD_PROJECT_FILE)) {
+    throw refusal("build.custom-recipe", "app/build.json declares a custom build. Export the draft if needed, then run `npm ci` and `konae build` in the app folder.");
+  }
+}
 
 export function parseBuildProject(value: string, sources: SourceFiles): BuildProjectManifest | undefined {
   if (sources.files[BUILD_PROJECT_FILE] === undefined) return undefined;

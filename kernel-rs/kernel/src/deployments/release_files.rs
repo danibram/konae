@@ -6,7 +6,7 @@ use std::{
 use anyhow::Result;
 use rusqlite::Connection;
 
-use crate::{ActionProgram, copies, schema_change};
+use crate::{copies, schema_change};
 
 pub(super) async fn write_artifact(root: &Path, files: &HashMap<String, Vec<u8>>) -> Result<()> {
     for (path, contents) in files {
@@ -22,18 +22,14 @@ pub(super) async fn write_artifact(root: &Path, files: &HashMap<String, Vec<u8>>
 pub(super) fn stage_database(
     live: &Path,
     staged: &Path,
-    schema: &str,
-    program: &ActionProgram,
-    transforms: Option<&str>,
+    target: schema_change::TargetSchema<'_>,
     confirmation: Option<&str>,
 ) -> Result<schema_change::Change> {
     remove_database_files(staged);
     copies::vacuum_into(live, staged)?;
-    let change = schema_change::apply_with_transforms(
+    let change = schema_change::apply_target(
         staged,
-        schema,
-        program,
-        transforms,
+        target,
         schema_change::Mode::Apply(confirmation),
     )?;
 

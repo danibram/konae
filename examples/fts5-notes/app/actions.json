@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "actions": {
+    "notes.list": {
+      "kind": "query",
+      "access": "anonymous",
+      "statement": "SELECT id, title FROM notes ORDER BY id DESC LIMIT 100",
+      "bindings": []
+    },
+    "notes.search": {
+      "kind": "query",
+      "access": "anonymous",
+      "statement": "SELECT notes.id, notes.title, snippet(__konae_fts_notes, -1, '', '', '…', 18) AS excerpt FROM __konae_fts_notes JOIN notes ON notes.id = __konae_fts_notes.rowid WHERE __konae_fts_notes MATCH ?1 ORDER BY bm25(__konae_fts_notes), notes.id DESC LIMIT 100",
+      "bindings": [
+        {
+          "source": "input",
+          "key": "query",
+          "type": "string",
+          "maxLength": 260
+        }
+      ]
+    },
+    "notes.get": {
+      "kind": "query",
+      "access": "anonymous",
+      "statement": "SELECT id, title, body FROM notes WHERE id = ?1 LIMIT 1",
+      "bindings": [
+        {
+          "source": "input",
+          "key": "id",
+          "type": "number"
+        }
+      ]
+    },
+    "notes.create": {
+      "kind": "mutation",
+      "access": "anonymous",
+      "statement": "INSERT INTO notes (title, body) VALUES (?1, ?2)",
+      "bindings": [
+        {
+          "source": "input",
+          "key": "title",
+          "type": "string",
+          "maxLength": 120
+        },
+        {
+          "source": "input",
+          "key": "body",
+          "type": "string",
+          "maxLength": 32000
+        }
+      ]
+    },
+    "notes.update": {
+      "kind": "mutation",
+      "access": "anonymous",
+      "statement": "UPDATE notes SET title = ?1, body = ?2 WHERE id = ?3",
+      "guard": "This note has been cleared. Copy any unsaved text to a new note.",
+      "bindings": [
+        {
+          "source": "input",
+          "key": "title",
+          "type": "string",
+          "maxLength": 120
+        },
+        {
+          "source": "input",
+          "key": "body",
+          "type": "string",
+          "maxLength": 32000
+        },
+        {
+          "source": "input",
+          "key": "id",
+          "type": "number"
+        }
+      ]
+    },
+    "notes.seed": {
+      "kind": "mutation",
+      "access": "anonymous",
+      "statement": "INSERT OR IGNORE INTO notes (sample_key, title, body) VALUES ('delta', 'Survey of the delta', '## Morning transect' || char(10) || 'Herons gathered at the edge of the reed beds. Record the salinity again at low tide.'), ('reading', 'Reading list', '## Friday seminar' || char(10) || 'Bring the essay on coastal maps and the notebook with last week’s annotations.'), ('audio', 'Apuntes de sonido', '## Grabación nocturna' || char(10) || 'La canción del mirlo quedó en la pista del micrófono norte.'), ('garden', 'Courtyard garden', '## Planting plan' || char(10) || 'Move the rosemary beside the west wall and leave space for the lemon thyme.')",
+      "bindings": []
+    },
+    "notes.clear": {
+      "kind": "mutation",
+      "access": "scheduled",
+      "statement": "DELETE FROM notes",
+      "bindings": []
+    }
+  }
+}

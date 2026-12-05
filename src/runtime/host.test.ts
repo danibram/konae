@@ -205,12 +205,18 @@ describe("runtime host", () => {
     const payload = { name: "note.txt", type: "text/plain", size: 2, dataUrl: "data:text/plain,hi" };
     await expect(host.handle("files.upload", payload)).rejects.toThrow("authentication-required");
     host.setPreviewActor("alice");
-    const privateFile = await host.handle("files.upload", payload) as { id: string; visibility: string; ownerId: string };
+    const privateFile = await host.handle("files.upload", { ...payload, folder: "patients/p-42" }) as { id: string; visibility: string; ownerId: string };
+    await expect(host.handle("files.list", { folder: "patients/p-42" })).resolves.toEqual([
+      expect.objectContaining({ id: privateFile.id, folder: "patients/p-42" }),
+    ]);
+    await expect(host.handle("files.list", { folder: "patients" })).resolves.toEqual([]);
+    await expect(host.handle("files.upload", { ...payload, folder: "patients/../archive" })).rejects.toThrow("A file folder must be a relative path");
     expect(privateFile.visibility).toBe("private");
     const publicFile = await host.handle("files.upload", { ...payload, visibility: "public" }) as { id: string; visibility: string };
     expect(publicFile.visibility).toBe("public");
     host.setPreviewActor("bob");
     const bobList = await host.handle("files.list") as Array<{ id: string; ownerId?: string }>;
+    await expect(host.handle("files.list", { folder: "patients/p-42" })).resolves.toEqual([]);
     expect(bobList.map((file) => file.id)).toEqual([publicFile.id]);
     expect(bobList[0].ownerId).toBeUndefined();
     host.setPreviewActor("guest");

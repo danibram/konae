@@ -1,6 +1,7 @@
 pub mod budget;
 mod containment;
 pub mod protocol;
+mod resources;
 pub mod sandbox;
 mod supervisor;
 
@@ -38,6 +39,14 @@ impl RequestBodyChunk {
 pub trait RequestBody: Send + Sync {
     fn read_chunk(&self, maximum: usize) -> Result<RequestBodyChunk, String>;
     fn complete(&self) -> bool;
+}
+
+pub trait InvocationResources {
+    fn read(&self, handle: u32, maximum: usize) -> Result<RequestBodyChunk, String>;
+    fn write(&self, _handle: u32, _bytes: &[u8]) -> Result<(), String> {
+        Err("function.operation-forbidden".into())
+    }
+    fn close(&self, handle: u32);
 }
 
 pub trait ExecutionBudget {

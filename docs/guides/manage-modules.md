@@ -28,6 +28,14 @@ After a successful change, read `modules_read` to confirm the new state. Then op
 
 Publishing a Capsule with a cron job enables Functions and the Actions its target needs. The module tab lists the published cron jobs. Read [Server functions](../functions.md#run-a-function-on-a-cron-schedule) for the cron setup.
 
+## Search app data
+
+Turn on `search` alongside `actions` to index selected columns for full-text search inside the app. Follow [Search app data](./search-app-data.md) to choose columns in the editor, write a query, and check its results.
+
+## Extract text from files
+
+Turn on `ocr` alongside `files` and `functions` to read text from PDFs and images. Follow [Extract text from files](./extract-text-from-files.md) to scan an upload or a File intake version.
+
 ## Configure search listing
 
 Turn `seo` on to list titled pages. Its options choose the canonical address (`domain`, `hostname` or `path`) and an image path from the app's published files. Leave the canonical option unset to use the default address.

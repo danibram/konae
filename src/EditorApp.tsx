@@ -1,3 +1,4 @@
+import { previewSearchSource } from "./kernel/search-index";
 import {
   Activity,
   BarChart3,
@@ -239,6 +240,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       lifecycle: new ProposalHostLifecycle(project.id, {
         schema: project.files["schema.sql"],
         actions: project.files["actions.json"],
+        search: previewSearchSource(project),
         fileAccess: project.modules?.files?.fileAccess as "app-users" | undefined,
       }),
     };
@@ -250,9 +252,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     void hostLifecycle.updateAppliedSource({
       schema: appliedPreview.files["schema.sql"],
       actions: appliedPreview.files["actions.json"],
+      search: previewSearchSource(appliedPreview),
       fileAccess: appliedPreview.modules?.files?.fileAccess as "app-users" | undefined,
     });
-  }, [hostLifecycle, appliedPreview?.files["schema.sql"], appliedPreview?.files["actions.json"], appliedPreview?.modules?.files?.fileAccess]);
+  }, [hostLifecycle, appliedPreview?.files["schema.sql"], appliedPreview?.files["actions.json"], appliedPreview?.files["search.json"], appliedPreview?.modules?.search?.on, appliedPreview?.modules?.files?.fileAccess]);
   const workspaceRef = useRef({ projects, project, deployments, publishing });
   const synchronized = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
   const serverSnapshots = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
@@ -1635,6 +1638,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const hostApplied = await hostLifecycle.applyProposal(approvedPreview.id, {
       schema: next.files["schema.sql"],
       actions: next.files["actions.json"],
+      search: previewSearchSource(next),
       fileAccess: next.modules?.files?.fileAccess as "app-users" | undefined,
     });
     if (!hostApplied) return false;
@@ -1712,6 +1716,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         const host = await prepareHost(id, {
           schema: candidate.files["schema.sql"],
           actions: candidate.files["actions.json"],
+          search: previewSearchSource(candidate),
           fileAccess: candidate.modules?.files?.fileAccess as "app-users" | undefined,
         });
         if (!host || !current) {
@@ -1778,7 +1783,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const { createProjectExport, exportedMessage } = await import("./lib/export-project");
       const result = await createProjectExport(project, activeDeployment?.id);
       downloadBlob(result.blob, result.filename);
-      toast(exportedMessage(result.filename, Boolean(activeDeployment), result.sourcesAhead));
+      toast(exportedMessage(result.filename, Boolean(activeDeployment), result.sourcesAhead, result.sourcesOnly));
       if (result.sourcesAhead) setExportAhead(true);
     } catch (error) {
       setOperationError(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -2575,7 +2580,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         providers={PROVIDERS}
       />
 
-      {appSettingsOpen && <AppSettingsDialog fallback={<Dialog title="App settings" onClose={() => setAppSettingsOpen(false)}><div className="ui-dialog-body"><LoadingBlock label="Loading app settings" rows={3} /></div></Dialog>} key={`${project.id}-${domainVersion}`} projectId={project.id} projectName={project.name} section={appSettingsSection} onSectionChange={setAppSettingsSection} modules={project.modules} files={Object.keys(project.files)} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); void exportProject(); }} />}
+      {appSettingsOpen && <AppSettingsDialog fallback={<Dialog title="App settings" onClose={() => setAppSettingsOpen(false)}><div className="ui-dialog-body"><LoadingBlock label="Loading app settings" rows={3} /></div></Dialog>} key={`${project.id}-${domainVersion}`} projectId={project.id} projectName={project.name} section={appSettingsSection} onSectionChange={setAppSettingsSection} modules={project.modules} files={Object.keys(project.files)} search={{
+        schema: project.files["schema.sql"],
+        source: project.files["search.json"],
+        onSave: (source) => setProject((current) => ({
+          ...current,
+          updatedAt: Date.now(),
+          files: { ...current.files, "search.json": source },
+        })),
+      }} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); void exportProject(); }} />}
 
       {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => { resolvePlatformConfirmation.current?.(false); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }} footer={<>
         <Button onClick={() => { resolvePlatformConfirmation.current?.(false); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }}>Cancel</Button>
