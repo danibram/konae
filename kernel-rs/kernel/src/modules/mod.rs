@@ -257,6 +257,22 @@ pub fn complete(modules: &mut BTreeMap<String, Value>) {
     }
 }
 
+pub(crate) fn same_recovered_state(left: &BTreeMap<String, Value>, right: &BTreeMap<String, Value>) -> bool {
+    if left == right {
+        return true;
+    }
+    let defaults = defaults();
+    left.keys().chain(right.keys()).all(|name| {
+        match (left.get(name), right.get(name)) {
+            (Some(a), Some(b)) => a == b,
+            (Some(state), None) | (None, Some(state)) => {
+                state["on"] == false && defaults.get(name) == Some(state)
+            }
+            (None, None) => unreachable!(),
+        }
+    })
+}
+
 pub fn uses_files(root: &std::path::Path, id: &str, options: &Value) -> bool {
     if options["fileAccess"] == "app-users" || file_index_has_files(root, id) { return true; }
     let dist = crate::layout::dist(root, id);
@@ -1103,6 +1119,25 @@ mod tests {
         assert!(!uses_http(&root, "app"));
         assert!(!uses_calls(&root, "app"));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recovered_module_states_accept_only_absent_disabled_defaults() {
+        let current = defaults();
+        let mut historical = current.clone();
+        historical.remove("ocr");
+        historical.remove("search");
+        assert!(same_recovered_state(&historical, &current));
+        assert!(same_recovered_state(&current, &historical));
+        for (name, value) in [
+            ("ocr", json!({"on": true})),
+            ("search", json!({"on": false, "mode": "other"})),
+            ("unknown", json!({"on": false})),
+        ] {
+            let mut changed = historical.clone();
+            changed.insert(name.into(), value);
+            assert!(!same_recovered_state(&historical, &changed));
+        }
     }
 
     #[test]

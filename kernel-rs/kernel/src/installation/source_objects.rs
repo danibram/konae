@@ -340,7 +340,7 @@ fn draft_settings_with_recovered_publication(
             Some(saved) => {
                 saved.source_digest != existing.source_digest
                     || saved.actions != existing.actions
-                    || local.modules != settings.modules
+                    || !crate::modules::same_recovered_state(&local.modules, &settings.modules)
                     || settings.released.as_ref().map(effective).transpose()?
                         != Some(effective(&released)?)
             }
@@ -990,7 +990,9 @@ mod tests {
         draft["files"]["index.html"] = json!("draft page");
         draft["files"]["schema.sql"] = json!("DROP TABLE retained;");
         sources::write(&root, id, &draft).await?;
-        let saved = capture_version(&root, id).await?;
+        let mut saved = capture_version(&root, id).await?;
+        saved.settings.modules.remove("search");
+        saved.settings.modules.remove("ocr");
         let old_server = saved
             .settings
             .released

@@ -14,7 +14,7 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ### Fixed
 
-- An installation can recover a 0.15 app cut after upgrading to a Kernel with OCR and Search. Recovery verifies the recorded permissions with the original module set and requires any newly available module outside that set to be absent from the saved settings and disabled.
+- An installation can recover a 0.15 app cut after upgrading to a Kernel with OCR and Search. Recovery verifies the recorded permissions with the original module set and requires any newly available module outside that set to be absent from the saved settings and disabled. A warm restart also preserves the published build when the saved settings predate those modules.
 
 ## [0.16.0] - 2026-12-05
 

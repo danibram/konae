@@ -131,7 +131,7 @@ fn reusable_build(
     };
     ensure!(
         without_build(&old)? == without_build(installed)?
-            && old_settings.modules == settings.modules,
+            && crate::modules::same_recovered_state(&old_settings.modules, &settings.modules),
         "Build cache belongs to a different publication."
     );
     let released = old
