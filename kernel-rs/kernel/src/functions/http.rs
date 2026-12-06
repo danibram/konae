@@ -978,13 +978,14 @@ pub(super) async fn invoke(
             }
             Trigger::Cron { .. } => (IngressBody::channel(true).1, None),
         };
-        let program = Arc::new(crate::action_shape::read(&deployment.actions).map_err(|_| {
-            failure(
-                500,
-                "function.program-invalid",
-                "The published actions cannot be read.",
-            )
-        })?);
+        let program = crate::actions::checked_program(&state.data_root, &deployment)
+            .map_err(|_| {
+                failure(
+                    500,
+                    "function.program-invalid",
+                    "The published actions cannot be read.",
+                )
+            })?;
         let operations = function.operations.clone();
         let config = InvocationConfig {
             app_id: deployment.id.clone(),
@@ -1204,7 +1205,7 @@ pub(super) async fn invoke(
                                 }
                             }
                         }
-                        match function_data::admit_with_response_check(
+                        match function_data::admit_checked_program(
                             config, budget.clone(), verify_read_response, Some(&action_trace),
                         ) {
                             Ok(Admission::Replay(error)) => {
@@ -1405,7 +1406,7 @@ pub(super) async fn invoke(
                             }
                         }
                     }
-                    match function_data::admit_with_response_check(
+                    match function_data::admit_checked_program(
                         config, budget.clone(), verify_read_response, Some(&worker_trace),
                     ) {
                         Ok(Admission::Replay(error)) => replayed = Some(error),
