@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import recipeCases from "../kernel-rs/kernel/src/build-recipe-cases.json";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -11,7 +12,7 @@ import { PROJECT_TEMPLATES_FILE, renderProjectTemplates } from "./project-templa
 import { deploymentRecord, formatEvent, kernelEvents, mailEvents, serveEvents, type ReadRecord } from "./events";
 import { localResetSummary, readReplyFile, readReplyInput, resolveScenarioPath, runScenario, ScenarioRefusal, testControls, testReply } from "./local-test";
 import { usageRange } from "../src/lib/usage";
-import { defaultModuleStates } from "../src/lib/app-folder";
+import { defaultModuleStates, generatedBuildScript } from "../src/lib/app-folder";
 import { settingsDigest } from "./settings-digest";
 import { sourceRevisionScope } from "./source-revision";
 import { rehearsePulledSnapshot } from "./rehearse";
@@ -134,7 +135,7 @@ test("a legacy root script requires its installation, while --standard only comp
   const child = cli("build", "--standard", "--dir", directory);
   expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
   expect(await readFile(path.join(directory, "dist/index.html"), "utf8")).toContain("konae-standard");
-});
+}, 330_000);
 
 test("a declared build names npm ci when its root dependencies need installing", async () => {
   await mkdir(path.join(directory, "app/build"));
@@ -271,7 +272,7 @@ describe("konae CLI", () => {
       await writeFile(path.join(root, "app/actions.json"), JSON.stringify({ version: 1, actions: { "posts.head": { kind: "query", access: "anonymous", statement: "SELECT title FROM posts LIMIT 1", bindings: [], page: { path: "/posts", file: "post.html" } } } }));
       await writeFile(path.join(root, "scripts/static-artifact.mjs"), "old builder");
       await writeFile(path.join(root, "scripts/runtime.js"), "old runtime");
-      await writeFile(path.join(root, "scripts/build.mjs"), "import { mkdir, writeFile } from 'node:fs/promises'; await mkdir('dist', { recursive: true }); await writeFile('dist/index.html', '<!doctype html><html><body>Home</body></html>');");
+      await writeFile(path.join(root, "scripts/build.mjs"), generatedBuildScript());
       await writeFile(path.join(root, "scripts/local-builder.mjs"), "export async function bundleModule() { return { script: 'window.miniapp.page.url(\"/posts\");', styles: '' }; }");
       await buildLocal(root);
       expect(await readFile(path.join(root, "scripts/static-artifact.mjs"), "utf8")).toContain("rewritePageUrls");
@@ -292,7 +293,7 @@ describe("konae CLI", () => {
       await writeFile(path.join(root, "app/index.html"), '<!doctype html><html><head><title>Static</title></head><body>Home<script type="module" src="app.js"></script></body></html>');
       await writeFile(path.join(root, "app/app.js"), "document.body.dataset.ready = 'yes';");
       await writeFile(path.join(root, "scripts/static-artifact.mjs"), "old builder");
-      await writeFile(path.join(root, "scripts/build.mjs"), "old build script");
+      await writeFile(path.join(root, "scripts/build.mjs"), generatedBuildScript());
       await writeFile(path.join(root, "scripts/local-builder.mjs"), "export async function bundleModule() { return { script: \"document.body.dataset.ready = 'yes';\", styles: '' }; }");
       await writeFile(path.join(root, "scripts/runtime.js"), "old runtime");
       await buildLocal(root);
@@ -1125,9 +1126,13 @@ setInterval(() => {}, 1000);
     await mkdir(path.join(folder, "node_modules"));
     await mkdir(path.join(folder, "scripts"), { recursive: true });
     await writeFile(path.join(folder, "package.json"), JSON.stringify({ name: "reload-app", private: true, scripts: { build: "node scripts/delayed-build.mjs" } }));
-    await writeFile(path.join(folder, "scripts/delayed-build.mjs"), `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+    await writeFile(path.join(folder, "scripts/delayed-build.mjs"), `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 appendFileSync(".konae/build-runs", "build\\n");
 await new Promise(resolve => setTimeout(resolve, 1800));
+writeFileSync("konae.json", readFileSync("konae.json"));
+mkdirSync("app/public", { recursive: true });
+writeFileSync("app/public/generated.txt", String(Date.now()));
+writeFileSync("app/public/node_modules-report.json", JSON.stringify({ builtAt: Date.now() }));
 mkdirSync("dist", { recursive: true });
 writeFileSync("dist/index.html", "<html><body>reload</body></html>");
 `);
@@ -1177,7 +1182,8 @@ setInterval(() => {}, 1000);
       output = track(child);
       await waitFor(async () => await stat(started).then(() => true, () => false), child, output);
       await waitFor(async () => await stat(path.join(folder, ".konae/dev.json")).then(() => true, () => false), child, output);
-      await Bun.sleep(150);
+      await writeFile(path.join(folder, "konae.json"), JSON.stringify(settings));
+      await Bun.sleep(700);
       expect((await readFile(path.join(folder, ".konae/build-runs"), "utf8")).trim().split("\n")).toHaveLength(1);
 
       await writeFile(path.join(folder, "app/index.html"), "<main>changed</main>");
@@ -1213,6 +1219,67 @@ setInterval(() => {}, 1000);
       if (child && child.exitCode === null) { child.kill("SIGTERM"); await child.exited; }
     }
   }, 30_000);
+
+  test("a legacy dev build reads its own copy while the app sources are edited", async () => {
+    const folder = path.join(directory, "legacy-source-edit");
+    await initLocal(folder, { name: "Legacy source edit", template: "tasks" });
+    await mkdir(path.join(folder, "node_modules/@fixture"), { recursive: true });
+    await mkdir(path.join(folder, "packages/theme"), { recursive: true });
+    await mkdir(path.join(folder, "tools/layout"), { recursive: true });
+    await mkdir(path.join(folder, "dist"), { recursive: true });
+    await mkdir(path.join(folder, ".konae"), { recursive: true });
+    await writeFile(path.join(folder, "packages/theme/package.json"), '{"exports":"./index.mjs"}');
+    const theme = path.join(folder, "packages/theme/index.mjs");
+    await writeFile(theme, 'export default "theme A";');
+    await symlink("../../packages/theme", path.join(folder, "node_modules/@fixture/theme"), "dir");
+    const app = path.join(folder, "app/index.html");
+    const hidden = path.join(folder, "app/.layout");
+    const page = path.join(folder, "dist/index.html");
+    await writeFile(app, "<main>source A</main>");
+    await writeFile(hidden, "layout A");
+    await symlink(hidden, path.join(folder, "tools/layout/current"));
+    await writeFile(page, "<main>last good build</main>");
+    await writeFile(path.join(folder, "package.json"), JSON.stringify({ private: true, scripts: { build: "node scripts/build.mjs" } }));
+    const recipe = `import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+await writeFile(".konae/recipe-started", "");
+for (let attempt = 0; attempt < 160; attempt++) {
+  if (await stat(".konae/continue-recipe").catch(() => undefined)) break;
+  await new Promise(resolve => setTimeout(resolve, 25));
+}
+const { default: theme } = await import("@fixture/theme");
+const layout = await readFile("tools/layout/current", "utf8");
+const actions = JSON.parse(await readFile("app/actions.json", "utf8"));
+const firstAction = Object.keys(actions.actions)[0];
+actions.actions["notes.generated"] = actions.actions[firstAction];
+delete actions.actions[firstAction];
+await writeFile("app/actions.json", JSON.stringify(actions));
+await mkdir("dist");
+await writeFile("dist/index.html", (await readFile("app/index.html")) + "<aside>" + layout + " " + theme + "</aside>");
+`;
+    const script = path.join(folder, "scripts/build.mjs");
+    await writeFile(script, recipe);
+    const result = buildLocal(folder, { development: true });
+    try {
+      const marker = path.join(folder, ".konae/recipe-started");
+      for (let attempt = 0; attempt < 200 && !existsSync(marker); attempt++) await Bun.sleep(20);
+      expect(existsSync(marker)).toBe(true);
+      await writeFile(app, "<main>source B</main>");
+      await writeFile(hidden, "layout B");
+      await writeFile(theme, 'export default "theme B";');
+    } finally {
+      await writeFile(path.join(folder, ".konae/continue-recipe"), "");
+      await result;
+    }
+    const first = await result;
+    expect(first.source.files["index.html"]).toBe("<main>source A</main>");
+    expect(first.source.files["actions.json"]).toContain("notes.generated");
+    expect(await readFile(path.join(folder, "app/actions.json"), "utf8")).not.toContain("notes.generated");
+    expect(await readFile(page, "utf8")).toBe("<main>source A</main><aside>layout A theme A</aside>");
+    const retry = await buildLocal(folder, { development: true });
+    expect(retry.source.files["index.html"]).toBe("<main>source B</main>");
+    expect(await readFile(page, "utf8")).toBe("<main>source B</main><aside>layout B theme B</aside>");
+    expect(await readFile(script, "utf8")).toBe(recipe);
+  }, 20_000);
 
   test("a failed effect retirement restores app data and both local queues", async () => {
     await writeFile(path.join(directory, "konae.json"), JSON.stringify({ id: "app_test" }));

@@ -1,0 +1,11 @@
+{
+  "id": "managed_build_fixture",
+  "slug": "managed-build-fixture",
+  "name": "Build review",
+  "kernel": "0.14.4",
+  "visibility": "public",
+  "signupPolicy": { "mode": "open", "allowlist": [] },
+  "signInMethods": ["password"],
+  "manifest": { "version": 1, "visibility": "public" },
+  "modules": { "functions": { "on": true }, "auth": { "on": true } }
+}

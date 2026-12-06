@@ -12,7 +12,7 @@ import { directoriesForFiles } from "../src/lib/project-files";
 import { sourcePathHeld } from "../src/lib/source-rules";
 import { settingsDigest, settingsMatchAfterLocalModuleDecision } from "./settings-digest";
 import { matchesSourceRevisionScope, sourceRevisionScope } from "./source-revision";
-import { fingerprintSourceTree, readSourceTree } from "./source-tree";
+import { exportDirectories, fingerprintSourceTree, readSourceTree } from "./source-tree";
 
 export const PULL_DIRECTORY = ".konae/pull";
 const RECORD = "pull.json";
@@ -153,6 +153,9 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
     try { marker = JSON.parse(await readFile(markerPath, "utf8")) as typeof marker; } catch { marker = undefined; }
     if (!matchesSourceRevisionScope(marker, from, projectId)) marker = undefined;
     const local = await readSourceTree(currentApp).catch(() => undefined);
+    let localSettings: unknown;
+    try { localSettings = JSON.parse(await readFile(path.join(root, SETTINGS_FILE), "utf8")); } catch { localSettings = undefined; }
+    const localSettingsDigest = localSettings === undefined ? undefined : settingsDigest(localSettings);
     let cleanApp = false;
     if (local) {
       const current = await fingerprintSourceTree(local);
@@ -160,10 +163,16 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
       const legacyBaseline = marker?.treeDigest === undefined && current.sourceDigest === marker?.sourceDigest
         && local.directories.every((directory) => retainedDirectories.has(directory));
       cleanApp = current.treeDigest === marker?.treeDigest || current.treeDigest === fingerprint.treeDigest || legacyBaseline;
+      // Older managed publications hashed explicit transport directories instead of the full tree.
+      if (!cleanApp && marker?.treeDigest && marker.sourceDigest === current.sourceDigest && marker.settingsDigest === localSettingsDigest) {
+        const declared = localSettings && typeof localSettings === "object" && "directories" in localSettings
+          ? localSettings.directories : undefined;
+        if (declared === undefined || Array.isArray(declared) && declared.every(directory => typeof directory === "string" && local.directories.includes(directory))) {
+          const directories = exportDirectories(declared, local) ?? [];
+          cleanApp = (await fingerprintSourceTree({ ...local, directories })).treeDigest === marker.treeDigest;
+        }
+      }
     }
-    let localSettings: unknown;
-    try { localSettings = JSON.parse(await readFile(path.join(root, SETTINGS_FILE), "utf8")); } catch { localSettings = undefined; }
-    const localSettingsDigest = localSettings === undefined ? undefined : settingsDigest(localSettings);
     const localModuleDecision = settingsMatchAfterLocalModuleDecision(localSettings, remoteSettings);
     const cleanSettings = localSettingsDigest !== undefined && (localSettingsDigest === marker?.settingsDigest || localSettingsDigest === remoteSettingsDigest || localModuleDecision);
     const cleanToReplace = cleanApp && cleanSettings;

@@ -12,4 +12,7 @@ export function checkAppTypes(
   root: string,
   functionEntries: string[],
   embeddedLibraries?: Record<string, string>,
+  staged?: { system?: ts.System; parsed?: ts.ParsedCommandLine; configPath?: string },
 ): readonly ts.Diagnostic[];
+
+export function formatAppTypeDiagnostics(compiler: typeof ts, root: string, diagnostics: readonly ts.Diagnostic[]): string;

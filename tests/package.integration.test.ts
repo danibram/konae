@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { McpClient, checksum, encodeBase64, type Transfer } from "../src/mcp/client";
+import { readAppFolder, sourcesPayload } from "../src/lib/import-folder";
 import { readTar } from "../src/lib/tar";
 import { downloadToFile } from "../scripts/package-files";
 import type { PackageManifest } from "../src/lib/portable-package";
@@ -249,34 +250,64 @@ describe("chunked package", () => {
     expect(await ahead()).toBe(false);
   });
 
-  test("an export carries a saved file that is not text byte for byte, and compares its bytes with the release", async () => {
+  test("saved binary encodings survive release, folder export and import", async () => {
     const id = "pkg_binary_sources";
     const request = payload(id);
     const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0xff, 0xfe]);
-    const files = { ...request.project.files, "index.html": "<main><img src=\"logo.png\" alt=\"\"></main>", "public/logo.png": encodeBase64(png) };
-    const encodings = { "public/logo.png": "base64" };
+    const binary = { "public/utf8.bin": "w6k=", "public/empty.bin": "" };
+    const files = { ...binary, ...request.project.files, "index.html": "<main><img src=\"logo.png\" alt=\"\"></main>", "public/logo.png": encodeBase64(png) };
+    const encodings = { "public/logo.png": "base64", "public/utf8.bin": "base64", "public/empty.bin": "base64" };
     const manifest = { ...request.project.manifest, runtime: { database: { mode: "declared-actions", actions: [] }, auth: { mode: "optional" }, files: { access: "deployment" } } };
     const source = { ...request.project, manifest, files, encodings, directories: [], updatedAt: 1 };
     await owner.call("project_create", { projectId: id, name: source.name });
     const upload = await owner.upload(new TextEncoder().encode(JSON.stringify(source)), id);
     try { await owner.call("project_sources_save", { projectId: id, transferId: upload.transferId, expectedRevision: 0 }); }
     finally { await owner.cancel(upload.transferId); }
+    const readSources = async (projectId: string) => {
+      const { transfer } = await owner.call<{ transfer: Transfer }>("project_sources_read", { projectId });
+      try { return JSON.parse(new TextDecoder().decode(await owner.download(transfer))); }
+      finally { await owner.cancel(transfer.transferId); }
+    };
+    expect(await readSources(id)).toMatchObject({ files: binary, encodings });
     const artifact = { ...request.artifact, files: { ...request.artifact.files, "logo.png": encodeBase64(png) }, encodings: { "logo.png": "base64" } };
     const { receipt } = await release(owner, { ...request, project: source, artifact }, id);
     const exported = await owner.call<Exported>("project_export", { projectId: receipt.id });
     try {
       expect(exported.sourcesAhead).toBe(false);
-      const folder = new Map(readTar(await owner.download(exported.folder)).map((entry) => [entry.path, entry.contents]));
+      const archive = await owner.download(exported.folder);
+      const imported = readAppFolder(archive);
+      expect(imported.settings.sourceEncodings).toEqual(encodings);
+      expect(imported.sources).toMatchObject({ files: binary, encodings });
+      const target = { ...request.project, id: "pkg_binary_import", slug: "pkg-binary-import" };
+      await owner.call("project_create", { projectId: target.id, name: target.name });
+      const components: Record<string, string> = {};
+      for (const [component, transfer] of Object.entries(exported.downloads)) {
+        const bytes = await owner.download(transfer);
+        components[component] = (await owner.upload(bytes, target.id, component)).transferId;
+      }
+      await release(owner, {
+        ...sourcesPayload(imported, target, "public"), initialModules: imported.settings.modules,
+        initialPackage: { manifest: exported.manifest, components },
+      }, target.id);
+      expect(await readSources(target.id)).toMatchObject({ files: binary, encodings });
+      const folder = new Map(readTar(archive).map((entry) => [entry.path, entry.contents]));
       expect(folder.get("app/public/logo.png")).toEqual(png);
       expect(folder.get("dist/logo.png")).toEqual(png);
     } finally {
       for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await owner.cancel(transfer.transferId).catch(() => {});
     }
 
-    const { "public/logo.png": _logo, ...withoutLogo } = files;
-    const next = await owner.upload(new TextEncoder().encode(JSON.stringify({ ...source, files: withoutLogo, encodings: undefined, updatedAt: 2 })), id);
+    const delta = {
+      format: "delta", metadata: { name: source.name, slug: source.slug, directories: [], manifest, updatedAt: 2 },
+      files: { "public/utf8.bin": "é" }, removedPaths: ["public/logo.png"],
+    };
+    const next = await owner.upload(new TextEncoder().encode(JSON.stringify(delta)), id);
     try { await owner.call("project_sources_save", { projectId: id, transferId: next.transferId, expectedRevision: 2 }); }
     finally { await owner.cancel(next.transferId); }
+    const edited = await readSources(id);
+    expect(edited.encodings).toEqual({ "public/empty.bin": "base64" });
+    expect(edited.files["public/utf8.bin"]).toBe("é");
+    expect(edited.files["public/logo.png"]).toBeUndefined();
     const after = await owner.call<Exported>("project_export", { projectId: receipt.id });
     for (const transfer of [after.folder, ...Object.values(after.downloads)]) await owner.cancel(transfer.transferId).catch(() => {});
     expect(after.sourcesAhead).toBe(true);

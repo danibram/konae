@@ -66,6 +66,8 @@ pub struct Settings {
     pub modules: std::collections::BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub directories: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub source_encodings: crate::sources::SourceEncodings,
     #[serde(default)]
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +167,7 @@ impl Settings {
                 modules
             },
             directories: Vec::new(),
+            source_encodings: Default::default(),
             updated_at: 0,
             released: None,
         };

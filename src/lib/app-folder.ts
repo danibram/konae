@@ -1,4 +1,4 @@
-import { functionsBuildSupport } from "../kernel/functions";
+import appBuildSupportSource from "./app-build-support";
 
 
 
@@ -14,14 +14,13 @@ import { functionsBuildSupport } from "../kernel/functions";
 import { generateActionContract, renderActionContractMarkdown, type ContractAction } from "./action-contract";
 import { ACTION_TYPES_FILE, renderActionTypes } from "./action-types";
 import { renderFunctionContextTypes } from "./action-types";
+import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientTypes } from "./function-client";
 import { parseFunctions } from "../kernel/functions";
 import { actionsModuleBody } from "../sdk/functions";
 import type { PackageComponentName } from "./portable-package";
 import { readTar } from "./tar";
 import { version } from "../../package.json";
 import { sdkContract } from "../sdk/contract";
-import { sdkRequired } from "./module-use";
-import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientTypes, renderFunctionClientRuntime } from "./function-client";
 import { appTypeScriptConfig } from "./typecheck-app.mjs";
 
 export type FolderEntry = { path: string; contents: string | Uint8Array };
@@ -39,6 +38,8 @@ export type AppSettings = {
   contactEmail?: string;
   modules?: Record<string, { on: boolean; [option: string]: unknown }>;
 
+  directories?: string[];
+  sourceEncodings?: Record<string, "base64">;
   kernel: string;
 
   manifest: Record<string, unknown>;
@@ -99,22 +100,41 @@ function secretNames(actions: ContractAction[]): string[] {
   return [...names].sort();
 }
 
-export function generatedFiles(input: { settings: AppSettings; actionsSource: string; schemaSource: string; functionsSource?: string; actionsModuleSource?: string; runtime: string; staticArtifact: string; localBuilder: string; typecheckApp: string; nodeCompat: string; nodeCompatProviders: string; parserSource: string; parserLicense: string; hasFunctions?: boolean }): FolderEntry[] {
+type BuildResources = {
+  actionsModuleSource?: string;
+  runtime: string;
+  staticArtifact: string;
+  localBuilder: string;
+  typecheckApp: string;
+  nodeCompat: string;
+  nodeCompatProviders: string;
+  parserSource: string;
+  parserLicense: string;
+};
+
+export function generatedFiles(input: BuildResources & { settings: AppSettings; actionsSource: string; schemaSource: string; functionsSource?: string; hasFunctions?: boolean }): FolderEntry[] {
   const { settings } = input;
   const { contract } = generateActionContract({ actionsSource: input.actionsSource, schemaSource: input.schemaSource, project: { id: settings.id, name: settings.name } });
   const functions = input.functionsSource === undefined ? undefined : parseFunctions(input.functionsSource);
+  const hasFunctions = Boolean(functions) || input.hasFunctions === true;
   return [
-    { path: "compose.yaml", contents: composeFile(settings, Boolean(functions)) },
-    { path: ".env.example", contents: envExample(settings, Boolean(functions)) },
+    { path: "compose.yaml", contents: composeFile(settings, hasFunctions) },
+    { path: ".env.example", contents: envExample(settings, hasFunctions) },
     { path: ".gitignore", contents: gitignore },
-    { path: "AGENTS.md", contents: agentsGuide(settings, secretNames(contract.actions), Boolean(functions)) },
+    { path: "AGENTS.md", contents: agentsGuide(settings, secretNames(contract.actions), hasFunctions) },
     { path: "action-contract.md", contents: renderActionContractMarkdown(contract) },
     { path: ACTION_TYPES_FILE, contents: renderActionTypes(contract) },
     ...(functions ? [{ path: FUNCTION_CLIENT_TYPES_FILE, contents: renderFunctionClientTypes(functions) }] : []),
     ...(functions ? [{ path: "functions.d.ts", contents: renderFunctionContextTypes(contract, functions) }] : []),
     { path: "package.json", contents: packageManifest(settings) },
     { path: "tsconfig.json", contents: tsconfig },
-    { path: "scripts/build.mjs", contents: buildScript.replace("__ACTIONS_MODULE_SOURCE__", JSON.stringify(input.actionsModuleSource ?? actionsModuleBody())) },
+    ...generatedBuilderFiles(input),
+  ];
+}
+
+export function generatedBuilderFiles(input: BuildResources): FolderEntry[] {
+  return [
+    { path: "scripts/build.mjs", contents: generatedBuildScript(input.actionsModuleSource) },
     { path: "scripts/typecheck-app.mjs", contents: input.typecheckApp },
     { path: "scripts/static-artifact.mjs", contents: input.staticArtifact },
     { path: "scripts/local-builder.mjs", contents: input.localBuilder },
@@ -280,112 +300,32 @@ Add \`--app ${settings.id}\` when the Kernel serves more than one app.
 
 
 
-const buildScript = `import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+export function generatedBuildScript(actionsModuleSource = actionsModuleBody()): string {
+  return `import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appEntry, assembleStaticArtifact } from './static-artifact.mjs';
-import { bundleModule, bundleFunctions } from './local-builder.mjs';
-import { checkAppTypes, needsTypeCheck } from './typecheck-app.mjs';
-import { createHash } from 'node:crypto';
+import { buildStandardPages, bundleFunctions } from './local-builder.mjs';
+import { checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck } from './typecheck-app.mjs';
 
-const sdkRequired = ${sdkRequired.toString()};
-${functionsBuildSupport()}
-const renderFunctionClientRuntime = ${renderFunctionClientRuntime.toString()};
-const renderFunctionClientTypes = ${renderFunctionClientTypes.toString()};
-
+const require = createRequire(import.meta.url);
+${appBuildSupportSource}
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const app = path.join(root, 'app');
-const dist = path.join(root, 'dist');
-const development = process.argv.includes('--dev');
-const settings = JSON.parse(await readFile(path.join(root, 'konae.json'), 'utf8'));
-const runtime = await readFile(path.join(root, 'scripts/runtime.js'), 'utf8');
-const actionsModuleSource = __ACTIONS_MODULE_SOURCE__;
-const paths = await walk('');
-const sources = await Promise.all(paths.map(async (file) => [file, await readFile(path.join(app, file), 'utf8').catch(() => '')]));
-const actionsSource = await readFile(path.join(app, 'actions.json'), 'utf8').catch(() => '');
-const schemaSource = await readFile(path.join(app, 'schema.sql'), 'utf8').catch(() => '');
-const functionSources = Object.fromEntries(sources);
-const functions = parseFunctionSources(functionSources['functions.json'], functionSources['crons.json']);
-const actions = JSON.parse(actionsSource || '{"actions":{}}').actions ?? {};
-const functionContext = { files: paths, modules: withCronModules(functions, settings.modules, actions), actions };
-const pageRuntime = renderFunctionClientRuntime(runtime, functions);
-const sdk = pageRuntime !== runtime || sdkRequired(functionContext.modules, functionSources, settings.visibility);
-if (functions) validateFunctions(functions, functionContext);
-if (functions) validateFunctionSources(functions, functionSources);
-const functionEntries = Object.values(functions?.functions ?? {}).map(({ entry }) => entry);
-const clientTypes = path.join(root, '${FUNCTION_CLIENT_TYPES_FILE}');
-if (functions || await readFile(clientTypes, 'utf8').catch(() => undefined) !== undefined) {
-  await writeFile(clientTypes, renderFunctionClientTypes(functions));
-}
-if (needsTypeCheck(paths, functionEntries)) typecheck(functionEntries);
-const artifact = await assembleStaticArtifact({
-  paths,
-  read: async (file) => {
-    const bytes = await readFile(path.join(app, file));
-    try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return new Uint8Array(bytes); }
+await appBuildSupport.runGeneratedBuild(root, {
+  development: process.argv.includes('--dev'),
+  pagesOnly: process.argv.includes('--pages-only'),
+  privateOutput: process.env.KONAE_PRIVATE_BUILD_OUTPUT === '1',
+  runtime: await readFile(path.join(root, 'scripts/runtime.js'), 'utf8'),
+  actionsModuleSource: ${JSON.stringify(actionsModuleSource)},
+  tools: {
+    buildStandardPages, bundleFunctions, appEntry, assembleStaticArtifact, checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck,
+    loadTypeScript: () => {
+      try { return require('typescript'); }
+      catch { throw new Error('app/ holds TypeScript, and the build checks its types with the typescript package, which is not installed. Run npm install, then build again.'); }
+    },
   },
-  compile: async () => {
-    const entry = appEntry(paths);
-    const { script, styles } = entry === null ? { script: '', styles: '' } : await bundleModule(app, entry, development);
-    const sourceStyles = paths.includes('styles.css') ? await readFile(path.join(app, 'styles.css'), 'utf8') : '';
-    return { script, styles: [sourceStyles, styles].filter(Boolean).join('\\n') };
-  },
-  bundle: (relative) => bundleModule(app, relative, development),
-  runtime: pageRuntime,
-  sdk,
-  routing: settings.manifest?.routing,
-  warn: (message) => console.warn('Warning: ' + message),
 });
-let serverArtifact;
-if (functions && Object.keys(functions.functions).length) {
-  validateFunctions(functions, { ...functionContext, staticPaths: Object.keys(artifact.files) });
-  serverArtifact = await bundleFunctions(app, functions, null, development, actionsModuleSource);
-  validateServerArtifact(functions, serverArtifact);
-}
-const server = path.join(root, 'server');
-await rm(server, { recursive: true, force: true });
-if (serverArtifact) {
-  await mkdir(server, { recursive: true });
-  const hashes = {};
-  for (const [name, bundle] of Object.entries(serverArtifact.bundles)) {
-    hashes[name] = createHash('sha256').update(bundle).digest('hex');
-    await writeFile(path.join(server, name + '.mjs'), bundle);
-  }
-  await writeFile(path.join(server, 'manifest.json'), JSON.stringify({ version: 1, abi: 'konae-functions/1', manifest: functions, hashes }, null, 2));
-}
-await rm(dist, { recursive: true, force: true });
-for (const [file, contents] of Object.entries(artifact.files)) {
-  const target = path.join(dist, file);
-  await mkdir(path.dirname(target), { recursive: true });
-  await writeFile(target, artifact.encodings?.[file] === 'base64' ? Buffer.from(contents, 'base64') : contents);
-}
 console.log('Built dist/');
-
-function typecheck(functionEntries) {
-  let ts;
-  try { ts = createRequire(import.meta.url)('typescript'); }
-  catch { throw new Error('app/ holds TypeScript, and the build checks its types with the typescript package, which is not installed. Run npm install, then build again.'); }
-  const diagnostics = checkAppTypes(ts, root, functionEntries);
-  if (diagnostics.length > 0) {
-    console.error(ts.formatDiagnostics(diagnostics, {
-      getCurrentDirectory: ts.sys.getCurrentDirectory,
-      getCanonicalFileName: (file) => file,
-      getNewLine: () => ts.sys.newLine,
-    }));
-    console.error('The type check failed, so dist/ is unchanged. Fix the errors above. A call to miniapp.actions.call must match an action in actions.d.ts, which konae dev and konae contract write from app/actions.json.');
-    process.exit(1);
-  }
-}
-
-async function walk(prefix) {
-  const result = [];
-  for (const entry of await readdir(path.join(app, prefix), { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-    const relative = prefix ? prefix + '/' + entry.name : entry.name;
-    if (entry.isDirectory()) result.push(...await walk(relative));
-    else if (entry.isFile()) result.push(relative);
-  }
-  return result;
-}
 `;
+}

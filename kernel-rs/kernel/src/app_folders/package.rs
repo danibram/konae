@@ -636,7 +636,7 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
             let size = file.metadata()?.len();
             (Box::new(file), size)
         };
-        output.write_all(&path_header(&relative, size)?)?;
+        write_path_header(&mut output, &relative, size)?;
         let copied = std::io::copy(&mut input, &mut output)?;
         ensure!(copied == size, "{relative} changed during the export.");
         output.write_all(&vec![0; tar_padding(size)])?;
@@ -649,22 +649,33 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
     Ok(())
 }
 
-fn path_header(path: &str, size: u64) -> Result<[u8; 512]> {
+fn write_path_header(output: &mut impl Write, path: &str, size: u64) -> Result<()> {
     if path.len() <= 100 {
-        return Ok(tar_header(path, size));
+        output.write_all(&tar_header(path, size))?;
+        return Ok(());
     }
-    let split = path
-        .char_indices()
-        .filter(|(index, c)| *c == '/' && *index <= 155 && path.len() - index - 1 <= 100)
-        .map(|(index, _)| index)
-        .next()
-        .with_context(|| format!("{path} is too long for the export archive."))?;
-    let mut header = tar_header(&path[split + 1..], size);
-    header[345..345 + split].copy_from_slice(&path.as_bytes()[..split]);
-    header[148..156].fill(b' ');
-    let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
-    header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
-    Ok(header)
+    if let Some((split, _)) = path
+        .match_indices('/')
+        .find(|(index, _)| *index <= 155 && path.len() - index - 1 <= 100)
+    {
+        output.write_all(&tar_entry_header(&path[split + 1..], &path[..split], size, b'0'))?;
+        return Ok(());
+    }
+    let field = format!(" path={path}\n");
+    let mut length = field.len() + 1;
+    loop {
+        let next = field.len() + length.to_string().len();
+        if length == next {
+            break;
+        }
+        length = next;
+    }
+    let record = format!("{length}{field}");
+    output.write_all(&tar_entry_header("PaxHeaders/path", "", length as u64, b'x'))?;
+    output.write_all(record.as_bytes())?;
+    output.write_all(&vec![0; tar_padding(length as u64)])?;
+    output.write_all(&tar_header("PaxFile", size))?;
+    Ok(())
 }
 
 fn tar_padding(size: u64) -> usize {
@@ -672,8 +683,13 @@ fn tar_padding(size: u64) -> usize {
 }
 
 fn tar_header(name: &str, size: u64) -> [u8; 512] {
+    tar_entry_header(name, "", size, b'0')
+}
+
+fn tar_entry_header(name: &str, prefix: &str, size: u64, kind: u8) -> [u8; 512] {
     let mut header = [0u8; 512];
     header[..name.len()].copy_from_slice(name.as_bytes());
+    header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
     let mut octal = |range: std::ops::Range<usize>, value: u64| {
         let width = range.len() - 1;
         header[range].copy_from_slice(format!("{value:0width$o}\0").as_bytes());
@@ -684,7 +700,7 @@ fn tar_header(name: &str, size: u64) -> [u8; 512] {
     octal(124..136, size);
     octal(136..148, 0);
     header[148..156].fill(b' ');
-    header[156] = b'0';
+    header[156] = kind;
     header[257..263].copy_from_slice(b"ustar\0");
     header[263..265].copy_from_slice(b"00");
     let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();

@@ -17,6 +17,16 @@ describe("source files", () => {
     expect(textFiles(source)).toEqual({ "index.html": "<main></main>", "site.webmanifest": "﻿{}" });
   });
 
+  test("declared binary paths keep their encoding when the bytes are valid UTF-8 or empty", () => {
+    const source = sourceFilesFrom([
+      ["utf8.bin", encoder.encode("é")], ["empty.bin", new Uint8Array()], ["empty.txt", new Uint8Array()],
+    ], { "utf8.bin": "base64", "empty.bin": "base64", "deleted.bin": "base64" });
+    expect(source).toEqual({
+      files: { "utf8.bin": "w6k=", "empty.bin": "", "empty.txt": "" },
+      encodings: { "utf8.bin": "base64", "empty.bin": "base64" },
+    });
+  });
+
   test("sources that are all text have no encodings", () => {
     expect(sourceFilesFrom([["index.html", encoder.encode("<main></main>")]])).toEqual({ files: { "index.html": "<main></main>" } });
   });

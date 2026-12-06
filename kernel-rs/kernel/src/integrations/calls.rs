@@ -2192,6 +2192,7 @@ mod tests {
         let rules = crate::domain::Rules {
             suffix: file["rules"]["suffix"].as_str().unwrap().to_owned(),
             installation_hosts: hosts.iter().map(|host| host.as_str().unwrap().to_owned()).collect(),
+            reserved_namespace: None,
         };
         let cases = file["cases"].as_array().unwrap();
         assert!(cases.len() >= 20);
