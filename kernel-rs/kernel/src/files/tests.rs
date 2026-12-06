@@ -625,3 +625,22 @@ async fn ftps_journal_recovery(s3: bool) {
     assert!(find_file_metadata(&state, &deployment.id, &file_id).await.unwrap().is_none());
     let _ = tokio::fs::remove_dir_all(root).await;
 }
+
+#[tokio::test]
+async fn assigning_folders_preserves_file_identity_and_access() {
+    let root = std::env::temp_dir().join(format!("konae-place-{}", Uuid::new_v4()));
+    let (state, _) = login_on(&root, "private", false).await;
+    let deployment = state.deployments.read().await.values().next().unwrap().clone();
+    let id = Uuid::new_v4().to_string();
+    let directory = crate::layout::files(&root, &deployment.id);
+    std::fs::create_dir_all(&directory).unwrap();
+    let before = json!({"id": id, "name":"report.pdf","ownerOnly":true,"ownerId":"author","size":9,"visibility":"private"});
+    std::fs::write(directory.join("index.json"), json!([before.clone()]).to_string()).unwrap();
+    let paths = [(id,"patient/42/log/7/report.pdf".to_string())].into_iter().collect();
+    assert_eq!(apply_placement_folders(&state,&deployment.id,&paths).await.unwrap(),1);
+    assert_eq!(apply_placement_folders(&state,&deployment.id,&paths).await.unwrap(),0);
+    let mut after = index::read_file_index(&directory).await.unwrap().remove(0);
+    assert_eq!(after.as_object_mut().unwrap().remove("folder").unwrap(), "patient/42/log/7");
+    assert_eq!(after,before);
+    std::fs::remove_dir_all(root).unwrap();
+}
