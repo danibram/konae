@@ -171,6 +171,15 @@ describe("source observation", () => {
 });
 
 describe("pinned recovered source saves", () => {
+  test("a delta includes the initial settings selected for the reviewed candidate", () => {
+    const previous = project({ "index.html": "old" });
+    const initialSettings = { signupPolicy: { mode: "invitation" as const, allowlist: [] } };
+    const candidate = { ...project({ "index.html": "new" }), initialSettings };
+    expect(sourceSavePayload(previous, candidate, 5, 5, true)).toMatchObject({
+      format: "delta", metadata: { initialSettings }, files: { "index.html": "new" },
+    });
+  });
+
   test("uses a delta only when its base is the pinned source revision", () => {
     const previous = project({ "index.html": "old", "gone.js": "remove" });
     const candidate = project({ "index.html": "new" });

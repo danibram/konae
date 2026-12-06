@@ -87,6 +87,7 @@ async fn cleanup_release_uploads(
         )?
     };
 
+    if release_id.is_empty() { return Ok(()); }
     let mut ids: Vec<String> = serde_json::from_str(&recorded_ids)?;
     if ids.is_empty() {
         ids = release_upload_ids(state, principal, &release_id, sources_id.as_deref()).await?;
@@ -238,20 +239,132 @@ pub(crate) async fn export(
     .await
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Review {
+    build_ref: String,
+    candidate_digest: String,
+    artifact_digest: String,
+    input_digest: String,
+    activation_context: String,
+}
+
+struct ReviewedRelease {
+    input: DeployInput,
+    review: Review,
+    expires_at: u64,
+}
+
+fn publish_from_folder(input: &DeployInput) -> bool {
+    input.initial_package.as_ref().is_some_and(|package| {
+        input.initial_released.is_some()
+            || package.manifest.artifact_version.is_some()
+            || package.manifest.published_revision > 0
+    })
+}
+
+const NEEDS_REVIEW: &str = "This installation requires a reviewed buildRef to publish new sources.";
+
+async fn checked_build(
+    state: &Konae,
+    owner: &Owner,
+    project: &str,
+    build_ref: &str,
+    candidate_digest: &str,
+    artifact_digest: &str,
+) -> Result<ReviewedRelease> {
+    anyhow::ensure!(crate::builds::managed(), "Managed publication is disabled.");
+    let build = crate::builds::artifacts::resolve(state, &owner.id, project, build_ref).await?;
+    anyhow::ensure!(build.expires_at > now_ms(), "Build reference expired.");
+    anyhow::ensure!(build.project["id"] == project, "Build belongs to another project.");
+    anyhow::ensure!(build.candidate_digest == candidate_digest, "The reviewed candidate differs from the build.");
+    anyhow::ensure!(build.artifact_digest == artifact_digest, "The reviewed artifact digest differs from the build.");
+    let modules = crate::builds::modules(state, project).await?;
+    anyhow::ensure!(build.modules == modules, "App module settings changed. Build and review the candidate again.");
+    let current_digest = super::build_identity::candidate_digest(&owner.id, &build.project, &modules)?;
+    anyhow::ensure!(current_digest == candidate_digest, "The candidate no longer matches the frozen build.");
+    crate::builds::check_current_profile(state, candidate_digest, &build.project, &build.input_digest)?;
+    let (revision, saved) = super::sources::saved_candidate(state, owner, project)?;
+    if revision != build.base_revision
+        && !(build.base_revision.checked_add(1) == Some(revision) && saved.as_deref() == Some(candidate_digest))
+    {
+        return Err(source_revision_refusal(build.base_revision));
+    }
+    let deployment = find_project_deployment(&*state.deployments.read().await, project);
+    let activation_context = digest(&serde_json::to_vec(&deployment.as_ref().map(|d| {
+        json!({"artifactVersion":d.artifact_version,"hostname":d.hostname,"contactEmail":d.contact_email,"manifest":d.manifest})
+    }))?);
+    let initial = &build.project["initialSettings"];
+    anyhow::ensure!(initial.is_null() || deployment.is_none(),
+        "Initial settings belong to a first release.");
+    let input = kernel::functions::parse_deploy_input(json!({
+        "project": build.project,
+        "visibility": build.project["manifest"]["visibility"],
+        "artifact": build.artifact,
+        "serverArtifact": build.server_artifact,
+        "initialModules": initial["modules"],
+        "initialSignupPolicy": initial["signupPolicy"],
+        "initialSignInMethods": initial["signInMethods"],
+        "contactEmail": initial["contactEmail"],
+    }))?;
+    Ok(ReviewedRelease {
+        input,
+        expires_at: build.expires_at,
+        review: Review {
+            build_ref: build_ref.to_owned(), candidate_digest: build.candidate_digest,
+            artifact_digest: build.artifact_digest, input_digest: build.input_digest, activation_context,
+        },
+    })
+}
+
+pub(crate) async fn reviewed_input(
+    state: &Konae, owner: &Owner, project: &str, build_ref: &str,
+    candidate_digest: &str, artifact_digest: &str,
+) -> Result<(DeployInput, u64)> {
+    let scope = ["read", "write", "publish"].into_iter()
+        .find(|scope| owner.scopes.iter().any(|grant| grant == scope))
+        .context("Permission denied for build review.")?;
+    mcp::owned_project(state, owner, project, scope)?;
+    let reviewed = checked_build(state, owner, project, build_ref, candidate_digest, artifact_digest).await?;
+    Ok((reviewed.input, reviewed.expires_at))
+}
+
 pub(crate) async fn plan(
     state: &Konae,
     owner: &Owner,
     principal: &str,
     a: &Value,
 ) -> Result<Value> {
-    let transfer_id = a["transferId"].as_str().unwrap();
+    let transfer = a["transferId"].as_str();
     let sources_id = a["sourcesTransferId"].as_str();
-    let input = release_input(state, principal, transfer_id, sources_id, None).await?;
-    let artifact_sha256 =
-        transfers::transfer(state, principal, &json!({"transferId": transfer_id}))?["sha256"]
-            .clone();
-    let _guard = kernel::AppLock::Project.acquire(state, &input.project.id, true).await;
-    let (_, revision) = mcp::owned_project(state, owner, &input.project.id, "publish")?;
+    let managed = a.get("buildRef").is_some();
+    let project = if managed {
+        anyhow::ensure!(transfer.is_none() && sources_id.is_none(), "A reviewed release takes only its build reference.");
+        a["projectId"].as_str().context("A reviewed release needs projectId.")?.to_owned()
+    } else {
+        anyhow::ensure!(["projectId", "candidateDigest", "reviewedArtifactDigest"].iter().all(|key| a.get(key).is_none()),
+            "A reviewed release needs buildRef.");
+        let id = transfer.context("A release needs a buildRef or completed transferId.")?;
+        transfers::transfer(state, principal, &json!({"transferId":id}))?["projectId"]
+            .as_str().context("Release upload needs a project.")?.to_owned()
+    };
+    mcp::owned_project(state, owner, &project, "publish")?;
+    let _guard = kernel::AppLock::Project.acquire(state, &project, true).await;
+    let (_, revision) = mcp::owned_project(state, owner, &project, "publish")?;
+    let (input, review, expires, artifact_sha256) = if let Some(id) = transfer {
+        let input = release_input(state, principal, id, sources_id, None).await?;
+        anyhow::ensure!(!crate::builds::managed() || publish_from_folder(&input), NEEDS_REVIEW);
+        let sha = transfers::transfer(state, principal, &json!({"transferId":id}))?["sha256"].clone();
+        (input, None, now_ms() + 900_000, sha)
+    } else {
+        let build = checked_build(
+            state, owner, &project, a["buildRef"].as_str().context("A reviewed release needs buildRef.")?,
+            a["candidateDigest"].as_str().context("A reviewed release needs candidateDigest.")?,
+            a["reviewedArtifactDigest"].as_str().context("A reviewed release needs reviewedArtifactDigest.")?,
+        ).await?;
+        let sha = json!(build.review.artifact_digest);
+        (build.input, Some(build.review), build.expires_at.min(now_ms() + 900_000), sha)
+    };
     let package_id = input.initial_package.as_ref().map(|package| package.manifest.package_id.as_str());
     if let Some(package_id) = package_id
         && let Some(replay) = confirmed_package_plan(state, owner, &input.project.id, package_id)?
@@ -266,7 +379,7 @@ pub(crate) async fn plan(
     let has_deployment =
         find_project_deployment(&*state.deployments.read().await, &input.project.id).is_some();
     let observed = a["observedSourcesRevision"].as_u64();
-    if (has_deployment || source_revision > 0) && observed != Some(source_revision) {
+    if (managed || has_deployment || source_revision > 0) && observed != Some(source_revision) {
         return Err(source_revision_refusal(observed.unwrap_or(0)));
     }
     if let Some(package) = input.initial_package.as_ref() {
@@ -287,32 +400,47 @@ pub(crate) async fn plan(
         .as_deref()
         .map(|hostname| deployment_url(&state.public_origin, hostname));
     let id = Uuid::new_v4().to_string();
-    let expires = now_ms() + 900_000;
-
-    let cleanup_uploads = release_upload_ids(state, principal, transfer_id, sources_id).await?;
+    anyhow::ensure!(expires > now_ms(), "Build reference expired.");
+    let cleanup_uploads = match transfer {
+        Some(id) => release_upload_ids(state, principal, id, sources_id).await?,
+        None => Vec::new(),
+    };
+    let review_json = review.as_ref().map(serde_json::to_string).transpose()?;
     store(state)?.execute(
-        "INSERT INTO plans(id,owner,project,revision,transfer,expires,sources,source_revision,cleanup_uploads,package_id)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-        params![id, owner.id, input.project.id, revision, transfer_id, expires, sources_id, source_revision, serde_json::to_string(&cleanup_uploads)?, package_id],
+        "INSERT INTO plans(id,owner,project,revision,transfer,expires,sources,source_revision,cleanup_uploads,package_id,reviewed_build,managed_policy)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        params![id, owner.id, input.project.id, revision, transfer.unwrap_or(""), expires, sources_id, source_revision, serde_json::to_string(&cleanup_uploads)?, package_id, review_json, crate::builds::managed()],
     )?;
-    Ok(
-        json!({"planId":id,"projectId":input.project.id,"expectedRevision":revision,"expectedSourcesRevision":source_revision,"artifactSha256":artifact_sha256,"visibility":input.visibility,"expiresAt":expires,"schema":schema.to_json(),"hostname":hostname,"url":url,"firstRelease":first_release}),
-    )
+    let mut plan = json!({"planId":id,"projectId":input.project.id,"expectedRevision":revision,"expectedSourcesRevision":source_revision,"artifactSha256":artifact_sha256,"visibility":input.visibility,"expiresAt":expires,"schema":schema.to_json(),"hostname":hostname,"url":url,"firstRelease":first_release});
+    if let Some(review) = review { review.identify(&mut plan); }
+    Ok(plan)
+}
+
+impl Review {
+    fn identify(&self, value: &mut Value) {
+        value["buildRef"] = json!(self.build_ref);
+        value["candidateDigest"] = json!(self.candidate_digest);
+        value["inputDigest"] = json!(self.input_digest);
+        value["artifactDigest"] = json!(self.artifact_digest);
+    }
 }
 
 pub(crate) async fn read_receipt(state: &Konae, owner: &Owner, project: &str, plan: &str) -> Result<Value> {
     owner.require("read", Some(project))?;
     let _publication = kernel::AppLock::Project.acquire(state, project, false).await;
     let db = store(state)?;
-    let (source_revision, receipt): (u64, Option<String>) = db.query_row(
-        "SELECT plans.source_revision, plans.receipt
+    let (source_revision, receipt, review): (u64, Option<String>, Option<String>) = db.query_row(
+        "SELECT plans.source_revision, plans.receipt, plans.reviewed_build
          FROM plans JOIN projects ON projects.id=plans.project AND projects.owner=plans.owner
          WHERE plans.id=?1 AND plans.project=?2 AND plans.owner=?3",
         params![plan, project, owner.id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).optional()?.context("Release plan not found or access denied.")?;
     db.verify_read()?;
-    let receipt: Option<Value> = receipt.as_deref().map(serde_json::from_str).transpose()?;
+    let mut receipt: Option<Value> = receipt.as_deref().map(serde_json::from_str).transpose()?;
+    if let (Some(receipt), Some(review)) = (&mut receipt, review) {
+        serde_json::from_str::<Review>(&review)?.identify(receipt);
+    }
     Ok(json!({
         "planId": plan,
         "projectId": project,
@@ -343,7 +471,7 @@ async fn apply_plan(
     confirmation: Option<&str>,
 ) -> Result<Value> {
     let plan = store(state)?.query_row(
-        "SELECT project, revision, transfer, expires, sources, source_revision
+        "SELECT project, revision, transfer, expires, sources, source_revision, reviewed_build, managed_policy
          FROM plans WHERE id=?1 AND owner=?2",
         params![id, owner.id],
         |r| Ok(ReleasePlan {
@@ -353,20 +481,26 @@ async fn apply_plan(
             expires: r.get(3)?,
             sources: r.get(4)?,
             source_revision: r.get(5)?,
+            review_json: r.get(6)?,
+            managed_policy: r.get(7)?,
         }),
     )?;
     mcp::owned_project(state, owner, &plan.project, "publish")?;
-    if let Some(deployment) = find_project_deployment(&*state.deployments.read().await, &plan.project) {
-        state.kernel.app_recovery.ensure_available(&deployment.id)?;
-    }
     let _guard = kernel::AppLock::Project.acquire(state, &plan.project, true).await;
     let (mut metadata, revision) = mcp::owned_project(state, owner, &plan.project, "publish")?;
     let receipt: Option<String> =
         store(state)?
             .query_row("SELECT receipt FROM plans WHERE id=?1", [id], |r| r.get(0))?;
+    let review: Option<Review> = plan.review_json.as_deref().map(serde_json::from_str).transpose()?;
     if let Some(receipt) = receipt {
-        return Ok(serde_json::from_str(&receipt)?);
+        let mut receipt = serde_json::from_str(&receipt)?;
+        if let Some(review) = review { review.identify(&mut receipt); }
+        return Ok(receipt);
     }
+    if let Some(deployment) = find_project_deployment(&*state.deployments.read().await, &plan.project) {
+        state.kernel.app_recovery.ensure_available(&deployment.id)?;
+    }
+    anyhow::ensure!(plan.managed_policy == crate::builds::managed(), "Publication policy changed. Create a new release plan.");
     anyhow::ensure!(plan.expires > now_ms(), "Release plan expired.");
     anyhow::ensure!(
         revision == plan.revision,
@@ -376,7 +510,16 @@ async fn apply_plan(
     if source_revision != plan.source_revision {
         return Err(source_revision_refusal(plan.source_revision));
     }
-    let mut input = release_input(state, principal, &plan.transfer, plan.sources.as_deref(), None).await?;
+    let mut input = if let Some(review) = &review {
+        let build = checked_build(state, owner, &plan.project, &review.build_ref, &review.candidate_digest, &review.artifact_digest).await?;
+        anyhow::ensure!(build.review.input_digest == review.input_digest, "Build inputs changed. Review the build again.");
+        anyhow::ensure!(build.review.activation_context == review.activation_context, "Deployment settings changed. Create a new release plan.");
+        build.input
+    } else {
+        let input = release_input(state, principal, &plan.transfer, plan.sources.as_deref(), None).await?;
+        anyhow::ensure!(!crate::builds::managed() || publish_from_folder(&input), NEEDS_REVIEW);
+        input
+    };
     anyhow::ensure!(input.project.id == plan.project, "Artifact belongs to another project.");
 
     input.contact_email = contact_email(state, owner, &plan.project, input.contact_email.as_deref()).await?;
@@ -391,7 +534,9 @@ async fn apply_plan(
         sources_revision: source_revision,
         metadata,
     };
-    kernel::deployments::deploy_project(state, input, release).await
+    let mut receipt = kernel::deployments::deploy_project(state, input, release).await?;
+    if let Some(review) = review { review.identify(&mut receipt); }
+    Ok(receipt)
 }
 
 struct ReleasePlan {
@@ -401,6 +546,8 @@ struct ReleasePlan {
     expires: u64,
     sources: Option<String>,
     source_revision: u64,
+    review_json: Option<String>,
+    managed_policy: bool,
 }
 
 const IMPORT_REPLACE: &str = "replace must be sources, data or both.";
@@ -425,9 +572,8 @@ pub(crate) async fn import(
     principal: &str,
     a: &Value,
 ) -> Result<Value> {
-    crate::copies::Pending::through_catalogue(import_into_catalogue(state, owner, principal, a))
-        .await?
-        .into_answer()
+    let publication = Box::pin(import_into_catalogue(state, owner, principal, a));
+    crate::copies::Pending::through_catalogue(publication).await?.into_answer()
 }
 
 async fn import_into_catalogue(

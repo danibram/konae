@@ -1,0 +1,68 @@
+{
+  "project": {
+    "id": "app_rehearsal",
+    "name": "Ensayo",
+    "slug": "ensayo",
+    "files": {
+      "index.html": "<p>ó</p>",
+      "functions.json": "{\"version\":1,\"functions\":{\"ping\":{\"entry\":\"functions/ping.js\",\"mount\":\"/api/ping\",\"methods\":[\"GET\"],\"access\":\"authenticated\"}}}",
+      "functions/ping.js": "export function handle() { return {status:200,body:\"ok\"} }",
+      "public/😀.bin": "YWJj",
+      "package-lock.json": "{\"lockfileVersion\":3}",
+      "build/package-lock.json": "{ \"lockfileVersion\": 3 }",
+      "build.json": "{\"version\":1,\"files\":[\"package.json\",\"package-lock.json\"]}",
+      "build/package.json": "{\"scripts\":{\"build\":\"echo ok\"}}"
+    },
+    "encodings": {
+      "public/😀.bin": "base64"
+    },
+    "directories": [
+      "public",
+      "functions",
+      "é",
+      "empty"
+    ],
+    "manifest": {
+      "version": 1,
+      "visibility": "private",
+      "connects": [
+        "https://example.test"
+      ]
+    },
+    "updatedAt": 1,
+    "initialSettings": {
+      "signupPolicy": {
+        "mode": "invitation",
+        "allowlist": []
+      }
+    }
+  },
+  "scope": {
+    "ownerId": "fixture-owner",
+    "baseRevision": 4,
+    "modules": {
+      "files": {
+        "on": true,
+        "fileAccess": "app-users"
+      }
+    }
+  },
+  "profile": {
+    "mode": "production",
+    "recipeVersion": "1",
+    "installPolicy": {
+      "registry": "https://registry.npmjs.org",
+      "offlineHooks": true
+    },
+    "tools": {
+      "node": "545ea538461003efdc8c81c244531b003f6f26cfccf6c0073b3239fdedf49446",
+      "npm": "d79677188687e7b32b43de9d2365a1ff8ae6f1a9e3d494719be542394d99f7dd"
+    },
+    "imageDigest": "6105d6cc76af400325e94d588ce511be5bfdbb73b437dc51eca43917d7a43e3d",
+    "architecture": "arm64",
+    "libc": "glibc"
+  },
+  "sourceDigest": "41d8ceb04427ba81c7a13df00d594b6b0a0c085f0713ed73ab391d820787245d",
+  "candidateDigest": "33ee686064b580f4e1a9fa06308d0163e75abc0d46593d8ac5702771a1f18d8a",
+  "inputDigest": "c39b29a1c2b5603daa6a846233bd9e6913b009772b0743998356f8adeaa8814c"
+}

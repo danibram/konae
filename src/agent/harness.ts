@@ -16,7 +16,6 @@ import type {
   CapsuleValidator,
   CapsuleWorkspace,
   KonaeAgent,
-  LiveDatabase,
   LiveDatabaseExport,
   ValidationResult,
 } from "./contracts";
@@ -25,7 +24,7 @@ export type { AgentPlatformBinding, PlatformConfirmation, PublishOutcome } from 
 import { createCapsuleValidator, type ReleaseFacts, type SqlJsLoader } from "./gate";
 import { buildAuth, buildModel, createStreamFn } from "./providers";
 import { buildInitialUserMessage, buildSystemPrompt } from "./system-prompt";
-import { createCapsuleTools, readLiveDatabase, readValidationFacts, type CapsuleToolHooks, type PreviewFailureReport } from "./tools";
+import { capsuleToolCandidate, createCapsuleTools, validateCapsuleCandidate, type CapsuleToolHooks, type PreviewFailureReport } from "./tools";
 
 export type KonaeAgentHandle = KonaeAgent & {
   configure(config: AgentSessionConfig): void;
@@ -42,6 +41,7 @@ export type KonaeAgentHandle = KonaeAgent & {
 export { createDurableKonaeAgent, openDurableHistory, openLocalDurableEngine, SHARED_DURABLE_ACTIVATION } from "./durable-engine";
 
 export type KonaeAgentOptions = {
+  managedBuild?: CapsuleToolHooks["managedBuild"];
   platform?: AgentPlatformBinding;
   loadSql?: SqlJsLoader;
   models?: Models;
@@ -236,16 +236,21 @@ class KonaeAgentSession implements KonaeAgentHandle {
   }
 
 
-  private capsuleTools() {
-    return createCapsuleTools(this.workspace, this.validator, {
-      onValidated: (files, result) => this.recordValidation(files, result),
+  private toolHooks(): CapsuleToolHooks {
+    return {
+      managedBuild: this.options.managedBuild,
+      onValidated: (files, result, encodings) => this.recordValidation(files, result, encodings),
       liveDatabase: this.options.liveDatabase,
       previewErrors: this.options.previewErrors,
       previewTest: this.options.previewTest,
       releaseFacts: this.options.releaseFacts,
-      sourceFiles: this.options.sourceFiles,
+      sourceFiles: this.options.sourceFiles ?? (() => this.project),
       functionPreparation: this.options.functionPreparation,
-    });
+    };
+  }
+
+  private capsuleTools() {
+    return createCapsuleTools(this.workspace, this.validator, this.toolHooks());
   }
 
   private async toolsForRun(token: number) {
@@ -346,19 +351,20 @@ class KonaeAgentSession implements KonaeAgentHandle {
     }
   }
 
-  private recordValidation(files: CapsuleFiles, result: ValidationResult) {
-    this.validated = { signature: signatureOf(files), result };
+  private recordValidation(files: CapsuleFiles, result: ValidationResult, encodings?: MiniAppProject["encodings"]) {
+    this.validated = { signature: signatureOf(files, encodings), result };
     this.emit({ type: "validation", result });
   }
 
   private async runGate(token: number) {
     if (this.workspace.changedFiles().length === 0) return;
-    const signature = this.signature();
+    const hooks = this.toolHooks();
+    const candidate = capsuleToolCandidate(this.workspace, hooks);
+    const signature = signatureOf(candidate.files, candidate.encodings);
     const known = this.validated;
     if (known && known.signature === signature && !known.retry) return;
-    const files = this.workspace.serialize().files;
     try {
-      const result = await this.validator.validate(files, await this.liveDatabase(), await readValidationFacts({ releaseFacts: this.options.releaseFacts, sourceFiles: this.options.sourceFiles }));
+      const result = await validateCapsuleCandidate(this.validator, candidate.files, hooks, candidate.encodings);
       if (!this.stillCurrent(token, signature)) return;
       this.validated = { signature, result };
       this.emit({ type: "validation", result });
@@ -376,16 +382,13 @@ class KonaeAgentSession implements KonaeAgentHandle {
     return token === this.runToken && signature === this.signature();
   }
 
-  private liveDatabase(): Promise<LiveDatabase> {
-    return readLiveDatabase({ liveDatabase: this.options.liveDatabase });
-  }
-
   private currentValidation(): ValidationResult | null {
     return this.validated && this.validated.signature === this.signature() ? this.validated.result : null;
   }
 
   private signature(): string {
-    return signatureOf(this.workspace.files);
+    const { files, encodings } = capsuleToolCandidate(this.workspace, this.toolHooks());
+    return signatureOf(files, encodings);
   }
 
   private report(message: string) {
@@ -462,8 +465,8 @@ function systemPromptFor(project: MiniAppProject, config: AgentSessionConfig): s
   return append ? `${buildSystemPrompt(project)}\n\n# Project instructions\n\n${append}` : buildSystemPrompt(project);
 }
 
-function signatureOf(files: CapsuleFiles): string {
-  return JSON.stringify(Object.keys(files).sort().map((file) => [file, files[file]]));
+function signatureOf(files: CapsuleFiles, encodings?: MiniAppProject["encodings"]): string {
+  return JSON.stringify(Object.keys(files).sort().map((file) => [file, files[file], encodings?.[file]]));
 }
 
 function sameFiles(left: CapsuleFiles, right: CapsuleFiles): boolean {

@@ -24,6 +24,7 @@ use kernel::auth::{AuthError, AuthService};
 #[cfg(test)]
 use kernel::limits::Guards;
 
+mod builds;
 mod conversations;
 mod database;
 mod editor;
@@ -41,6 +42,13 @@ async fn main() -> Result<()> {
         std::process::exit(1);
     }
     let command = std::env::args().nth(1);
+    if command.as_deref() == Some("build-review-serve") {
+        return projects::build_review::serve().await;
+    }
+    if command.as_deref() == Some("build-worker") {
+        let root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
+        return builds::worker::run(&root).await;
+    }
     let _offline = if command.as_deref().is_some_and(|name| name.starts_with("owner-")) {
         let root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
         Some(kernel::installation::database::offline(&root).await?)
@@ -73,8 +81,10 @@ async fn main() -> Result<()> {
 
     let audit = mcp::runtime_audit(startup.data_root.clone());
     let mut running = kernel::start_locked(&startup, lock, installation, &setup_key, mcp_origin.into_iter().collect(), Some(audit)).await?;
+    let reviews = projects::build_review::Reviews::configure(&mut running.state).await;
     let konae = Konae {
         kernel: running.state.clone(),
+        reviews,
         setup_key,
         editor: editor.clone(),
     };
@@ -88,7 +98,8 @@ async fn main() -> Result<()> {
     if editor.is_some() {
         println!("Serving the editor at {}", running.state.public_origin);
     }
-    let service = with_editor(kernel::stack(running.state.clone(), owner_routes(konae)), editor);
+    let service = with_editor(kernel::stack(running.state.clone(), owner_routes(konae.clone())), editor);
+    let service = projects::build_review::route(konae, service);
     axum::serve(listener, axum::ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(service))
         .with_graceful_shutdown(kernel::shutdown_signal())
         .await?;

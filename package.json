@@ -47,12 +47,15 @@
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
     "@konae/pi-ai-durable": "npm:@earendil-works/pi-ai@1.5.2",
     "esbuild-wasm": "0.25.12",
+    "fflate": "0.8.2",
     "jsonc-parser": "3.3.1",
     "lucide-react": "^0.468.0",
     "marked": "18.2.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "sql.js": "^1.12.0"
+    "semver": "6.3.1",
+    "sql.js": "^1.12.0",
+    "unkernel": "0.3.0-261130-3ef745b"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
@@ -65,7 +68,7 @@
     "events": "3.3.0",
     "playwright": "1.62.1",
     "readable-stream": "4.7.0",
-    "typescript": "^5.7.2",
+    "typescript": "5.9.3",
     "unenv": "2.0.0-rc.20",
     "vite": "^6.0.5"
   }
