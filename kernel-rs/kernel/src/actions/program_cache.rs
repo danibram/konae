@@ -19,52 +19,113 @@ impl CachedProgram {
 }
 
 const MAX_ENTRIES: usize = 64;
-const MAX_SOURCE_BYTES: usize = 1024 * 1024;
-const MAX_PROGRAM_BYTES: usize = 64 * 1024;
 
-struct Entry {
+struct Entry<T> {
     data_root: PathBuf,
     deployment: String,
     revision: String,
     source: String,
-    program: Arc<CachedProgram>,
+    program: Arc<T>,
 }
 
-#[derive(Default)]
-struct Cache {
-    entries: VecDeque<Entry>,
+struct Cache<T> {
+    entries: VecDeque<Entry<T>>,
     source_bytes: usize,
+    max_source_bytes: usize,
+    max_program_bytes: usize,
 }
 
-fn cache() -> &'static Mutex<Cache> {
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    CACHE.get_or_init(Default::default)
+impl<T> Cache<T> {
+    fn new(max_source_bytes: usize, max_program_bytes: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            source_bytes: 0,
+            max_source_bytes,
+            max_program_bytes,
+        }
+    }
+
+    fn hit(&mut self, data_root: &std::path::Path, deployment: &Deployment) -> Option<Arc<T>> {
+        let index = self.entries.iter().position(|entry| {
+            entry.data_root == data_root
+                && entry.deployment == deployment.id
+                && entry.revision == deployment.artifact_version
+                && entry.source == deployment.actions
+        })?;
+        let entry = self.entries.remove(index).expect("located cache entry");
+        let program = entry.program.clone();
+        self.entries.push_back(entry);
+        Some(program)
+    }
+
+    fn get_or_load<E>(
+        cache: &Mutex<Self>,
+        data_root: &std::path::Path,
+        deployment: &Deployment,
+        load: impl FnOnce(&str) -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
+        let lock = || {
+            cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if let Some(program) = lock().hit(data_root, deployment) {
+            return Ok(program);
+        }
+
+        let program = Arc::new(load(&deployment.actions)?);
+        let mut cache = lock();
+        if deployment.actions.len() <= cache.max_program_bytes {
+            if let Some(program) = cache.hit(data_root, deployment) {
+                return Ok(program);
+            }
+            while cache.entries.len() >= MAX_ENTRIES
+                || cache.source_bytes + deployment.actions.len() > cache.max_source_bytes
+            {
+                let Some(oldest) = cache.entries.pop_front() else {
+                    break;
+                };
+                cache.source_bytes -= oldest.source.len();
+            }
+            cache.source_bytes += deployment.actions.len();
+            cache.entries.push_back(Entry {
+                data_root: data_root.to_path_buf(),
+                deployment: deployment.id.clone(),
+                revision: deployment.artifact_version.clone(),
+                source: deployment.actions.clone(),
+                program: program.clone(),
+            });
+        }
+        Ok(program)
+    }
 }
 
 pub(crate) fn get(
     data_root: &std::path::Path,
     deployment: &Deployment,
 ) -> Result<Arc<CachedProgram>, serde_json::Error> {
-    {
-        let mut cache = cache()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(index) = cache.entries.iter().position(|entry| {
-            entry.data_root == data_root
-                && entry.deployment == deployment.id
-                && entry.revision == deployment.artifact_version
-                && entry.source == deployment.actions
-        }) {
-            let entry = cache.entries.remove(index).expect("located cache entry");
-            let program = entry.program.clone();
-            cache.entries.push_back(entry);
-            return Ok(program);
-        }
-    }
+    static CACHE: OnceLock<Mutex<Cache<CachedProgram>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(1024 * 1024, 64 * 1024)));
+    Cache::get_or_load(cache, data_root, deployment, parse)
+}
 
-    let program: ActionProgram = serde_json::from_str(&deployment.actions)?;
-    let raw = if program.actions.values().any(|action| action.issue.is_some()) {
-        serde_json::from_str(&deployment.actions)?
+pub(crate) fn checked(
+    data_root: &std::path::Path,
+    deployment: &Deployment,
+) -> anyhow::Result<Arc<ActionProgram>> {
+    static CACHE: OnceLock<Mutex<Cache<ActionProgram>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(8 * 1024 * 1024, 4 * 1024 * 1024)));
+    Cache::get_or_load(cache, data_root, deployment, super::shape::read)
+}
+
+fn parse(source: &str) -> Result<CachedProgram, serde_json::Error> {
+    let program: ActionProgram = serde_json::from_str(source)?;
+    let raw = if program
+        .actions
+        .values()
+        .any(|action| action.issue.is_some())
+    {
+        serde_json::from_str(source)?
     } else {
         serde_json::Value::Null
     };
@@ -72,31 +133,15 @@ pub(crate) fn get(
     continuations.sort_unstable_by_key(|(name, _)| *name);
     let mut direct_continuations = BTreeMap::new();
     for (name, action) in continuations {
-        direct_continuations.entry(action).or_insert_with(|| name.to_owned());
+        direct_continuations
+            .entry(action)
+            .or_insert_with(|| name.to_owned());
     }
-    let program = Arc::new(CachedProgram { program, raw, direct_continuations });
-    if deployment.actions.len() <= MAX_PROGRAM_BYTES {
-        let mut cache = cache()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        while cache.entries.len() >= MAX_ENTRIES
-            || cache.source_bytes + deployment.actions.len() > MAX_SOURCE_BYTES
-        {
-            let Some(oldest) = cache.entries.pop_front() else {
-                break;
-            };
-            cache.source_bytes -= oldest.source.len();
-        }
-        cache.source_bytes += deployment.actions.len();
-        cache.entries.push_back(Entry {
-            data_root: data_root.to_path_buf(),
-            deployment: deployment.id.clone(),
-            revision: deployment.artifact_version.clone(),
-            source: deployment.actions.clone(),
-            program: program.clone(),
-        });
-    }
-    Ok(program)
+    Ok(CachedProgram {
+        program,
+        raw,
+        direct_continuations,
+    })
 }
 
 #[cfg(test)]
@@ -105,7 +150,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::get;
+    use super::{checked, get};
     use crate::{Deployment, SignupPolicy, default_sign_in_methods, modules};
 
     fn deployment(id: &str, revision: &str, actions: String) -> Deployment {
@@ -173,11 +218,56 @@ mod tests {
 
         let invalid = deployment("app", "r1", "{".into());
         assert!(get(root_a, &invalid).is_err());
-        let duplicate = deployment("app", "r1", r#"{"version":1,"actions":{},"actions":{}}"#.into());
+        let duplicate = deployment(
+            "app",
+            "r1",
+            r#"{"version":1,"actions":{},"actions":{}}"#.into(),
+        );
         assert!(get(root_a, &duplicate).is_err());
     }
 
-    const STARTER_ACTIONS: &str = include_str!("../../../../examples/showcase/starter/actions.json");
+    #[test]
+    fn checked_programs_reuse_validation_for_actions_files_over_64_kib() {
+        let root = Path::new("/cache-test/checked");
+        let mut actions = serde_json::Map::new();
+        let ids = (0..1000)
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        for index in 0..20 {
+            actions.insert(
+                format!("report.row{index}"),
+                json!({
+                    "kind": "query",
+                    "access": "anonymous",
+                    "bindings": [],
+                    "statement": format!("SELECT id FROM items WHERE id IN ({ids}) LIMIT 1"),
+                }),
+            );
+        }
+        let source = json!({"version": 1, "actions": actions}).to_string();
+        assert!(source.len() > 64 * 1024);
+        let mut deployment = deployment("reports", "r1", source);
+        let first = checked(root, &deployment).unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &first,
+            &checked(root, &deployment).unwrap()
+        ));
+
+        deployment.actions = deployment.actions.replacen(" LIMIT 1", "", 1);
+        assert!(get(root, &deployment).is_ok());
+        let error = checked(root, &deployment).err().unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<crate::refusal::Refusal>()
+                .unwrap()
+                .code,
+            "query.limit-missing"
+        );
+    }
+
+    const STARTER_ACTIONS: &str =
+        include_str!("../../../../examples/showcase/starter/actions.json");
 
     #[test]
     fn resolves_the_starter_continuation_owner() {
@@ -193,7 +283,11 @@ mod tests {
     #[test]
     #[ignore = "manual benchmark, run with --release and --nocapture"]
     fn bench_starter_parse_and_cache_hit() {
-        let deployment = deployment("starter-benchmark", "starter-fixture", STARTER_ACTIONS.into());
+        let deployment = deployment(
+            "starter-benchmark",
+            "starter-fixture",
+            STARTER_ACTIONS.into(),
+        );
         let root = Path::new("/cache-benchmark/installation");
         let parse_iterations = 400;
         let hit_iterations = 40_000;

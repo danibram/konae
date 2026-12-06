@@ -11,6 +11,7 @@ mod lock;
 mod model;
 pub(crate) use model::mcp_query_description;
 mod program_cache;
+pub(crate) use program_cache::checked as checked_program;
 mod results;
 pub(crate) mod search;
 pub mod shape;
