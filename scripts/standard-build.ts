@@ -73,11 +73,16 @@ export async function writeBuildTypes(root: string, files: Record<string, string
     { path: ACTION_TYPES_FILE, contents: renderActionTypes(contract) },
     ...(functions ? [
       { path: "functions.d.ts", contents: renderFunctionContextTypes(contract, functions) },
-      { path: FUNCTION_CLIENT_TYPES_FILE, contents: renderFunctionClientTypes(functions) },
     ] : []),
   ]);
-  if (!functions) {
-    await rm(path.join(root, "functions.d.ts"), { force: true });
+  if (!functions) await rm(path.join(root, "functions.d.ts"), { force: true });
+  await writeFunctionClientTypes(root, functions);
+}
+
+async function writeFunctionClientTypes(root: string, functions: FunctionsManifest | undefined) {
+  if (functions) {
+    await writeBuildEntries(root, [{ path: FUNCTION_CLIENT_TYPES_FILE, contents: renderFunctionClientTypes(functions) }]);
+  } else {
     await rm(path.join(root, FUNCTION_CLIENT_TYPES_FILE), { force: true });
   }
 }
@@ -153,7 +158,10 @@ export async function runGeneratedBuild(root: string, options: {
   const direct = pagesOnly || privateOutput;
   const work = direct ? root : await mkdtemp(path.join(tmpdir(), "konae-generated-build-"));
   try {
-    if (!direct) await stageBuildSources(root, work, source, settings);
+    if (!direct) {
+      await stageBuildSources(root, work, source, settings);
+      await writeFunctionClientTypes(root, functions);
+    }
     const { configDigest, tsconfig } = await prepareBuildTypes(work, source, functions, tools, undefined, direct ? undefined : root, pagesOnly);
     let externalInputs = false;
     const onExternalInput = direct ? undefined : () => { externalInputs = true; };
