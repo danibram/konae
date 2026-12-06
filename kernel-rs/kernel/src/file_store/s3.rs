@@ -1,3 +1,7 @@
+mod layout;
+
+use futures_util::{StreamExt, TryStreamExt, stream};
+use layout::{FILE_ID, Layout};
 use std::{ops::Range, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -13,6 +17,8 @@ fn immutable_version(version: Option<&str>) -> Option<&str> {
 }
 
 pub struct S3Store {
+    layout: tokio::sync::OnceCell<Layout>,
+    discover_layout: bool,
     pub(super) client: S3Client,
     pub settings: S3Settings,
     pub(super) key_prefix: String,
@@ -50,8 +56,18 @@ impl S3Settings {
 
     pub fn copies(get: Vars<'_>) -> Result<Option<Self>> {
         const PREFIX: &str = "KONAE_COPY_S3";
-        const FIELDS: [&str; 6] = ["BUCKET", "ENDPOINT", "REGION", "ACCESS_KEY", "SECRET_KEY", "PATH_STYLE"];
-        if !FIELDS.iter().any(|field| get(&format!("{PREFIX}_{field}")).is_some()) {
+        const FIELDS: [&str; 6] = [
+            "BUCKET",
+            "ENDPOINT",
+            "REGION",
+            "ACCESS_KEY",
+            "SECRET_KEY",
+            "PATH_STYLE",
+        ];
+        if !FIELDS
+            .iter()
+            .any(|field| get(&format!("{PREFIX}_{field}")).is_some())
+        {
             return Self::files(get);
         }
         let bucket = get("KONAE_COPY_S3_BUCKET")
@@ -78,15 +94,50 @@ impl S3Settings {
 impl S3Store {
     pub fn new(settings: S3Settings) -> Self {
         Self {
+            layout: tokio::sync::OnceCell::new(),
+            discover_layout: false,
             client: s3_client(&settings),
             settings,
             key_prefix: String::new(),
         }
     }
 
+    async fn mapped_head(
+        &self,
+        deployment: &str,
+        file: &str,
+    ) -> Result<Option<aws_sdk_s3::operation::head_object::HeadObjectOutput>> {
+        let result = self
+            .client
+            .head_object()
+            .bucket(&self.settings.bucket)
+            .key(self.key(deployment, file))
+            .send()
+            .await;
+        match result {
+            Ok(object) => {
+                ensure!(
+                    object
+                        .metadata()
+                        .and_then(|m| m.get(FILE_ID))
+                        .is_some_and(|id| id == file),
+                    "The object at the configured S3 path belongs to a different file."
+                );
+                Ok(Some(object))
+            }
+            Err(error) if not_found(&error) => Ok(None),
+            Err(error) => {
+                Err(anyhow::Error::new(error)
+                    .context("Checking the configured S3 file path failed."))
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn with_prefix(settings: S3Settings, key_prefix: String) -> Self {
         Self {
+            layout: tokio::sync::OnceCell::new(),
+            discover_layout: false,
             client: s3_client(&settings),
             settings,
             key_prefix,
@@ -95,12 +146,21 @@ impl S3Store {
 
     fn key(&self, deployment: &str, file: &str) -> String {
         let mut key = self.deployment_prefix(deployment);
-        key.push_str(file);
+        key.push_str(self.loaded_layout().path(deployment, file).unwrap_or(file));
         key
     }
 
     fn deployment_prefix(&self, deployment: &str) -> String {
         format!("{}{deployment}/", self.key_prefix)
+    }
+
+    fn version_proof(&self, deployment: &str, file: &str, version: Option<&str>) -> Option<String> {
+        use sha2::Digest;
+        let version = immutable_version(version)?;
+        Some(match self.loaded_layout().path(deployment, file) {
+            Some(path) => format!("path:{:x}:{version}", sha2::Sha256::digest(path.as_bytes())),
+            None => version.to_owned(),
+        })
     }
 
     async fn read_object(
@@ -109,6 +169,7 @@ impl S3Store {
         file: &str,
         range: Option<Range<u64>>,
     ) -> Result<Option<(Blob, Option<String>)>> {
+        self.load_layout().await?;
         if let Some(range) = &range {
             ensure!(range.start <= range.end, "The range lies outside the file.");
             if range.start == range.end {
@@ -139,6 +200,15 @@ impl S3Store {
                 )));
             }
         };
+        if self.loaded_layout().path(deployment, file).is_some() {
+            ensure!(
+                object
+                    .metadata()
+                    .and_then(|m| m.get(FILE_ID))
+                    .is_some_and(|id| id == file),
+                "The object at the configured S3 path belongs to a different file."
+            );
+        }
         let length = object
             .content_length()
             .and_then(|length| u64::try_from(length).ok())
@@ -149,7 +219,7 @@ impl S3Store {
                 "The store answered a different range than the one asked for."
             );
         }
-        let version = immutable_version(object.version_id()).map(str::to_owned);
+        let version = self.version_proof(deployment, file, object.version_id());
         Ok(Some((
             Blob {
                 length,
@@ -245,23 +315,32 @@ impl FileStore for S3Store {
         source: &'a Path,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
+            self.load_layout().await?;
             let length = tokio::fs::metadata(source).await?.len();
             let body = aws_sdk_s3::primitives::ByteStream::from_path(source).await?;
-            self.client
+            let mut request = self
+                .client
                 .put_object()
                 .bucket(&self.settings.bucket)
                 .key(self.key(deployment, file))
                 .metadata(OWNER_METADATA, OWNER_VERSION)
                 .content_length(length as i64)
-                .body(body)
-                .send()
-                .await
-                .with_context(|| {
-                    format!(
-                        "Storing file {file} in s3://{} failed",
-                        self.settings.bucket
-                    )
-                })?;
+                .body(body);
+            if self.loaded_layout().path(deployment, file).is_some() {
+                request = request.metadata(FILE_ID, file);
+                request = match self.mapped_head(deployment, file).await? {
+                    Some(head) => {
+                        request.if_match(head.e_tag().context("Mapped S3 object lacks an ETag.")?)
+                    }
+                    None => request.if_none_match("*"),
+                };
+            }
+            request.send().await.with_context(|| {
+                format!(
+                    "Storing file {file} in s3://{} failed",
+                    self.settings.bucket
+                )
+            })?;
             Ok(())
         })
     }
@@ -296,6 +375,9 @@ impl FileStore for S3Store {
         size: u64,
     ) -> BoxFuture<'a, bool> {
         Box::pin(async move {
+            if self.load_layout().await.is_err() {
+                return false;
+            }
             self.client
                 .head_object()
                 .bucket(&self.settings.bucket)
@@ -303,7 +385,15 @@ impl FileStore for S3Store {
                 .send()
                 .await
                 .is_ok_and(|object| {
-                    immutable_version(object.version_id()) == Some(version)
+                    (self.loaded_layout().path(deployment, file).is_none()
+                        || object
+                            .metadata()
+                            .and_then(|m| m.get(FILE_ID))
+                            .is_some_and(|id| id == file))
+                        && self
+                            .version_proof(deployment, file, object.version_id())
+                            .as_deref()
+                            == Some(version)
                         && object.content_length().and_then(|n| u64::try_from(n).ok()) == Some(size)
                 })
         })
@@ -311,14 +401,28 @@ impl FileStore for S3Store {
 
     fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            match self
+            self.load_layout().await?;
+            let mut request = self
                 .client
                 .delete_object()
                 .bucket(&self.settings.bucket)
-                .key(self.key(deployment, file))
-                .send()
-                .await
-            {
+                .key(self.key(deployment, file));
+            if self.loaded_layout().path(deployment, file).is_some() {
+                let head = self.mapped_head(deployment, file).await?;
+                self.client
+                    .delete_object()
+                    .bucket(&self.settings.bucket)
+                    .key(format!("{}{file}", self.deployment_prefix(deployment)))
+                    .send()
+                    .await
+                    .context("Removing the original S3 file key failed.")?;
+                let Some(head) = head else {
+                    return Ok(());
+                };
+                request =
+                    request.if_match(head.e_tag().context("Mapped S3 object lacks an ETag.")?);
+            }
+            match request.send().await {
                 Ok(_) => Ok(()),
                 Err(error) if not_found(&error) => Ok(()),
                 Err(error) => Err(anyhow::Error::new(error).context(format!(
@@ -331,19 +435,45 @@ impl FileStore for S3Store {
 
     fn objects<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<StoredObject>>> {
         Box::pin(async move {
+            self.load_layout().await?;
             let folder = self.deployment_prefix(deployment);
             let (keys, _) = self.keys(&folder).await?;
             let mut objects: Vec<StoredObject> = keys
                 .into_iter()
                 .filter_map(|(key, modified_ms, size)| {
                     let id = key.strip_prefix(&folder)?;
-                    crate::files::valid_file_id(id).then(|| StoredObject {
+                    (crate::files::valid_file_id(id)
+                        && self.loaded_layout().path(deployment, id).is_none())
+                    .then(|| StoredObject {
                         id: id.to_owned(),
                         size,
                         modified_ms,
                     })
                 })
                 .collect();
+            if let Some(paths) = self.loaded_layout().app(deployment) {
+                let ids: Vec<_> = paths.keys().cloned().collect();
+                let mapped = stream::iter(ids)
+                    .map(|file| async move {
+                        let head = self.mapped_head(deployment, &file).await?;
+                        Ok::<_, anyhow::Error>(head.map(|object| {
+                            StoredObject {
+                                id: file.clone(),
+                                size: object
+                                    .content_length()
+                                    .and_then(|n| u64::try_from(n).ok())
+                                    .unwrap_or_default(),
+                                modified_ms: object
+                                    .last_modified()
+                                    .and_then(|time| u64::try_from(time.to_millis().ok()?).ok()),
+                            }
+                        }))
+                    })
+                    .buffer_unordered(8)
+                    .try_collect::<Vec<_>>()
+                    .await?;
+                objects.extend(mapped.into_iter().flatten());
+            }
             objects.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(objects)
         })
@@ -372,6 +502,7 @@ impl FileStore for S3Store {
         file: &'a str,
     ) -> BoxFuture<'a, Result<bool>> {
         Box::pin(async move {
+            self.load_layout().await?;
             let head = match self
                 .client
                 .head_object()
@@ -388,6 +519,14 @@ impl FileStore for S3Store {
                     );
                 }
             };
+            if self.loaded_layout().path(deployment, file).is_some()
+                && head
+                    .metadata()
+                    .and_then(|m| m.get(FILE_ID))
+                    .is_none_or(|id| id != file)
+            {
+                return Ok(false);
+            }
             Ok(head
                 .metadata()
                 .and_then(|metadata| metadata.get(OWNER_METADATA))

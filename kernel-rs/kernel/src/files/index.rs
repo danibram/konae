@@ -255,6 +255,28 @@ impl<'a> WritableFileIndex<'a> {
     }
 }
 
+pub(crate) async fn apply_placement_folders(
+    state: &AppState, app: &str, paths: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<usize> {
+    let deployment = state.deployments.read().await.values().find(|value| value.id == app)
+        .cloned().ok_or_else(|| anyhow::anyhow!("Deployment does not exist."))?;
+    let mut index = WritableFileIndex::open(state, &deployment).await
+        .map_err(|response| anyhow::anyhow!("Opening the Files index returned HTTP {}.", response.status()))?;
+    let mut changed = 0;
+    for file in &mut index.files {
+        let Some(path) = file["id"].as_str().and_then(|id| paths.get(id)) else { continue; };
+        let (folder, _) = path.rsplit_once('/').ok_or_else(|| anyhow::anyhow!("File path lacks a folder."))?;
+        if file["folder"].as_str() != Some(folder) {
+            file["folder"] = json!(folder);
+            changed += 1;
+        }
+    }
+    if changed > 0 {
+        index.publish().await.map_err(|response| anyhow::anyhow!("Publishing the file index returned HTTP {}.", response.status()))?;
+    }
+    Ok(changed)
+}
+
 #[derive(Debug)]
 pub(super) enum FileRoomError {
     Inventory(String),
