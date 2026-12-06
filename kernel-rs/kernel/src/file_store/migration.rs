@@ -43,7 +43,7 @@ pub(crate) async fn convert_files(
         }
         return Ok(());
     }
-    let target = S3Store::new(settings.clone());
+    let target = S3Store::open(settings.clone());
     migrate_files(data_root, source, &target, &desired, SourceFiles::Keep).await?;
     Ok(())
 }

@@ -50,6 +50,8 @@ jobs:
           echo "$PWD" >> "$GITHUB_PATH"
       - name: Build both installation profiles
         run: cargo build --release --locked --manifest-path kernel-rs/Cargo.toml --bins
+      - name: Move a private file to a named S3 key and reopen it by ID
+        run: python3 tests/smoke/with-minio.py python3 tests/smoke/files-placement.py "$CARGO_TARGET_DIR/release/konae"
       - name: Copy a fresh S3 installation before publication and after recovery
         run: >-
           python3 tests/smoke/with-minio.py python3 scripts/s3-installation.integration.py
