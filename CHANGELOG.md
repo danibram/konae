@@ -6,6 +6,10 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- The Kernel reuses validated Server Actions across requests to the same Function release. Apps with large Actions programs spend less time preparing each request.
+
 ## [0.17.0] - 2026-12-06
 
 ### Added
