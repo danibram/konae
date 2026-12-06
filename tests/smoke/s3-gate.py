@@ -20,7 +20,9 @@ class S3Gate:
         self.stage = None
         self.require_other_put = False
         self.other_put_confirmed = False
-        self.waiting_requests = []
+        self.waiting_puts = []
+        self.awaiting_readback = None
+        self.uploaded_paths = set()
         self.reached = Event()
         self.release = Event()
         self.aborted = Event()
@@ -59,7 +61,8 @@ class S3Gate:
                     gate.events.append(event)
                     should_gate = (gate.path_matches(self.path) and self.command == gate.method
                                    and gate.stage is not None
-                                   and not gate.waiting_requests
+                                   and not gate.waiting_puts
+                                   and gate.awaiting_readback is None
                                    and (not gate.require_other_put or gate.other_put_confirmed))
                     stage = gate.stage if should_gate else None
                 if stage == "unavailable":
@@ -92,14 +95,19 @@ class S3Gate:
                     response = connection.getresponse()
                     payload = response.read()
                     event["status"] = response.status
-                    if not gate.path_matches(self.path) and 200 <= response.status < 300:
+                    if self.command == "PUT" and not gate.path_matches(self.path) and 200 <= response.status < 300:
                         with gate.lock:
-                            if self.command == "PUT":
-                                gate.other_put_confirmed = True
-                            if gate.waiting_requests:
-                                method, path_part = gate.waiting_requests[0]
-                                if self.command == method and path_part in self.path:
-                                    gate.waiting_requests.pop(0)
+                            gate.other_put_confirmed = True
+                            if gate.waiting_puts and gate.waiting_puts[0] in self.path:
+                                gate.waiting_puts.pop(0)
+                    if 200 <= response.status < 300:
+                        path = urlsplit(self.path).path
+                        with gate.lock:
+                            if gate.awaiting_readback and path.startswith(gate.awaiting_readback):
+                                if self.command == "PUT":
+                                    gate.uploaded_paths.add(path)
+                                elif self.command == "GET" and path in gate.uploaded_paths:
+                                    gate.awaiting_readback = None
                     if stage == "after" and 200 <= response.status < 300:
                         gate.reached.set()
                         gate.release.wait()
@@ -139,7 +147,8 @@ class S3Gate:
         with self.lock:
             return list(self.events)
 
-    def arm(self, observed_path, stage, require_other_put=False, method="PUT", *, after_requests=()):
+    def arm(self, observed_path, stage, require_other_put=False, method="PUT", *,
+            after_puts=(), after_readback=None):
         if stage not in {"before", "after", "unavailable"}:
             raise ValueError("Invalid S3 gate stage.")
         with self.lock:
@@ -148,7 +157,9 @@ class S3Gate:
             self.stage = stage
             self.require_other_put = require_other_put
             self.other_put_confirmed = False
-            self.waiting_requests = list(after_requests)
+            self.waiting_puts = list(after_puts)
+            self.awaiting_readback = after_readback
+            self.uploaded_paths.clear()
             self.reached.clear()
             self.release.clear()
             self.aborted.clear()
