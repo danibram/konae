@@ -27,7 +27,7 @@ export function readNativeTypeConfig(ts, root, work) {
 }
 
 function stagedTypeSystem(ts, root, work, configFiles) {
-  const declarations = ["actions.d.ts", "functions.d.ts"];
+  const declarations = ["actions.d.ts", "functions.d.ts", "function-client.d.ts"];
   const projectPath = (file) => {
     const relative = path.relative(root, file);
     return relative === "app" || relative.startsWith(`app${path.sep}`) || declarations.includes(relative)
