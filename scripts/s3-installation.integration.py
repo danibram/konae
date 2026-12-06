@@ -1001,8 +1001,11 @@ def publication_recovery(args, root):
             transfer = APP['upload'](port, 'localhost', cookie, json.dumps(release).encode(), app_id)
             plan = rpc(port, cookie, 'release_plan', {'transferId': transfer,
                 'observedSourcesRevision': model['revision']})
-            app_head = f'/sqlite-wal/v1/{app_id}/head'
-            gate.arm(lambda path: urlsplit(path).path.endswith(app_head), 'after')
+            app_scope = f'/sqlite-wal/v1/{app_id}'
+            app_cuts = f'{app_scope}/app-cuts/'
+            # The writer checks the newly uploaded cut before replacing the head.
+            gate.arm(lambda path: urlsplit(path).path.endswith(f'{app_scope}/head'), 'after',
+                     after_requests=(('PUT', app_cuts), ('GET', app_cuts)))
             with ThreadPoolExecutor(1) as executor:
                 applying = executor.submit(rpc, port, cookie, 'release_apply', {'planId': plan['planId']})
                 try:
