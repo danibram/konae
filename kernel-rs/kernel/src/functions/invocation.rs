@@ -161,14 +161,24 @@ pub struct Invocation {
 }
 
 pub fn admit(config: InvocationConfig, budget: Budget) -> Result<Admission> {
-    admit_with_response_check(config, budget, false, None)
+    admit_inner(config, budget, false, None, true)
 }
 
-pub(super) fn admit_with_response_check(
+pub(super) fn admit_checked_program(
     config: InvocationConfig,
     budget: Budget,
     verify_read_response: bool,
     trace: Option<&TraceBuffer>,
+) -> Result<Admission> {
+    admit_inner(config, budget, verify_read_response, trace, false)
+}
+
+fn admit_inner(
+    config: InvocationConfig,
+    budget: Budget,
+    verify_read_response: bool,
+    trace: Option<&TraceBuffer>,
+    validate_action_declarations: bool,
 ) -> Result<Admission> {
     budget.check()?;
     if !matches!(config.method.as_str(), "GET" | "POST")
@@ -212,7 +222,9 @@ pub(super) fn admit_with_response_check(
             &config.program,
         )?;
         crate::functions::check_scheduled_action(&config.function_name, &config.function, name, &action.access)?;
-        crate::validate_action(name, action)?;
+        if validate_action_declarations {
+            crate::validate_action(name, action)?;
+        }
     }
     let has_data = !config.function.actions.is_empty();
     if has_data && config.database.is_none() {

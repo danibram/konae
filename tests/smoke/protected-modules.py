@@ -230,7 +230,7 @@ def run_case(args, env, root, source, host, owner, kind, phase, typst):
                 }, owner, owner=True)
                 assert ticket["password"] != first["password"]
             pointer = smoke["last_confirmed_pointer"](gate.observe())
-            gate.arm(pointer, phase, after_requests=(("PUT", "/app-cuts/"), ("PUT", "/segments/")))
+            gate.arm(pointer, phase, after_puts=("/app-cuts/", "/segments/"))
             if kind == "documents":
                 def submit():
                     return smoke["call"](port, host, "actions_invoke", {

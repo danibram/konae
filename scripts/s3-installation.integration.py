@@ -1002,10 +1002,9 @@ def publication_recovery(args, root):
             plan = rpc(port, cookie, 'release_plan', {'transferId': transfer,
                 'observedSourcesRevision': model['revision']})
             app_scope = f'/sqlite-wal/v1/{app_id}'
-            app_cuts = f'{app_scope}/app-cuts/'
-            # The writer checks the newly uploaded cut before replacing the head.
+            # The writer reads back the new cut before it replaces the head.
             gate.arm(lambda path: urlsplit(path).path.endswith(f'{app_scope}/head'), 'after',
-                     after_requests=(('PUT', app_cuts), ('GET', app_cuts)))
+                     after_readback=f'/{os.environ["KONAE_TEST_S3_BUCKET"]}{app_scope}/app-cuts/')
             with ThreadPoolExecutor(1) as executor:
                 applying = executor.submit(rpc, port, cookie, 'release_apply', {'planId': plan['planId']})
                 try:
