@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 mod migration;
+mod placement;
 mod s3;
 pub(crate) use migration::convert_files;
 pub use migration::{Migrated, migrate};
@@ -537,7 +538,7 @@ impl Files {
             }
         }
         let store: Arc<dyn FileStore> = match settings {
-            Some(settings) => Arc::new(S3Store::new(settings)),
+            Some(settings) => Arc::new(S3Store::open(settings)),
             None => Arc::new(LocalFolder::new(data_root)),
         };
         Ok(Self::new(store, limits))
@@ -786,9 +787,11 @@ fn reconcile_usage() -> String {
 async fn recover_files_command(root: &Path, installation: &crate::installation::Installation) -> Result<crate::AppState> {
     let startup = crate::Startup::from_env()?;
     let state = crate::state_from_env(&startup, installation.clone(), &crate::operator::mail_key(root)?, Vec::new(), None).await?.0;
-    state.app_recovery.verify_available("installation").await?;
-    for id in crate::app_recovery::storage::list_apps(root)? {
-        state.app_recovery.verify_available(&id).await?;
+    if crate::app_recovery::StorageConfig::from_env()?.is_some() {
+        state.app_recovery.verify_available("installation").await?;
+        for id in crate::app_recovery::storage::list_apps(root)? {
+            state.app_recovery.verify_available(&id).await?;
+        }
     }
     Ok(state)
 }
@@ -797,6 +800,10 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let data_root = PathBuf::from(std::env::var("KONAE_DATA_DIR").unwrap_or_else(|_| "/data".into()));
     match args.first().map(String::as_str) {
+        Some("files-place") => {
+            placement::command(&data_root, installation, &args[1..]).await?;
+            Ok(true)
+        }
         Some("files-migrate") => {
             let to = match args.get(1..).unwrap_or_default() {
                 [flag, to] if flag == "--to" && (to == "s3" || to == "local") => to.as_str(),
@@ -812,7 +819,7 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
                 Some(recover_files_command(&data_root, installation).await?)
             } else { None };
             let local = LocalFolder::new(&data_root);
-            let s3 = S3Store::new(settings);
+            let s3 = S3Store::open(settings);
             let recorded = if recovery.is_some() {
                 read_marker(&data_root).await?.unwrap_or(recorded)
             } else {

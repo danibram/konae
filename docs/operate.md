@@ -354,7 +354,7 @@ This command rewinds the installation's confirmed state, including app data, by 
 
 ### File bytes in a bucket
 
-With installation storage, the Kernel stores live files as `<app id>/<file id>` in the `KONAE_STORAGE_S3_BUCKET` bucket. In local mode, it keeps bytes in each app's `data/files/` unless you set `KONAE_S3_BUCKET` for files alone. The app's `data/files/index.json` records which Files entries exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
+With installation storage, the default S3 key for a live file is `<app id>/<file id>` in the `KONAE_STORAGE_S3_BUCKET` bucket. In local mode, it keeps bytes in each app's `data/files/` unless you set `KONAE_S3_BUCKET` for files alone. The app's `data/files/index.json` records which Files entries exist and who may read them. The browser transfers files through the Kernel. [File store decision](./adr/0009-file-bytes-go-through-one-store-and-the-index-stays-with-the-app.md)
 
 To keep live files on disk and send encrypted copies to S3:
 
@@ -408,6 +408,26 @@ Choose a transport with `KONAE_MAIL_TRANSPORT`:
 - `development` writes to `mailbox.jsonl`, as above, and sends nothing. `/_konae/health` and `mail_status` then answer `delivery: "local-mailbox"` with a warning that no email leaves the server, and `mail_status` names the file. A Kernel whose public origin or MCP origin is `https://` still starts with this transport, and prints a warning at startup that names the mailbox file.
 
 With `development`, an app invitation answers `delivery: "local-mailbox"` with its `acceptUrl`, which works once, so the owner can send the link by hand. A retry with the same idempotency key answers `queued` without the link.
+
+#### Put existing files under named S3 keys
+
+An operator can recover an application's previous key layout after a migration. The browser continues to use the file ID. The Files index keeps the uploader, access rules and display name. An unmapped file, including a new upload, keeps its ID key.
+
+1. Prepare a private layout document. Give the app ID, file ID, logical folder and the desired S3 leaf name for each file. Recover the assignment from the application's records. Leave files whose assignment is unknown out of the document. Two entries in an app must have different destination keys.
+
+   ```json
+   {"version":1,"deployments":{"app_archive":[
+     {"id":"90778690-dd30-486d-88ca-98af740151c6","folder":"collection/42","name":"report.pdf"}
+   ]}}
+   ```
+
+2. Compute the SHA-256 of the document's exact bytes. Put those bytes at `.konae/files/layouts/<sha256>.json` in the same private bucket as the files. Set `KONAE_S3_FILE_LAYOUT` to that digest for the following operator commands. The inventory can contain private filenames and belongs under the bucket's access controls. When extending an existing layout, include its assignments.
+3. Run `konae files-place stage app_archive` with the installation's data directory and S3 configuration. The command creates `app_archive/collection/42/report.pdf` if the key is free. It compares the bytes at both keys by SHA-256 and checks their size against the Files index. An occupied key belonging to another file stops the operation. Staging can run while the app serves traffic.
+4. Stop the serving process. Run `konae files-place apply app_archive` with the same environment. It recovers the installation, verifies the files again and publishes their logical folders. It then conditionally updates the active S3 layout and reads it back. Restart the service. Readers, range requests, writes, exports and installation copies now resolve the same file IDs to the named keys. Both commands also work with the standalone `kernel` binary.
+5. Check the folders through Files, open a private file with an authorized app account and confirm that signed-out access is refused. Compare the reported inventory SHA-256 against a copy or export. Hash one line per mapped file in file-ID order, with the ID, decimal byte count and lowercase content SHA-256 separated by tabs, followed by a newline. Run `konae files-place retire app_archive` with the same digest to remove the flat duplicates. This checks both contents, removes each original by its observed ETag and reads back its absence. Staging and activation retain the original objects. Downgrading an installation with an active layout requires restoring current bytes at their ID keys before starting an older binary.
+
+The bucket holds the active digest at `.konae/files/active-layout`. A fresh installation recovering the same bucket reads that digest. An exported app carries its folders and file bytes. A different bucket uses its own physical layout.
+
 
 ### Sender preflight
 
