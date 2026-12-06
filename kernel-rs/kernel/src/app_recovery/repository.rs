@@ -123,6 +123,7 @@ pub(crate) async fn prepare_with_blob_change(
         "releasedAt": release_at,
         "sourcesDigest": sources_digest,
         "permissionsSha256": permissions_sha256,
+        "permissionModules": settings.modules.keys().collect::<Vec<_>>(),
         "publishedSchemaSha256": schema_sha256,
         "fileStoreVersions": file_versions,
     });
@@ -196,11 +197,7 @@ pub fn validate_restored(
         package.metadata["sourcesDigest"].as_str() == Some(sources_digest.as_str()),
         "Restored app sources differ from the app cut."
     );
-    let permissions_sha256 = permissions_digest(&settings, &installed, released)?;
-    ensure!(
-        package.metadata["permissionsSha256"].as_str() == Some(permissions_sha256.as_str()),
-        "Restored permissions differ from the app cut."
-    );
+    verify_permissions(&layout::settings(staging_root, app_id), &package.metadata, &settings, &installed, released)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
     ensure!(
         package.metadata["publishedSchemaSha256"].as_str() == Some(schema_sha256.as_str()),
@@ -419,6 +416,43 @@ fn permissions_digest(
         "visibility": &released.visibility,
     });
     Ok(crate::digest(&serde_json::to_vec(&permissions)?))
+}
+
+const CUT_MODULES_015: &[&str] = &["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "seo"];
+const CUT_MODULES_016: &[&str] = &["actions", "auth", "calls", "documents", "file-intake", "files", "functions", "http", "mcp", "ocr", "search", "seo"];
+
+fn verify_permissions(
+    settings_path: &Path,
+    metadata: &Value,
+    settings: &Settings,
+    installed: &Installed,
+    released: &ReleasedSettings,
+) -> Result<()> {
+    let mismatch = "Restored permissions differ from the app cut.";
+    let expected = metadata["permissionsSha256"].as_str().context(mismatch)?;
+    if permissions_digest(settings, installed, released)? == expected { return Ok(()); }
+
+    let stored: Value = serde_json::from_slice(&fs::read(settings_path)?)?;
+    let recorded: Vec<String>;
+    let schemas: Vec<Vec<&str>> = if let Some(value) = metadata.get("permissionModules") {
+        recorded = serde_json::from_value(value.clone()).context(mismatch)?;
+        vec![recorded.iter().map(String::as_str).collect()]
+    } else {
+        vec![CUT_MODULES_016.to_vec(), CUT_MODULES_015.to_vec()]
+    };
+    for schema in schemas {
+        let mut historical = settings.clone();
+        let omitted_is_disabled = settings.modules.iter().all(|(name, value)| {
+            schema.contains(&name.as_str())
+                || (stored["modules"].get(name).is_none() && value["on"].as_bool() == Some(false))
+        });
+        if !omitted_is_disabled || !schema.iter().all(|name| settings.modules.contains_key(*name)) {
+            continue;
+        }
+        historical.modules.retain(|name, _| schema.contains(&name.as_str()));
+        if permissions_digest(&historical, installed, released)? == expected { return Ok(()); }
+    }
+    anyhow::bail!("{mismatch}")
 }
 
 fn copy_app_tree(source: &Path, target: &Path) -> Result<()> {
@@ -1094,6 +1128,24 @@ mod tests {
         };
 
         validate_restored(root, app_id, &package, &replayed_database)?;
+        let settings_path = layout::settings(root, app_id);
+        let current = fs::read(&settings_path)?;
+        let mut legacy_settings = persisted_settings.clone();
+        legacy_settings.modules.retain(|name, _| CUT_MODULES_015.contains(&name.as_str()));
+        let mut legacy = package.clone();
+        legacy.metadata["permissionsSha256"] = json!(permissions_digest(&legacy_settings, &installed, &released)?);
+        let persist_legacy = |settings: &Settings, cut: &mut AppCutPackage| -> Result<()> {
+            fs::write(&settings_path, serde_json::to_vec(settings)?)?;
+            let entry = cut.files.iter_mut().find(|f| f.path == format!("apps/{app_id}/konae.json")).unwrap();
+            (entry.size, entry.sha256) = copies::checksum_file(&settings_path)?;
+            Ok(())
+        };
+        persist_legacy(&legacy_settings, &mut legacy)?;
+        validate_restored(root, app_id, &legacy, &replayed_database)?;
+        legacy_settings.modules.insert("search".into(), json!({"on":false}));
+        persist_legacy(&legacy_settings, &mut legacy)?;
+        assert!(validate_restored(root, app_id, &legacy, &replayed_database).unwrap_err().to_string().contains("permissions differ"));
+        fs::write(&settings_path, &current)?;
         let mut incompatible = package.clone();
         incompatible.metadata["artifactVersion"] = json!("v-wrong-release");
         assert!(validate_restored(root, app_id, &incompatible, &replayed_database).is_err());
