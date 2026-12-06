@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { defaultModuleStates, generatedFiles, type AppSettings } from "./app-folder";
+import { defaultModuleStates, generatedBuildScript, generatedFiles, type AppSettings } from "./app-folder";
 
 test("module defaults preserve only module choices that already exist", () => {
   expect(defaultModuleStates()).toEqual({});
@@ -148,3 +149,155 @@ test("a generated scripts/build.mjs builds its folder", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("the recipe selector can compare the generated script bytes", () => {
+  const actionsModuleSource = 'export function actions(context) { return context["$&"].actions; }\n';
+  const entries = generated({
+    settings, actionsSource: '{"version":1,"actions":{}}', schemaSource: "",
+    runtime: "", staticArtifact: "", localBuilder: "", actionsModuleSource,
+  });
+  const script = entries.find((entry) => entry.path === "scripts/build.mjs")?.contents;
+  expect(script).toBe(generatedBuildScript(actionsModuleSource));
+  expect(script).toContain(JSON.stringify(actionsModuleSource));
+  expect(script).not.toBe(generatedBuildScript());
+});
+
+test("npm builds a page and two Functions once and preserves both trees on failure", () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "konae-npm-build-"));
+  const write = (file: string, contents: string | Uint8Array) => {
+    const target = path.join(root, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, contents);
+  };
+  const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+  const functionDeclaration = (name: string, action: string) => ({
+    entry: `functions/${name}.ts`, mount: `/api/${name}`, methods: ["GET"], access: "anonymous", actions: [action],
+  });
+  const manifest = (action: string) => JSON.stringify({
+    version: 1, functions: { alpha: functionDeclaration("alpha", action), beta: functionDeclaration("beta", action) },
+  });
+  const actions = (action: string) => JSON.stringify({
+    version: 1, actions: { [action]: { kind: "query", access: "anonymous", statement: "SELECT title FROM notes LIMIT 1", bindings: [] } },
+  });
+  const schema = "CREATE TABLE notes (title TEXT NOT NULL);";
+  const beta = 'import { label } from "@fixture/label"; export const handle = () => new Response(label);';
+  const logo = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const outputPaths = ["dist/index.html", "dist/logo.png", "server/alpha.mjs", "server/beta.mjs", "server/manifest.json"];
+
+  try {
+    const appSettings = { ...settings, modules: { functions: { on: true }, actions: { on: true } } };
+    const buildResources = {
+      settings: appSettings,
+      runtime: readFileSync(path.join(repo, "src/mcp/runtime.js"), "utf8"),
+      staticArtifact: readFileSync(path.join(repo, "src/lib/static-artifact.js"), "utf8"),
+      localBuilder: readFileSync(path.join(repo, "src/lib/local-builder.js"), "utf8"),
+    };
+    for (const entry of generated({
+      ...buildResources,
+      actionsSource: actions("notes.old"), schemaSource: "CREATE TABLE notes (title INTEGER);",
+      functionsSource: manifest("notes.old"),
+    })) write(entry.path, entry.contents);
+    write("konae.json", JSON.stringify(appSettings));
+    write("app/tsconfig.json", JSON.stringify({
+      extends: "./config/tsconfig.base.json", compilerOptions: { paths: { "@fixture/label": ["../shared.ts"] } },
+    }));
+    write("app/config/tsconfig.base.json", JSON.stringify({
+      compilerOptions: {
+        target: "ES2022", module: "ESNext", moduleResolution: "Bundler", noEmit: true,
+        baseUrl: "../src",
+      },
+      include: ["../src", "../functions"],
+    }));
+    write("app/actions.json", actions("notes.list"));
+    write("app/schema.sql", schema);
+    write("app/functions.json", manifest("notes.list"));
+    write("app/index.html", '<main class="notes"><img src="logo.png"></main>');
+    write("app/public/logo.png", logo);
+    write("app/src/main.ts", `
+      import "./page.css";
+      import { label } from "@fixture/label";
+      void miniapp.actions.call("notes.list").then(([row]) => {
+        const title: string = row.title;
+        document.body.dataset.title = label + title;
+      });
+    `);
+    write("app/shared.ts", 'export const label = "configured-label";');
+    write("app/src/page.css", ".notes { color: red; }");
+    write("app/functions/alpha.ts", `
+      import { actions, type FunctionContext } from "konae:actions";
+      export async function handle(request: Request, context: FunctionContext<"alpha">) {
+        const [row] = await actions(context).call("notes.list");
+        const title: string = row.title;
+        return new Response(title);
+      }
+    `);
+    write("app/functions/beta.ts", beta);
+    symlinkSync(path.join(repo, "node_modules"), path.join(root, "node_modules"), "dir");
+    write("scripts/local-builder.mjs", buildResources.localBuilder.replace('from "esbuild"', 'from "./trace-esbuild.mjs"'));
+    write("scripts/trace-esbuild.mjs", `
+      import { build as buildBundle } from "esbuild";
+      import { appendFileSync } from "node:fs";
+      import path from "node:path";
+      export { transform } from "esbuild";
+      export function build(options) {
+        appendFileSync("trace.log", path.relative(options.absWorkingDir, options.entryPoints[0]) + "\\n");
+        return buildBundle(options);
+      }
+    `);
+    write("trace.cjs", `
+      const { appendFileSync } = require("node:fs");
+      const path = require("node:path");
+      if (path.basename(process.argv[1] ?? "") === "build.mjs") {
+        const trace = (line) => appendFileSync("trace.log", line + "\\n");
+        const ts = require("typescript");
+        require.cache[require.resolve("typescript")].exports = {
+          ...ts, createProgram(...args) { trace("types"); return ts.createProgram(...args); }
+        };
+      }
+    `);
+    const build = () => {
+      write("trace.log", "");
+      return spawnSync("npm", ["run", "build"], {
+        cwd: root, encoding: "utf8",
+        env: { ...process.env, NODE_OPTIONS: `--require="${path.join(root, "trace.cjs")}"` },
+      });
+    };
+    const trace = ["types", "src/main.ts", "functions/alpha.ts", "functions/beta.ts", ""].join("\n");
+
+    const built = build();
+    expect(built.status, built.stderr).toBe(0);
+    expect(read("trace.log")).toBe(trace);
+    const declarations = generated({ ...buildResources, actionsSource: actions("notes.list"), schemaSource: schema, functionsSource: manifest("notes.list") });
+    for (const declaration of declarations.filter((entry) => entry.path.endsWith(".d.ts"))) {
+      expect(read(declaration.path)).toBe(declaration.contents);
+    }
+    expect(read("dist/index.html")).toContain(".notes{color:red}");
+    expect(read("dist/index.html")).toContain("dataset.title");
+    expect(read("dist/index.html")).toContain("configured-label");
+    expect(read("server/beta.mjs")).toContain("configured-label");
+    expect(readFileSync(path.join(root, "dist/logo.png"))).toEqual(Buffer.from(logo));
+    const published = JSON.parse(read("server/manifest.json"));
+    expect(published.hashes).toEqual(Object.fromEntries(["alpha", "beta"].map((name) => [
+      name, createHash("sha256").update(read(`server/${name}.mjs`)).digest("hex"),
+    ])));
+    const outputs = () => outputPaths.map((file) => readFileSync(path.join(root, file)));
+    const previous = outputs();
+
+    write("app/index.html", "<main>Changed page</main>");
+    write("app/functions/beta.ts", 'export const handle = () => { const score: number = "wrong"; return new Response(String(score)); };');
+    const typeFailure = build();
+    expect(typeFailure.status).toBe(1);
+    expect(typeFailure.stderr).toMatch(/app\/functions\/beta\.ts\(1,\d+\): error TS2322/);
+    expect(read("trace.log")).toBe("types\n");
+    expect(outputs()).toEqual(previous);
+
+    write("app/functions/beta.ts", 'export const other = () => new Response("missing handle");');
+    const bundleFailure = build();
+    expect(bundleFailure.status).toBe(1);
+    expect(bundleFailure.stderr).toContain("Function beta bundle must be a self-contained ESM module exporting handle.");
+    expect(read("trace.log")).toBe(trace);
+    expect(outputs()).toEqual(previous);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 20_000);

@@ -71,7 +71,7 @@ export async function downloadDurableConversation(projectId: string, conversatio
   return await response.blob();
 }
 export type DurableExecutionLease = { generation: number; conversationId?: string | null; executorId: string | null; expiresAt: number | null; live: boolean; unresolvedEffects: boolean; stopRequested?: boolean; serverNow: number };
-export type DurableEffectReceipt = { callId: string; executorId: string; generation: number; tool: string; effectClass: string; state: string; observationCallId: string | null; createdAt: number; updatedAt: number; intent?: { planId?: string; origin?: string; sourceEntryId?: string; text?: string; declaredAt?: number } | null; refusal?: string | null };
+export type DurableEffectReceipt = { callId: string; executorId: string; generation: number; tool: string; effectClass: string; state: string; observationCallId: string | null; createdAt: number; updatedAt: number; intent?: { planId?: string; buildId?: string; requestId?: string; origin?: string; sourceEntryId?: string; text?: string; declaredAt?: number } | null; refusal?: string | null };
 
 export async function readDurableLease(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch): Promise<DurableExecutionLease> {
   const headers: Record<string,string> = {};

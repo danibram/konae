@@ -17,6 +17,9 @@ const listed: McpToolDefinition[] = [
   { name: "token_create", description: "Delegate a credential.", inputSchema: { type: "object", properties: {} } },
   { name: "secret_set", description: "Set a secret.", inputSchema: { type: "object", properties: { projectId: text, name: text, value: text } } },
   { name: "transfer_begin", description: "Begin a transfer.", inputSchema: { type: "object", properties: {} } },
+  { name: "project_build", inputSchema: { type: "object", properties: { projectId: text } } },
+  { name: "project_build_read", inputSchema: { type: "object", properties: { projectId: text } } },
+  { name: "project_build_cancel", inputSchema: { type: "object", properties: { projectId: text } } },
 ];
 
 function binding(overrides: Partial<AgentPlatformBinding> = {}) {

@@ -92,11 +92,11 @@ async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_dig
     persist_settings_and_record(&state.data_root, deployment, settings, released).await
 }
 
-pub async fn persist_release(state: &AppState, deployment: &Deployment, artifact_digest: &str, directories: &[String], schema_transforms: Option<&str>, initial_modules: Option<&std::collections::BTreeMap<String, Value>>) -> Result<()> {
-    persist_release_at(&state.data_root, deployment, artifact_digest, directories, schema_transforms, initial_modules).await
+pub async fn persist_release(state: &AppState, deployment: &Deployment, artifact_digest: &str, directories: &[String], encodings: &crate::sources::SourceEncodings, schema_transforms: Option<&str>, initial_modules: Option<&std::collections::BTreeMap<String, Value>>) -> Result<()> {
+    persist_release_at(&state.data_root, deployment, artifact_digest, directories, encodings, schema_transforms, initial_modules).await
 }
 
-pub(super) async fn persist_release_at(root: &Path, deployment: &Deployment, artifact_digest: &str, directories: &[String], schema_transforms: Option<&str>, initial_modules: Option<&std::collections::BTreeMap<String, Value>>) -> Result<()> {
+pub(super) async fn persist_release_at(root: &Path, deployment: &Deployment, artifact_digest: &str, directories: &[String], encodings: &crate::sources::SourceEncodings, schema_transforms: Option<&str>, initial_modules: Option<&std::collections::BTreeMap<String, Value>>) -> Result<()> {
     let mut settings = Settings::of(deployment);
     modules::preserve_release_state(&mut settings, Settings::read(root, &deployment.id).ok(), initial_modules);
     if let Some(validated) = initial_modules {
@@ -104,6 +104,7 @@ pub(super) async fn persist_release_at(root: &Path, deployment: &Deployment, art
     }
     crate::functions::enable_cron_modules(&mut settings.modules, deployment.server.as_ref().map(|server| &server.manifest));
     settings.directories = directories.to_vec();
+    settings.source_encodings.clone_from(encodings);
     let mut released = settings.released.clone().expect("Settings::of records released settings");
     released.artifact_digest = Some(artifact_digest.to_owned());
     released.schema_transforms = schema_transforms.map(str::to_owned);
