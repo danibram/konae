@@ -154,6 +154,14 @@ pub(crate) fn ensure_no_component(upload: &Value) -> Result<()> {
     }
 }
 
+const SOURCE_READ_TTL_MS: u64 = 300_000;
+
+fn prune_source_reads(state: &Konae) -> Result<kernel::installation::database::ProtectedConnection> {
+    let db = store(state)?;
+    db.execute("DELETE FROM source_read_requests WHERE expires<=?1", [now_ms()])?;
+    Ok(db)
+}
+
 pub(crate) async fn read(
     state: &Konae,
     owner: &Owner,
@@ -182,11 +190,7 @@ pub(crate) async fn read(
     if let Some(request_id) = cancel_request_id {
         let _guard = database_lock(state, &format!("project:{id}")).await;
         let existing: Option<(String, Option<String>)> = {
-            let db = store(state)?;
-            db.execute(
-                "DELETE FROM source_read_requests WHERE expires<=?1",
-                [now_ms()],
-            )?;
+            let db = prune_source_reads(state)?;
             db
                     .query_row(
                         "SELECT project,transfer FROM source_read_requests WHERE owner=?1 AND request_id=?2",
@@ -213,7 +217,7 @@ pub(crate) async fn read(
         }
         store(state)?.execute(
                     "INSERT INTO source_read_requests(owner,request_id,project,transfer,cancelled,expires) VALUES(?1,?2,?3,NULL,1,?4) ON CONFLICT(owner,request_id) DO UPDATE SET cancelled=1,expires=excluded.expires",
-                    params![owner.id, request_id, id, now_ms().saturating_add(300_000)],
+                    params![owner.id, request_id, id, now_ms().saturating_add(SOURCE_READ_TTL_MS)],
                 )?;
         return Ok(json!({"cancelled":true}));
     }
@@ -221,14 +225,7 @@ pub(crate) async fn read(
     let _guard = database_lock(state, &format!("project:{id}")).await;
     let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
     materialize(state, id).await?;
-    let revision = {
-        let db = store(state)?;
-        db.execute(
-            "DELETE FROM source_read_requests WHERE expires<=?1",
-            [now_ms()],
-        )?;
-        super::catalog::sources_revision(&db, id)?
-    };
+    let revision = super::catalog::sources_revision(&prune_source_reads(state)?, id)?;
     if a["metadataOnly"] == true {
         return match crate::sources::read_metadata(&state.data_root, id).await? {
             Some(project) => Ok(json!({"revision":revision,"project":project,"transfer":null})),
@@ -262,7 +259,7 @@ pub(crate) async fn read(
             if let Some(request_id) = request_id {
                 store(state)?.execute(
                             "INSERT INTO source_read_requests(owner,request_id,project,transfer,cancelled,expires) VALUES(?1,?2,?3,?4,0,?5)",
-                            params![owner.id, request_id, id, transfer["transferId"].as_str(), now_ms().saturating_add(300_000)],
+                            params![owner.id, request_id, id, transfer["transferId"].as_str(), now_ms().saturating_add(SOURCE_READ_TTL_MS)],
                         )?;
             }
             Ok(
