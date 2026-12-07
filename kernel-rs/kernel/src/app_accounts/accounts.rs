@@ -73,11 +73,7 @@ impl DevelopmentMailbox {
         let _guard = self.lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut line = serde_json::to_vec(message)?;
         line.push(b'\n');
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(&self.path)?.write_all(&line)?;
+        crate::private_file_options().create(true).append(true).open(&self.path)?.write_all(&line)?;
         Ok(())
     }
 }

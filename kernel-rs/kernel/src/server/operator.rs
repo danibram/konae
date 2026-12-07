@@ -56,11 +56,8 @@ pub fn mail_key(data_root: &std::path::Path) -> Result<String> {
     std::fs::create_dir_all(data_root)?;
     let key = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let staging = data_root.join(format!(".{MAIL_KEY_FILE}-{}", Uuid::new_v4()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&staging).with_context(|| format!("Could not write {}", path.display()))?;
+    let mut file = crate::private_file_options().write(true).create_new(true)
+        .open(&staging).with_context(|| format!("Could not write {}", path.display()))?;
     let published = (|| -> Result<String> {
         file.write_all(key.as_bytes())?;
         file.sync_all()?;

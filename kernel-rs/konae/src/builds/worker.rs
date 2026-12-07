@@ -4,9 +4,8 @@ mod sandbox;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
     process::Stdio,
     sync::Arc,
@@ -237,10 +236,9 @@ fn check_profile(mut profile: Value) -> Result<Value> {
 }
 
 fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    OpenOptions::new()
+    kernel::private_file_options()
         .create_new(true)
         .write(true)
-        .mode(0o600)
         .open(path)?
         .write_all(bytes)?;
     Ok(())

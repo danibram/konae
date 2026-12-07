@@ -189,14 +189,10 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
     let temporary = TemporaryDirectory::create(root, ".installation-config-")?;
     let staging = &temporary.0;
     for (name, bytes) in &snapshot.files {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(staging.join(name))?;
+        let mut file = crate::private_file_options()
+            .write(true)
+            .create_new(true)
+            .open(staging.join(name))?;
         file.write_all(bytes)?;
         file.sync_all()?;
     }
