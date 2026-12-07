@@ -7,11 +7,11 @@ pub async fn upload_file(
     headers: HeaderMap,
     request: Request,
 ) -> Response {
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
+    let deployment = match files_deployment(&state, &headers).await {
+        Ok(deployment) => deployment,
+        Err(response) => return response,
     };
-    if let Err(refused) = modules::require_on(&deployment.modules, "files") { return refusal_error(&refused); }
-    if let Err(response) = upload_actor(&state, &deployment, &headers).await {
+    if let Err(response) = signed_in_file_actor(&state, &deployment, &headers).await {
         return response;
     }
     let limits = state.files.limits;
@@ -201,57 +201,31 @@ pub async fn upload_body(
     publish_upload(state, deployment, &actor.user_id, size, metadata).await
 }
 
-pub async fn upload_actor(state: &AppState, deployment: &Deployment, headers: &HeaderMap) -> Result<AuthUser, Response> {
-    match authenticate_deployment(state, deployment, headers).await {
-        Ok(Some(actor)) => Ok(actor),
-        Ok(None) => Err(error(StatusCode::UNAUTHORIZED, "authentication-required")),
-        Err(response) => Err(response),
-    }
+pub async fn upload_from_path(state: &AppState, headers: &HeaderMap, upload: Upload<'_>, source: &Path) -> Response {
+    upload_staged_file(state, headers, upload, source).await.into_response()
 }
 
-pub async fn upload_from_path(state: &AppState, headers: &HeaderMap, upload: Upload<'_>, source: &Path) -> Response {
-    let Some(deployment) = deployment_for(state, headers).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
-    };
-    if let Err(refused) = modules::require_on(&deployment.modules, "files") { return refusal_error(&refused); }
-    let actor = match upload_actor(state, &deployment, headers).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
-    let upload = match upload.prepare(&deployment) {
-        Ok(upload) => upload,
-        Err(message) => return error(StatusCode::BAD_REQUEST, message),
-    };
-    let size = match tokio::fs::metadata(source).await {
-        Ok(metadata) => metadata.len(),
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
+async fn upload_staged_file(state: &AppState, headers: &HeaderMap, upload: Upload<'_>, source: &Path) -> Result<Json<Value>, Response> {
+    let deployment = files_deployment(state, headers).await?;
+    let actor = signed_in_file_actor(state, &deployment, headers).await?;
+    let upload = upload.prepare(&deployment).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let size = tokio::fs::metadata(source).await
+        .map_err(|failure| error(StatusCode::INTERNAL_SERVER_ERROR, &failure.to_string()))?.len();
     if size == 0 || size > state.files.limits.max_file_bytes {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, &state.files.limits.file_size_refused());
+        return Err(error(StatusCode::PAYLOAD_TOO_LARGE, &state.files.limits.file_size_refused()));
     }
-    {
-        let index = match WritableFileIndex::open(state, &deployment).await {
-            Ok(index) => index,
-            Err(response) => return response,
-        };
-        if let Err(response) = index.check_room(size).await {
-            return response;
-        }
-    }
+    WritableFileIndex::open(state, &deployment).await?.check_room(size).await?;
     let path = source.to_owned();
     let sha256 = match tokio::task::spawn_blocking(move || copies::checksum_file(&path)).await {
         Ok(Ok((length, digest))) if length == size => digest,
-        Ok(Ok(_)) => return error(StatusCode::INTERNAL_SERVER_ERROR, "The upload changed size before storage."),
-        Ok(Err(e)) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        Ok(Ok(_)) => return Err(error(StatusCode::INTERNAL_SERVER_ERROR, "The upload changed size before storage.")),
+        Ok(Err(e)) => return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())),
+        Err(e) => return Err(error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string())),
     };
     let id = Uuid::new_v4().to_string();
-    if let Err(e) = state.files.store.put(&deployment.id, &id, source).await {
-        return error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The file could not be stored: {e:#}"));
-    }
+    state.files.store.put(&deployment.id, &id, source).await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &format!("The file could not be stored: {e:#}")))?;
     let metadata = upload.metadata(&id, &actor.user_id, size, &sha256);
-    match publish_upload(state, &deployment, &actor.user_id, size, metadata).await {
-        Ok(view) => Json(json!({"result": view})).into_response(),
-        Err(response) => response,
-    }
+    let view = publish_upload(state, &deployment, &actor.user_id, size, metadata).await?;
+    Ok(Json(json!({"result": view})))
 }
