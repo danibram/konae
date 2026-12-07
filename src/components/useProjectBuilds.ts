@@ -182,17 +182,16 @@ export function useProjectBuilds(scope: BuildScope) {
     });
   }
 
-  async function recordAdmission(request: Promise<ProjectBuildRun>, revision: number, selection: number, requestId: string) {
+  async function recordRun(request: Promise<ProjectBuildRun>, revision: number, selection?: number, requestId?: string) {
+    const record = (run: ProjectBuildRun) => {
+      history.record(run, revision, selection);
+      if (requestId !== undefined) history.admitted(requestId);
+      return run;
+    };
     try {
-      const observed = await request;
-      history.record(observed, revision, selection);
-      history.admitted(requestId);
-      return observed;
+      return record(await request);
     } catch (failure) {
-      if (failure instanceof ProjectBuildReadError) {
-        history.record(failure.run, revision, selection);
-        history.admitted(requestId);
-      }
+      if (failure instanceof ProjectBuildReadError) record(failure.run);
       throw failure;
     }
   }
@@ -206,7 +205,7 @@ export function useProjectBuilds(scope: BuildScope) {
     if (revision === undefined) throw new Error("Read the saved project before building.");
     const frozen = await currentCandidate(currentScope, project, revision);
     const requestId = id ?? history.requestId(JSON.stringify(["build", revision, frozen.candidateDigest]));
-    return recordAdmission(startProjectBuild(client, {
+    return recordRun(startProjectBuild(client, {
       projectId: project.id, baseRevision: revision, candidateDigest: frozen.candidateDigest, snapshot: frozen.project, requestId,
     }, signal), revision, selection, requestId);
   }
@@ -222,14 +221,7 @@ export function useProjectBuilds(scope: BuildScope) {
   async function cancel(buildId: string, client: ProjectBuildClient, signal?: AbortSignal) {
     requirePermission(await buildSession(client, signal), "projectBuildCancel");
     const { run, baseRevision } = await knownRun(buildId, client, signal);
-    try {
-      const observed = await cancelProjectBuild(client, run, signal);
-      history.record(observed, baseRevision);
-      return observed;
-    } catch (failure) {
-      if (failure instanceof ProjectBuildReadError) history.record(failure.run, baseRevision);
-      throw failure;
-    }
+    return recordRun(cancelProjectBuild(client, run, signal), baseRevision);
   }
 
   async function agentBuild(project: MiniAppProject, client: ProjectBuildClient, request: ManagedBuildRequest, signal?: AbortSignal, baseRevision?: number) {
@@ -328,7 +320,7 @@ export function useProjectBuilds(scope: BuildScope) {
           requirePermission(await buildSession(platformMcp), "projectDependenciesEdit");
           if (baseRevision === undefined) throw new Error("Read the saved project before editing dependencies.");
           const requestId = history.requestId(JSON.stringify(["dependencies", baseRevision, edit]));
-          return recordAdmission(editProjectDependencies(platformMcp, { projectId: project.id, baseRevision, ...edit, requestId }), baseRevision, selection, requestId);
+          return recordRun(editProjectDependencies(platformMcp, { projectId: project.id, baseRevision, ...edit, requestId }), baseRevision, selection, requestId);
         });
       },
       onApproveDependencies(buildId: string) {
