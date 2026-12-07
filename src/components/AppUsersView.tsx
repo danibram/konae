@@ -14,6 +14,7 @@ import {
 import { CopyLine } from "./IntegrationsView";
 import { googleRefusal, redirectUriLabel, type GoogleField } from "./app-access";
 import { Badge, Button, Card, EmptyState, Field, Input, LoadingBlock, Select, Switch, Textarea } from "./ui";
+import { useAccessList } from "./use-access-list";
 import { useLoadingHold } from "./loading-hold";
 import { message, signedOut, useConfirm } from "./useConfirm";
 import "./app-access.css";
@@ -356,38 +357,22 @@ function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOu
 }
 
 function InvitationList({ deploymentId, mailReady, mailReason, changed, onChanged, onSignedOut }: { deploymentId: string; mailReady: boolean; mailReason: string; changed: number; onChanged: () => void; onSignedOut: () => void }) {
-  const [rows, setRows] = useState<AppInvitation[] | null>(null);
-  const invitationsPending = useLoadingHold(!rows);
-  const [next, setNext] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const read = useCallback(() => listAppInvitations(deploymentId, { limit: PAGE }), [deploymentId]);
+  const { list, setList, pending: invitationsPending, error, setError } = useAccessList(read, onSignedOut, changed);
+  const rows = list?.invitations ?? null;
+  const next = list?.nextCursor ?? null;
   const [loadingMore, setLoadingMore] = useState(false);
   const [resending, setResending] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
   const confirm = useConfirm(onSignedOut);
   const reasonId = useId();
 
-  useEffect(() => {
-    let current = true;
-    listAppInvitations(deploymentId, { limit: PAGE }).then((page) => {
-      if (!current) return;
-      setRows(page.invitations);
-      setNext(page.nextCursor);
-      setError("");
-    }, (cause) => {
-      if (!current) return;
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    });
-    return () => { current = false; };
-  }, [deploymentId, changed, onSignedOut]);
-
   const more = async () => {
     if (!next) return;
     setLoadingMore(true);
     try {
       const page = await listAppInvitations(deploymentId, { limit: PAGE, cursor: next });
-      setRows((current) => [...(current ?? []), ...page.invitations]);
-      setNext(page.nextCursor);
+      setList((current) => ({ ...page, invitations: [...(current?.invitations ?? []), ...page.invitations] }));
     } catch (cause) {
       setError(message(cause));
     } finally {
@@ -472,33 +457,21 @@ const stateFilters: Array<{ value: "" | AppUserState; label: string }> = [
 function AccountList({ deploymentId, changed, onSignedOut }: { deploymentId: string; changed: number; onSignedOut: () => void }) {
   const [filter, setFilter] = useState<"" | AppUserState>("");
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]);
-  const [rows, setRows] = useState<AppUser[] | null>(null);
-  const accountsPending = useLoadingHold(!rows);
-  const [next, setNext] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [reload, setReload] = useState(0);
-  const confirm = useConfirm(onSignedOut);
   const cursor = cursors[cursors.length - 1];
-
-  useEffect(() => {
-    let current = true;
-    listAppUsers(deploymentId, { limit: PAGE, ...(cursor ? { cursor } : {}), ...(filter ? { state: filter } : {}) }).then((page) => {
-      if (!current) return;
-      setRows(page.users);
-      setNext(page.nextCursor);
-      setError("");
-    }, (cause) => {
-      if (!current) return;
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    });
-    return () => { current = false; };
-  }, [deploymentId, cursor, filter, changed, reload, onSignedOut]);
+  const read = useCallback(() => listAppUsers(deploymentId, {
+    limit: PAGE,
+    ...(cursor ? { cursor } : {}),
+    ...(filter ? { state: filter } : {}),
+  }), [deploymentId, cursor, filter]);
+  const { list, pending: accountsPending, error, setError, reload } = useAccessList(read, onSignedOut, changed);
+  const rows = list?.users ?? null;
+  const next = list?.nextCursor ?? null;
+  const confirm = useConfirm(onSignedOut);
 
   const resume = async (user: AppUser) => {
     try {
       await resumeAppUser(deploymentId, user.userId);
-      setReload((value) => value + 1);
+      reload();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
       setError(message(cause));
@@ -548,7 +521,7 @@ function AccountList({ deploymentId, changed, onSignedOut }: { deploymentId: str
                         title: "Suspend this app account?",
                         description: `${user.email} is signed out now and cannot sign in until you resume the account. Its rows and password stay.`,
                         action: "Suspend app account",
-                        run: async () => { await suspendAppUser(deploymentId, user.userId); setReload((value) => value + 1); },
+                        run: async () => { await suspendAppUser(deploymentId, user.userId); reload(); },
                       })}>Suspend</Button>}
                   </td>
                 </tr>
