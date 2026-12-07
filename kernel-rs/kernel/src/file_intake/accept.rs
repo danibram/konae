@@ -12,7 +12,6 @@ pub const DECLARATION_FILE: &str = "file-intake.json";
 pub const MAX_DECLARATION_BYTES: usize = 64 * 1024;
 pub const MAX_SOURCES: usize = 32;
 pub const MAX_CONSUMERS: usize = 32;
-pub const MAX_PATH_BYTES: usize = 1024;
 pub const MAX_PENDING_JOBS_PER_APP: usize = 1000;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -756,18 +755,7 @@ pub(super) fn declaration(deployment: &Deployment) -> Result<Declaration> {
 }
 
 pub fn normalize_relative_path(path: &str) -> Result<String> {
-    ensure!(
-        !path.is_empty()
-            && path.len() <= MAX_PATH_BYTES
-            && !path.starts_with('/')
-            && !path.contains('\\')
-            && !path.bytes().any(|byte| byte.is_ascii_control()),
-        "File intake path must be a normalized relative path of at most 1024 bytes."
-    );
-    ensure!(
-        crate::safe_relative_path(path),
-        "File intake path must not contain empty, '.' or '..' components."
-    );
+    crate::check_intake_path(Some(path), "File intake path")?;
     Ok(path.to_owned())
 }
 
