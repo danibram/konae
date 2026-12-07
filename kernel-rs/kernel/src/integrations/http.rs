@@ -764,36 +764,31 @@ async fn serve_action_route(
     request: Request,
 ) -> Response {
     let headers = request.headers().clone();
-    let mut response = async {
-        if let Err(refused) = crate::modules::require_on(&deployment.modules, "http") {
-            return crate::refusal_error(&refused);
-        }
+    let outcome = async {
+        crate::modules::require_on(&deployment.modules, "http")
+            .map_err(|refused| crate::refusal_error(&refused))?;
         let is_get = http.method == "GET";
         if is_get && request.method() == axum::http::Method::HEAD {
             let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "A route does not answer HEAD. Send GET.");
             response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("GET"));
-            return response;
+            return Err(response);
         }
         let raw_query = request.uri().query().unwrap_or("").to_owned();
-        let input = match route_query(table, name, is_get, &raw_query) {
-            Ok(input) => input,
-            Err(response) => return response,
-        };
+        let input = route_query(table, name, is_get, &raw_query)?;
         let client = state.guards.client_ip(crate::request_peer(&request), &headers);
         let body = if is_get {
             axum::body::Bytes::new()
         } else {
-            match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
-                Ok(body) => body,
-                Err(_) => return post_body_too_large(),
-            }
+            axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await
+                .map_err(|_| post_body_too_large())?
         };
-        let mut response = run_route(state, deployment, table, name, http, &headers, client, input, &raw_query, &body).await;
+        let mut response = run_route(state, deployment, table, name, http, &headers, client, input, &raw_query, &body).await.into_response();
         if is_get && route_callers(http, is_private(deployment)).is_none() {
             response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
         }
-        response
+        Ok(response)
     }.await;
+    let mut response = outcome.into_response();
     crate::functions::trace::attach_request_response(&headers, &mut response);
     response
 }
@@ -834,6 +829,7 @@ pub async fn call_route(
         state, deployment, &table, name, http, headers, client, query, raw_query, body,
     )
     .await
+    .into_response()
 }
 
 fn route_query(table: &RouteTable, name: &str, is_get: bool, raw_query: &str) -> Result<Value, Response> {
@@ -877,11 +873,8 @@ async fn run_route(
     query: Value,
     raw_query: &str,
     body: &[u8],
-) -> Response {
-    let mut caller = match resolve_caller(state, deployment, headers, client).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
+) -> Result<Response, Response> {
+    let mut caller = resolve_caller(state, deployment, headers, client).await?;
     let callers = route_callers(http, is_private(deployment));
     let accepts = |proof: &str| {
         callers
@@ -890,16 +883,16 @@ async fn run_route(
     };
     match &caller {
         Caller::Key(_) if !accepts("key") => {
-            return refusal(
+            return Err(refusal(
                 StatusCode::FORBIDDEN,
                 "This route does not accept API keys.",
-            );
+            ));
         }
         Caller::Key(key) if !key.actions.iter().any(|action| action == name) => {
-            return refusal(
+            return Err(refusal(
                 StatusCode::FORBIDDEN,
                 &format!("This API key may not call {name}."),
-            );
+            ));
         }
         Caller::Person(_) if !accepts("session") => caller = Caller::Visitor,
         _ => {}
@@ -912,12 +905,10 @@ async fn run_route(
             .signed_in_actions
             .check(&format!("key:{}:{}", deployment.id, key.id)),
     };
-    if let Err(wait) = limited {
-        return rate_limited(wait);
-    }
+    limited.map_err(rate_limited)?;
     let signs = matches!(caller, Caller::Visitor) && callers.is_some();
     if signs && !accepts("signature") {
-        return refusal(StatusCode::UNAUTHORIZED, "authentication-required");
+        return Err(refusal(StatusCode::UNAUTHORIZED, "authentication-required"));
     }
     let delivery = if let Some(signature) = http.signature.as_ref().filter(|_| signs) {
         let (worker_state, worker_deployment) = (state.clone(), deployment.clone());
@@ -928,7 +919,7 @@ async fn run_route(
             raw_query.to_owned(),
             body.to_vec(),
         );
-        let proof = crate::app_accounts::runtime_identity(state, &deployment.id, move || {
+        crate::app_accounts::runtime_identity(state, &deployment.id, move || {
             let request = SignedRequest {
                 method: &method,
                 path: &path,
@@ -943,11 +934,7 @@ async fn run_route(
                 request,
             )
         })
-        .await;
-        match proof {
-            Ok(Ok(delivery)) => delivery,
-            Ok(Err(response)) | Err(response) => return response,
-        }
+        .await??
     } else {
         None
     };
@@ -961,7 +948,7 @@ async fn run_route(
         &deployment.id, &deployment.artifact_version, actor, [name.to_owned()],
     );
     let counted = !matches!(&caller, Caller::Person(user) if user.entered_by.is_some());
-    let response = run_verified(state, deployment, table, name, http, &authority, counted, query, body).await;
+    let response = run_verified(state, deployment, table, name, http, &authority, counted, query, body).await.into_response();
     if let Some(key) = delivery.filter(|_| !response.status().is_success()) {
         let guard = crate::named_lock(state, &format!("identity:{}", deployment.id), false).await;
         let (worker_state, worker_deployment, path) =
@@ -982,7 +969,7 @@ async fn run_route(
             );
         }
     }
-    response
+    Ok(response)
 }
 
 fn check_route_signature(
@@ -1061,20 +1048,13 @@ async fn run_verified(
     counted: bool,
     query: Value,
     body: &[u8],
-) -> Response {
+) -> Result<Response, Response> {
     let input = if http.method == "POST" {
         if body.iter().all(u8::is_ascii_whitespace) {
             json!({})
         } else {
-            match serde_json::from_slice::<Value>(body) {
-                Ok(value) => value,
-                Err(_) => {
-                    return refusal(
-                        StatusCode::BAD_REQUEST,
-                        "The request body must be a JSON object.",
-                    );
-                }
-            }
+            serde_json::from_slice::<Value>(body)
+                .map_err(|_| refusal(StatusCode::BAD_REQUEST, "The request body must be a JSON object."))?
         }
     } else {
         query
@@ -1084,24 +1064,19 @@ async fn run_verified(
         None => input,
     };
     let action = &table.program.actions[name];
-    let authorized = match authority.authorize_action(name, &action.access) {
-        Ok(authorized) => authorized,
-        Err(code) => return refusal(StatusCode::FORBIDDEN, &code.to_string()),
-    };
+    let authorized = authority.authorize_action(name, &action.access)
+        .map_err(|code| refusal(StatusCode::FORBIDDEN, &code.to_string()))?;
     if action.issue.is_some()
         && let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "issue a document attachment")
     {
-        return refusal(StatusCode::CONFLICT, &failure.to_string());
+        return Err(refusal(StatusCode::CONFLICT, &failure.to_string()));
     }
-    let params = match resolve_bindings(action, &input, authorized.binding_id()) {
-        Ok(params) => params,
-        Err(message) => return refusal(StatusCode::BAD_REQUEST, &message),
-    };
+    let params = resolve_bindings(action, &input, authorized.binding_id())
+        .map_err(|message| refusal(StatusCode::BAD_REQUEST, &message))?;
     let guard = action_lock(state, &deployment.id, &action.kind).await;
-    if let Err(failure) = state.app_recovery.ensure_available(&deployment.id) {
-        return refusal(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
-    }
-    crate::copies::operation::action(state, &deployment.id, name, action, async {
+    state.app_recovery.ensure_available(&deployment.id)
+        .map_err(|failure| refusal(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))?;
+    let response = crate::copies::operation::action(state, &deployment.id, name, action, async {
         use crate::actions::SqlExecution;
         let permit = match state.guards.statement_permit(&deployment.id).await {
             Ok(permit) => permit,
@@ -1176,7 +1151,8 @@ async fn run_verified(
             }
         }
     })
-    .await
+    .await;
+    Ok(response)
 }
 
 async fn read_file(
