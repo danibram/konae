@@ -67,27 +67,12 @@ pub async fn auth_request(
     {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
-    let peer = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0);
-    let bytes = match axum::body::to_bytes(request.into_body(), 4096).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "Authentication request is too large.",
-            );
-        }
-    };
-    let input: AuthInput = match serde_json::from_slice(&bytes) {
-        Ok(value) => value,
-        Err(_) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "Authentication request must include email and password.",
-            );
-        }
+    let peer = crate::request_peer(&request);
+    let input: AuthInput = match accounts::read_account_json(
+        request, "Authentication request is too large.", "Authentication request must include email and password.",
+    ).await {
+        Ok(input) => input,
+        Err(response) => return response,
     };
     let client = state.guards.client_ip(peer, headers);
     if let Err(wait) = state.guards.auth_attempt(&deployment.id, client, &input.email) {
