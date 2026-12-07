@@ -413,11 +413,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         }
     };
     remove_database_files(&staged_database);
-    state
-        .deployments
-        .write()
-        .await
-        .insert(deployment.hostname.clone(), deployment.clone());
+    crate::deployments::register_deployment(state, deployment).await;
     state.functions.retain_prepared(&id, prepared);
     let serve_guard = release_switch.map(crate::app_data::ReleaseSwitch::release_database);
     if swapped {

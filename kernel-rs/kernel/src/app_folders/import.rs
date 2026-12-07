@@ -879,11 +879,7 @@ async fn restore_source_release(
         }
         return Err(error);
     }
-    state
-        .deployments
-        .write()
-        .await
-        .insert(restored.hostname.clone(), restored.clone());
+    crate::deployments::register_deployment(state, &restored).await;
     state
         .functions
         .retain_prepared(&restored.id, functions);

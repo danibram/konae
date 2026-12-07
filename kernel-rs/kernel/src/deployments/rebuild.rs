@@ -184,8 +184,7 @@ pub async fn rebuild_deployment(state: &AppState, id: &str, input: DeployInput) 
         marker.is_file(),
         "The app is not waiting for its published build to be rebuilt."
     );
-    let record_bytes = tokio::fs::read(layout::record(&state.data_root, id)).await?;
-    let installed: Installed = serde_json::from_slice(&record_bytes)
+    let installed: Installed = serde_json::from_slice(&tokio::fs::read(layout::record(&state.data_root, id)).await?)
         .context("The recovered publication record is invalid.")?;
     let settings = Settings::read(&state.data_root, id)?;
     ensure!(
@@ -198,7 +197,7 @@ pub async fn rebuild_deployment(state: &AppState, id: &str, input: DeployInput) 
     );
     let mut deployment = settings
         .clone()
-        .deployment(serde_json::from_slice(&record_bytes)?, &state.public_origin);
+        .deployment(installed.clone(), &state.public_origin);
     let (files, server) = checked_build(&deployment, &input)?;
     let artifact_digest = crate::folder::version_of(&files);
     deployment.artifact_version = format!("v{}", uuid::Uuid::new_v4().simple());
@@ -288,11 +287,7 @@ pub(crate) async fn activate_recovered_build(
     prepared: functions::PreparedPin,
 ) {
     state.functions.retain_prepared(&deployment.id, prepared);
-    state
-        .deployments
-        .write()
-        .await
-        .insert(deployment.hostname.clone(), deployment.clone());
+    crate::deployments::register_deployment(state, &deployment).await;
     crate::http::routes_published(&deployment);
     state.functions.release_changed(&deployment.id, &deployment.artifact_version).await;
 }
