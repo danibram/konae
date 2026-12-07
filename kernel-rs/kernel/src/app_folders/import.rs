@@ -231,8 +231,7 @@ pub fn live_schema(path: &Path) -> Result<String> {
         })?);
         schema.push_str(";\n");
     }
-    connection.verify_read()?;
-    Ok(schema)
+    connection.verified_read(schema)
 }
 
 fn remove_database(path: &Path) {
