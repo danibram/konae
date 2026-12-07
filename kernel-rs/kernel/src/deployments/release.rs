@@ -113,18 +113,8 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     if storage && !crate::app_recovery::storage::valid_app_identity(&input.project.id) {
         return failed(FailureKind::Invalid, "This app ID is reserved by installation storage.");
     }
-    if let Err(error_value) = validate_candidate(state, &input, None, validation).await {
-        return match refusal::of(&error_value) {
-            Some(refusal) => refused(refusal),
-            None => failed(FailureKind::Invalid, &error_value.to_string()),
-        };
-    }
-    if input.artifact.version != 1
-        || input.artifact.entrypoint != "index.html"
-        || !input.artifact.files.contains_key("index.html")
-    {
-        return failed(FailureKind::Invalid, "Invalid Build Artifact.");
-    }
+    validate_candidate(state, &input, None, validation).await.map_err(ReleaseFailure::invalid_candidate)?;
+    crate::artifact::check_entry(&input.artifact).map_err(ReleaseFailure::invalid_candidate)?;
     if input.visibility != "public" && input.visibility != "private" {
         return failed(
             FailureKind::Invalid,
@@ -145,13 +135,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         ReleaseValidation::Publish => Some(crate::AppLock::Publication.acquire(state, &input.project.id, true).await),
         ReleaseValidation::HeldImport => None,
     };
-    let validated = match validate_candidate(state, &input, None, validation).await {
-        Ok(validated) => validated,
-        Err(error_value) => return match refusal::of(&error_value) {
-            Some(refusal) => refused(refusal),
-            None => failed(FailureKind::Invalid, &error_value.to_string()),
-        },
-    };
+    let validated = validate_candidate(state, &input, None, validation).await.map_err(ReleaseFailure::invalid_candidate)?;
     let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
     let (hostname, _taking) = match existing.as_ref() {
         Some(item) => (item.hostname.clone(), None),
