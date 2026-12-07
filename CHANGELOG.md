@@ -6,6 +6,8 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-07
+
 ### Added
 
 - Build pages and Functions in a disposable Linux environment with `konae build` or the installation's managed build service. Stream build output in the editor and CLI, and read it by cursor over MCP. [Build and review](docs/cli.md#build)
