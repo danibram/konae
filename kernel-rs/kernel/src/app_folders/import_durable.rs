@@ -218,36 +218,27 @@ async fn fill_missing_blobs(state: &AppState, id: &str, root: &Path) -> Result<(
     Ok(())
 }
 
-pub async fn replace(
-    state: &AppState,
-    deployment: &Deployment,
-    incoming: Incoming,
-    schema: Option<(&Target, Option<&str>)>,
-) -> Result<Change> {
-    let config =
-        StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
-    replace_configured(state, deployment, incoming, schema, &config, None).await
+pub(super) enum Replacement<'a> {
+    Data(Option<(&'a Target, Option<&'a str>)>),
+    Publication(super::ImportRelease),
 }
 
-pub(super) async fn replace_with_release(
+pub(super) async fn replace(
     state: &AppState,
     deployment: &Deployment,
     incoming: Incoming,
-    release: super::ImportRelease,
-) -> Result<()> {
-    let config =
-        StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
-    replace_configured(state, deployment, incoming, None, &config, Some(release)).await?;
-    Ok(())
+    replacement: Replacement<'_>,
+) -> Result<Change> {
+    let config = StorageConfig::from_env()?.context("Durable import requires installation storage.")?;
+    replace_configured(state, deployment, incoming, replacement, &config).await
 }
 
 async fn replace_configured(
     state: &AppState,
     deployment: &Deployment,
     incoming: Incoming,
-    schema: Option<(&Target, Option<&str>)>,
+    replacement: Replacement<'_>,
     config: &StorageConfig,
-    release: Option<super::ImportRelease>,
 ) -> Result<Change> {
     let id = &deployment.id;
     state
@@ -278,11 +269,11 @@ async fn replace_configured(
     let prepared=async {
         stage_current(state,id,&stage).await?;
         let main=layout::database(&stage,id);
-        let keep_publication = release.is_none();
-        let (_, change) = stage_database(
-            incoming.database.as_deref(), main.clone(),
-            schema.filter(|_| keep_publication), keep_publication.then_some(deployment),
-        )?;
+        let (schema, publication) = match &replacement {
+            Replacement::Data(schema) => (*schema, Some(deployment)),
+            Replacement::Publication(_) => (None, None),
+        };
+        let (_, change) = stage_database(incoming.database.as_deref(), main.clone(), schema, publication)?;
         if incoming.database.is_some() {
             crate::modules::resume_imported_work(&main, id)?;
         }
@@ -291,7 +282,7 @@ async fn replace_configured(
             carry_access(&identity, &layout::identity(&state.data_root, id))?;
         }
         let usage = layout::usage(&stage, id);
-        if incoming.usage.is_some() || keep_publication || incoming.database.is_some() || incoming.files.is_some() || incoming.identity.is_some() {
+        if publication.is_some() || incoming.components().next().is_some() {
             remove_database(&usage);
             if copy_component(incoming.usage.as_deref(), usage.clone())?.is_none() {
                 Connection::open(&usage)?.execute_batch("VACUUM;")?;
@@ -308,8 +299,8 @@ async fn replace_configured(
             ).await?;
         }
         fill_missing_blobs(state,id,&stage).await?;
-        let (release, prepared_functions) = match release {
-            Some(release) => {
+        let (release, prepared_functions) = match replacement {
+            Replacement::Publication(release) => {
                 let prepared = crate::deployments::stage_import_release(
                     &stage, deployment, state, release.input,
                 ).await?;
@@ -323,7 +314,7 @@ async fn replace_configured(
                 }
                 (Some(ReleaseReference { owner: release.owner, revision: release.revision, metadata: release.metadata, reference }), Some(prepared))
             }
-            None => (None, None),
+            Replacement::Data(_) => (None, None),
         };
         let settings=Settings::read(&stage,id)?;
         let released=settings.released.as_ref().context("Import target has no published settings.")?;
@@ -767,7 +758,7 @@ mod tests {
         }
         auxiliary::enroll_app(&original, &state.app_recovery, &config, id).await?;
         crate::notify::prepare_transfer(&state, id)?;
-        replace_configured(&state, &deployment, Incoming::default(), None, &config, None).await?;
+        replace_configured(&state, &deployment, Incoming::default(), Replacement::Data(None), &config).await?;
         let usage_path = layout::usage(&original, id);
         assert!(usage_path.is_file());
         let summary = crate::usage::read_summary(&original, &deployment, "2026-01-01", "2026-01-01", true)?;
@@ -803,9 +794,8 @@ mod tests {
                 files: None,
                 usage: Some(usage),
             },
-            None,
+            Replacement::Data(None),
             &config,
-            None,
         )
         .await
         .err()
