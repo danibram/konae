@@ -133,18 +133,25 @@ function detach(node: LayoutNode | null, panel: PanelId): LayoutNode | null {
     return stack(panels, removedIndex <= node.active ? node.active - 1 : node.active);
   }
 
+  return retainSplitChildren(node.direction, node.children, (child) => detach(child, panel), (index) => node.sizes[index] ?? 0);
+}
+
+function retainSplitChildren<Child>(
+  direction: SplitNode["direction"], children: Child[],
+  visit: (child: Child) => LayoutNode | null, sizeAt: (index: number) => number,
+): LayoutNode | null {
   const kept: LayoutNode[] = [];
   const sizes: number[] = [];
-  node.children.forEach((child, index) => {
-    const next = detach(child, panel);
+  children.forEach((child, index) => {
+    const next = visit(child);
     if (!next) return;
     kept.push(next);
-    sizes.push(node.sizes[index] ?? 0);
+    sizes.push(sizeAt(index));
   });
   if (kept.length === 0) return null;
   if (kept.length === 1) return kept[0];
   const total = sizes.reduce((sum, size) => sum + size, 0) || 1;
-  return split(node.direction, kept, sizes.map((size) => round((size / total) * 100)));
+  return split(direction, kept, sizes.map((size) => round((size / total) * 100)));
 }
 
 const sideAxis: Record<Side, "row" | "column"> = { left: "row", right: "row", top: "column", bottom: "column" };
@@ -386,21 +393,10 @@ export function normalizeLayout(value: unknown): LayoutState {
     }
     if (candidate.type !== "split" || !Array.isArray(candidate.children)) return null;
     const stored = candidate.children;
-
-    const children: LayoutNode[] = [];
-    const sizes: number[] = [];
-    stored.forEach((child, index) => {
-      const next = clean(child);
-      if (!next) return;
-      children.push(next);
+    return retainSplitChildren(candidate.direction === "column" ? "column" : "row", stored, clean, (index) => {
       const size = Number((candidate.sizes as number[] | undefined)?.[index]);
-      sizes.push(Number.isFinite(size) && size > 0 ? size : 100 / stored.length);
+      return Number.isFinite(size) && size > 0 ? size : 100 / stored.length;
     });
-    if (children.length === 0) return null;
-    if (children.length === 1) return children[0];
-    const total = sizes.reduce((sum, size) => sum + size, 0) || 1;
-    const direction = candidate.direction === "column" ? "column" : "row";
-    return split(direction, children, sizes.map((size) => round((size / total) * 100)));
   };
 
   const root = clean(input.root);
