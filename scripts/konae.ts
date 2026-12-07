@@ -37,7 +37,7 @@ import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientTypes, renderFunctionCl
 import { actionsModuleBody } from "../src/sdk/functions";
 import { defaultModuleStates, generatedBuildCommand } from "../src/lib/app-folder";
 import { bundleModule, bundleFunctions } from "../src/lib/local-builder.js";
-import { parseFunctionSources, parseFunctions, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources, serverFolderEntries, verifyServerFolder } from "../src/kernel/functions";
+import { functionsForBuild, parseFunctions, validateFunctions, validateServerArtifact, validateFunctionSources, serverFolderEntries, verifyServerFolder } from "../src/kernel/functions";
 import { readTar } from "../src/lib/tar";
 import { readAppFolder } from "../src/lib/import-folder";
 import { buildProjectEntries, requireStandardRecipe } from "../src/lib/build-project";
@@ -523,9 +523,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions = {}) 
   }
   const authoredBuildFiles = new Set(buildProject.map((entry) => entry.path));
   const settings = options.settings ?? await readSettings(root).catch(() => undefined);
-  const functions = parseFunctionSources(files["functions.json"], files["crons.json"]);
-  const actions = JSON.parse(files["actions.json"] ?? '{"actions":{}}').actions ?? {};
-  const functionsContext = { files: Object.keys(files), modules: withCronModules(functions, settings?.modules, actions), actions };
+  const { functions, context: functionsContext } = functionsForBuild(files, settings?.modules);
   if (functions) {
     validateFunctionSources(functions, files);
     validateFunctions(functions, functionsContext);

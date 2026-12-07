@@ -307,9 +307,7 @@ const paths = await walk('');
 const sources = await Promise.all(paths.map(async (file) => [file, await readFile(path.join(app, file), 'utf8').catch(() => '')]));
 const actionsSource = await readFile(path.join(app, 'actions.json'), 'utf8').catch(() => '');
 const functionSources = Object.fromEntries(sources);
-const functions = parseFunctionSources(functionSources['functions.json'], functionSources['crons.json']);
-const actions = JSON.parse(actionsSource || '{"actions":{}}').actions ?? {};
-const functionContext = { files: paths, modules: withCronModules(functions, settings.modules, actions), actions };
+const { functions, context: functionContext } = functionsForBuild(functionSources, settings.modules, actionsSource || '{"actions":{}}', paths);
 const pageRuntime = renderFunctionClientRuntime(runtime, functions);
 const sdk = pageRuntime !== runtime || sdkRequired(functionContext.modules, functionSources, settings.visibility);
 if (functions) validateFunctions(functions, functionContext);
@@ -344,12 +342,8 @@ const server = path.join(root, 'server');
 await rm(server, { recursive: true, force: true });
 if (serverArtifact) {
   await mkdir(server, { recursive: true });
-  const hashes = {};
-  for (const [name, bundle] of Object.entries(serverArtifact.bundles)) {
-    hashes[name] = createHash('sha256').update(bundle).digest('hex');
-    await writeFile(path.join(server, name + '.mjs'), bundle);
-  }
-  await writeFile(path.join(server, 'manifest.json'), serverManifestText(functions, hashes));
+  const [manifest, ...bundles] = await serverEntries(serverArtifact, bundle => createHash('sha256').update(bundle).digest('hex'));
+  for (const entry of [...bundles, manifest]) await writeFile(path.join(root, entry.path), entry.contents);
 }
 await rm(dist, { recursive: true, force: true });
 for (const [file, contents] of Object.entries(artifact.files)) {
