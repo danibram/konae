@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::sources;
 
@@ -47,7 +46,7 @@ fn write_json(value: &Value, out: &mut Vec<u8>) -> Result<()> {
 fn digest_json(value: Value) -> Result<String> {
     let mut bytes = Vec::new();
     write_json(&value, &mut bytes)?;
-    Ok(hex::encode(Sha256::digest(bytes)))
+    Ok(kernel::digest(&bytes))
 }
 
 pub(crate) fn candidate_digest(owner_id: &str, project: &Value, modules: &Value) -> Result<String> {
@@ -104,7 +103,7 @@ pub(crate) fn input_digest(
             continue;
         }
         if let Some(bytes) = files.get(path) {
-            locks.insert(path, hex::encode(Sha256::digest(bytes)));
+            locks.insert(path, kernel::digest(bytes));
         }
     }
     digest_json(

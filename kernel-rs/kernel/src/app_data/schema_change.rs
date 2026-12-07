@@ -6,7 +6,6 @@ use anyhow::Result;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -52,7 +51,7 @@ impl Change {
                     &item.statements, item.max_rows, item.affected_rows, item.baseline_skipped
                 )).collect::<Vec<_>>());
             }
-            hex::encode(Sha256::digest(scope.to_string().as_bytes()))
+            crate::digest(scope.to_string().as_bytes())
         })
     }
 

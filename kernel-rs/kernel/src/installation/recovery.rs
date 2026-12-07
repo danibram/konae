@@ -245,9 +245,8 @@ fn revocation_store(installation: &Installation, entry: &Entry) -> Option<Revoca
 pub(crate) fn prove_revocation(
     root: &Path, installation: &Installation, record: Result<Option<Vec<Vec<u8>>>>, hash: &str, cut: u64,
 ) -> Result<usize> {
-    use sha2::{Digest, Sha256};
     let files = record?.context("The required revocation record could not be read.")?;
-    let bytes = files.iter().find(|entry| hex::encode(Sha256::digest(entry)) == hash)
+    let bytes = files.iter().find(|entry| crate::digest(entry) == hash)
         .context("The required revocation entry is absent from the verified record.")?;
     let entry: Entry = serde_json::from_slice(bytes)?;
     ensure!(entry.at > cut, "The required revocation must follow the selected cut.");

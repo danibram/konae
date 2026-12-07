@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use crate::exact_table_exists as table_exists;
 use crate::Deployment;
@@ -135,7 +134,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
                 let secret = migration_secret(data_root)?;
                 crate::mail::validate_migration_key(&db, &secret)?;
                 key_fingerprint =
-                    Some(hex::encode(Sha256::digest(secret.as_bytes()))[..12].to_owned());
+                    Some(crate::digest(secret.as_bytes())[..12].to_owned());
             } else {
                 notes.push("mail.sqlite has no sealed links; no mail key was needed".to_owned());
             }

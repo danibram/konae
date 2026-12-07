@@ -1328,7 +1328,7 @@ static BUNDLE_CACHE: OnceLock<
 > = OnceLock::new();
 
 fn published_digest(metadata: &super::Published) -> serde_json::Result<String> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(metadata)?)))
+    Ok(crate::digest(&serde_json::to_vec(metadata)?))
 }
 
 fn pinned_bundle(

@@ -3,7 +3,6 @@ use crate::now_ms;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
 const GRACE_SECONDS: u64 = 300;
@@ -45,7 +44,7 @@ fn target_file(directory: &Path, target: &Target, endpoint: &str, bucket: &str) 
         }
         Target::S3 { prefix } | Target::BlocksS3 { prefix } => json!(["s3", endpoint.trim_end_matches('/'), bucket, normalize_prefix(prefix)]),
     };
-    let hash = hex::encode(Sha256::digest(identity.to_string().as_bytes()));
+    let hash = crate::digest(identity.to_string().as_bytes());
     directory.join(format!("{}-{hash}", target.kind()))
 }
 
