@@ -1,7 +1,5 @@
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -412,32 +410,42 @@ pub fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Strin
     hex::encode(hasher.finalize())
 }
 
-async fn walk(app: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let mut files = Vec::new();
-    let mut pending: Vec<PathBuf> = vec![app.to_path_buf()];
+#[derive(Default)]
+struct SourceInventory {
+    files: Vec<(String, PathBuf)>,
+    empty_directories: Vec<String>,
+}
+
+async fn walk(app: &Path) -> Result<SourceInventory> {
+    let mut inventory = SourceInventory::default();
+    let mut pending = vec![app.to_path_buf()];
     while let Some(directory) = pending.pop() {
         let mut entries = tokio::fs::read_dir(&directory).await.with_context(|| format!("{} is not readable.", directory.display()))?;
+        let mut empty = true;
         while let Some(entry) = entries.next_entry().await? {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !source_entry(&name) {
+            empty = false;
+            if !source_entry(&entry.file_name().to_string_lossy()) {
                 continue;
             }
             let kind = entry.file_type().await?;
+            let path = entry.path();
             if kind.is_dir() {
-                pending.push(entry.path());
+                pending.push(path);
             } else if kind.is_file() {
-                let relative = entry.path().strip_prefix(app)?.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-                files.push((relative, entry.path()));
+                let relative = path.strip_prefix(app)?.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+                inventory.files.push((relative, path));
             }
         }
+        if empty && directory != app {
+            inventory.empty_directories.push(directory.strip_prefix(app)?.to_string_lossy().into_owned());
+        }
     }
-    Ok(files)
+    Ok(inventory)
 }
 
 pub async fn digest_folder(app: &Path) -> Result<String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    for (relative, path) in walk(app).await? {
+    for (relative, path) in walk(app).await?.files {
         files.push((relative, tokio::fs::read(path).await?));
     }
     Ok(digest(files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice()))))
@@ -450,7 +458,8 @@ pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
     let legacy = read_legacy_metadata(root, id).await?;
     let mut files = Map::new();
     let mut encodings = Map::new();
-    for (relative, path) in walk(&app).await? {
+    let inventory = walk(&app).await?;
+    for (relative, path) in inventory.files {
         let bytes = tokio::fs::read(path).await.with_context(|| format!("app/{relative} is not readable."))?;
         let (contents, binary) = encode_file(bytes, settings.source_encodings.contains_key(&relative));
         if binary {
@@ -459,7 +468,7 @@ pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
         files.insert(relative, Value::String(contents));
     }
     let mut metadata = source_metadata(id, &settings, legacy.as_ref())?;
-    collect_empty_directories(&app, &app, &mut metadata.directories).await?;
+    metadata.directories.extend(inventory.empty_directories);
     metadata.directories.sort();
     metadata.directories.dedup();
     let mut source = serde_json::to_value(metadata)?;
@@ -535,7 +544,7 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
         let app = layout::sources(root, id);
         let mut present = SourceEncodings::new();
         if tokio::fs::try_exists(&app).await? {
-            for (relative, _) in walk(&app).await? {
+            for (relative, _) in walk(&app).await?.files {
                 if let Some(encoding) = settings.source_encodings.remove(&relative) {
                     present.insert(relative, encoding);
                 }
@@ -566,23 +575,4 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
     }
     settings.manifest = manifest_without_runtime(&settings.manifest);
     Ok(settings)
-}
-
-fn collect_empty_directories<'a>(root: &'a Path, at: &'a Path, out: &'a mut Vec<String>) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
-  Box::pin(async move {
-    let mut entries = tokio::fs::read_dir(at).await?;
-    let mut occupied = false;
-    while let Some(entry) = entries.next_entry().await? {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !source_entry(&name) { occupied = true; continue; }
-        if entry.file_type().await?.is_dir() {
-            occupied = true;
-            if !collect_empty_directories(root, &entry.path(), out).await? {
-                out.push(entry.path().strip_prefix(root)?.to_string_lossy().into_owned());
-            }
-        } else { occupied = true; }
-    }
-    Ok(occupied)
-  })
 }

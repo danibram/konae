@@ -339,5 +339,8 @@ async fn saved_sources_and_the_digest_skip_dot_entries_and_node_modules() {
     std::fs::write(app.join("node_modules/x/index.js"), "1").unwrap();
     assert_eq!(read(&root, "app_a").await.unwrap().unwrap(), source);
     assert_eq!(digest_folder(&app).await.unwrap(), digest([("index.html", b"<main></main>".as_slice())]));
+    std::fs::create_dir_all(app.join("empty/nested")).unwrap();
+    let opened = read(&root, "app_a").await.unwrap().unwrap();
+    assert_eq!(opened["directories"], json!(["empty/nested"]));
     let _ = std::fs::remove_dir_all(root);
 }
