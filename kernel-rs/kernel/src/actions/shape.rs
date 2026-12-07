@@ -48,19 +48,8 @@ fn check_types(name: &str, action: &Value) -> Result<(), Refusal> {
         return Err(refuse("action.invalid", format!("Invalid server action: {name}")));
     };
     let text = |key: &str| action.get(key).and_then(Value::as_str);
-    if text("access") == Some("granted") {
-        return Err(refuse(
-            "action.access-unsupported",
-            format!(r#"Action {name} uses "access": "granted", which the Kernel does not support yet. Use "anonymous" or "authenticated"."#),
-        ));
-    }
-    if !matches!(text("access"), Some("anonymous" | "authenticated" | "scheduled")) {
-        return Err(refuse("action.access-invalid", format!(r#"Action {name} has an invalid access. Use "anonymous", "authenticated" or "scheduled"."#)));
-    }
     let kind = text("kind").unwrap_or_default();
-    if !matches!(kind, "query" | "mutation" | "signal" | "call") {
-        return Err(refuse("action.kind-invalid", format!(r#"Action {name} has an invalid kind. Use "query", "mutation", "signal" or "call"."#)));
-    }
+    check_access_and_kind(name, text("access").unwrap_or_default(), kind)?;
     if action.contains_key("page") && kind != "query" {
         return Err(refuse("page.query", format!("Action {name} declares a page path, so it must be an anonymous query.")));
     }
@@ -76,6 +65,22 @@ fn check_types(name: &str, action: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn check_access_and_kind(name: &str, access: &str, kind: &str) -> Result<(), Refusal> {
+    if access == "granted" {
+        return Err(refuse(
+            "action.access-unsupported",
+            format!(r#"Action {name} uses "access": "granted", which the Kernel does not support yet. Use "anonymous" or "authenticated"."#),
+        ));
+    }
+    if !matches!(access, "anonymous" | "authenticated" | "scheduled") {
+        return Err(refuse("action.access-invalid", format!(r#"Action {name} has an invalid access. Use "anonymous", "authenticated" or "scheduled"."#)));
+    }
+    if !matches!(kind, "query" | "mutation" | "signal" | "call") {
+        return Err(refuse("action.kind-invalid", format!(r#"Action {name} has an invalid kind. Use "query", "mutation", "signal" or "call"."#)));
+    }
+    Ok(())
+}
+
 fn check_binding_types(name: &str, index: usize, binding: &Value) -> Result<(), Refusal> {
     let invalid = || refuse("action.binding-invalid", format!("Invalid binding {index} in {name}."));
     let binding = binding.as_object().ok_or_else(invalid)?;
@@ -84,25 +89,30 @@ fn check_binding_types(name: &str, index: usize, binding: &Value) -> Result<(), 
     if nullable.is_some_and(|value| !value.is_boolean()) || (nullable == Some(&Value::Bool(true)) && text("source") != Some("input")) {
         return Err(refuse("action.binding-nullable-invalid", format!("Action {name} has an invalid nullable input binding.")));
     }
-    let valid = match text("source") {
-        Some("input") if text("key").is_some() => match text("type") {
-            Some("string") => {
-                let length = binding.get("maxLength");
-                let whole = |length: &Value| length.as_f64().is_some_and(|length| length.fract() == 0.0 && (1.0..=MAX_STRING_LENGTH as f64).contains(&length));
-                if length.is_some_and(|length| !whole(length)) {
-                    return Err(refuse("action.max-length-invalid", format!("Invalid maxLength in {name}.")));
-                }
-                true
-            }
-            Some("number" | "boolean") => true,
-            _ => false,
-        },
-        Some("actor") => text("field") == Some("id"),
-        Some("kernel") => text("field") == Some("now"),
-        Some("literal") => binding.get("value").is_none_or(|value| value.is_null() || value.is_string() || value.is_number()),
+    let source = text("source").unwrap_or_default();
+    let value_type = text("type");
+    let literal = binding.get("value").filter(|value| !value.is_null());
+    if !valid_binding(source, text("key"), value_type, text("field"), literal) {
+        return Err(invalid());
+    }
+    if source == "input" && value_type == Some("string") {
+        let length = binding.get("maxLength");
+        let whole = |length: &Value| length.as_f64().is_some_and(|length| length.fract() == 0.0 && (1.0..=MAX_STRING_LENGTH as f64).contains(&length));
+        if length.is_some_and(|length| !whole(length)) {
+            return Err(refuse("action.max-length-invalid", format!("Invalid maxLength in {name}.")));
+        }
+    }
+    Ok(())
+}
+
+fn valid_binding(source: &str, key: Option<&str>, value_type: Option<&str>, field: Option<&str>, literal: Option<&Value>) -> bool {
+    match source {
+        "input" => key.is_some() && matches!(value_type, Some("string" | "number" | "boolean")),
+        "actor" => field == Some("id"),
+        "kernel" => field == Some("now"),
+        "literal" => literal.is_none_or(|value| value.is_string() || value.is_number()),
         _ => false,
-    };
-    if valid { Ok(()) } else { Err(invalid()) }
+    }
 }
 
 pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
@@ -133,18 +143,7 @@ pub fn check_action(name: &str, action: &ActionDefinition) -> Result<(), Refusal
     if !valid_name(name) {
         return Err(refuse("action.name-invalid", format!("Invalid server action name: {name}")));
     }
-    if action.access == "granted" {
-        return Err(refuse(
-            "action.access-unsupported",
-            format!(r#"Action {name} uses "access": "granted", which the Kernel does not support yet. Use "anonymous" or "authenticated"."#),
-        ));
-    }
-    if !matches!(action.access.as_str(), "anonymous" | "authenticated" | "scheduled") {
-        return Err(refuse("action.access-invalid", format!(r#"Action {name} has an invalid access. Use "anonymous", "authenticated" or "scheduled"."#)));
-    }
-    if !matches!(action.kind.as_str(), "query" | "mutation" | "signal" | "call") {
-        return Err(refuse("action.kind-invalid", format!(r#"Action {name} has an invalid kind. Use "query", "mutation", "signal" or "call"."#)));
-    }
+    check_access_and_kind(name, &action.access, &action.kind)?;
     if action.access == "scheduled" && (!matches!(action.kind.as_str(), "query" | "mutation")
         || action.http.is_some() || action.page.is_some() || action.notify.is_some() || action.issue.is_some()
         || action.signal.is_some() || action.schedule.is_some() || action.subscribe.is_some()
@@ -156,14 +155,7 @@ pub fn check_action(name: &str, action: &ActionDefinition) -> Result<(), Refusal
         if binding.nullable && binding.source != "input" {
             return Err(refuse("action.binding-nullable-invalid", format!("Action {name} has an invalid nullable input binding.")));
         }
-        let valid = match binding.source.as_str() {
-            "input" => binding.key.is_some() && matches!(binding.value_type.as_deref(), Some("string" | "number" | "boolean")),
-            "actor" => binding.field.as_deref() == Some("id"),
-            "kernel" => binding.field.as_deref() == Some("now"),
-            "literal" => binding.value.as_ref().is_none_or(|value| value.is_string() || value.is_number()),
-            _ => false,
-        };
-        if !valid {
+        if !valid_binding(&binding.source, binding.key.as_deref(), binding.value_type.as_deref(), binding.field.as_deref(), binding.value.as_ref()) {
             return Err(refuse("action.binding-invalid", format!("Invalid binding {index} in {name}.")));
         }
         if binding.value_type.as_deref() == Some("string")
