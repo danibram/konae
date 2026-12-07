@@ -1049,25 +1049,24 @@ export async function resetData(root: string, kernel: Pick<LocalKernel, "run" | 
   }
 }
 
+const localQueueDatabases = ["mail-test.sqlite", "mail.sqlite", "calls.sqlite"].flatMap((name) =>
+  ["", "-wal", "-shm", "-journal"].map((suffix) => name + suffix)
+);
+const IMPORTED_MARKER = ".konae/pull-imported.json";
+const localResetMarkers = [IMPORTED_MARKER, ".konae/local-state.json"];
+
 async function snapshotLocalState(root: string, kernelData: string, backup: string) {
   await mkdir(path.join(backup, "queues"), { recursive: true });
   const data = path.join(root, DATA_FOLDER);
   if (await exists(data)) await cp(data, path.join(backup, DATA_FOLDER), { recursive: true, errorOnExist: true });
   const queueFiles: string[] = [];
-  for (const name of ["mail-test.sqlite", "mail.sqlite", "calls.sqlite"]) {
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-      const source = path.join(kernelData, name + suffix);
-      if (await exists(source)) {
-        await cp(source, path.join(backup, "queues", name + suffix));
-        queueFiles.push(name + suffix);
-      }
-    }
+  for (const file of [...localQueueDatabases, "mail-testbox.jsonl"]) {
+    const source = path.join(kernelData, file);
+    if (!await exists(source)) continue;
+    await cp(source, path.join(backup, "queues", file));
+    queueFiles.push(file);
   }
-  if (await exists(path.join(kernelData, "mail-testbox.jsonl"))) {
-    await cp(path.join(kernelData, "mail-testbox.jsonl"), path.join(backup, "queues/mail-testbox.jsonl"));
-    queueFiles.push("mail-testbox.jsonl");
-  }
-  for (const marker of [IMPORTED_MARKER, ".konae/local-state.json"]) {
+  for (const marker of localResetMarkers) {
     if (await exists(path.join(root, marker))) await cp(path.join(root, marker), path.join(backup, path.basename(marker)));
   }
   await writeFile(path.join(backup, "snapshot.json"), JSON.stringify({ createdAt: Date.now(), dataPresent: await exists(data), queueFiles }, null, 2), { mode: 0o600 });
@@ -1080,13 +1079,11 @@ async function restoreLocalState(root: string, kernelData: string, backup: strin
   if (record.dataPresent) await cp(path.join(backup, DATA_FOLDER), staged, { recursive: true, errorOnExist: true });
   if (await exists(data)) await rm(data, { recursive: true, force: true });
   if (record.dataPresent) await rename(staged, data);
-  for (const name of ["mail-test.sqlite", "mail.sqlite", "calls.sqlite"]) {
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) await rm(path.join(kernelData, name + suffix), { force: true });
-  }
+  for (const file of localQueueDatabases) await rm(path.join(kernelData, file), { force: true });
   for (const file of record.queueFiles) await cp(path.join(backup, "queues", file), path.join(kernelData, file));
-  for (const [saved, target] of [["pull-imported.json", IMPORTED_MARKER], ["local-state.json", ".konae/local-state.json"]]) {
-    const destination = path.join(root, target);
-    const source = path.join(backup, saved);
+  for (const marker of localResetMarkers) {
+    const destination = path.join(root, marker);
+    const source = path.join(backup, path.basename(marker));
     if (await exists(source)) await cp(source, destination);
     else await rm(destination, { force: true });
   }
@@ -1106,8 +1103,6 @@ async function emptyReset(root: string) {
 }
 
 async function exists(file: string) { try { await stat(file); return true; } catch { return false; } }
-
-const IMPORTED_MARKER = ".konae/pull-imported.json";
 
 export async function pendingPull(root: string): Promise<Pulled | undefined> {
   const pulled = await readPulled(root);
