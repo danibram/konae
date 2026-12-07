@@ -1371,40 +1371,26 @@ fn app_files(root: &Path) -> Result<Vec<(String, PathBuf)>> {
         metadata.file_type().is_dir(),
         "App-cut staging path must be a directory."
     );
-    fn visit(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) -> Result<()> {
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let path = entry.path();
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                visit(root, &path, files)?;
-            } else {
-                ensure!(
-                    kind.is_file(),
-                    "App-cut staging cannot contain links or special files."
-                );
-                let relative = path.strip_prefix(root)?;
-                let relative = relative
-                    .components()
-                    .map(|part| match part {
-                        std::path::Component::Normal(value) => {
-                            value.to_str().context("App-cut paths must be UTF-8.")
-                        }
-                        _ => anyhow::bail!("App-cut path escapes its staging directory."),
-                    })
-                    .collect::<Result<Vec<_>>>()?
-                    .join("/");
-                ensure!(
-                    crate::safe_relative_path(&relative) && !relative.contains('\0'),
-                    "App-cut path is invalid."
-                );
-                files.push((relative, path));
-            }
-        }
-        Ok(())
-    }
     let mut files = Vec::new();
-    visit(root, root, &mut files)?;
+    crate::writer::visit_leaves(root, &mut |path, kind| {
+        ensure!(kind.is_file(), "App-cut staging cannot contain links or special files.");
+        let relative = path.strip_prefix(root)?;
+        let relative = relative.components()
+            .map(|part| match part {
+                std::path::Component::Normal(value) => {
+                    value.to_str().context("App-cut paths must be UTF-8.")
+                }
+                _ => anyhow::bail!("App-cut path escapes its staging directory."),
+            })
+            .collect::<Result<Vec<_>>>()?
+            .join("/");
+        ensure!(
+            crate::safe_relative_path(&relative) && !relative.contains('\0'),
+            "App-cut path is invalid."
+        );
+        files.push((relative, path));
+        Ok(())
+    })?;
     files.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(files)
 }
