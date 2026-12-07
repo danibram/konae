@@ -342,8 +342,8 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
 
 fn route_secret_reused(state: &Konae, owner: &str, project: &str, value: &str) -> Result<bool> {
     let db = store(state)?;
-    let mut query = db.prepare("SELECT id FROM projects WHERE owner = ?1 AND id <> ?2")?;
-    let others = query.query_map(params![owner, project], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let others = kernel::query_rows(&db, "SELECT id FROM projects WHERE owner = ?1 AND id <> ?2",
+        params![owner, project], |row| row.get::<_, String>(0))?;
     for other in others {
         if crate::layout::secrets(&state.data_root, &other).is_file() && super::http::holds_route_secret(&*super::http::read_secrets(&state.data_root, &other)?, value)? {
             return Ok(true);
@@ -940,17 +940,8 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
     owner.require_scope("read")?;
     let rows = {
         let db = store(state)?;
-        let mut query =
-            db.prepare("SELECT id,body,revision FROM projects WHERE owner=?1 ORDER BY id")?;
-        query
-            .query_map([&owner.id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, u64>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+        kernel::query_rows(&db, "SELECT id,body,revision FROM projects WHERE owner=?1 ORDER BY id",
+            [&owner.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, u64>(2)?)))?
     };
     let rows = rows
         .into_iter()
@@ -1269,11 +1260,10 @@ async fn admin_call(
             let cursor = a["cursor"].as_str().unwrap_or("");
             let rows = {
                 let db = store(state)?;
-                let mut q = db.prepare("SELECT id, body FROM projects WHERE owner = ?1 AND id > ?2
-                    AND (?3 = '[]' OR id IN (SELECT value FROM json_each(?3))) ORDER BY id LIMIT 51")?;
-                let result = q.query_map(params![owner.id, cursor, serde_json::to_string(&owner.projects)?],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-                result
+                kernel::query_rows(&db, "SELECT id, body FROM projects WHERE owner = ?1 AND id > ?2
+                    AND (?3 = '[]' OR id IN (SELECT value FROM json_each(?3))) ORDER BY id LIMIT 51",
+                    params![owner.id, cursor, serde_json::to_string(&owner.projects)?],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
             };
             let next = if rows.len() > 50 { rows.get(49).map(|r| r.0.clone()) } else { None };
             let deployments = state.deployments.read().await;

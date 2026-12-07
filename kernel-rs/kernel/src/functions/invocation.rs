@@ -707,8 +707,8 @@ impl RequestConnection {
                 "SELECT count(*) FROM sqlite_schema WHERE lower(tbl_name)=lower(?1) AND lower(name)!=lower(?1) AND type IN ('trigger','view','index') LIMIT 1", [RECEIPTS], |row| row.get(0)))?;
             if extras != 0 { return Err(Failure::schema()); }
             let columns: Vec<(String, String, bool, i64, i64)> = self.sql(|| {
-                let mut statement = self.db.prepare("PRAGMA table_xinfo(__konae_function_receipts)")?;
-                statement.query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?, row.get(6)?)))?.collect()
+                crate::query_rows(&self.db, "PRAGMA table_xinfo(__konae_function_receipts)", [],
+                    |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?, row.get(6)?)))
             })?;
             let expected: Vec<_> = ["actor_scope","function_name","idempotency_key","fingerprint","response_json"].into_iter()
                 .enumerate().map(|(index,name)| (name.to_owned(), "TEXT".to_owned(), true, if index < 3 { index as i64 + 1 } else { 0 }, 0)).collect();

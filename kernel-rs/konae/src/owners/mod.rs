@@ -180,10 +180,10 @@ fn pending_suspensions(root: &Path) -> Result<Vec<super::recovery::Entry>> {
     if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='pending_owner_suspensions')", [], |r| r.get::<_, bool>(0))? {
         return Ok(vec![]);
     }
-    Ok(db.prepare("SELECT owner, entry_id, at FROM pending_owner_suspensions")?.query_map([], |r| {
+    Ok(kernel::query_rows(&db, "SELECT owner, entry_id, at FROM pending_owner_suspensions", [], |r| {
         Ok(super::recovery::Entry { subject: r.get(0)?, id: r.get(1)?, at: r.get(2)?,
             kind: "creator".into(), state: "suspended".into(), deployment_id: None })
-    })?.collect::<rusqlite::Result<_>>()?)
+    })?)
 }
 
 pub(super) fn check_suspensions(root: &Path) -> Result<()> {
