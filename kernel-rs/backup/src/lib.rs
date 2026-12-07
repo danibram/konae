@@ -96,12 +96,11 @@ pub fn parse_copy_id(id: &str) -> Option<u64> {
         return None;
     }
     let number = |range: std::ops::Range<usize>| id[range].parse::<u64>().ok();
-    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
     let (hour, minute, second, millis) = (number(11..13)?, number(14..16)?, number(17..19)?, number(20..23)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+    if hour > 23 || minute > 59 || second > 59 {
         return None;
     }
-    let days = u64::try_from(days_from_civil(year as i64, month as u32, day as u32)).ok()?;
+    let days = u64::try_from(parse_civil_day(&id[..10])?).ok()?;
     let at = days * DAY_MS + hour * 3_600_000 + minute * 60_000 + second * 1000 + millis;
     (copy_id(at) == id).then_some(at)
 }
@@ -117,6 +116,21 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let year = yoe as i64 + era * 400 + i64::from(month <= 2);
     (year, month, day)
+}
+
+pub fn parse_civil_day(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = text.get(..4)?.parse().ok()?;
+    let month = text.get(5..7)?.parse().ok()?;
+    let day = text.get(8..)?.parse().ok()?;
+    if !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    (civil_from_days(days) == (year, month, day)).then_some(days)
 }
 
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
