@@ -354,20 +354,15 @@ pub async fn free_hostname(state: &AppState, slug: &str, id: &str) -> (String, c
 
 pub(crate) fn read_dist(dist: &Path) -> Result<HashMap<String, Vec<u8>>> {
     let mut files = HashMap::new();
-    let mut pending = vec![dist.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(&directory)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if kind.is_file() {
-                let relative = entry.path().strip_prefix(dist)?.components()
-                    .map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-                files.insert(relative, std::fs::read(entry.path())?);
-            }
+    super::tree::visit_entries(dist, |_| true, |entry, kind| {
+        if kind.is_file() {
+            let path = entry.path();
+            let relative = path.strip_prefix(dist)?.components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+            files.insert(relative, std::fs::read(path)?);
         }
-    }
+        Ok(())
+    })?;
     Ok(files)
 }
 
