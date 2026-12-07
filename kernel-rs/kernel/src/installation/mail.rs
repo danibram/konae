@@ -284,7 +284,7 @@ struct Claimed {
 }
 
 #[derive(Serialize, Deserialize)]
-struct SealedNotice {
+struct MailBody {
     subject: String,
     text: String,
     html: String,
@@ -444,7 +444,7 @@ impl MailQueue {
         &self, transaction: &rusqlite::Transaction<'_>, notice: &Notice<'_>,
         id: &str, at: i64, error_kind: Option<&str>,
     ) -> Result<()> {
-        let sealed = serde_json::to_string(&SealedNotice {
+        let sealed = serde_json::to_string(&MailBody {
             subject: notice.subject.to_owned(),
             text: notice.text.to_owned(),
             html: notice.html.to_owned(),
@@ -650,12 +650,17 @@ impl MailQueue {
         (!id.is_empty() && !id.contains(['/', '\\', '.'])).then(|| crate::layout::identity(&self.data_root, &id))
     }
 
-    fn challenge_open(&self, job: &Claimed) -> Result<bool> {
-        let Some(path) = self.identity_path(&job.scope).filter(|path| path.is_file()) else {
-            return Ok(false);
+    fn read_identity(&self, scope: &str) -> Result<Option<crate::app_recovery::ProtectedConnection>> {
+        let Some(path) = self.identity_path(scope).filter(|path| path.is_file()) else {
+            return Ok(None);
         };
-        let connection = crate::installation::database::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        connection.busy_timeout(Duration::from_secs(5))?;
+        let db = crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        Ok(Some(db))
+    }
+
+    fn challenge_open(&self, job: &Claimed) -> Result<bool> {
+        let Some(connection) = self.read_identity(&job.scope)? else { return Ok(false); };
         Ok(connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM account_challenges WHERE token_hash = ?1 AND scope = ?2
                AND consumed_at IS NULL AND expires_at > ?3)",
@@ -664,82 +669,55 @@ impl MailQueue {
         )?)
     }
 
+    fn refuse_delivery(&self, job: &Claimed, reason: &str) -> Result<bool> {
+        self.finish_failed(&job.id, reason)?;
+        Ok(false)
+    }
+
     async fn process(&self, job: Claimed) -> Result<bool> {
         if crate::maintenance::holds_mail(&self.data_root, &job.scope) {
             self.release(&job.id, PAUSED_APP_RETRY_MS, false, None)?;
             return Ok(false);
         }
-        if job.purpose == NOTIFY {
-            return self.process_notice(job).await;
+        let notice = job.purpose == NOTIFY;
+        if notice && !self.notice_recipient_active(&job)? {
+            return self.refuse_delivery(&job, "recipient-revoked");
         }
         if job.link_expires_at * 1000 <= now() {
-            self.finish_failed(&job.id, "link-expired")?;
-            return Ok(false);
+            return self.refuse_delivery(&job, if notice { "notice-expired" } else { "link-expired" });
         }
-        if !self.challenge_open(&job)? {
+        if !notice && !self.challenge_open(&job)? {
             if now() - job.created_at < COMMIT_GRACE_MS {
                 self.release(&job.id, 5_000, false, None)?;
-            } else {
-                self.finish_failed(&job.id, "superseded")?;
+                return Ok(false);
             }
-            return Ok(false);
+            return self.refuse_delivery(&job, "superseded");
         }
-        let link = match (&job.nonce, &job.sealed) {
-            (Some(nonce), Some(sealed)) => self.key.open(&job.id, nonce, sealed),
-            _ => None,
+        let Some(opened) = job.nonce.as_ref().zip(job.sealed.as_ref())
+            .and_then(|(nonce, sealed)| self.key.open(&job.id, nonce, sealed))
+        else {
+            return self.refuse_delivery(&job, "secret-unavailable");
         };
-        let (Some(link), Some(purpose)) = (link, purpose_named(&job.purpose)) else {
-            self.finish_failed(&job.id, "secret-unavailable")?;
-            return Ok(false);
-        };
-        let (subject, text, html) = render(purpose, &job.app_name, job.inviter.as_deref(), &link);
-        let email = OutgoingEmail {
-            id: job.id.clone(),
-            from: self.from.clone(),
-            to: job.recipient.clone(),
-            scope: job.scope.clone(),
-            subject,
-            text,
-            html,
-            account: Some(AccountMessage {
-                to: job.recipient.clone(),
-                purpose,
-                scope: job.scope.clone(),
-                link,
-                expires_at: job.link_expires_at,
-            }),
-            action: None,
-        };
-        self.deliver(job, email).await
-    }
-
-    async fn process_notice(&self, job: Claimed) -> Result<bool> {
-        if !self.notice_recipient_active(&job)? {
-            self.finish_failed(&job.id, "recipient-revoked")?;
-            return Ok(false);
-        }
-        if job.link_expires_at * 1000 <= now() {
-            self.finish_failed(&job.id, "notice-expired")?;
-            return Ok(false);
-        }
-        let opened = match (&job.nonce, &job.sealed) {
-            (Some(nonce), Some(sealed)) => self.key.open(&job.id, nonce, sealed),
-            _ => None,
-        };
-        let Some(message) = opened.and_then(|text| serde_json::from_str::<SealedNotice>(&text).ok()) else {
-            self.finish_failed(&job.id, "secret-unavailable")?;
-            return Ok(false);
+        let (body, account) = if notice {
+            let Ok(body) = serde_json::from_str::<MailBody>(&opened) else {
+                return self.refuse_delivery(&job, "secret-unavailable");
+            };
+            (body, None)
+        } else {
+            let Some(purpose) = purpose_named(&job.purpose) else {
+                return self.refuse_delivery(&job, "secret-unavailable");
+            };
+            let (subject, text, html) = render(purpose, &job.app_name, job.inviter.as_deref(), &opened);
+            let account = AccountMessage {
+                to: job.recipient.clone(), purpose, scope: job.scope.clone(),
+                link: opened, expires_at: job.link_expires_at,
+            };
+            (MailBody { subject, text, html }, Some(account))
         };
         let email = OutgoingEmail {
-            id: job.id.clone(),
-            from: self.from.clone(),
-            to: job.recipient.clone(),
-            scope: job.scope.clone(),
-            subject: message.subject,
-            text: message.text,
-            html: message.html,
-            account: None,
-            action: job.action.clone(),
+            id: job.id.clone(), from: self.from.clone(), to: job.recipient.clone(), scope: job.scope.clone(),
+            subject: body.subject, text: body.text, html: body.html,
+            account, action: if notice { job.action.clone() } else { None },
         };
         self.deliver(job, email).await
     }
@@ -751,9 +729,7 @@ impl MailQueue {
         ).optional()?.flatten();
         drop(connection);
         let Some(account_id) = account_id else { return Ok(true) };
-        let Some(path) = self.identity_path(&job.scope).filter(|path| path.is_file()) else { return Ok(false) };
-        let identity = crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        identity.busy_timeout(Duration::from_secs(5))?;
+        let Some(identity) = self.read_identity(&job.scope)? else { return Ok(false); };
         Ok(identity.query_row(
             "SELECT EXISTS(SELECT 1 FROM app_users WHERE id=?1 AND state='active' AND verified_at IS NOT NULL AND email=?2 COLLATE NOCASE)",
             params![account_id, job.recipient], |row| row.get(0),
