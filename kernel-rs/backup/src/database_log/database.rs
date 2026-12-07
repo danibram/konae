@@ -149,29 +149,8 @@ impl Database {
                     };
                     runtime.block_on(async move {
                         let opened = match startup {
-                            Startup::Create {
-                                repository,
-                                seed,
-                                destination,
-                                app_cut: Some(app_cut),
-                            } => {
-                                Writer::create_with_app_cut(
-                                    repository,
-                                    &seed,
-                                    &destination,
-                                    app_cut,
-                                    external,
-                                )
-                                .await
-                            }
-                            Startup::Create {
-                                repository,
-                                seed,
-                                destination,
-                                app_cut: None,
-                            } => {
-                                Writer::create_with_state(repository, &seed, &destination, external)
-                                    .await
+                            Startup::Create { repository, seed, destination, app_cut } => {
+                                Writer::create_with_state(repository, &seed, &destination, app_cut, external).await
                             }
                             Startup::Recover {
                                 repository,
