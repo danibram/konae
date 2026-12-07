@@ -1,8 +1,17 @@
 # Konae
 
-Konae lets a person who does not write code, and a person who does, make the same small app and take it to another machine with its accounts, its data and its rules unchanged.
+Konae is an open-source platform for building small web apps for a group, such as a sign-up sheet, a room booking app, a stock list or a members' area. Each app has its own web address, SQLite database and accounts.
 
-A Konae app is a small web app for a group: a sign-up sheet, a room booking, a stock list, a members' area. Each app has its own pages, its own SQLite database, its own accounts and its own address. You describe the app to a build agent in the editor, or write its files in a folder with the `konae` CLI. Either way the app is one folder: its pages, `schema.sql`, the Server Actions in `actions.json`, its database and its app accounts. The editor checks the app before it publishes, and the server that runs it checks again and refuses the same mistakes with the same words. So an app the editor accepts still runs on the machine it moves to.
+Describe your app to the build agent in the editor, or work on its files with the `konae` command. Both paths use the same app folder. To move it to another server, export the folder with its accounts, data and access rules.
+
+## Try it, use it or host it
+
+| To | Do this | You need |
+| --- | --- | --- |
+| Try an app on your computer | [Make a first app from a folder](#make-a-first-app-from-a-folder) with `konae init` and `konae dev` | The CLI from a release. No account, Bun or Rust. |
+| Make apps on konae.es | [Request an invitation](https://konae.app/p/invitation/), create your owner account with its code, then [make a first app in the editor](#make-a-first-app-in-the-editor) at `https://app.konae.es` | An invitation code and an API key to use the build agent |
+| Run your own installation | [Run it in Docker](#run-it-in-docker) | Docker |
+| Work on Konae itself | [Run it from a checkout](#run-it-locally) | Bun and Rust |
 
 ## Words you need first
 
@@ -15,22 +24,13 @@ A Konae app is a small web app for a group: a sign-up sheet, a room booking, a s
 | Owner | A person with a Konae account on an installation. An owner makes, publishes and exports apps. |
 | App user | A person with an account in one app. The account lives in the app's folder, so it moves with the app. An app folder carries no owner. |
 
-## Try it, use it or host it
-
-| To | Do this | You need |
-| --- | --- | --- |
-| Try an app on your computer | [Make a first app from a folder](#make-a-first-app-from-a-folder) with `konae init` and `konae dev` | The CLI from a release. No account, Bun or Rust. |
-| Make apps on konae.es | [Request an invitation](https://konae.app/p/invitation/), create your owner account with its code, then [make a first app in the editor](#make-a-first-app-in-the-editor) at `https://app.konae.es` | An invitation code and a model key |
-| Run your own installation | [Run it in Docker](#run-it-in-docker) | Docker |
-| Work on Konae itself | [Run it from a checkout](#run-it-locally) | Bun and Rust |
-
 ## Where the data and the permissions come from
 
-The app's files state its data and its rules, and the Kernel enforces them.
+The app's files define the database structure and access rules. The Kernel enforces those rules.
 
 - `app/schema.sql` declares the tables. At publish the Kernel changes the app's own SQLite database to match, and asks before a change deletes a table or a column.
-- `app/actions.json` names every read and write as a Server Action: one SQL statement and who may call it. `anonymous` lets a signed-out visitor call it, and `authenticated` needs an app account. A page calls an action by name and never sends SQL.
-- `konae.json` says who may open the app, `public` or private, and who may create an app account, its Signup Policy: Open, Allowlist, Invitation only or Closed.
+- `app/actions.json` defines the named Server Actions a page can call to read or write rows. Each action declares its SQL and who may call it. On a public app, an `anonymous` action can accept calls from a signed-out visitor. An `authenticated` action requires an app account.
+- `konae.json` sets the app's visibility, which controls who can open it. Its Signup Policy controls who can create an app account.
 
 An app that needs administrators keeps a role column in its own table and checks it in the action's SQL. [Accounts and access](./docs/accounts-and-access.md) has the details.
 
@@ -59,23 +59,11 @@ flowchart TB
   APP -->|"export"| ELSE["Another machine<br/>the kernel binary alone, or another Konae"]
 ```
 
-The Validation Gate is the editor's check. It runs before **Apply**, and the Kernel runs the same rules at publish and when it opens a folder elsewhere.
+The editor's Validation Gate checks changes before **Apply**. The Kernel enforces app rules when you publish or open the folder elsewhere. Use `konae dev` or a published app to check features that the editor preview cannot run. [Preview and Deployment differences](./docs/divergences.md)
 
 ## Make a first app from a folder
 
-`konae init` and `konae dev` need no account and no installation. Download the CLI for your platform, `darwin-arm64`, `darwin-x64`, `linux-x64` or `linux-arm64`, from the [latest release](https://github.com/danibram/konae/releases), check it and put it on PATH:
-
-```sh
-v=0.18.0
-base=https://github.com/danibram/konae/releases/download/v$v
-curl -fLO "$base/konae-$v-darwin-arm64"
-curl -fLO "$base/SHA256SUMS"
-shasum -a 256 -c --ignore-missing SHA256SUMS
-chmod +x "konae-$v-darwin-arm64"
-mv "konae-$v-darwin-arm64" /usr/local/bin/konae
-```
-
-On Linux, `sha256sum -c --ignore-missing SHA256SUMS` does the check. Any directory on PATH works, and `/usr/local/bin` may need `sudo`. The binary is not signed, so on macOS a file saved from a browser needs `xattr -d com.apple.quarantine <file>`. `curl` does not set that flag. The macOS arm64 CLI requires macOS 13.0. From a checkout of this repository, write `bun run konae --` instead of `konae`.
+`konae init` and `konae dev` need no account or installation. [Download and verify the CLI for your computer](./docs/guides/edit-files-with-the-cli.md#before-you-start), then run:
 
 ```sh
 konae init --dir /tmp/my-list --name "My list" --template tasks
@@ -86,10 +74,15 @@ konae dev --dir /tmp/my-list
 
 The `tasks` template is a public list that anyone with the link can use. Without `--template`, `init` writes `notes`, which is private and takes accounts by invitation only. [Build recipes](./docs/cli.md#build) covers apps that import npm packages or declare their own build.
 
-To publish, `login` saves a credential and the installation's address in the folder's `.konae/`, and the first `publish` registers the project there and prints its address. `--url` is the editor's address. `login --browser` signs in through the browser, so no password passes through the terminal:
+When you want to share the app, stop `dev` with Ctrl+C or open a second terminal. Sign in with an owner account on the installation where you want it to run. Use the editor's address for `--url`.
 
 ```sh
 konae login --browser --dir /tmp/my-list --url https://app.konae.es --manage-users --export-data
+```
+
+If the installation uses managed builds, [build and review the app before publishing](./docs/cli.md#publish). On installations that accept local builds, run the command below. The first publish creates the project and prints the app's address.
+
+```sh
 konae publish --dir /tmp/my-list
 ```
 
@@ -171,7 +164,7 @@ bun install
 bun run dev:local
 ```
 
-`dev:local` compiles and starts Konae, with its Kernel, on port `8790` and the editor on port `4173`. `KONAE_KERNEL_PORT` and `KONAE_EDITOR_PORT` change the ports. Open [http://localhost:4173](http://localhost:4173). The editor signs you in as `dev@konae.local` and opens Projects. An existing owner session stays signed in. The development owner's generated credentials stay in `data/kernel-local/.env.dev-owner`, which Vite refuses to serve. Automatic sign-in requires the editor and Kernel on loopback. Run `KONAE_DEV_AUTO_LOGIN=0 bun run dev:local` to test signup and manual sign-in instead. On this fresh install the setup key is `local-development-key`, so `KONAE_SETUP_KEY=local-development-key konae login --dir <folder> --url http://localhost:4173` creates an owner from the CLI.
+`dev:local` compiles and starts Konae, with its Kernel, on port `8790` and the editor on port `4173`. `KONAE_KERNEL_PORT` and `KONAE_EDITOR_PORT` change the ports. Open [http://localhost:4173](http://localhost:4173). The editor signs you in as `dev@konae.local` and opens Projects. An existing owner session stays signed in. The development owner's generated credentials stay in `data/kernel-local/.env.dev-owner`, which Vite refuses to serve. Automatic sign-in requires the editor and Kernel on loopback. Run `KONAE_DEV_AUTO_LOGIN=0 bun run dev:local` to test signup and manual sign-in. [Login details](./docs/guides/edit-files-with-the-cli.md#more-on-each-step)
 
 Local data stays under `data/kernel-local`, and `KONAE_DATA_DIR` moves it. Nothing sends real email locally. Account links and invitations land in `data/kernel-local/mailbox.jsonl`, and an app invitation also hands its link to the owner who sent it.
 
