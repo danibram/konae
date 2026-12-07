@@ -16,7 +16,7 @@ import { googleRefusal, redirectUriLabel, type GoogleField } from "./app-access"
 import { Badge, Button, Card, EmptyState, Field, Input, LoadingBlock, Select, Switch, Textarea } from "./ui";
 import { useAccessList } from "./use-access-list";
 import { useLoadingHold } from "./loading-hold";
-import { message, signedOut, useAccessAction } from "./access-requests";
+import { message, observeRequest, signedOut, useAccessAction } from "./access-requests";
 import { useConfirm } from "./useConfirm";
 import "./app-access.css";
 
@@ -61,13 +61,10 @@ export function AppUsersView({ projectId, deploymentId, visibility, onSetVisibil
 
   useEffect(() => {
     if (!deploymentId) return;
-    let current = true;
-    readMailStatus().then((status) => { if (current) setMail(status); }, (cause) => {
-      if (!current) return;
+    return observeRequest(readMailStatus(), setMail, (cause) => {
       if (signedOut(cause)) setOwnerSignedOut(true);
       else setMailError(message(cause));
     });
-    return () => { current = false; };
   }, [deploymentId]);
 
   const readiness = mailError ? { ready: false, reason: `Could not read the mail status: ${mailError}` } : mailReadiness(mail);
@@ -110,18 +107,14 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    let current = true;
     setPolicy(null);
-    readSignupPolicy(deploymentId).then((value) => {
-      if (!current) return;
+    return observeRequest(readSignupPolicy(deploymentId), (value) => {
       setPolicy(value);
       setDraft({ mode: value.mode, entries: value.allowlist.join("\n") });
     }, (cause) => {
-      if (!current) return;
       if (signedOut(cause)) onSignedOut();
       else setLoadError(message(cause));
     });
-    return () => { current = false; };
   }, [deploymentId, onSignedOut]);
 
   if (loadError) return <div className="access-error" role="alert">{loadError}</div>;
@@ -178,10 +171,8 @@ function GoogleSignIn({ projectId, deploymentId, onSignedOut }: { projectId: str
   }, [onSignedOut]);
 
   useEffect(() => {
-    let current = true;
     setMethods(null);
-    readSignInMethods(deploymentId).then((value) => { if (current) setMethods(value); }, (cause) => { if (current) fail(cause); });
-    return () => { current = false; };
+    return observeRequest(readSignInMethods(deploymentId), setMethods, fail);
   }, [deploymentId, fail]);
 
   const save = async (write: () => Promise<void>, onError: (cause: unknown) => void = fail) => {

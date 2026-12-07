@@ -14,6 +14,7 @@ import {
   readProjectDependencyDiff, resumeProjectBuild, startProjectBuild, type ProjectBuildClient, type ProjectBuildRun,
   type ProjectDependencyEdit,
 } from "../mcp/project-build";
+import { observeRequest } from "./access-requests";
 import { ProjectBuildHistory } from "./project-build-history";
 
 type BuildSession = {
@@ -120,15 +121,12 @@ export function useProjectBuilds(scope: BuildScope) {
   const deploymentId = scope.deploymentId();
   useEffect(() => {
     if (!scope.active || !needIdentity) return;
-    let active = true;
     const currentScope = scopeRef.current;
     const revision = currentScope.sources.revision(draft.id);
-    if (revision !== undefined) void currentCandidate(currentScope, draft, revision).then((candidate) => {
-      if (active) setIdentity({ history, project: draft, digest: candidate.candidateDigest });
-    }, () => {
-      if (active) setIdentity(undefined);
-    });
-    return () => { active = false; };
+    if (revision === undefined) return;
+    return observeRequest(currentCandidate(currentScope, draft, revision), (candidate) => {
+      setIdentity({ history, project: draft, digest: candidate.candidateDigest });
+    }, () => setIdentity(undefined));
   }, [scope.active, history, draft, needIdentity, deploymentId, reconnect]);
 
   const finished = Boolean(selected?.run.result);

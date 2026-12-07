@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { message, observeRequest } from "./access-requests";
 import { isSettingChanged } from "../deployments/client";
 import { useLoadingHold } from "./loading-hold";
 import { isSignedOutError } from "./owner-session";
@@ -27,17 +28,12 @@ export function usePublishedSetting<State>(
   useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   useEffect(() => {
     if (!deploymentId) return;
-    let current = true;
     setReading(true);
     setError("");
-    read(deploymentId).then(value => {
-      if (current) accept(value, "load");
-    }, cause => {
-      if (!current) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
+    return observeRequest(read(deploymentId), value => accept(value, "load"), cause => {
+      setError(message(cause));
       if (isSignedOutError(cause)) onSignedOut();
-    }).finally(() => { if (current) setReading(false); });
-    return () => { current = false; };
+    }, () => setReading(false));
   }, [deploymentId, reload, onSignedOut, read, accept]);
 
   const save = async <Written>(
@@ -76,7 +72,7 @@ export function usePublishedSetting<State>(
             }
           }
         }
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setError(message(cause));
       }
       if (isSignedOutError(cause)) onSignedOut();
     } finally { if (alive.current) setBusy(false); }
