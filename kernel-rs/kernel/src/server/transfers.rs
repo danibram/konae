@@ -214,30 +214,17 @@ impl Drop for ScratchDownload {
 }
 
 pub async fn download_body(state: &AppState, principal: &str, body: Body) -> Result<Value> {
-    use futures_util::StreamExt;
-    use sha2::Digest;
     let (scratch, mut output) = ScratchDownload::create(state).await?;
-    let mut hasher = sha2::Sha256::new();
-    let mut size = 0u64;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        hasher.update(&chunk);
-        output.write_all(&chunk).await?;
-        size += chunk.len() as u64;
-    }
+    let (size, sha256) = crate::body_file::write(body, &mut output, u64::MAX).await?;
     output.flush().await?;
     drop(output);
     publish_download(state, principal, json!({
-        "size":size,"sha256":hex::encode(hasher.finalize()),"projectId":null
+        "size":size,"sha256":sha256,"projectId":null
     }), &scratch.0).await
 }
 
 
 pub async fn receive_body(state: &AppState, principal: &str, id: &str, body: Body) -> Result<Value> {
-    use futures_util::StreamExt;
-    use sha2::Digest;
-
     let path = transfer_path(state, id)?;
     let _guard = database_lock(state, &format!("transfer:{id}")).await;
     let transfer = transfer(state, principal, &json!({"transferId": id}))?;
@@ -247,19 +234,10 @@ pub async fn receive_body(state: &AppState, principal: &str, id: &str, body: Bod
     );
     let size = transfer["size"].as_u64().unwrap_or(0);
     let mut file = tokio::io::BufWriter::with_capacity(CHUNK, tokio::fs::File::create(&path).await?);
-    let mut hasher = sha2::Sha256::new();
-    let mut written = 0u64;
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        written += chunk.len() as u64;
-        anyhow::ensure!(written <= size, "Upload size or SHA-256 mismatch.");
-        hasher.update(&chunk);
-        file.write_all(&chunk).await?;
-    }
+    let (written, sha256) = crate::body_file::write(body, &mut file, size).await?;
     file.flush().await?;
     file.get_ref().sync_data().await?;
-    complete_upload(state, id, transfer, written, hex::encode(hasher.finalize()))
+    complete_upload(state, id, transfer, written, sha256)
 }
 
 fn complete_upload(state: &AppState, id: &str, mut transfer: Value, size: u64, sha256: String) -> Result<Value> {

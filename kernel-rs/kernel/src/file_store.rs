@@ -156,24 +156,12 @@ async fn receive_stream(
     file: &str,
     upload: UploadStream<'_>,
 ) -> Result<(StagedBlob, tokio::fs::File)> {
-    use futures_util::StreamExt;
-    use sha2::Digest;
-
     tokio::fs::create_dir_all(directory).await?;
     let path = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
     let (staged, mut output) = StagedBlob::create(path).await?;
-    let mut stream = upload.body.into_data_stream();
-    let mut hasher = sha2::Sha256::new();
-    let mut size = 0u64;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        size = size.saturating_add(chunk.len() as u64);
-        ensure!(size <= upload.size, "Upload size or SHA-256 mismatch.");
-        hasher.update(&chunk);
-        output.write_all(&chunk).await?;
-    }
+    let (size, sha256) = crate::body_file::write(upload.body, &mut output, upload.size).await?;
     ensure!(
-        size == upload.size && hex::encode(hasher.finalize()) == upload.sha256,
+        size == upload.size && sha256 == upload.sha256,
         "Upload size or SHA-256 mismatch."
     );
     Ok((staged, output))
