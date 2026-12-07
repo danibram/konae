@@ -546,12 +546,7 @@ pub(crate) fn file_references_with_pending_uploads(directory: &Path, database: &
     if crate::app_db::database_entry_present(database)? {
         let connection = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
-        let has_journal: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='__konae_ftps_uploads')",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_journal {
+        if crate::exact_table_exists(&connection, "__konae_ftps_uploads")? {
             let mut statement = connection.prepare("SELECT file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending'")?;
             let pending = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

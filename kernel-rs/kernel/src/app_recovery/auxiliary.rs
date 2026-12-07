@@ -315,12 +315,7 @@ fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind) -> Re
         &["__konae_ftps_credentials"]
     };
     for table in tables {
-        let exists: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
-            [table],
-            |row| row.get(0),
-        )?;
-        if !exists {
+        if !crate::exact_table_exists(&transaction, table)? {
             continue;
         }
         if kind == Kind::Identity {
