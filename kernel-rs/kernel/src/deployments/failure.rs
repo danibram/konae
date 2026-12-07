@@ -13,6 +13,13 @@ pub(super) enum ReleaseFailure {
 }
 
 impl ReleaseFailure {
+    pub(super) fn invalid_candidate(error: anyhow::Error) -> Self {
+        match crate::refusal::of(&error) {
+            Some(refusal) => Self::Refused(refusal.clone()),
+            None => Self::Message(FailureKind::Invalid, error.to_string()),
+        }
+    }
+
     pub(super) fn into_error(self) -> anyhow::Error {
         match self {
             Self::Message(_, message) => anyhow::Error::msg(message),
