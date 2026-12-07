@@ -5,6 +5,7 @@ import { checkSourceFiles } from "../lib/source-rules";
 import type { SourceFiles } from "../lib/source-files";
 import { refusal } from "../kernel/refusal";
 import { buildProjectEntries } from "../lib/build-project";
+import type { DeploymentRecord } from "./manifest";
 
 export type SchemaLoss = { table: string; column: string | null; sentence: string };
 
@@ -90,6 +91,97 @@ export class ReleaseOutcomeUnknown extends Error {
 }
 
 export type PublishedRelease<Receipt> = { plan: ReleasePlan; receipt: Receipt; sourcesRevision: number | null };
+
+export type ReviewedBuild = { buildRef: string; candidateDigest: string; inputDigest: string; artifactDigest: string };
+export type ReviewedReleasePlan = ReleasePlan & ReviewedBuild;
+type ReviewedReceipt = DeploymentRecord & ReviewedBuild & { artifactVersion: string };
+type ReviewClient = Pick<McpClient, "call">;
+type ReviewRequest = {
+  projectId: string;
+  review: Omit<ReviewedBuild, "inputDigest"> & { inputDigest?: string };
+  readCurrent: () => Promise<{ candidateDigest: string; observedSourcesRevision: number }>;
+};
+type ApplyReview = Pick<ReviewRequest, "readCurrent"> & {
+  confirm: ConfirmSchema;
+  onApplying?: (plan: ReviewedReleasePlan) => void | Promise<void>;
+};
+
+function isDigest(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
+export function isReviewedReleasePlan(plan: ReleasePlan): plan is ReviewedReleasePlan {
+  return "buildRef" in plan && typeof plan.buildRef === "string" && Boolean(plan.buildRef.trim())
+    && "candidateDigest" in plan && isDigest(plan.candidateDigest)
+    && "inputDigest" in plan && isDigest(plan.inputDigest)
+    && "artifactDigest" in plan && isDigest(plan.artifactDigest);
+}
+
+function requireReview(actual: ReviewedBuild, review: ReviewRequest["review"]) {
+  if (!actual || typeof actual.buildRef !== "string" || !actual.buildRef.trim() || actual.buildRef !== review.buildRef
+    || !isDigest(actual.candidateDigest) || actual.candidateDigest !== review.candidateDigest
+    || !isDigest(actual.artifactDigest) || actual.artifactDigest !== review.artifactDigest
+    || !isDigest(actual.inputDigest) || (review.inputDigest !== undefined && actual.inputDigest !== review.inputDigest)) {
+    throw new Error("The release does not match the reviewed build reference and digests.");
+  }
+}
+
+async function currentRevision(readCurrent: ReviewRequest["readCurrent"], candidateDigest: string) {
+  const current = await readCurrent();
+  if (current.candidateDigest !== candidateDigest) throw new Error("The draft or its settings changed. Build and review the current candidate before publishing.");
+  if (!Number.isSafeInteger(current.observedSourcesRevision) || current.observedSourcesRevision < 0) throw new Error("Read the current project source revision before publishing.");
+  return current.observedSourcesRevision;
+}
+
+export async function planReviewedProject(client: ReviewClient, { projectId, review, readCurrent }: ReviewRequest) {
+  const { buildRef, candidateDigest, artifactDigest } = review;
+  if (!buildRef?.trim() || !isDigest(candidateDigest) || !isDigest(artifactDigest)) throw new Error("Publishing requires the reviewed build reference, candidate digest and artifact digest.");
+  const observedSourcesRevision = await currentRevision(readCurrent, candidateDigest);
+  const plan = await client.call<ReviewedReleasePlan>("release_plan", {
+    projectId, buildRef, candidateDigest, reviewedArtifactDigest: artifactDigest, observedSourcesRevision,
+  });
+  requireReview(plan, review);
+  if (plan.projectId !== projectId || typeof plan.planId !== "string" || !plan.planId.trim() || plan.expectedSourcesRevision !== observedSourcesRevision ||
+    !Number.isSafeInteger(plan.expiresAt)) throw new Error("The release plan returned a different project, source revision or invalid expiry.");
+  return plan;
+}
+
+export async function readReviewedRelease(client: ReviewClient, plan: ReviewedReleasePlan) {
+  const observed = await readRelease<ReviewedReceipt>(client, plan);
+  if (!observed) return null;
+  const { receipt, sourcesRevision } = observed;
+  requireReview(receipt, plan);
+  if (sourcesRevision !== plan.expectedSourcesRevision + 1 || receipt.projectId !== plan.projectId
+    || !receipt.id || !receipt.artifactVersion || !receipt.url) throw new Error("The confirmed release receipt has a different project, source revision or missing Deployment identity.");
+  return { receipt, sourcesRevision };
+}
+
+export async function applyReviewedPlan(client: ReviewClient, plan: ReviewedReleasePlan, request: ApplyReview) {
+  const confirmation = plan.schema?.confirmation;
+  if (plan.schema && confirmation && !await request.confirm(plan.schema)) throw new SchemaChangeDeclined(plan.schema);
+  if (await currentRevision(request.readCurrent, plan.candidateDigest) !== plan.expectedSourcesRevision) throw sourceRevisionConflict(plan.expectedSourcesRevision);
+  await request.onApplying?.(plan);
+  let applyError: unknown;
+  try {
+    await client.call("release_apply", { planId: plan.planId, ...(confirmation ? { confirmSchema: confirmation } : {}) });
+  } catch (error) {
+    applyError = error;
+  }
+  let observed;
+  try {
+    observed = await readReviewedRelease(client, plan);
+  } catch (error) {
+    throw new ReleaseOutcomeUnknown(plan, error);
+  }
+  if (observed) return { plan, ...observed };
+  if (applyError instanceof McpError && applyError.toolFailure) throw applyError;
+  throw new ReleaseOutcomeUnknown(plan, applyError ?? "Konae has no confirmed receipt for this plan yet.");
+}
+
+export async function publishReviewedProject(client: ReviewClient, request: ReviewRequest & ApplyReview) {
+  const plan = await planReviewedProject(client, request);
+  return applyReviewedPlan(client, plan, request);
+}
 
 export async function publishProject<Receipt>(client: ReleaseClient, request: ReleaseRequest & { confirm: ConfirmSchema }): Promise<PublishedRelease<Receipt>> {
   const { id, name, slug, manifest } = request.project;

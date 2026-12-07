@@ -510,6 +510,7 @@ async fn write_released_version(version: &Version, destination: &Path) -> Result
     settings.sign_in_methods = released.sign_in_methods.clone();
     settings.contact_email = released.contact_email.clone();
     settings.directories = serde_json::from_value(source["directories"].clone())?;
+    settings.source_encodings = sources::document_encodings(&source)?;
     let destination = export_destination(destination)?;
     tokio::fs::create_dir(&destination).await.context("Choose a new directory for the published sources. Existing directories are never replaced.")?;
     let staging = destination.join(format!(".sources-{}", uuid::Uuid::new_v4()));
@@ -1154,6 +1155,8 @@ mod tests {
         let old = capture_version(&root, id).await.unwrap();
         source["files"]["index.html"] = json!("draft page");
         source["files"]["schema.sql"] = json!("DROP TABLE published;");
+        source["files"]["draft.bin"] = json!("QQ==");
+        source["encodings"]["draft.bin"] = json!("base64");
         source["directories"] = json!(["draft-only"]);
         sources::write(&root, id, &source).await.unwrap();
         let settings = Settings::read(&root, id).unwrap();
@@ -1175,6 +1178,8 @@ mod tests {
             &std::fs::read(output.join(layout::SETTINGS_FILE)).unwrap(),
         ).unwrap();
         assert_eq!(exported["directories"], document["directories"]);
+        assert_eq!(exported["sourceEncodings"], document["encodings"]);
+        assert!(exported["sourceEncodings"].get("draft.bin").is_none());
         assert!(output.join("app/empty/nested").is_dir());
         assert!(!output.join("app/draft-only").exists());
         assert_eq!(draft.settings.directories, ["draft-only"]);
@@ -1195,10 +1200,10 @@ mod tests {
             Some("owner@example.test")
         );
         restore(&restored, id, &draft).await.unwrap();
-        assert_eq!(
-            sources::read(&restored, id).await.unwrap().unwrap()["files"]["index.html"],
-            "draft page"
-        );
+        let restored_draft = sources::read(&restored, id).await.unwrap().unwrap();
+        assert_eq!(restored_draft["files"]["index.html"], "draft page");
+        assert_eq!(restored_draft["files"]["draft.bin"], "QQ==");
+        assert_eq!(restored_draft["encodings"]["draft.bin"], "base64");
         assert_eq!(
             Settings::read(&restored, id).unwrap().modules["files"]["on"],
             true

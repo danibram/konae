@@ -452,7 +452,38 @@ function validateServerArtifact(manifest: FunctionsManifest | undefined, input: 
 }
 
 function serverManifestText(manifest: FunctionsManifest, hashes: Record<string, string>): string {
-  return JSON.stringify({ version: 1, abi: FUNCTIONS_ABI, manifest, hashes }, null, 2);
+  const ordered = <T>(entries: Record<string, T>) => Object.fromEntries(
+    Object.keys(entries).sort(byteOrder).map(key => [key, entries[key]]),
+  );
+  const functions = Object.fromEntries(Object.keys(manifest.functions).sort(byteOrder).map((name) => {
+    const { entry, mount, methods, access, actions, operations, client } = manifest.functions[name];
+    return [name, {
+      entry, mount, methods, access, actions,
+      ...(operations?.length ? { operations } : {}),
+      ...(client ? { client: {
+        method: client.method,
+        input: ordered(client.input),
+        responses: ordered(Object.fromEntries(Object.entries(client.responses).map(([status, fields]) => [
+          status, fields === null ? null : ordered(fields),
+        ]))),
+      } } : {}),
+    }];
+  }));
+  const crons = manifest.crons ?? {};
+  const cronIds = Object.keys(crons).sort(byteOrder);
+  const declarations = {
+    version: manifest.version,
+    functions,
+    ...(cronIds.length ? {
+      crons: Object.fromEntries(cronIds.map((id) => {
+        const { cron, function: target } = crons[id];
+        return [id, { cron, function: target }];
+      })),
+    } : {}),
+  };
+  const orderedHashes = Object.fromEntries(Object.keys(hashes).sort(byteOrder).map((name) => [name, hashes[name]]));
+  // Match the Kernel's Published structs and BTreeMap ordering.
+  return JSON.stringify({ version: 1, abi: FUNCTIONS_ABI, manifest: declarations, hashes: orderedHashes }, null, 2);
 }
 
   return { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources };
@@ -474,7 +505,7 @@ export async function serverFolderEntries(artifact: ServerArtifact): Promise<{ p
   ];
 }
 
-export function serverArtifactFromFolder(files: Record<string, Uint8Array>): ServerArtifact | undefined {
+function readServerFolder(files: Record<string, Uint8Array>) {
   if (!Object.keys(files).length) return undefined;
   const decode = new TextDecoder("utf-8", { fatal: true });
   if (!files["manifest.json"] || files["manifest.json"].length > 262144) throw Error("Invalid server manifest file.");
@@ -483,18 +514,40 @@ export function serverArtifactFromFolder(files: Record<string, Uint8Array>): Ser
   const manifest = parseServerManifest(published.manifest);
   const expected = ["manifest.json", ...Object.keys(manifest.functions).map((name) => `${name}.mjs`)].sort();
   if (JSON.stringify(Object.keys(files).sort()) !== JSON.stringify(expected)) throw Error("Server directory contains a missing or undeclared file.");
-  const bundles = Object.fromEntries(Object.keys(manifest.functions).map((name) => [name, decode.decode(files[`${name}.mjs`])]));
-  return validateServerArtifact(manifest, { version: published.version, abi: published.abi, manifest: published.manifest, bundles });
+  const bundleText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const bundles = Object.fromEntries(Object.keys(manifest.functions).map((name) => [name, bundleText.decode(files[`${name}.mjs`])]));
+  const artifact = validateServerArtifact(manifest, { version: published.version, abi: published.abi, manifest: published.manifest, bundles });
+  return artifact && { artifact, published };
+}
+
+export function serverArtifactFromFolder(files: Record<string, Uint8Array>): ServerArtifact | undefined {
+  return readServerFolder(files)?.artifact;
+}
+
+async function checkServerFolder(files: Record<string, Uint8Array>) {
+  const folder = readServerFolder(files);
+  if (!folder) return;
+  const { artifact, published } = folder;
+  const names = Object.keys(artifact.bundles);
+  const declared = published.hashes;
+  if (!object(declared) || Object.keys(declared).length !== names.length) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
+  const hashes = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await checksum(files[`${name}.mjs`])] as const)));
+  if (names.some((name) => declared[name] !== hashes[name])) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
+  return { ...folder, hashes };
 }
 
 export async function verifyServerFolder(files: Record<string, Uint8Array>): Promise<void> {
-  const artifact = serverArtifactFromFolder(files);
-  if (!artifact) return;
-  const published: unknown = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
-  if (!object(published) || !object(published.hashes)) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
-  const hashes = published.hashes;
-  if (Object.keys(hashes).length !== Object.keys(artifact.bundles).length) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
-  for (const name of Object.keys(artifact.bundles)) if (hashes[name] !== await checksum(files[`${name}.mjs`])) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
+  await checkServerFolder(files);
+}
+
+export async function canonicalServerOutput(files: Record<string, Uint8Array>, functions: FunctionsManifest | undefined) {
+  const folder = await checkServerFolder(files);
+  if (folder && Object.keys(folder.published).some((key) => !["version", "abi", "manifest", "hashes"].includes(key))) {
+    throw Error("Invalid server manifest file.");
+  }
+  const artifact = validateServerArtifact(functions, folder?.artifact);
+  if (!artifact || !folder) return;
+  return { artifact, manifest: serverManifestText(artifact.manifest, folder.hashes) };
 }
 
 export function functionsBuildSupport(): string {

@@ -30,11 +30,11 @@ The examples use `bun run konae --` from a repository checkout. With the compile
 | [`test`](#test) | Drives the test controls of a local `dev` Kernel | None |
 | [`events`](#events) | Lists email, calls, scheduled runs, routes and Signals | None, except with `--prod` |
 | [`sql`](#sql) | Runs SQL on the folder's data | None, except with `--prod` |
-| [`build`](#build) | Builds `app/` into `dist/` | None |
+| [`build`](#build) | Builds the pages and Functions locally or on the installation | With `--remote` |
 | [`contract`](#contract) | Writes the Action Contract | None |
 | [`conform`](#conform) | Checks a Deployment against the contract | None. It takes the app's own credentials as flags |
 | [`login`](#login) | Saves an owner credential in the folder | It creates one |
-| [`publish`](#publish) | Builds and publishes the folder | Yes |
+| [`publish`](#publish) | Publishes the folder | Yes |
 | [`pull`](#pull) | Downloads saved sources and published data | Yes, with `export_data` |
 | [`rehearse`](#rehearse) | Checks the current sources against pulled data | None |
 | [`schema fingerprint`](#schema-fingerprint) | Prints a fingerprint of the schema or the database | None |
@@ -84,7 +84,7 @@ The templates are the editor's: `tasks`, `notes` (the default), `members`, `form
 
 `build` creates `dist/`. `init` does not create `data/`. `.gitignore` keeps `data/`, `.env` and `.konae/` out of Git.
 
-The CLI uses Konae's standard recipe for newly initialized apps. Install the packages the app imports before building.
+The CLI uses Konae's standard recipe for newly initialized apps. Run `konae build` to install dependencies and compile in the guest.
 
 ## dev
 
@@ -92,13 +92,13 @@ The CLI uses Konae's standard recipe for newly initialized apps. Install the pac
 bun run konae -- dev --dir ./my-app [--port 8796] [--events-port 8797] [--reset] [--confirm-schema <confirmation>]
 ```
 
-Builds `dist/` with the shared local builder and runs the matching `kernel` binary on the folder. When a file in `app/` changes, `dev` builds again and restarts the Kernel. On every start and change it writes `actions.d.ts` beside `konae.json`, which types `miniapp.actions.call`.
+Builds with the shared local builder and starts the matching `kernel` binary with a private copy of that build's sources, pages and Functions. When a source file in `app/` or the settings in `konae.json` change, `dev` builds again and switches the Kernel to the new copy. A failed build leaves the current Kernel running. If the Kernel rejects the new copy at startup, `dev` restarts it with the previous copy. Local accounts and rows stay in `data/`. Each build updates `actions.d.ts` beside `konae.json`, which types `miniapp.actions.call`.
 
-The Kernel reads `konae.json`, `app/`, `dist/` and `data/` where they are, with no owner and no link to production. It checks the folder as a release and brings `data/database.sqlite` to what `app/schema.sql` states.
+The Kernel checks the copy as a release and brings the local `data/database.sqlite` to the schema in that build. The local Kernel needs no owner account or connection to production.
 
 **Schema changes.** A change that loses data is refused with the plan's confirmation. Run `dev` again with `--confirm-schema` and that confirmation to apply it.
 
-`dev` uses the same recipe selection as `build`. Install the packages the app imports before starting it.
+`dev` builds on the host. It accepts a declared recipe or a legacy root script. Install the packages the app imports before starting it. A legacy root script runs in a temporary copy with the installed dependencies available. The Kernel opens the settings and app declarations left in that copy, alongside the built pages and Functions. When you edit the app during the build, `dev` queues another build with the edits.
 
 **Which Kernel.** From a checkout, `dev` uses that checkout's Kernel binary and builds it with Cargo if absent. The compiled CLI downloads the Kernel release for its version and verifies it against `SHA256SUMS`. Set `KONAE_KERNEL_BIN` to use a local binary.
 
@@ -221,14 +221,24 @@ Runs SQL on `data/database.sqlite` with the `kernel` binary's `sql` command, the
 ## build
 
 ```sh
-bun run konae -- build --dir ./my-app
+konae build --dir ./my-app [--standard] [--offline] [--jsonl]
 ```
 
-Konae builds pages into `dist/` and declared Functions into `server/`. A portable custom recipe in `app/build.json` selects the local npm build. A legacy custom script in the root package also selects npm and requires the root dependencies to be installed. The generated default script selects Konae's built-in compiler.
+Konae snapshots `app/` and builds in a disposable Linux guest. A successful build writes pages into `dist/` and declared Functions into `server/`. A failed or cancelled build keeps the previous result. The command needs no browser, Konae account, or host npm installation.
 
-Use `konae build --standard` to compile the Capsule with the built-in recipe. It ignores root package scripts and refuses a Capsule that declares a custom recipe. In the editor, export a custom draft and run `konae build` in the extracted folder to produce its artifacts.
+The first build fetches and verifies the guest tools. When the Capsule declares npm dependencies, commit its `package-lock.json`. Konae fills the cache from public npm, then installs again and runs the hooks and recipe in a guest without Internet access. Use `--offline` to require cached tools and packages.
 
-A fresh folder needs no install if it imports no npm packages. If `app/package.json` declares an npm package, run `npm install` before building so the package exists in `node_modules`. The editor fetches those exact package versions from esm.sh, and those bundles can differ from the local build.
+The default uses the recipe in `app/build.json` when present. Use `--standard` for the built-in recipe on a Capsule without `app/build.json`. To compile a custom root script, move its files and lock into `app/build/` and list them in `app/build.json`. For native development with a legacy root script, use `konae dev`.
+
+Put TypeScript options and aliases for the standard build in `app/tsconfig.json`. Konae checks types and bundles pages and Functions with that file. For example, set `baseUrl` to `"."` and map `"@app/*"` to `["src/*"]`. An `extends` entry names a relative JSON file such as `"./config/base.json"`. Keep these files and the paths they reference inside `app/`. They travel with the source snapshot through exports and managed builds.
+
+To migrate a custom root `tsconfig.json`, move its build options and any extended files into `app/`. Update paths relative to each moved file. For example, change `app/src` to `src` in a file you move directly under `app/`. Native development can still use a root configuration. A build in Unkernel asks you to migrate it, and a local draft export warns when it leaves that configuration behind. A folder with the generated root defaults can build as before. A declared recipe can still list its own root configuration under `app/build/`.
+
+Use `--jsonl` to read both output streams as JSON Lines records on stdout. The final `result` includes the artifact inventory on success. Exit codes are 0 for success, 1 for failure and 130 after cancellation.
+
+On an installation with managed builds, run `konae build --remote --dir ./my-app --url <installation>` to build there. Use a credential with `read` and either `write` or `publish`. Creating a project also requires an unscoped `write` grant. The remote build prints the reference and SHA-256 digests for review and publish. With `--jsonl` they appear in the terminal record.
+
+For a published project, run `konae pull` before editing a new folder. If the editor saves a newer revision, the remote build asks you to pull again. Pull stages the incoming sources when the folder has local edits, so you can reconcile them before building. Before a project's first publication, the installation can build a folder that matches the saved draft.
 
 ## contract
 
@@ -298,7 +308,14 @@ On a Kernel that verifies email, creating the account sends a link. `--verify-fr
 bun run konae -- publish --dir ./my-app [--url <installation URL>] [--confirm-schema <confirmation>]
 ```
 
-Publishes to `--url` or the installation `login` saved. The standard recipe builds the pages as part of publish. A custom recipe uses the `dist/` already produced by `konae build`. The CLI sends the current `app/` sources, the static artifact, and any declared Function bundles.
+Publishes to `--url` or the installation `login` saved. On an installation with managed builds, run `konae build --remote` first. Use `project_build_review` to open the result and exercise the page and Functions. Pass the reviewed reference and digest to publish.
+
+```sh
+konae publish --dir ./my-app --url <installation> \
+  --build-ref <reference> --reviewed-artifact-digest <sha256>
+```
+
+An installation with managed builds disabled accepts the current `app/` sources and client artifacts. The standard recipe builds as part of publish. A custom recipe uses the `dist/` already produced by `konae build`. [Build and publish](reference/projects-and-releases.md#build-and-publish)
 
 Set each signing secret with [`secret set`](#secret) first, because a release that signs with an unset secret is refused.
 
@@ -306,7 +323,7 @@ On a first release it installs `signupPolicy`. It prints the generated address t
 
 **Schema changes.** The Kernel changes the published database to what `schema.sql` states. A new table, column or index applies. When the change drops a table or a column, or changes a column's type, `publish` prints what it loses, the statements and the plan's confirmation, then asks.
 
-When a change needs confirmation and there is no terminal, run again with the printed `--confirm-schema` value. The next run asks for a new plan. The printed value works if the schema change still has the same confirmation. The CLI saves the plan in `.konae/release-plan.json` before applying it. If the reply is lost, it reads the receipt by plan ID. If the read is also unavailable, use `konae tool release_read '{"projectId":"<project>","planId":"<plan>"}'` with this folder's credential before publishing again.
+When a change needs confirmation and there is no terminal, run again with the printed `--confirm-schema` value. The value works while the schema change has the same confirmation. If the reply to a managed publish is lost, repeat the command with the same build reference and digest to recover the receipt. For client artifact publishing, the CLI records the plan in `.konae/release-plan.json`. Use `konae tool release_read '{"projectId":"<project>","planId":"<plan>"}'` with this folder's credential to read the receipt when the original command cannot verify it.
 
 **Data.** `publish` applies the schema change to the rows currently on the Deployment. It never uploads local `data/`. Use `konae push --yes` only when the owner explicitly wants to replace published data with the folder's data after a backup.
 

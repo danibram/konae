@@ -29,22 +29,35 @@ export function mergeProposal(current: SourceFiles, proposal: AgentProposal): Pr
   return { ok: true, files, changedFiles: [...changed] };
 }
 
+export function materializeScratch(base: SourceFiles, scratch: SourceFiles, changedFiles: readonly ProjectFile[] = []): Required<SourceFiles> {
+  if (scratch.encodings !== undefined) {
+    return { files: { ...scratch.files }, encodings: keptEncodings(scratch.encodings, scratch.files) ?? {} };
+  }
+  const replaced = new Set([...Object.keys(scratch.files), ...changedFiles]);
+  const retained = Object.keys(base.encodings ?? {}).filter((path) => !replaced.has(path) && Object.hasOwn(base.files, path));
+  return {
+    files: { ...Object.fromEntries(retained.map((path) => [path, base.files[path]])), ...scratch.files },
+    encodings: Object.fromEntries(retained.map((path) => [path, "base64" as const])),
+  };
+}
+
+export function materializeScratchProject(project: MiniAppProject, scratch: SourceFiles, changedFiles?: readonly ProjectFile[]): MiniAppProject & Required<SourceFiles> {
+  const sources = materializeScratch(project, scratch, changedFiles);
+  return {
+    ...project,
+    ...sources,
+    directories: [...new Set([...project.directories, ...directoriesForFiles(sources.files)])].sort(),
+  };
+}
+
 export function applyProposal(project: MiniAppProject, proposal: AgentProposal, now = Date.now()): { project: MiniAppProject; changedFiles: ProjectFile[] } | null {
   const fullSnapshot = proposal.encodings !== undefined;
   const current = fullSnapshot ? project : { files: textFiles(project) };
   const merge = mergeProposal(current, proposal);
   if (!merge.ok) return null;
-  const retainedBinaries = fullSnapshot ? undefined : keptEncodings(project.encodings, project.files, { replaced: merge.changedFiles });
-  const files = { ...Object.fromEntries(Object.keys(retainedBinaries ?? {}).map((path) => [path, project.files[path]])), ...merge.files };
-  const encodings = fullSnapshot ? keptEncodings(proposal.encodings, files) : retainedBinaries;
+  const candidate = materializeScratchProject(project, proposal, merge.changedFiles);
   return {
-    project: {
-      ...project,
-      files,
-      encodings,
-      directories: [...new Set([...project.directories, ...directoriesForFiles(files)])].sort(),
-      updatedAt: now,
-    },
+    project: { ...candidate, encodings: Object.keys(candidate.encodings).length ? candidate.encodings : undefined, updatedAt: now },
     changedFiles: merge.changedFiles,
   };
 }

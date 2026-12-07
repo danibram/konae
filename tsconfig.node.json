@@ -9,7 +9,8 @@
   },
   "include": [
     "vite.config.ts",
-    "scripts/dev-owner.ts"
+    "scripts/dev-owner.ts",
+    "scripts/app-build-support.ts"
   ],
   "exclude": [
     "**/*.test.ts"

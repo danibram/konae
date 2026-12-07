@@ -1,11 +1,10 @@
 import { serverArtifactFromFolder } from "../kernel/functions";
-import { buildProjectEntries } from "./build-project";
-import { checksum, encodeBase64 } from "../mcp/client";
+import { checksum } from "../mcp/client";
 import { sourceFilesFrom, type SourceFiles } from "./source-files";
-import { skippedName } from "./source-rules";
-import { DATA_FOLDER, DIST_FOLDER, SETTINGS_FILE, SOURCES_FOLDER, dataPaths, type AppSettings } from "./app-folder";
+import { exportProjectInventory, folderArchiveEntries, folderRecipeEntries } from "./export-project-inventory";
+import { DATA_FOLDER, DIST_FOLDER, dataPaths, type AppSettings } from "./app-folder";
 import { packageFormat, packageVersion, type PackageComponentName, type PackageContent, type PackageManifest } from "./portable-package";
-import { createTar, readTar } from "./tar";
+import { createTar } from "./tar";
 
 export type ImportedFolder = {
   settings: AppSettings;
@@ -18,15 +17,9 @@ export type ImportedFolder = {
 const text = new TextDecoder("utf-8", { fatal: true });
 
 export function readAppFolder(archive: Uint8Array): ImportedFolder {
-  const entries = readTar(archive);
-  const top = entries.find((entry) => entry.path === SETTINGS_FILE || entry.path.endsWith(`/${SETTINGS_FILE}`) && entry.path.split("/").length === 2);
-  if (!top) throw new Error(`This archive has no ${SETTINGS_FILE}, so it is not an exported app folder.`);
-  const prefix = top.path.slice(0, -SETTINGS_FILE.length);
-  const inside = new Map(entries.filter((entry) => entry.path.startsWith(prefix)).map((entry) => [entry.path.slice(prefix.length), entry.contents]));
-  const settings = JSON.parse(text.decode(inside.get(SETTINGS_FILE)!)) as AppSettings;
+  const { entries, sources, settings } = exportProjectInventory(folderArchiveEntries(archive));
+  const inside = new Map(entries.map(({ path, contents }) => [path, typeof contents === "string" ? new TextEncoder().encode(contents) : contents]));
   const under = (folder: string) => [...inside].filter(([path]) => path.startsWith(`${folder}/`)).map(([path, contents]) => [path.slice(folder.length + 1), contents] as const);
-  const sources = sourceFilesFrom(under(SOURCES_FOLDER).filter(([path]) => !path.split("/").some(skippedName)));
-  buildProjectEntries(sources);
   const dist = Object.fromEntries(under(DIST_FOLDER));
   const data: ImportedFolder["data"] = {};
   for (const name of ["database", "identity", "usage"] as const) {
@@ -47,20 +40,16 @@ export function readAppFolder(archive: Uint8Array): ImportedFolder {
 }
 
 export function sourcesPayload(folder: ImportedFolder, project: { id: string; name: string; slug: string }, visibility: "public" | "private") {
-  buildProjectEntries(folder.sources);
   if (!folder.dist["index.html"]) throw new Error(`The folder has no ${DIST_FOLDER}/index.html. Build it before importing its sources.`);
-  const files: Record<string, string> = {};
-  const encodings: Record<string, "base64"> = {};
-  for (const [path, bytes] of Object.entries(folder.dist)) {
-    try { files[path] = text.decode(bytes); } catch { files[path] = encodeBase64(bytes); encodings[path] = "base64"; }
-  }
+  folderRecipeEntries(folder.sources, Boolean(folder.settings.released));
+  const dist = sourceFilesFrom(Object.entries(folder.dist));
   const serverArtifact = serverArtifactFromFolder(folder.server ?? {});
   return {
     ...(serverArtifact ? { serverArtifact } : {}),
     ...(folder.settings.released ? { initialReleased: folder.settings.released } : {}),
-    project: { ...project, ...folder.sources, manifest: { ...folder.settings.manifest, visibility } },
+    project: { ...project, ...folder.sources, directories: folder.settings.directories ?? [], manifest: { ...folder.settings.manifest, visibility } },
     visibility,
-    artifact: { version: 1, entrypoint: "index.html", files, ...(Object.keys(encodings).length ? { encodings } : {}) },
+    artifact: { version: 1, entrypoint: "index.html", ...dist },
   };
 }
 
