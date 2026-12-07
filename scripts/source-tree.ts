@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { sourceDigest } from "../src/deployments/source-digest-identity";
 import { skippedName } from "../src/lib/source-rules";
-import { sourceFilesFrom, type SourceFiles } from "../src/lib/source-files";
+import { SOURCES_FOLDER, sourceFilesFrom, type SourceFiles } from "../src/lib/source-files";
 
 export type SourceTree = SourceFiles & { directories: string[] };
 
@@ -25,6 +25,10 @@ export async function readSourceTree(directory: string, declared?: SourceFiles["
       }
     }
   }
+}
+
+export async function createSourceDirectories(root: string, directories: readonly string[] = []) {
+  for (const directory of directories) await mkdir(path.join(root, SOURCES_FOLDER, directory), { recursive: true });
 }
 
 export async function fingerprintSourceTree(tree: SourceTree) {

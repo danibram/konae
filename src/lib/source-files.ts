@@ -3,6 +3,8 @@ import type { MiniAppProject, ProjectFile } from "./types";
 
 export type SourceFiles = Pick<MiniAppProject, "files" | "encodings">;
 
+export const SOURCES_FOLDER = "app";
+
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function utf8Text(bytes: Uint8Array): string | null {
@@ -32,8 +34,12 @@ export function sourceBytes(source: SourceFiles, path: ProjectFile): Uint8Array 
   return isEncoded(source, path) ? decodeBase64(contents) : new TextEncoder().encode(contents);
 }
 
-export function sourceContents(source: SourceFiles, path: ProjectFile): string | Uint8Array {
-  return isEncoded(source, path) ? decodeBase64(source.files[path]!) : source.files[path]!;
+export function sourceContents(source: SourceFiles, path: ProjectFile, decode = decodeBase64): string | Uint8Array {
+  return isEncoded(source, path) ? decode(source.files[path]!) : source.files[path]!;
+}
+
+export function folderFileEntries(source: SourceFiles, folder = SOURCES_FOLDER, decode = decodeBase64) {
+  return Object.keys(source.files).map(file => ({ path: `${folder}/${file}`, contents: sourceContents(source, file, decode) }));
 }
 
 export function textFiles(source: SourceFiles): Record<ProjectFile, string> {

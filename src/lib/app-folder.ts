@@ -47,7 +47,7 @@ export type AppSettings = {
 };
 
 export const SETTINGS_FILE = "konae.json";
-export const SOURCES_FOLDER = "app";
+export { SOURCES_FOLDER } from "./source-files";
 export const DIST_FOLDER = "dist";
 export const SERVER_FOLDER = "server";
 export const DATA_FOLDER = "data";

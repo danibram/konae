@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { DATA_FOLDER, SETTINGS_FILE, SOURCES_FOLDER, type AppSettings, type FolderEntry } from "../src/lib/app-folder";
-import { sourceContents } from "../src/lib/source-files";
-import type { SourceTree } from "./source-tree";
+import { folderFileEntries } from "../src/lib/source-files";
+import { createSourceDirectories, type SourceTree } from "./source-tree";
 import { writeBuildEntries } from "./standard-build";
 
 type DevBuild = { source: SourceTree; entries: FolderEntry[] };
@@ -51,14 +51,10 @@ export async function devSnapshots(root: string, appId: string) {
       const directory = await mkdtemp(path.join(snapshots, "app-"));
       try {
         await mkdir(path.join(directory, SOURCES_FOLDER));
-        for (const name of build.source.directories) {
-          await mkdir(path.join(directory, SOURCES_FOLDER, name), { recursive: true });
-        }
+        await createSourceDirectories(directory, build.source.directories);
         await writeBuildEntries(directory, [
           { path: SETTINGS_FILE, contents: JSON.stringify(settings, null, 2) },
-          ...Object.keys(build.source.files).map(file => ({
-            path: `${SOURCES_FOLDER}/${file}`, contents: sourceContents(build.source, file),
-          })),
+          ...folderFileEntries(build.source),
           ...build.entries,
         ]);
         await symlink(path.join(root, DATA_FOLDER), path.join(directory, DATA_FOLDER), "dir");
