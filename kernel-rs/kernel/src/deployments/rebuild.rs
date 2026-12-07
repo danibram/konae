@@ -283,16 +283,24 @@ async fn install_rebuilt_build(
         .join(crate::installation::source_objects::REBUILD_PENDING);
     tokio::fs::remove_file(&marker).await?;
     std::fs::File::open(layout::private(&state.data_root, id))?.sync_all()?;
-    state.functions.retain_prepared(id, prepared);
+    activate_recovered_build(state, deployment, prepared).await;
+    remove_stale_dist(state, id).await;
+    Ok(())
+}
+
+pub(crate) async fn activate_recovered_build(
+    state: &AppState,
+    deployment: Deployment,
+    prepared: functions::PreparedPin,
+) {
+    state.functions.retain_prepared(&deployment.id, prepared);
     state
         .deployments
         .write()
         .await
         .insert(deployment.hostname.clone(), deployment.clone());
     crate::http::routes_published(&deployment);
-    state.functions.release_changed(id, version).await;
-    remove_stale_dist(state, id).await;
-    Ok(())
+    state.functions.release_changed(&deployment.id, &deployment.artifact_version).await;
 }
 
 fn checked_build(

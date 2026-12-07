@@ -17,6 +17,7 @@ pub(crate) use release::deploy_import_in_switch;
 
 pub use settings::{Deployment, Settings, Installed, ReleasedSettings, KERNEL_VERSION, is_private};
 pub use input::{DeployInput, ProjectInput, BuildArtifact};
+pub(crate) use rebuild::activate_recovered_build;
 pub use rebuild::{rebuild_deployment, rebuild_from_folder, retain_recovered_build};
 pub use release::{deploy, deploy_input, deploy_import_held, stage_local_artifact, staged_dist, staged_server, switch_dist, remove_staged_dist, remove_stale_dist};
 pub use lookup::{find_project_deployment, deployment_by_id};
