@@ -9,8 +9,8 @@ import { appDir, buildLocal, publishLocal } from "../../scripts/konae";
 import { kernelTarget } from "../../scripts/conform";
 import { generateActionContract } from "../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../src/lib/action-conformance";
+import { buildKernel, clientWithHeaders, ownerSession, repo, setSignupPolicy, spawnKernel, waitForKernel } from "../replay-support";
 
-const repo = path.resolve(import.meta.dir, "../..");
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-product-fit-"));
 const port = Number(process.env.KONAE_PRODUCT_FIT_PORT ?? 19410);
 assert(Number.isInteger(port) && port >= 1024 && port <= 65535, "Choose a valid local port.");
@@ -30,40 +30,11 @@ function check(scenario: string, result: string) {
 }
 
 try {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { cwd: repo, stdout: "ignore", stderr: "inherit" });
-  assert.equal(await build.exited, 0, "The Kernel must compile.");
-  kernel = Bun.spawn([path.join(repo, "kernel-rs/target/debug/konae")], {
-    cwd: repo,
-    env: {
-      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
-      KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
-      KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: path.join(scratch, "data"),
-      KONAE_SETUP_KEY: setupKey, KONAE_TRUSTED_PROXIES: "127.0.0.1",
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
-  let ready = false;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    assert.equal(kernel.exitCode, null, "The isolated Kernel stopped before startup.");
-    try { ready = (await fetch(`${url}/_konae/health`)).ok; } catch {}
-    if (ready) break;
-    await Bun.sleep(100);
-  }
-  assert(ready, "The isolated Kernel did not start.");
-  const signup = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@example.test", password, setupKey }),
-  });
-  assert.equal(signup.status, 200, await signup.clone().text());
-  const ownerCookie = signup.headers.get("set-cookie")!.split(";")[0];
-  const owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
-    const headers = new Headers(init?.headers); headers.set("cookie", ownerCookie);
-    return fetch(input, { ...init, headers });
-  } });
-  const setSignupPolicy = async (projectId: string, mode: string, allowlist: string[]) => {
-    const before = await owner.call<any>("modules_read", { projectId });
-    await owner.call("module_set", { projectId, module: "auth", options: { signupPolicy: { mode, allowlist } }, expected: before.modules.auth.state });
-  };
+  await buildKernel();
+  kernel = spawnKernel(url, path.join(scratch, "data"), setupKey, { KONAE_MAIL_TRANSPORT: undefined });
+  await waitForKernel(kernel, url, 100);
+  const ownerCookie = await ownerSession(url, "owner@example.test", password, setupKey);
+  const owner = clientWithHeaders(`${url}/mcp`, { cookie: ownerCookie });
   const receipts: Record<string, { id: string; hostname: string; url: string }> = {};
   for (const name of ["launch", "journal", "board", "portfolio", "poll", "feed", "docs", "probe"]) {
     const root = path.join(scratch, name);
@@ -173,7 +144,7 @@ try {
   check("Private journal rows", "A second account cannot read the first account's entry, and its delete is refused with the guard.");
 
   assert.match(await (await getPage("board")).text(), /<title>Sign in · board<\/title>/);
-  await setSignupPolicy(receipts.board.id, "allowlist", ["@team.example"]);
+  await setSignupPolicy(owner, receipts.board.id, { mode: "allowlist", allowlist: ["@team.example"] });
   const lead = await signupApp("board", "lead@team.example");
   const member = await signupApp("board", "member@team.example");
   const dev = await signupApp("board", "dev@team.example");
@@ -199,7 +170,7 @@ try {
   assert.equal((await action(member, "cards.delete", { id: card.id })).changes, 1);
   check("Team board", "Four users obey SQL role checks with each guard's sentence, an outsider cannot sign up, the owner seeds the first admin, and promotion names a member's row, so a second member who picks the same display name is not promoted with it.");
 
-  await setSignupPolicy(receipts.portfolio.id, "allowlist", ["potter@example.test"]);
+  await setSignupPolicy(owner, receipts.portfolio.id, { mode: "allowlist", allowlist: ["potter@example.test"] });
   const potter = await signupApp("portfolio", "potter@example.test");
   const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8ioAAAAASUVORK5CYII="), (c) => c.charCodeAt(0));
   const transfer = await potter.upload(png);

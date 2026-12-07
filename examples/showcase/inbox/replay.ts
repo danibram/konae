@@ -10,7 +10,7 @@ import { appDir, buildLocal } from "../../../scripts/konae";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { starterProject } from "../../../src/lib/starter";
 import type { CapsuleFiles } from "../../../src/agent/contracts";
-import { buildKernel, clientWithHeaders, ownerSession, repo, spawnKernel, waitForKernel } from "../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, repo, spawnKernel, waitForKernel } from "../../replay-support";
 
 const source = import.meta.dir;
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-inbox-"));

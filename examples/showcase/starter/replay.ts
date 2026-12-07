@@ -8,7 +8,7 @@ import { McpClient, type Transfer } from "../../../src/mcp/client";
 import { appDir, buildLocal } from "../../../scripts/konae";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { signRoute } from "../../../src/lib/route-signature";
-import { buildKernel, clientWithHeaders, png, readMailbox, repo, spawnKernel, waitForKernel } from "../replay-support";
+import { buildKernel, clientWithHeaders, png, readMailbox, repo, spawnKernel, waitForKernel } from "../../replay-support";
 
 const capsuleFiles = ["index.html", "styles.css", "app.js", "favicon.svg", "schema.sql", "actions.json"];
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 23450);

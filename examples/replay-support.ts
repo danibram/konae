@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
-import { McpClient } from "../../src/mcp/client";
+import { McpClient } from "../src/mcp/client";
+import type { SignupPolicy } from "../src/deployments/client";
 
-export const repo = path.resolve(import.meta.dir, "../..");
+export const repo = path.resolve(import.meta.dir, "..");
 export const kernelBinary = path.join(repo, "kernel-rs/target/debug/konae");
 
 export async function buildKernel() {
@@ -14,7 +15,7 @@ export async function buildKernel() {
   assert.equal(await build.exited, 0, "The Kernel must compile.");
 }
 
-export function kernelEnvironment(url: string, dataDir: string, setupKey: string, overrides: Record<string, string> = {}) {
+export function kernelEnvironment(url: string, dataDir: string, setupKey: string, overrides: NodeJS.ProcessEnv = {}) {
   const inherited = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => !name.startsWith("KONAE_") && !name.startsWith("VITE_")));
   return {
@@ -31,7 +32,7 @@ export function kernelEnvironment(url: string, dataDir: string, setupKey: string
   };
 }
 
-export function spawnKernel(url: string, dataDir: string, setupKey: string, overrides?: Record<string, string>) {
+export function spawnKernel(url: string, dataDir: string, setupKey: string, overrides?: NodeJS.ProcessEnv) {
   return Bun.spawn([kernelBinary], { cwd: repo, env: kernelEnvironment(url, dataDir, setupKey, overrides), stdout: "ignore", stderr: "inherit" });
 }
 
@@ -62,6 +63,11 @@ export async function ownerSession(url: string, email: string, password: string,
   });
   assert.equal(signup.status, 200, await signup.clone().text());
   return signup.headers.get("set-cookie")!.split(";")[0];
+}
+
+export async function setSignupPolicy(owner: McpClient, projectId: string, signupPolicy: Pick<SignupPolicy, "mode" | "allowlist">) {
+  const { modules } = await owner.call<{ modules: { auth: { state: Record<string, unknown> } } }>("modules_read", { projectId });
+  await owner.call("module_set", { projectId, module: "auth", options: { signupPolicy }, expected: modules.auth.state });
 }
 
 export async function readMailbox(file: string): Promise<{ to: string; purpose: string; link: string }[]> {

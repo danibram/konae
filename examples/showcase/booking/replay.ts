@@ -11,7 +11,7 @@ import { kernelTarget } from "../../../scripts/conform";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { generateActionContract } from "../../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../../src/lib/action-conformance";
-import { buildKernel, ownerSession, repo, spawnKernel, waitForKernel } from "../replay-support";
+import { buildKernel, ownerSession, repo, setSignupPolicy, spawnKernel, waitForKernel } from "../../replay-support";
 
 const source = import.meta.dir;
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
@@ -29,10 +29,6 @@ let address = 0;
 const freshAddress = () => `198.18.${Math.floor(++address / 250)}.${(address % 250) + 1}`;
 const check = (scenario: string, result: string) => { findings.push({ scenario, result }); console.log(`PASS ${scenario}. ${result}`); };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-async function setSignupPolicy(owner: McpClient, projectId: string, policy: { mode: string; allowlist: string[] }) {
-  const before = await owner.call<any>("modules_read", { projectId });
-  await owner.call("module_set", { projectId, module: "auth", options: { signupPolicy: policy }, expected: before.modules.auth.state });
-}
 async function refusal(promise: Promise<unknown>): Promise<string> {
   try { await promise; } catch (error) { return message(error); }
   throw Error("Expected a refusal.");
