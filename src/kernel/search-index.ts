@@ -1,7 +1,13 @@
+import primaryKeySql from "../../kernel-rs/kernel/src/app_data/search/primary-key.sql?raw";
+import columnSql from "../../kernel-rs/kernel/src/app_data/search/column.sql?raw";
+import tableSql from "../../kernel-rs/kernel/src/app_data/search/table.sql?raw";
+import triggerSql from "../../kernel-rs/kernel/src/app_data/search/trigger.sql?raw";
+import insertSql from "../../kernel-rs/kernel/src/app_data/search/insert.sql?raw";
+import deleteSql from "../../kernel-rs/kernel/src/app_data/search/delete.sql?raw";
 import { isRecord } from "../lib/records";
 import { quoteIdentifier } from "../runtime/preview-sqlite";
 import type { Database } from "sql.js";
-import { sqlTokens } from "../lib/sql-tokens";
+import { referencedSqlNames } from "../lib/sql-checks";
 import { checkModuleChange } from "../lib/module-state";
 import { refusal } from "./refusal";
 
@@ -47,27 +53,9 @@ export function parseSearch(source: string | undefined): Map<string, Index> {
   return indexes;
 }
 
-const relationKeywords = new Set(["FROM", "JOIN", "UPDATE", "INTO", "TABLE"]);
-const endOfRelations = new Set(["SELECT", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT", "RETURNING", "UNION", "INTERSECT", "EXCEPT"]);
-const conflictModifiers = new Set(["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"]);
-
 export function searchReferences(statement: string): string[] {
-  const tokens = sqlTokens(statement);
-  const from = new Map<number, boolean>();
   const names = new Set<string>();
-  for (const [at, token] of tokens.entries()) {
-    const previous = tokens[at - 1];
-    const beforePrevious = tokens[at - 2];
-    if (token.kind === "word") {
-      const word = token.text.toUpperCase();
-      if (word === "FROM" || word === "JOIN") from.set(token.depth, true);
-      else if (endOfRelations.has(word)) from.set(token.depth, false);
-    }
-    if (token.kind === "symbol") continue;
-    const mayNameRelation = previous?.kind === "word" && relationKeywords.has(previous.text.toUpperCase())
-      || previous?.kind === "word" && conflictModifiers.has(previous.text.toUpperCase()) && beforePrevious?.kind === "word" && beforePrevious.text.toUpperCase() === "OR"
-      || previous?.kind === "symbol" && (previous.text === "." || previous.text === "," && from.get(token.depth));
-    if (token.kind === "string" && !mayNameRelation) continue;
+  for (const token of referencedSqlNames(statement)) {
     const name = token.kind === "string"
       ? statement.slice(token.start + 1, token.end - 1).replaceAll("''", "'").toLowerCase()
       : token.text.toLowerCase();
@@ -107,14 +95,10 @@ export function removeSearch(db: Database) {
 
 export function installSearch(db: Database, indexes: Map<string, Index>, enabled: boolean) {
   for (const [name, { table, key, columns }] of indexes) {
-    const primaryKey = db.exec(
-      `SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name=?1 COLLATE NOCASE AND type='table' AND wr=0)
-       AND EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2 COLLATE NOCASE AND upper(type)='INTEGER' AND pk=1)
-       AND NOT EXISTS(SELECT 1 FROM pragma_index_list(?1) WHERE origin='pk')`, [table, key],
-    )[0]?.values[0]?.[0];
+    const primaryKey = db.exec(primaryKeySql, [table, key])[0]?.values[0]?.[0];
     if (!primaryKey) throw invalid(`Search index ${name} needs ${table}.${key} to be an INTEGER PRIMARY KEY in a rowid table.`);
     for (const column of columns) {
-      if (!db.exec("SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo(?1) WHERE name=?2 COLLATE NOCASE AND hidden=0)", [table, column])[0]?.values[0]?.[0]) {
+      if (!db.exec(columnSql, [table, column])[0]?.values[0]?.[0]) {
         throw invalid(`Search index ${name} names missing column ${table}.${column}.`);
       }
     }
@@ -126,19 +110,24 @@ export function installSearch(db: Database, indexes: Map<string, Index>, enabled
   }
 }
 
+function render(template: string, values: Record<string, string>) {
+  return template.replace(/\{(\w+)\}/g, (_match, key: string) => values[key]);
+}
+
 export function searchIndexObjects(name: string, { table, key, columns }: Index) {
   const indexName = prefix + name;
   const index = quoteIdentifier(indexName);
-  const fields = columns.map(quoteIdentifier).join(", ");
-  const values = (recordName: string) => columns.map((column) => `${recordName}.${quoteIdentifier(column)}`).join(", ");
-  const insert = `INSERT INTO ${index}(rowid, ${fields}) VALUES(new.${quoteIdentifier(key)}, ${values("new")});`;
-  const deleteOld = `INSERT INTO ${index}(${index}, rowid, ${fields}) VALUES('delete', old.${quoteIdentifier(key)}, ${values("old")});`;
+  const quotedColumns = columns.map(quoteIdentifier);
+  const fields = quotedColumns.join(", ");
+  const values = (recordName: string) => quotedColumns.map((column) => `${recordName}.${column}`).join(", ");
+  const insert = render(insertSql, { index, fields, key: quoteIdentifier(key), values: values("new") });
+  const deleteOld = render(deleteSql, { index, fields, key: quoteIdentifier(key), values: values("old") });
   const trigger = (event: string, body: string) => {
     const name = `${indexName}__${event}`;
-    return { name, definition: `CREATE TRIGGER ${quoteIdentifier(name)} AFTER ${event.toUpperCase()} ON ${quoteIdentifier(table)} BEGIN ${body} END` };
+    return { name, definition: render(triggerSql, { name: quoteIdentifier(name), event: event.toUpperCase(), table: quoteIdentifier(table), body }) };
   };
   return [
-    { name: indexName, definition: `CREATE VIRTUAL TABLE ${index} USING fts5(${fields}, content='${table}', content_rowid='${key}', tokenize='unicode61 remove_diacritics 2')` },
+    { name: indexName, definition: render(tableSql, { index, fields, table, key }) },
     trigger("insert", insert),
     trigger("delete", deleteOld),
     trigger("update", `${deleteOld} ${insert}`),
