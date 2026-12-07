@@ -140,6 +140,68 @@ impl Incoming {
     }
 }
 
+fn copy_component(source: Option<&Path>, destination: PathBuf) -> Result<Option<PathBuf>> {
+    source.map(|source| {
+        std::fs::copy(source, &destination)?;
+        Ok(destination)
+    }).transpose()
+}
+
+fn stage_database(
+    source: Option<&Path>,
+    destination: PathBuf,
+    schema: Option<(&Target, Option<&str>)>,
+    published: Option<&Deployment>,
+) -> Result<(Option<PathBuf>, Change)> {
+    let database = copy_component(source, destination)?;
+    let Some(path) = database.as_deref() else { return Ok((None, Change::default())); };
+    let change = if let Some((target, confirmation)) = schema {
+        schema_change::apply_target(path, target.schema(), Mode::Apply(confirmation))?
+    } else {
+        if let Some(deployment) = published {
+            crate::app_data::search::restore_projection(path, deployment)?;
+        }
+        Change::default()
+    };
+    Ok((database, change))
+}
+
+struct FileImport<'a> {
+    identity: &'a Path,
+    database: &'a Path,
+    scratch: &'a Path,
+    destination: PathBuf,
+}
+
+impl FileImport<'_> {
+    async fn stage(
+        self,
+        state: &AppState,
+        id: &str,
+        archive: &Path,
+        store: std::sync::Arc<dyn file_store::FileStore>,
+        purpose: RestorePurpose,
+    ) -> Result<()> {
+        let accounts = if purpose == RestorePurpose::Requested {
+            crate::app_db::read_optional(self.identity)?
+        } else {
+            None
+        };
+        let archive = archive.to_owned();
+        let database = self.database.to_owned();
+        let scratch = self.scratch.to_owned();
+        let limits = state.files.limits;
+        let files = self.destination;
+        file_store::BlockingFiles::run(store, id, move |blobs| {
+            let policy = (purpose == RestorePurpose::Requested).then_some(package::ImportFiles {
+                accounts: accounts.as_deref(), limits: &limits,
+            });
+            package::materialize_archive(&archive, Some(&database), &scratch, Some((&files, &blobs)), policy)
+        }).await??;
+        Ok(())
+    }
+}
+
 pub fn live_schema(path: &Path) -> Result<String> {
     let connection = crate::app_recovery::open_read_only(path)?;
     let mut statement = connection.prepare(
@@ -878,46 +940,18 @@ async fn replace_held_with_access(
     tokio::fs::create_dir_all(&stage).await?;
     let result = async {
         let live = layout::data(&state.data_root, &deployment.id);
-        let database = if let Some(source) = &incoming.database {
-            let database = stage.join("database.sqlite");
-            std::fs::copy(source, &database)?;
-            Some(database)
-        } else {
-            None
-        };
-        let change = match (&database, schema) {
-            (Some(database), Some((target, confirmation))) => schema_change::apply_target(
-                database,
-                target.schema(),
-                Mode::Apply(confirmation),
-            )?,
-            (Some(database), None) if purpose == RestorePurpose::Requested => {
-                crate::app_data::search::restore_projection(database, deployment)?;
-                Change::default()
-            }
-            _ => Change::default(),
-        };
-        if purpose == RestorePurpose::Requested && let Some(database) = &database {
+        let requested = purpose == RestorePurpose::Requested;
+        let (database, change) = stage_database(
+            incoming.database.as_deref(), stage.join("database.sqlite"), schema, requested.then_some(deployment),
+        )?;
+        if requested && let Some(database) = &database {
             crate::notify::validate_imported_intents(database, &deployment.id)?;
         }
-        let identity = match &incoming.identity {
-            Some(source) => {
-                let staged = stage.join("identity.sqlite");
-                std::fs::copy(source, &staged)?;
-                AuthService::open(&staged)
-                    .map_err(|error_value| anyhow::anyhow!(error_value.to_string()))?;
-                Some(staged)
-            }
-            None => None,
-        };
-        let usage = match &incoming.usage {
-            Some(source) => {
-                let staged = stage.join(usage::USAGE_DATABASE);
-                std::fs::copy(source, &staged)?;
-                Some(staged)
-            }
-            None => None,
-        };
+        let identity = copy_component(incoming.identity.as_deref(), stage.join("identity.sqlite"))?;
+        if let Some(staged) = &identity {
+            AuthService::open(staged).map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        }
+        let usage = copy_component(incoming.usage.as_deref(), stage.join(usage::USAGE_DATABASE))?;
         anyhow::ensure!(
             tokio::task::spawn_blocking(usage::flush_status).await?,
             "Could not drain Usage before replacing it."
@@ -926,7 +960,7 @@ async fn replace_held_with_access(
         if let Some(staged) = &identity {
             let path = live.join("identity.sqlite");
             crate::app_db::forget(&path);
-            if purpose == RestorePurpose::Requested {
+            if requested {
                 carry_access(staged, &path)?;
             }
         }
@@ -935,41 +969,17 @@ async fn replace_held_with_access(
             &deployment.id,
             "replacing the imported file index, blobs and SQLite stores",
         )?;
-        let index = match &incoming.files {
-            Some(archive) => {
-                let accounts = if purpose == RestorePurpose::Requested {
-                    crate::app_db::read_optional(
-                        identity.as_deref().unwrap_or(&live.join("identity.sqlite")),
-                    )?
-                } else {
-                    None
-                };
-                let staged = stage.join("files");
-                let live_database = live.join("database.sqlite");
-                let source_database = database.as_ref().unwrap_or(&live_database);
-                let references =
-                    package::references_for_archive(archive, Some(source_database), &stage)?;
-                let (archive, limits, staged_files, references) = (
-                    archive.clone(),
-                    state.files.limits,
-                    staged.clone(),
-                    references,
-                );
-                file_store::BlockingFiles::run(state.files.store.clone(), &deployment.id, move |blobs| {
-                    match purpose {
-                        RestorePurpose::Rollback => package::restore_files(&archive, (&staged_files, &blobs), &references),
-                        RestorePurpose::Requested => package::unpack_files_with_references(
-                            &archive, accounts.as_deref(), Some((&staged_files, &blobs)), &limits, &references,
-                        ),
-                    }
-                })
-                .await??;
-                Some(staged.join("index.json"))
-            }
-            None => None,
-        };
+        let staged_files = stage.join("files");
+        if let Some(archive) = &incoming.files {
+            FileImport {
+                identity: identity.as_deref().unwrap_or(&live.join("identity.sqlite")),
+                database: database.as_deref().unwrap_or(&live.join("database.sqlite")),
+                scratch: &stage,
+                destination: staged_files.clone(),
+            }.stage(state, &deployment.id, archive, state.files.store.clone(), purpose).await?;
+        }
         if let Some(database) = database {
-            if purpose == RestorePurpose::Requested {
+            if requested {
                 crate::modules::resume_imported_work(&database, &deployment.id)?;
             }
             replace_database_file(&database, &live.join("database.sqlite"))?;
@@ -980,10 +990,10 @@ async fn replace_held_with_access(
         let live_usage = live.join(usage::USAGE_DATABASE);
         tokio::task::spawn_blocking(move || usage::replace(&live_usage, usage.as_deref()))
             .await??;
-        if let Some(index) = index {
+        if incoming.files.is_some() {
             let files = layout::files(&state.data_root, &deployment.id);
             tokio::fs::create_dir_all(&files).await?;
-            tokio::fs::rename(&index, files.join("index.json")).await?;
+            tokio::fs::rename(staged_files.join("index.json"), files.join("index.json")).await?;
             crate::files::invalidate_file_index(&files);
             forget_unlisted(state, deployment).await?;
         }
