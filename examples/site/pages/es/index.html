@@ -43,12 +43,12 @@
     <div class="wrap">
       <p class="chip" data-t="hero.kicker">Para un club, una tienda o un equipo.</p>
       <h1 class="display" id="title" data-t="hero.title"><span>Describe una app.</span> <span>Comparte el enlace.</span> <em>Sigue siendo tuya.</em></h1>
-      <p class="lede hero-lede" data-t="hero.lede">Cambia la hoja de cálculo compartida o el grupo de WhatsApp por una app de verdad, con inicio de sesión, datos guardados y su propia dirección. Si un día te vas, la app se va contigo, con sus miembros y sus datos.</p>
+      <p class="lede hero-lede" data-t="hero.lede">Crea una lista de inscripciones, una app para reservar salas o un área de socios. Descríbela en el editor o edita sus archivos. Cada app tiene su dirección web, una base de datos y sus propias cuentas. Puedes llevártela con sus cuentas, datos y permisos.</p>
       <div class="actions hero-actions">
         <a class="ui-button ui-button-primary btn-lg" href="../p/invitation/" data-link="invite" data-t="cta.invite">Pide una invitación</a>
         <a class="ui-button btn-lg" href="#how" data-t="cta.how">Ver cómo funciona</a>
       </div>
-      <p class="small hero-note" data-t="hero.note">En este sitio se entra por invitación, o <a href="#developers">en tu propio servidor</a>. El asistente usa tu propia clave de IA, y ese proveedor te la cobra.</p>
+      <p class="small hero-note" data-t="hero.note">Entra por invitación, <a href="#developers">prueba la CLI en tu ordenador</a> o aloja Konae tú mismo. Para usar el asistente de creación, necesitas una clave de tu proveedor de IA.</p>
 
       <figure class="studio" data-studio aria-labelledby="studio-caption">
         <div class="studio-bar" aria-hidden="true">
@@ -110,13 +110,13 @@
         <li class="step" data-reveal>
           <span class="step-n" aria-hidden="true">01</span>
           <h3 class="h3" data-t="how.1.t">Descríbela</h3>
-          <p data-t="how.1.p">Di para qué sirve la app y quién la usa. El asistente escribe las páginas, los datos y las reglas, y Konae los comprueba antes de que nada funcione.</p>
+          <p data-t="how.1.p">Di qué debe hacer la app y quién la usará. El asistente escribe las páginas y define qué se guarda y con qué reglas. Prueba el cambio con datos de ejemplo en la vista previa antes de publicar.</p>
           <p class="step-art art-prompt" aria-hidden="true" data-t="how.1.art">«Un inventario para la tienda. Solo el personal puede cambiarlo.»</p>
         </li>
         <li class="step" data-reveal>
           <span class="step-n" aria-hidden="true">02</span>
           <h3 class="h3" data-t="how.2.t">Comparte el enlace</h3>
-          <p data-t="how.2.p">Publica, y la app responde en su propia dirección. Tú decides quién entra: cualquiera, quien tú invites o una lista de correos.</p>
+          <p data-t="how.2.p">Publica la app para que tenga su propia dirección. Decide si cualquiera puede abrirla o si hace falta una cuenta en la app. Tú eliges también quién puede registrarse.</p>
           <p class="step-art art-pills" aria-hidden="true"><span data-t="how.2.a">Cualquiera</span><span class="on" data-t="how.2.b">Invitados</span><span data-t="how.2.c">Lista de correos</span></p>
         </li>
         <li class="step" data-reveal>
@@ -267,23 +267,16 @@
           <button class="tab" type="button" role="tab" id="tab-own" aria-controls="panel-own" data-t="dev.own.tab">Alojarlo tú</button>
         </div>
         <article class="tab-panel" id="panel-cli" role="tabpanel" aria-labelledby="tab-cli">
-          <div><h3 class="h3" data-t="dev.cli.t">Edita los archivos en tu máquina</h3><p data-t="dev.cli.p">Descarga la CLI, crea la carpeta de la app y ejecútala en tu ordenador, sin cuenta. Solo entras desde el navegador para publicarla aquí. La CLI no necesita Bun ni Rust, y la carpeta son archivos normales que puedes guardar en Git.</p><a class="more" href="../docs/guides/edit-files-with-the-cli" data-link="cli" data-t="dev.cli.more">La guía de la CLI</a></div>
-          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre><span data-t="dev.c1"># Una vez, la CLI para un Mac con Apple silicon. La release tiene las demás.</span>
-curl -fLo konae https://github.com/danibram/konae/releases/download/v0.18.0/konae-0.18.0-darwin-arm64
-chmod +x konae
-<span data-t="dev.c2"># Cada app. Solo login y publish necesitan cuenta.</span>
-./konae init --dir app --name "<span data-t="dev.appname">Fútbol</span>" --template tasks
-./konae dev --dir app
-URL=<span data-text="editor-origin">https://app.example.com</span>
-./konae login --browser --dir app --url $URL
-./konae publish --dir app</pre></figure>
+          <div><h3 class="h3" data-t="dev.cli.t">Edita los archivos en tu máquina</h3><p data-t="dev.cli.p">Descarga la CLI para tu ordenador y usa estos comandos para probar una app local sin cuenta. Cuando quieras compartirla, la guía explica cómo iniciar sesión y publicarla.</p><a class="more" href="../docs/guides/edit-files-with-the-cli" data-link="cli" data-t="dev.cli.more">Descargar la CLI y empezar</a></div>
+          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre>konae init --dir football --name "<span data-t="dev.appname">Fútbol</span>" --template tasks
+konae dev --dir football</pre></figure>
         </article>
         <article class="tab-panel" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp">
           <div><h3 class="h3" data-t="dev.mcp.t">Conecta un agente</h3><p data-t="dev.mcp.p">Conecta un cliente MCP al MCP del dueño. Con write y publish puede crear el proyecto, guardar los archivos y desplegar. Las comprobaciones coinciden con Deploy en el editor. Empieza por la herramienta <code class="ui-code">platform_guide</code>.</p><p class="dev-links"><a class="more" href="../docs/mcp-guide" data-link="mcp-guide" data-t="dev.mcp.more">La referencia</a> <a class="more" href="../llms.txt" data-link="llms">llms.txt</a></p></div>
           <figure class="ui-pre code"><figcaption><span data-t="dev.endpoint">Endpoint MCP</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre data-text="mcp">https://app.example.com/mcp</pre></figure>
         </article>
         <article class="tab-panel" id="panel-own" role="tabpanel" aria-labelledby="tab-own">
-          <div><h3 class="h3" data-t="dev.own.t">Monta tu propia instalación</h3><p data-t="dev.own.p">Un contenedor guarda el editor, el servidor que ejecuta las apps y sus datos. Elige una clave de configuración larga y tuya, abre localhost:8787 y pulsa Create owner account con esa clave. Antes de que otras personas puedan llegar, configura su dominio, un proxy con TLS y el correo.</p><a class="more" href="../docs/operate" data-link="operate" data-t="dev.own.more">Operar una instalación</a></div>
+          <div><h3 class="h3" data-t="dev.own.t">Monta tu propia instalación</h3><p data-t="dev.own.p">El contenedor ejecuta el editor y el Kernel. Las apps guardan sus datos en un volumen de Docker. Elige una clave de configuración larga, abre localhost:8787 y usa esa clave para crear la primera cuenta de propietario.</p><a class="more" href="../docs/operate" data-link="operate" data-t="dev.own.more">Configurar el acceso público y el correo</a></div>
           <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre>docker run -d --name konae -p 127.0.0.1:8787:8787 \
   -v konae-data:/data \
   -e KONAE_SETUP_KEY='your-setup-key' \

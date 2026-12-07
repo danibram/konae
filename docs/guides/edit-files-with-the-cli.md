@@ -4,7 +4,7 @@ Create an app folder with `init`, run it on your machine with `dev`, then `login
 
 ## Before you start
 
-- **The CLI.** Download `konae` for your platform, `darwin-arm64`, `darwin-x64`, `linux-x64` or `linux-arm64`, from a [Konae release](https://github.com/danibram/konae/releases). It runs without Bun or Rust. Check it against the release's `SHA256SUMS` and put it on your PATH:
+- **The CLI.** Download `konae` for your platform, `darwin-arm64`, `darwin-x64`, `linux-x64` or `linux-arm64`, from a [Konae release](https://github.com/danibram/konae/releases). It runs without Bun or Rust. Check it against the release's `SHA256SUMS` and put it on your PATH. This example uses a Mac with Apple Silicon.
 
     ```sh
     v=0.18.0
@@ -13,10 +13,12 @@ Create an app folder with `init`, run it on your machine with `dev`, then `login
     curl -fLO "$base/SHA256SUMS"
     shasum -a 256 -c --ignore-missing SHA256SUMS
     chmod +x "konae-$v-darwin-arm64"
-    mv "konae-$v-darwin-arm64" /usr/local/bin/konae
+    mkdir -p "$HOME/.local/bin"
+    mv "konae-$v-darwin-arm64" "$HOME/.local/bin/konae"
+    export PATH="$HOME/.local/bin:$PATH"
     ```
 
-    On Linux, `sha256sum -c --ignore-missing SHA256SUMS` does the check. Any directory on PATH works, and `/usr/local/bin` may need `sudo`. The binary is not signed, so on macOS a file saved from a browser needs `xattr -d com.apple.quarantine <file>`. `curl` does not set that flag.
+    For macOS on Intel, use the `darwin-x64` file. On Linux, use the file for your architecture and verify it with `sha256sum -c --ignore-missing SHA256SUMS`. To keep the example's PATH setting in new terminals, add the `export` line to your shell configuration. If macOS quarantines a binary you downloaded in the browser, check its checksum before running `xattr -d com.apple.quarantine <file>`.
 - **To publish, an installation and an owner account on it.** konae.es is one, by invitation, with its editor at `https://app.konae.es`. Your own is another. You need neither to create and run an app locally.
 
 From a repository checkout, write `bun run konae --` instead of `konae`. `bun run scripts/build-konae-binary.ts` compiles the checkout's CLI to `out/konae-<version>-<os>-<arch>`.
@@ -36,14 +38,14 @@ From a repository checkout, write `bun run konae --` instead of `konae`. `bun ru
     ```
 
 3. **Edit the files in `app/`.** `dev` rebuilds and restarts when a file changes, so reload the page after each change. Email never leaves your machine. `konae events --dir /tmp/my-app` lists it, along with calls, scheduled runs and Signals.
-4. **Log in.** `--url` is the editor's address: `https://app.konae.es` on konae.es, `http://localhost:8787` for the README's `docker run`, `http://localhost:4173` under `bun run dev:local`. Ask for every permission you will need now, because a token cannot add permissions later.
+4. **Log in when you're ready to publish.** Stop `dev` with Ctrl+C or open a second terminal. Use the editor's address for `--url`. For the Docker quickstart it is `http://localhost:8787`. For `bun run dev:local` it is `http://localhost:4173`. Request the permissions you will need when you sign in.
 
     ```sh
     konae login --browser --dir /tmp/my-app --url https://app.konae.es --manage-users --export-data
     ```
 
     `--browser` signs you in through the browser, so no password passes through the terminal or an agent. Without it, `login` asks for your email and password in the terminal. With no owner account on that installation yet, set the setup key or an invitation code as [Login details](#more-on-each-step) shows.
-5. **Publish.** This builds the folder and publishes it to the installation `login` saved. The first publish creates the project there. It prints the Deployment URL.
+5. **Publish.** The first publish creates the project on the installation you chose and prints the app's address. If that installation uses managed builds, [build and review the app before publishing](../cli.md#publish).
 
     ```sh
     konae publish --dir /tmp/my-app

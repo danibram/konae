@@ -1,17 +1,17 @@
 # Konae overview
 
-Konae turns a sentence into a small web app with sign-in, saved data and its own address. The app is one folder, so you can take it to another machine with its accounts, its data and its rules. A person who does not write code describes it. A person who writes code edits the same files. Both hit the same checks.
+Konae helps you build a small web app, such as a sign-up sheet, a room booking app or a members' area. You can describe it in the editor or edit the app's files with the CLI. After publishing, the app has a web address you can share. You can export the app folder with its accounts, data and access rules and run it elsewhere.
 
 ## What you get
 
 A Konae app keeps its pages, database, accounts and uploaded files in one folder. Both ways to build it use that same folder.
 
-- **In the editor.** Describe the app in plain words. A build agent writes the files, and you press **Deploy**.
+- **In the editor.** Describe the app in plain words. A build agent writes the files. Try the result in Preview, press **Apply** to keep the change, then **Deploy** to publish it.
 - **In a folder.** Write the files yourself with the `konae` CLI, run them on your machine, and publish them.
 
 An agent uses the owner's MCP at `/mcp` to do the same work. With `write` it creates the project and saves the files. With `publish` it deploys. [MCP tools and guide topics](./mcp-tools.md) lists the calls, and the read-back for each one.
 
-From the first publish the app has accounts, its database and an address. Photos, email, timers and webhooks are pieces you add. [What Konae offers](./what-konae-offers.md) shows when to pick each one.
+The published app uses its own database and access rules. You can add file uploads, email, scheduled work or webhooks as the app needs them. [What Konae offers](./what-konae-offers.md) explains when to use each feature.
 
 ## Start
 
@@ -63,7 +63,7 @@ The editor and the CLI both publish through that MCP. An outside agent can call 
 The app's own files state them, and the Kernel enforces them on every installation the app runs on.
 
 - `app/schema.sql` declares the tables. A publish changes the app's SQLite database to match, and asks before it deletes a table or a column.
-- `app/actions.json` lists every Server Action with its `access`. `anonymous` lets a signed-out visitor call it, and `authenticated` needs an app account. A role, such as administrator, is a column in the app's own table that the action's SQL checks.
+- `app/actions.json` lists every Server Action and who may call it. On a public app, an `anonymous` action can accept calls from a signed-out visitor. An `authenticated` action requires an app account. To restrict an action to app administrators, store the role in the app's own table and have the action's SQL check it.
 - `konae.json` holds the visibility, public or private, and the Signup Policy, which says who may create an app account: Open, Allowlist, Invitation only or Closed.
 
 [Accounts and access](./accounts-and-access.md) has the details.
