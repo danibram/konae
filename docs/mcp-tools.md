@@ -73,8 +73,10 @@ A call to a tool outside the credential's list answers `Unknown tool or insuffic
 | --- | --- |
 | None | `platform_describe`, `platform_guide`, `session_inspect` and `mail_status` |
 | `read` | `projects_list`, `project_inspect`, `project_sources_read`, `release_read`, `domain_read`, `path_read`, `maintenance_read`, `contact_email_read`, `modules_read`, `secrets_list`, `api_keys_list`, `signals_read`, `usage_summary`, `usage_overview`, `calls_read`, `notices_read`, and `database_execute` reads |
-| `write` | `project_create`, `project_sources_save`, `project_delete` and `database_execute` writes |
+| `write` | `project_create`, `project_sources_save`, `project_delete`, `project_dependencies_edit` and `database_execute` writes |
 | `publish` | `release_plan`, `release_apply`, `secret_set`, `secret_delete`, `api_keys_create`, `api_keys_revoke`, `hostname_set`, `domain_set`, `domain_clear`, `path_set`, `path_clear`, `maintenance_set`, `contact_email_set`, `module_set`, `project_import`, and `initialSignupPolicy` on a first release |
+| `write` or `publish` | `project_build` and `project_build_cancel` |
+| `read`, `write` or `publish` | `project_build_read` and `project_build_review` |
 | `manage_users` | `module_set` for `auth`, `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter` from the owner's browser session, the `app_invitations` tools, and `ftps_credentials_list`, `ftps_device_create`, `ftps_device_rotate` and `ftps_credential_revoke` |
 | `export_data` | `project_export` and reading its downloads |
 | The owner's browser session | `tokens_list`, `token_create`, `token_revoke` and `app_user_enter` |
@@ -97,6 +99,7 @@ A delegated token cannot create tokens or add permissions to itself. Run `konae 
 | Projects | `project_create`, `project_sources_read`, `project_sources_save`, `project_delete` |
 | Owner data | `database_execute` |
 | App export and import | `project_export`, `project_import` |
+| Managed builds | `project_build`, `project_build_read`, `project_build_cancel`, `project_build_review`, `project_dependencies_edit` |
 | Publishing | `release_plan`, `release_apply`, `release_read` |
 | Signup policy and sign-in methods | `modules_read`, `module_set` on `auth` |
 | Signing secrets | `secrets_list`, `secret_set`, `secret_delete` |
@@ -121,6 +124,8 @@ Turn on incoming routes with `module_set` for `http`, and outgoing call actions 
 API keys stay separate operations. Creating a key requires `http`. Listing and revoking keys stay available with `http` off. `connects` stays in the Capsule manifest because it controls the page's `connect-src`.
 
 [The walkthrough](./mcp-walkthrough.md) runs the tools in order on one app.
+
+For managed builds, check `buildWorkerAvailable` in `session_inspect` before queuing work. Build jobs compile saved or uploaded source files. A review opens the built pages and Functions at a temporary address. A separate release publishes the reviewed build. [Build and publish](./reference/projects-and-releases.md#build-and-publish)
 
 ### App runtime tools
 
@@ -148,6 +153,9 @@ After `transfer_cancel`, `transfer_status` answers `Transfer not found or expire
 | `project_create` | `project_inspect` |
 | `project_sources_save` | `project_sources_read` |
 | `project_delete` | `projects_list` |
+| `project_build` | `project_build_read` with the same `requestId` or returned `buildId` |
+| `project_build_cancel` | `project_build_read` with the same `buildId` until the job ends |
+| `project_dependencies_edit` | `project_build_read` with `dependencyDiff: true` |
 | `database_execute` | `database_execute` |
 | `secret_set` | `secrets_list` |
 | `secret_delete` | `secrets_list` |
