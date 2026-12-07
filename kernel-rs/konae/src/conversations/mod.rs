@@ -280,6 +280,19 @@ impl FromRequestParts<Konae> for OwnerProject {
 fn fail(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error":message}))).into_response()
 }
+async fn read_json<T: serde::de::DeserializeOwned>(
+    request: Request,
+    limit: usize,
+    too_large: &str,
+    invalid: &str,
+) -> Result<(T, axum::body::Bytes), Response> {
+    let bytes = to_bytes(request.into_body(), limit)
+        .await
+        .map_err(|_| fail(StatusCode::PAYLOAD_TOO_LARGE, too_large))?;
+    let value = serde_json::from_slice(&bytes).map_err(|_| fail(StatusCode::BAD_REQUEST, invalid))?;
+    Ok((value, bytes))
+}
+
 fn internal(error: impl std::fmt::Display) -> Response {
     fail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
 }
@@ -372,18 +385,11 @@ async fn create(
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let bytes = match to_bytes(request.into_body(), 16 * 1024).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Conversation envelope exceeds 16 KiB.",
-            )
-        }
-    };
-    let input: CreateConversation = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid conversation envelope."),
+    let (input, bytes) = match read_json::<CreateConversation>(
+        request, 16 * 1024, "Conversation envelope exceeds 16 KiB.", "Invalid conversation envelope.",
+    ).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
     };
     if input.id.is_empty()
         || input.id.len() > 128
@@ -450,18 +456,11 @@ async fn claim(
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let bytes = match to_bytes(request.into_body(), 4096).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Claim request exceeds 4 KiB.",
-            )
-        }
-    };
-    let input: Claim = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid generation claim."),
+    let (input, _) = match read_json::<Claim>(
+        request, 4096, "Claim request exceeds 4 KiB.", "Invalid generation claim.",
+    ).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
     };
     let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(v) => v,
@@ -610,13 +609,11 @@ async fn request_stop(
     if let Err(r) = require_conversation(&db, &owner, &project, &conversation) {
         return r;
     }
-    let bytes = match to_bytes(request.into_body(), 4096).await {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::PAYLOAD_TOO_LARGE, "Stop request exceeds 4 KiB."),
-    };
-    let input: StopRequest = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid project stop request."),
+    let (input, _) = match read_json::<StopRequest>(
+        request, 4096, "Stop request exceeds 4 KiB.", "Invalid project stop request.",
+    ).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
     };
     if input.request_id.is_empty() || input.request_id.len() > 128 {
         return fail(StatusCode::BAD_REQUEST, "Stop request ID is invalid.");
@@ -648,18 +645,11 @@ async fn lease_change(
     request: Request,
     release: bool,
 ) -> Response {
-    let bytes = match to_bytes(request.into_body(), 4096).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Lease request exceeds 4 KiB.",
-            )
-        }
-    };
-    let input: LeaseIdentity = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid lease identity."),
+    let (input, _) = match read_json::<LeaseIdentity>(
+        request, 4096, "Lease request exceeds 4 KiB.", "Invalid lease identity.",
+    ).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
     };
     let now = now_ms();
     let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
@@ -709,13 +699,11 @@ async fn mint_id(
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let bytes = match to_bytes(request.into_body(), 4096).await {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::PAYLOAD_TOO_LARGE, "ID request exceeds 4 KiB."),
-    };
-    let input: MintId = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid native ID reservation."),
+    let (input, _) = match read_json::<MintId>(
+        request, 4096, "ID request exceeds 4 KiB.", "Invalid native ID reservation.",
+    ).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
     };
     if input.generation < 1
         || input.generation > MAX_SAFE_INTEGER
@@ -795,18 +783,11 @@ async fn commit(
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let bytes = match to_bytes(request.into_body(), BODY_LIMIT).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Conversation commit exceeds 4 MiB; upload large immutable files separately.",
-            )
-        }
-    };
-    let input: CommitRequest = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid ordered storage commit."),
+    let (input, bytes) = match read_json::<CommitRequest>(
+        request, BODY_LIMIT, "Conversation commit exceeds 4 MiB; upload large immutable files separately.", "Invalid ordered storage commit.",
+    ).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
     };
     if input.request_id.is_empty()
         || input.request_id.len() > 128
@@ -1003,48 +984,17 @@ async fn commit(
             {
                 return fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation metadata quota is 16 MiB. Delete or download conversations before writing more.");
             }
-            let projection: BlobProjection = match serde_json::from_str(checkpoint.payload.get()) {
-                Ok(value) => value,
-                Err(_) => {
-                    return fail(
-                        StatusCode::BAD_REQUEST,
-                        "Checkpoint blob references are invalid.",
-                    )
-                }
+            let refs = match checkpoint_blob_refs(&checkpoint.payload) {
+                Ok(refs) => refs,
+                Err(response) => return response,
             };
-            let refs = projection.blobs.unwrap_or_default();
-            if refs.iter().any(|value| !is_digest(value)) {
-                return fail(
-                    StatusCode::BAD_REQUEST,
-                    "Checkpoint blob references must be SHA-256 digests.",
-                );
-            }
-            for digest in &refs {
-                let exists: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM conversation_blob_refs r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND r.digest=?2 AND c.owner=?3 AND c.project=?4 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?3 AND project=?4) AND c.deleted=0)",
-                    params![conversation,digest,owner,project],
-                    |r| r.get(0),
-                )
-                .unwrap_or(false);
-                if !exists {
-                    return fail(
-                        StatusCode::CONFLICT,
-                        "Checkpoint references an immutable file that has not been uploaded.",
-                    );
-                }
+            if let Err(response) = require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs) {
+                return response;
             }
             if let Err(e)=tx.execute("INSERT INTO conversation_checkpoints(conversation,checkpoint_id,seq,payload,byte_size,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![conversation,checkpoint.id,final_seq,checkpoint_payload,checkpoint_payload.len() as i64,now]){return fail(StatusCode::CONFLICT,&format!("Atomic checkpoint already exists or could not be stored: {e}"))}
             checkpoint_bytes_added = checkpoint_payload.len() as i64;
-            for digest in &refs {
-                let size: i64 = tx
-                    .query_row(
-                        "SELECT size FROM conversation_blobs WHERE digest=?1",
-                        [digest],
-                        |r| r.get(0),
-                    )
-                    .unwrap_or(0);
-                if let Err(e)=tx.execute("INSERT OR IGNORE INTO conversation_blob_refs(conversation,digest,size) VALUES(?1,?2,?3)",params![conversation,digest,size]){return internal(e)}
+            if let Err(error) = record_checkpoint_blobs(&tx, &conversation, &refs) {
+                return internal(error);
             }
             checkpoint_stored = true;
         }
@@ -1362,18 +1312,11 @@ async fn checkpoint(
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let bytes = match to_bytes(request.into_body(), 256 * 1024).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Checkpoint metadata exceeds 256 KiB.",
-            )
-        }
-    };
-    let input: CheckpointInput = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid immutable checkpoint."),
+    let (input, bytes) = match read_json::<CheckpointInput>(
+        request, 256 * 1024, "Checkpoint metadata exceeds 256 KiB.", "Invalid immutable checkpoint.",
+    ).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
     };
     if input.checkpoint_id.is_empty()
         || input.checkpoint_id.len() > 128
@@ -1386,22 +1329,10 @@ async fn checkpoint(
         );
     }
     let encoded = input.payload.get().to_owned();
-    let projection: BlobProjection = match serde_json::from_str(input.payload.get()) {
-        Ok(value) => value,
-        Err(_) => {
-            return fail(
-                StatusCode::BAD_REQUEST,
-                "Checkpoint blob references are invalid.",
-            )
-        }
+    let refs = match checkpoint_blob_refs(&input.payload) {
+        Ok(refs) => refs,
+        Err(response) => return response,
     };
-    let refs = projection.blobs.unwrap_or_default();
-    if refs.iter().any(|value| !is_digest(value)) {
-        return fail(
-            StatusCode::BAD_REQUEST,
-            "Checkpoint blob references must be SHA-256 digests.",
-        );
-    }
     let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(v) => v,
         Err(e) => return internal(e),
@@ -1420,20 +1351,8 @@ async fn checkpoint(
             "Checkpoint sequence is ahead of acknowledged native history.",
         );
     }
-    for digest in &refs {
-        let exists: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM conversation_blob_refs r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND r.digest=?2 AND c.owner=?3 AND c.project=?4 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?3 AND project=?4) AND c.deleted=0)",
-                params![conversation,digest,owner,project],
-                |r| r.get(0),
-            )
-            .unwrap_or(false);
-        if !exists {
-            return fail(
-                StatusCode::CONFLICT,
-                "Checkpoint references an immutable file that has not been uploaded.",
-            );
-        }
+    if let Err(response) = require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs) {
+        return response;
     }
     let total = match metadata_bytes(&tx, &owner) {
         Ok(value) => value,
@@ -1443,15 +1362,8 @@ async fn checkpoint(
         return fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation metadata quota is 16 MiB. Delete or download conversations before storing this checkpoint.");
     }
     if let Err(e)=tx.execute("INSERT INTO conversation_checkpoints(conversation,checkpoint_id,seq,payload,byte_size,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![conversation,input.checkpoint_id,input.sequence,encoded,bytes.len() as i64,now_ms()]){return fail(StatusCode::CONFLICT,&format!("Checkpoint is immutable and already exists or could not be stored: {e}"))}
-    for digest in &refs {
-        let size: i64 = tx
-            .query_row(
-                "SELECT size FROM conversation_blobs WHERE digest=?1",
-                [digest],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if let Err(e)=tx.execute("INSERT OR IGNORE INTO conversation_blob_refs(conversation,digest,size) VALUES(?1,?2,?3)",params![conversation,digest,size]){return internal(e)}
+    if let Err(error) = record_checkpoint_blobs(&tx, &conversation, &refs) {
+        return internal(error);
     }
     if let Err(e) = tx.commit() {
         return internal(e);
@@ -1459,6 +1371,49 @@ async fn checkpoint(
     json_response(
         json!({"checkpointId":input.checkpoint_id,"sequence":input.sequence,"stored":true}),
     )
+}
+
+fn checkpoint_blob_refs(payload: &RawValue) -> Result<Vec<String>, Response> {
+    let projection: BlobProjection = serde_json::from_str(payload.get())
+        .map_err(|_| fail(StatusCode::BAD_REQUEST, "Checkpoint blob references are invalid."))?;
+    let refs = projection.blobs.unwrap_or_default();
+    if refs.iter().any(|digest| !is_digest(digest)) {
+        return Err(fail(StatusCode::BAD_REQUEST, "Checkpoint blob references must be SHA-256 digests."));
+    }
+    Ok(refs)
+}
+
+fn require_checkpoint_blobs(
+    db: &Connection,
+    owner: &str,
+    project: &str,
+    conversation: &str,
+    refs: &[String],
+) -> Result<(), Response> {
+    for digest in refs {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversation_blob_refs r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND r.digest=?2 AND c.owner=?3 AND c.project=?4 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?3 AND project=?4) AND c.deleted=0)",
+            params![conversation, digest, owner, project],
+            |row| row.get(0),
+        ).unwrap_or(false);
+        if !exists {
+            return Err(fail(StatusCode::CONFLICT, "Checkpoint references an immutable file that has not been uploaded."));
+        }
+    }
+    Ok(())
+}
+
+fn record_checkpoint_blobs(db: &Connection, conversation: &str, refs: &[String]) -> rusqlite::Result<()> {
+    for digest in refs {
+        let size: i64 = db
+            .query_row("SELECT size FROM conversation_blobs WHERE digest=?1", [digest], |row| row.get(0))
+            .unwrap_or(0);
+        db.execute(
+            "INSERT OR IGNORE INTO conversation_blob_refs(conversation,digest,size) VALUES(?1,?2,?3)",
+            params![conversation, digest, size],
+        )?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
