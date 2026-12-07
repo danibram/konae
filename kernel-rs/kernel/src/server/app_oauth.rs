@@ -357,38 +357,32 @@ async fn authorize(
     State(state): State<AppState>,
     Query(request): Query<AuthorizeRequest>,
     headers: HeaderMap,
-) -> Response {
-    let (deployment, _release, _, requested) = match admit_authorization(&state, &headers, &request).await {
-        Ok(admitted) => admitted,
-        Err(response) => return response,
-    };
-    match crate::authenticate_deployment(&state, &deployment, &headers).await {
-        Ok(Some(user)) => consent_page(&state, &headers, &deployment, &request, &user, &requested),
-        Ok(None) => sign_in_page(&state, &headers, &request),
-        Err(response) => response,
-    }
+) -> Result<Response, Response> {
+    let (deployment, _release, _, requested) = admit_authorization(&state, &headers, &request).await?;
+    Ok(match crate::authenticate_deployment(&state, &deployment, &headers).await? {
+        Some(user) => consent_page(&state, &headers, &deployment, &request, &user, &requested),
+        None => sign_in_page(&state, &headers, &request),
+    })
 }
 
 async fn sign_in(
     State(state): State<AppState>,
     headers: HeaderMap,
     Form(form): Form<SignInForm>,
-) -> Response {
+) -> Result<Response, Response> {
     if !crate::same_origin(&headers) {
-        return error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected.");
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected."));
     }
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if validate_request(&state, &headers, &deployment, &form.request).is_err() {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
+    let (deployment, _release) = locked_deployment(&state, &headers).await
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    validate_request(&state, &headers, &deployment, &form.request)
+        .map_err(|_| StatusCode::BAD_REQUEST.into_response())?;
     let host = headers
         .get(header::HOST)
         .cloned()
         .unwrap_or_else(|| HeaderValue::from_static("localhost"));
     let origin = app_origin(&state, &headers);
-    let request = match Request::builder()
+    let request = Request::builder()
         .method("POST")
         .uri("/_konae/auth/login")
         .header(header::HOST, host)
@@ -396,13 +390,10 @@ async fn sign_in(
         .header(header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(
             json!({"email":form.email,"password":form.password}).to_string(),
-        )) {
-        Ok(request) => request,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+        )).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let response = crate::login(State(state.clone()), headers.clone(), request).await;
     if !response.status().is_success() {
-        return response;
+        return Err(response);
     }
     let query = authorize_query(&form.request);
     let location = format!("{}/oauth/authorize?{query}", resource_url(&state, &headers));
@@ -412,42 +403,24 @@ async fn sign_in(
             .headers_mut()
             .insert(header::SET_COOKIE, cookie.clone());
     }
-    crate::security::no_store(redirect)
+    Ok(crate::security::no_store(redirect))
 }
 
 async fn consent(
     State(state): State<AppState>,
     headers: HeaderMap,
     Form(form): Form<ConsentForm>,
-) -> Response {
+) -> Result<Response, Response> {
     if !crate::same_origin(&headers) {
-        return error(StatusCode::FORBIDDEN, "Cross-origin authorization refused.");
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin authorization refused."));
     }
-    let (deployment, _release, registration, requested) = match admit_authorization(&state, &headers, &form.request).await {
-        Ok(admitted) => admitted,
-        Err(response) => return response,
-    };
-    let user = match crate::authenticate_deployment(&state, &deployment, &headers).await {
-        Ok(Some(user)) => user,
-        _ => {
-            return oauth_error(
-                StatusCode::UNAUTHORIZED,
-                "login_required",
-                "Sign in to this app before approving MCP access.",
-            );
-        }
-    };
+    let (deployment, _release, registration, requested) = admit_authorization(&state, &headers, &form.request).await?;
+    let user = crate::authenticate_deployment(&state, &deployment, &headers).await.ok().flatten()
+        .ok_or_else(|| oauth_error(StatusCode::UNAUTHORIZED, "login_required", "Sign in to this app before approving MCP access."))?;
     if form.decision != "allow" {
-        return redirect_error(
-            &form.request,
-            "access_denied",
-            "The app user declined this request.",
-        );
+        return Ok(redirect_error(&form.request, "access_denied", "The app user declined this request."));
     }
-    let code = match random("kmc_") {
-        Ok(value) => value,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+    let code = random("kmc_").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let write_guard = crate::named_lock(&state, "app-oauth-store", true).await;
     let path = store_path(&state);
     let (app_id, client_id, user_id, redirect_uri, challenge, resource, scope) = (
@@ -467,65 +440,40 @@ async fn consent(
         Ok(())
     }).await;
     if !matches!(inserted, Ok(Ok(()))) {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        return Err(StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
-    redirect_code(&form.request, &code)
+    Ok(redirect_code(&form.request, &code))
 }
 
 async fn token(
     State(state): State<AppState>,
     headers: HeaderMap,
     Form(form): Form<TokenForm>,
-) -> Response {
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_grant",
-            "The app resource was not found.",
-        );
-    };
-    if let Err(response) = allow_grant_change(&state, &deployment) {
-        return response;
-    }
+) -> Result<Response, Response> {
+    let deployment = deployment_for(&state, &headers).await
+        .ok_or_else(|| invalid_grant("The app resource was not found."))?;
+    allow_grant_change(&state, &deployment)?;
     let release = crate::named_lock(&state, &format!("publish:{}", deployment.id), false).await;
-    let Some(deployment) = crate::deployment_by_id(&state, &deployment.id).await else {
-        return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_grant",
-            "The app release is unavailable.",
-        );
-    };
+    let deployment = crate::deployment_by_id(&state, &deployment.id).await
+        .ok_or_else(|| invalid_grant("The app release is unavailable."))?;
     if form.grant_type != "authorization_code" || !enabled(&deployment) {
-        return oauth_error(
+        return Err(oauth_error(
             StatusCode::BAD_REQUEST,
             "unsupported_grant_type",
             "This app accepts authorization_code grants while MCP is enabled.",
-        );
+        ));
     }
-    let registration = match read_client(&state, &deployment.id, &form.client_id) {
-        Ok(Some(registration)) => registration,
-        Ok(None) => return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_client",
-            "Unknown app OAuth client.",
-        ),
-        Err(failure) => return oauth_store_failure("token exchange client lookup", &failure),
-    };
+    let registration = read_client(&state, &deployment.id, &form.client_id)
+        .map_err(|failure| oauth_store_failure("token exchange client lookup", &failure))?
+        .ok_or_else(|| oauth_error(StatusCode::BAD_REQUEST, "invalid_client", "Unknown app OAuth client."))?;
     if !registration.redirect_uris.contains(&form.redirect_uri)
         || form.resource != resource_url(&state, &headers)
         || !valid_verifier(&form.code_verifier)
     {
-        return oauth_error(
-            StatusCode::BAD_REQUEST,
-            "invalid_grant",
-            "The code, redirect URI, resource or PKCE verifier is invalid.",
-        );
+        return Err(invalid_grant("The code, redirect URI, resource or PKCE verifier is invalid."));
     }
     let expected = oauth_protocol::challenge(&form.code_verifier);
-    let access = match random("kma_") {
-        Ok(value) => value,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+    let access = random("kma_").map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let identity = crate::named_lock(&state, &format!("identity:{}", deployment.id), false).await;
     let store_guard = crate::named_lock(&state, "app-oauth-store", true).await;
     let path = store_path(&state);
@@ -557,20 +505,15 @@ async fn token(
         transaction.commit()?;
         Ok(Some((user_id, scopes.join(" "))))
     }).await;
-    let (_user_id, scope) = match verification {
-        Ok(Ok(Some(value))) => value,
-        Ok(Ok(None)) => {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "invalid_grant",
-                "The authorization code is invalid, expired or already used.",
-            );
-        }
-        Ok(Err(failure)) => return oauth_store_failure("token exchange", &failure),
-        Err(failure) => return oauth_store_failure("token exchange", &failure),
-    };
-    Json(json!({"access_token":access,"token_type":"Bearer","expires_in":TOKEN_TTL,"scope":scope}))
-        .into_response()
+    let (_user_id, scope) = verification
+        .map_err(|failure| oauth_store_failure("token exchange", &failure))?
+        .map_err(|failure| oauth_store_failure("token exchange", &failure))?
+        .ok_or_else(|| invalid_grant("The authorization code is invalid, expired or already used."))?;
+    Ok(Json(json!({"access_token":access,"token_type":"Bearer","expires_in":TOKEN_TTL,"scope":scope})).into_response())
+}
+
+fn invalid_grant(message: &str) -> Response {
+    oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", message)
 }
 
 async fn revoke(
