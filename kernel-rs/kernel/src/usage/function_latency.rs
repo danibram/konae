@@ -110,7 +110,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
 }
 
 pub(super) fn clear_legacy_details(db: &Connection) -> Result<usize> {
-    if !exists(db)? {
+    if !Samples::Function.exists(db)? {
         return Ok(0);
     }
     let has_detail: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('function_latency') WHERE name='error_detail')", [], |row| row.get(0))?;
@@ -144,34 +144,7 @@ pub(super) fn write_action(db: &Connection, at: u64, sample: &FunctionActionTimi
 }
 
 pub(super) fn prune_actions(db: &Connection, now: u64) -> Result<()> {
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='function_action_latency')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !exists {
-        return Ok(());
-    }
-    let cutoff = now.saturating_sub(super::USAGE_DAYS as u64 * 86_400_000) as i64;
-    let removed: Option<i64> = db.query_row(
-        "SELECT MAX(at) FROM function_action_latency WHERE at < ?1 OR id IN
-        (SELECT id FROM function_action_latency ORDER BY id DESC LIMIT -1 OFFSET ?2)",
-        params![cutoff, MAX_SAMPLES],
-        |row| row.get(0),
-    )?;
-    if let Some(at) = removed {
-        db.execute(
-            "INSERT INTO metric_meta(key,value) VALUES('function_action_latency_pruned_through',?1)
-            ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
-            [at],
-        )?;
-    }
-    db.execute(
-        "DELETE FROM function_action_latency WHERE at < ?1 OR id IN
-        (SELECT id FROM function_action_latency ORDER BY id DESC LIMIT -1 OFFSET ?2)",
-        params![cutoff, MAX_SAMPLES],
-    )?;
-    Ok(())
+    prune_samples(db, now, Samples::Action)
 }
 
 pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<Value> {
@@ -179,12 +152,7 @@ pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) ->
     let Some(db) = snapshot else {
         return Ok(empty);
     };
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='function_action_latency')",
-        [],
-        |row| row.get(0),
-    )?;
-    if !exists {
+    if !Samples::Action.exists(db)? {
         return Ok(empty);
     }
     let pruned: Option<i64> = db
@@ -264,36 +232,54 @@ pub(super) fn write(db: &Connection, at: u64, sample: &FunctionTiming) -> Result
     Ok(())
 }
 
-fn exists(db: &Connection) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='function_latency')",
-        [],
-        |row| row.get(0),
-    )?)
+#[derive(Clone, Copy)]
+enum Samples {
+    Function,
+    Action,
+}
+
+impl Samples {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Function => "function_latency",
+            Self::Action => "function_action_latency",
+        }
+    }
+
+    fn exists(self, db: &Connection) -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name=?1)",
+            [self.table()],
+            |row| row.get(0),
+        )?)
+    }
 }
 
 pub(super) fn prune(db: &Connection, now: u64) -> Result<()> {
-    if !exists(db)? {
+    prune_samples(db, now, Samples::Function)
+}
+
+fn prune_samples(db: &Connection, now: u64, samples: Samples) -> Result<()> {
+    if !samples.exists(db)? {
         return Ok(());
     }
+    let table = samples.table();
     let cutoff = now.saturating_sub(super::USAGE_DAYS as u64 * 86_400_000) as i64;
+    let eligible = format!("at < ?1 OR id IN (SELECT id FROM {table} ORDER BY id DESC LIMIT -1 OFFSET ?2)");
     let removed: Option<i64> = db.query_row(
-        "SELECT MAX(at) FROM function_latency WHERE at < ?1
-         OR id IN (SELECT id FROM function_latency ORDER BY id DESC LIMIT -1 OFFSET ?2)",
+        &format!("SELECT MAX(at) FROM {table} WHERE {eligible}"),
         params![cutoff, MAX_SAMPLES],
         |row| row.get(0),
     )?;
     if let Some(at) = removed {
         db.execute(
-            "INSERT INTO metric_meta(key,value) VALUES('function_latency_pruned_through',?1)
+            "INSERT INTO metric_meta(key,value) VALUES(?1,?2)
             ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)",
-            [at],
+            params![format!("{table}_pruned_through"), at],
         )?;
-        db.execute(
-            "DELETE FROM function_latency WHERE at < ?1
-            OR id IN (SELECT id FROM function_latency ORDER BY id DESC LIMIT -1 OFFSET ?2)",
-            params![cutoff, MAX_SAMPLES],
-        )?;
+    }
+    if removed.is_some() || matches!(samples, Samples::Action) {
+        db.execute(&format!("DELETE FROM {table} WHERE {eligible}"), params![cutoff, MAX_SAMPLES])?;
     }
     Ok(())
 }
@@ -327,7 +313,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
     let Some(db) = snapshot else {
         return Ok(empty);
     };
-    if !exists(db)? {
+    if !Samples::Function.exists(db)? {
         return Ok(empty);
     }
     let pruned: Option<i64> = db
@@ -642,7 +628,7 @@ mod tests {
         crate::usage::write(&fixture.0, &Batch::default(), 1_800_000_000_000).unwrap();
         let summary = read(Some(&fixture.database()), 0, i64::MAX).unwrap();
         assert_eq!(summary["series"], json!([]));
-        assert!(!exists(&Connection::open(fixture.path()).unwrap()).unwrap());
+        assert!(!Samples::Function.exists(&Connection::open(fixture.path()).unwrap()).unwrap());
     }
 
     #[test]
