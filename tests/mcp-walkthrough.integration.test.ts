@@ -201,6 +201,11 @@ describe("the MCP walkthrough", () => {
       manage_users: true,
       export_data: true,
       createTokens: false,
+      projectBuild: true,
+      projectBuildCancel: true,
+      projectBuildRead: true,
+      projectBuildReview: true,
+      projectDependenciesEdit: true,
     });
   }, 60_000);
 
