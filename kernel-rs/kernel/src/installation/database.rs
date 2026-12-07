@@ -90,12 +90,8 @@ pub fn migrate(root: &Path) -> Result<()> {
     std::fs::write(&marker, serde_json::to_vec(&sources)?)?;
     std::fs::File::open(&marker)?.sync_all()?;
     let temporary = root.join(TEMP);
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let file = root.join(format!("{TEMP}{suffix}"));
-        match std::fs::remove_file(file) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
+    for file in konae_backup::sqlite_files::paths(&temporary) {
+        konae_backup::sqlite_files::remove_if_present(&file)?;
     }
     let mut target = Connection::open(&temporary)?;
     target.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=OFF;")?;

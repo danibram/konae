@@ -165,14 +165,7 @@ fn close_staged_sqlite(root: &Path, id: &str) -> Result<()> {
         let path = layout::data(root, id).join(name);
         let image = path.with_extension("confirmed-image");
         crate::app_db::forget(&path);
-        SqliteSnapshot::pin(&path)?.materialize(&image, || Ok(()))?;
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let sidecar = path.with_file_name(format!("{name}{suffix}"));
-            if sidecar.try_exists()? {
-                fs::remove_file(sidecar)?;
-            }
-        }
-        fs::rename(image, path)?;
+        konae_backup::sqlite_files::close_image(&path, &image)?;
     }
     Ok(())
 }

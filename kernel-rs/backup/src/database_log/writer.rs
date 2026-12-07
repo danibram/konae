@@ -334,8 +334,7 @@ impl Writer {
     }
 
     fn open_wal(&self) -> Result<(File, WalCursor)> {
-        let mut wal_path = self.path.as_os_str().to_os_string();
-        wal_path.push("-wal");
+        let wal_path = crate::sqlite_files::with_suffix(&self.path, "-wal");
         let mut input = File::open(wal_path).context("Could not open the committed SQLite WAL.")?;
         let cursor = match &self.wal {
             Some(cursor) => cursor.clone(),
@@ -483,14 +482,8 @@ impl Writer {
             .checkpoint_with_app_cut(&mut self.lease, &staged.0, app_cut)
             .await?;
         self.connection.take();
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut sidecar = self.path.as_os_str().to_os_string();
-            sidecar.push(suffix);
-            match std::fs::remove_file(PathBuf::from(sidecar)) {
-                Ok(()) => {}
-                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {}
-                Err(failure) => return Err(failure.into()),
-            }
+        for sidecar in crate::sqlite_files::sidecars(&self.path) {
+            crate::sqlite_files::remove_if_present(&sidecar)?;
         }
         std::fs::rename(&staged.0, &self.path)?;
         if let Some(parent) = self.path.parent() {
@@ -554,13 +547,8 @@ fn open_writer_connection(path: &Path) -> Result<Connection> {
 }
 
 fn validate_closed_image(path: &Path) -> Result<()> {
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut sidecar = path.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        ensure!(
-            !PathBuf::from(sidecar).try_exists()?,
-            "Replacement SQLite image must be closed."
-        );
+    for sidecar in crate::sqlite_files::sidecars(path) {
+        ensure!(!sidecar.try_exists()?, "Replacement SQLite image must be closed.");
     }
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let check: String = connection.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
