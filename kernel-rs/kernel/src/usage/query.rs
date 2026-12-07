@@ -9,7 +9,7 @@ use super::{
     ACCOUNTS_PAGE, DROPPED, MAX_USAGE_DATABASE_BYTES, SCHEDULED_PAGE, SIGNALS_PAGE, USAGE_DAYS,
     WRITE_ERRORS, day, flush_status, function_latency, parse_day, store::read_snapshot,
 };
-use crate::{Deployment, app_db::read_optional, table_exists};
+use crate::{Deployment, app_db::read_optional, query_rows, table_exists};
 
 pub async fn admin_call(
     data_root: &Path,
@@ -91,10 +91,9 @@ fn read_usage_in(snapshot: Option<&Connection>, range: &DateWindow<'_>) -> Resul
     if let Some(db) = snapshot
         && table_exists(db, "scheduled_runs")?
     {
-        let mut query = db.prepare(
+        scheduled = query_rows(db,
             "SELECT action, at, outcome, changes, error FROM scheduled_runs WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3",
-        )?;
-        let rows = query.query_map(params![start, end, SCHEDULED_PAGE], |row| {
+            params![start, end, SCHEDULED_PAGE], |row| {
             let error: Option<String> = row.get(4)?;
             let action: String = row.get(0)?;
             let mut run = json!({"action": action, "at": row.get::<_, i64>(1)?, "outcome": row.get::<_, String>(2)?});
@@ -106,7 +105,6 @@ fn read_usage_in(snapshot: Option<&Connection>, range: &DateWindow<'_>) -> Resul
             }
             Ok(run)
         })?;
-        scheduled = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     }
     if let Some(db) = snapshot
         && table_exists(db, "usage_daily")?
@@ -212,10 +210,11 @@ fn read_metrics(snapshot: Option<&Connection>, from: &str, to: &str) -> Result<M
                 .ok();
             pruned_through = db.query_row("SELECT MAX(value) FROM metric_meta WHERE key IN ('usage_daily_pruned_through', 'metric_daily_pruned_through', 'account_daily_pruned_through')", [], |r| r.get(0))?;
             earliest_day = db.query_row("SELECT MIN(day) FROM metric_daily", [], |r| r.get(0))?;
-            let mut q = db.prepare("SELECT day, feature, name, origin, outcome, count, last_at FROM metric_daily WHERE day BETWEEN ?1 AND ?2 ORDER BY day, feature, name, origin, outcome")?;
-            metrics = q.query_map(params![from, to], |r| Ok(json!({"day": r.get::<_, String>(0)?, "feature": r.get::<_, String>(1)?,
-                "name": r.get::<_, String>(2)?, "origin": r.get::<_, String>(3)?, "outcome": r.get::<_, String>(4)?,
-                "count": r.get::<_, i64>(5)?, "lastAt": r.get::<_, i64>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            metrics = query_rows(db,
+                "SELECT day, feature, name, origin, outcome, count, last_at FROM metric_daily WHERE day BETWEEN ?1 AND ?2 ORDER BY day, feature, name, origin, outcome",
+                params![from, to], |r| Ok(json!({"day": r.get::<_, String>(0)?, "feature": r.get::<_, String>(1)?,
+                    "name": r.get::<_, String>(2)?, "origin": r.get::<_, String>(3)?, "outcome": r.get::<_, String>(4)?,
+                    "count": r.get::<_, i64>(5)?, "lastAt": r.get::<_, i64>(6)?})))?;
         }
     }
     Ok(Metrics {
@@ -298,21 +297,17 @@ fn read_accounts_in(snapshot: Option<&Connection>, from: &str, to: &str) -> Resu
         "SELECT COUNT(DISTINCT account), COALESCE(SUM(CASE kind WHEN 'open' THEN count END), 0), COALESCE(SUM(CASE kind WHEN 'action' THEN count END), 0)
          FROM account_daily WHERE day BETWEEN ?1 AND ?2",
         params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let mut q = db.prepare("SELECT day, COUNT(DISTINCT account) FROM account_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day ORDER BY day")?;
-    let days = q
-        .query_map(params![from, to], |r| {
-            Ok(json!({"day": r.get::<_, String>(0)?, "active": r.get::<_, i64>(1)?}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut q = db.prepare(
+    let days = query_rows(db,
+        "SELECT day, COUNT(DISTINCT account) FROM account_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day ORDER BY day",
+        params![from, to], |r| Ok(json!({"day": r.get::<_, String>(0)?, "active": r.get::<_, i64>(1)?})),
+    )?;
+    let rows = query_rows(db,
         "SELECT account, COALESCE(SUM(CASE kind WHEN 'open' THEN count END), 0) AS opens,
                 COALESCE(SUM(CASE kind WHEN 'action' THEN count END), 0) AS actions,
                 COUNT(DISTINCT day), MAX(last_at)
          FROM account_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY account
          ORDER BY actions + opens DESC, MAX(last_at) DESC, account LIMIT ?3",
-    )?;
-    let rows = q
-        .query_map(params![from, to, ACCOUNTS_PAGE], |r| {
+        params![from, to, ACCOUNTS_PAGE], |r| {
             Ok(ActiveAccount {
                 id: r.get(0)?,
                 opens: r.get(1)?,
@@ -320,8 +315,8 @@ fn read_accounts_in(snapshot: Option<&Connection>, from: &str, to: &str) -> Resu
                 days: r.get(3)?,
                 last_at: r.get(4)?,
             })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        },
+    )?;
     Ok(AccountSummary {
         totals: json!({"active": active, "opens": opens, "actions": actions, "days": days, "top": [], "limit": ACCOUNTS_PAGE, "startedAt": started_at}),
         most_active: rows,
@@ -498,12 +493,9 @@ pub(super) fn retained_states(
             ""
         }
     );
-    let mut q = db.prepare(&sql)?;
-    let states = q
-        .query_map(params![scope, from, to], |r| {
-            Ok(json!({"state": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let states = query_rows(&db, &sql, params![scope, from, to], |r| {
+        Ok(json!({"state": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?}))
+    })?;
     Ok(json!({"states": states, "retainedOnly": true}))
 }
 

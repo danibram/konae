@@ -174,22 +174,10 @@ pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
           deleted_at INTEGER NOT NULL, PRIMARY KEY(owner,project,conversation));"
     )
     ?;
-    let columns: Vec<String> = db
-        .prepare("PRAGMA table_info(conversations)")?
-        .query_map([], |r| r.get(1))?
-        .collect::<rusqlite::Result<_>>()?;
-    if !columns.iter().any(|c| c == "project_epoch") {
-        db.execute(
-            "ALTER TABLE conversations ADD COLUMN project_epoch INTEGER NOT NULL DEFAULT 1",
-            [],
-        )?;
-    }
-    if !columns.iter().any(|c| c == "byte_size") {
-        db.execute(
-            "ALTER TABLE conversations ADD COLUMN byte_size INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
+    kernel::ensure_table_columns(db, "conversations", &[
+        ("project_epoch", "INTEGER NOT NULL DEFAULT 1"),
+        ("byte_size", "INTEGER NOT NULL DEFAULT 0"),
+    ])?;
     Ok(())
 }
 

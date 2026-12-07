@@ -83,7 +83,7 @@ pub use app_data::{
     restrict_database, use_wal,
 };
 pub(crate) use app_data::database::restrict_function_database;
-pub use app_data::database::query_rows;
+pub use app_data::database::{ensure_table_columns, query_rows, table_column_names};
 
 pub use functions::{
     http as functions_http, invocation as function_data, runtime as functions_runtime,

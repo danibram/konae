@@ -34,11 +34,8 @@ const MAX_UNUSED_CLIENTS: u64 = 1000;
 pub(crate) fn install(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS oauth_clients(id TEXT PRIMARY KEY, body TEXT NOT NULL, created INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS oauth_codes(hash TEXT PRIMARY KEY, body TEXT NOT NULL, expires INTEGER NOT NULL);")?;
-    let columns = db
-        .prepare("PRAGMA table_info(oauth_clients)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !columns.iter().any(|name| name == "created") {
+    let columns = kernel::table_column_names(db, "oauth_clients")?;
+    if !columns.contains("created") {
         db.execute_batch(&format!(
             "ALTER TABLE oauth_clients ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE oauth_clients ADD COLUMN used INTEGER NOT NULL DEFAULT 0;
@@ -46,20 +43,14 @@ pub(crate) fn install(db: &Connection) -> Result<()> {
             now_ms()
         ))?;
     }
-    if !columns.iter().any(|name| name == "last_used") {
+    if !columns.contains("last_used") {
         db.execute_batch(&format!(
             "ALTER TABLE oauth_clients ADD COLUMN last_used INTEGER NOT NULL DEFAULT 0;
              UPDATE oauth_clients SET last_used={} WHERE used=1;",
             now_ms()
         ))?;
     }
-    let credential_columns = db
-        .prepare("PRAGMA table_info(credentials)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !credential_columns.iter().any(|name| name == "client") {
-        db.execute("ALTER TABLE credentials ADD COLUMN client TEXT", [])?;
-    }
+    kernel::ensure_table_columns(db, "credentials", &[("client", "TEXT")])?;
     Ok(())
 }
 

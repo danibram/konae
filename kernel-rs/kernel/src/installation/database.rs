@@ -118,18 +118,17 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
     ensure!(integrity == "ok", "Source failed integrity_check: {integrity}");
     let version: i64 = source.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(version == 0, "Unsupported legacy schema version {version}.");
-    let objects = source.prepare("SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name")?
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let objects = crate::query_rows(&source,
+        "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name",
+        [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
     for (kind, name, sql) in objects {
         let collision: bool = target.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1)", [&name], |row| row.get(0))?;
         ensure!(!collision, "Schema object {name} collides with another installation store.");
         target.execute_batch(&sql)?;
         if kind != "table" { continue; }
         let table = quoted(&name);
-        let columns = source.prepare(&format!("PRAGMA table_xinfo({table})"))?
-            .query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(6)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?.into_iter()
+        let columns = crate::query_rows(&source, &format!("PRAGMA table_xinfo({table})"),
+            [], |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(6)?)))?.into_iter()
             .filter(|(_, hidden)| *hidden == 0).map(|(name, _)| quoted(&name)).collect::<Vec<_>>();
         ensure!(!columns.is_empty(), "Table {name} has no stored columns.");
         let list = columns.join(",");
@@ -159,9 +158,8 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
         }
     }
     if crate::table_exists(&source, "sqlite_sequence")? {
-        let sequences = source.prepare("SELECT name,seq FROM sqlite_sequence")?
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let sequences = crate::query_rows(&source, "SELECT name,seq FROM sqlite_sequence",
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
         for (name, sequence) in sequences {
             if target.execute("UPDATE sqlite_sequence SET seq=?2 WHERE name=?1", rusqlite::params![name, sequence])? == 0 {
                 target.execute("INSERT INTO sqlite_sequence(name,seq) VALUES(?1,?2)", rusqlite::params![name, sequence])?;

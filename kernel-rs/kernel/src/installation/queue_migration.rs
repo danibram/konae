@@ -298,12 +298,7 @@ fn checksum(path: &Path) -> Result<String> {
 }
 
 fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    let mut stmt = db.prepare("SELECT name FROM pragma_table_info(?1)")?;
-    Ok(stmt
-        .query_map([table], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .any(|name| name == column))
+    Ok(crate::table_column_names(db, table)?.contains(column))
 }
 
 fn migration_secret(data_root: &Path) -> Result<String> {
