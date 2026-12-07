@@ -387,10 +387,10 @@ pub struct RecoveryRequest {
 pub(super) async fn read_account_json<T: serde::de::DeserializeOwned>(
     request: Request, too_large: &str, malformed: &str,
 ) -> std::result::Result<T, Response> {
-    let bytes = axum::body::to_bytes(request.into_body(), 4096)
-        .await
-        .map_err(|_| error(StatusCode::BAD_REQUEST, too_large))?;
-    serde_json::from_slice(&bytes).map_err(|_| error(StatusCode::BAD_REQUEST, malformed))
+    crate::server::read_json_payload(request, 4096,
+        || error(StatusCode::BAD_REQUEST, too_large),
+        || error(StatusCode::BAD_REQUEST, malformed),
+    ).await.map(|(value, _)| value)
 }
 
 pub async fn read_body<T: serde::de::DeserializeOwned>(

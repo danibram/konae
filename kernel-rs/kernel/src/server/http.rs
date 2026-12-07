@@ -32,6 +32,17 @@ pub(crate) fn declared_body_exceeds(headers: &HeaderMap, maximum: usize) -> bool
         .is_some_and(|length| length > maximum)
 }
 
+pub async fn read_json_payload<T: serde::de::DeserializeOwned>(
+    request: Request,
+    limit: usize,
+    unreadable: impl FnOnce() -> Response,
+    malformed: impl FnOnce() -> Response,
+) -> Result<(T, axum::body::Bytes), Response> {
+    let bytes = axum::body::to_bytes(request.into_body(), limit).await.map_err(|_| unreadable())?;
+    let value = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
+    Ok((value, bytes))
+}
+
 pub fn request_peer(request: &Request) -> Option<std::net::SocketAddr> {
     request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0)
 }
