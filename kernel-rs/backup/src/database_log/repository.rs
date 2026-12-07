@@ -382,11 +382,13 @@ impl Repository {
         image: &Path,
         app_cut: PreparedAppCut,
     ) -> Result<Lease> {
-        self.checked_package(&app_cut).await?;
         self.create_inner(image, Some(app_cut)).await
     }
 
-    async fn create_inner(&self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<Lease> {
+    pub(super) async fn create_inner(&self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<Lease> {
+        if let Some(cut) = &app_cut {
+            self.checked_package(cut).await?;
+        }
         ensure!(
             self.read_head().await?.is_none(),
             "Durable database is already initialized."
