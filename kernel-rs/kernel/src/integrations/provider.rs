@@ -313,6 +313,22 @@ pub fn svix_key(secret: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(encoded).ok().filter(|key| !key.is_empty())
 }
 
+pub(crate) fn svix_tags(signatures: &str) -> impl Iterator<Item = Vec<u8>> + '_ {
+    signatures.split_whitespace()
+        .filter_map(|entry| entry.strip_prefix("v1,"))
+        .filter_map(|encoded| base64::engine::general_purpose::STANDARD.decode(encoded).ok())
+        .filter(|tag| tag.len() == 32)
+}
+
+pub(crate) fn svix_matches(
+    secret: &[u8], id: &str, timestamp: &str, body: &[u8],
+    tags: impl IntoIterator<Item = Vec<u8>>,
+) -> bool {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
+    let message = [format!("{id}.{timestamp}.").as_bytes(), body].concat();
+    tags.into_iter().any(|tag| hmac::verify(&key, &message, &tag).is_ok())
+}
+
 fn digits(text: &str) -> Option<u64> {
     (!text.is_empty() && text.len() <= 12 && text.bytes().all(|byte| byte.is_ascii_digit())).then(|| text.parse().ok()).flatten()
 }
@@ -386,21 +402,15 @@ pub fn verify(scheme: &Scheme, signature_header: &str, secret: &str, header: &dy
             if timestamp.abs_diff(now) > SVIX_WINDOW_SECONDS {
                 return Delivery::Stale;
             }
-            let tags = signatures
-                .split_whitespace()
-                .filter_map(|entry| entry.strip_prefix("v1,"))
-                .filter_map(|encoded| base64::engine::general_purpose::STANDARD.decode(encoded).ok())
-                .filter(|tag| tag.len() == 32)
-                .collect::<Vec<_>>();
+            let tags = svix_tags(&signatures).collect::<Vec<_>>();
             if tags.is_empty() || tags.len() > MAX_PROVIDER_TAGS {
                 return Delivery::Invalid;
             }
             let Some(secret) = svix_key(secret) else { return Delivery::Invalid };
-            let key = hmac::Key::new(hmac::HMAC_SHA256, &secret);
-            let message = [format!("{id}.{sent}.").as_bytes(), body].concat();
-            match first_match(&key, &message, &tags) {
-                Some(_) => Delivery::Valid { key: format!("id:{id}"), expires: now + DELIVERY_MEMORY_SECONDS },
-                None => Delivery::Invalid,
+            if svix_matches(&secret, &id, &sent, body, tags) {
+                Delivery::Valid { key: format!("id:{id}"), expires: now + DELIVERY_MEMORY_SECONDS }
+            } else {
+                Delivery::Invalid
             }
         }
     }

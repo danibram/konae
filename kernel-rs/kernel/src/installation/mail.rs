@@ -3,7 +3,7 @@ use std::{net::IpAddr, sync::Mutex as SyncMutex, time::Duration};
 
 use ring::{
     aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
-    hkdf, hmac,
+    hkdf,
     rand::{SecureRandom, SystemRandom},
 };
 
@@ -27,7 +27,7 @@ const PAUSED_APP_RETRY_MS: i64 = 60_000;
 const BATCH: i64 = 20;
 const NOTICE_SYNC_BATCH: i64 = 50;
 const NOTICE_SYNC_RETRY_MS: i64 = 60_000;
-const WEBHOOK_TOLERANCE_SECONDS: i64 = 5 * 60;
+const WEBHOOK_TOLERANCE_SECONDS: i64 = crate::provider::SVIX_WINDOW_SECONDS as i64;
 const PREFLIGHT_RETRY_MS: i64 = 10 * 60 * 1000;
 const DAY_MS: i64 = 86_400_000;
 
@@ -1370,26 +1370,11 @@ pub fn routes() -> Router<AppState> {
 }
 
 pub fn verify_svix(secret: &[u8], id: &str, timestamp: &str, signatures: &str, body: &[u8], now_seconds: i64) -> bool {
-    use base64::Engine;
     let Ok(sent) = timestamp.parse::<i64>() else {
         return false;
     };
-    if (now_seconds - sent).abs() > WEBHOOK_TOLERANCE_SECONDS || id.is_empty() {
-        return false;
-    }
-    let key = hmac::Key::new(hmac::HMAC_SHA256, secret);
-    let mut signed = Vec::with_capacity(id.len() + timestamp.len() + body.len() + 2);
-    signed.extend_from_slice(id.as_bytes());
-    signed.push(b'.');
-    signed.extend_from_slice(timestamp.as_bytes());
-    signed.push(b'.');
-    signed.extend_from_slice(body);
-    signatures.split_whitespace().any(|entry| {
-        entry
-            .strip_prefix("v1,")
-            .and_then(|encoded| base64::engine::general_purpose::STANDARD.decode(encoded).ok())
-            .is_some_and(|signature| hmac::verify(&key, &signed, &signature).is_ok())
-    })
+    now_seconds.abs_diff(sent) <= WEBHOOK_TOLERANCE_SECONDS as u64 && !id.is_empty()
+        && crate::provider::svix_matches(secret, id, timestamp, body, crate::provider::svix_tags(signatures))
 }
 
 async fn resend_events(State(state): State<AppState>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
@@ -1468,6 +1453,7 @@ mod tests {
     }
 
     use super::*;
+    use ring::hmac;
     use std::{
         collections::VecDeque,
         net::Ipv4Addr,
