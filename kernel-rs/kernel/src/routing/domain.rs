@@ -109,11 +109,11 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
 
 
 type Index = HashMap<String, (String, bool)>;
-static RECORDS: records::Store<Index> = records::Store::new(RECORD_FILE, load_index);
+static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    for (id, record) in RECORDS.installed::<Record>(root) {
+    for (id, record) in RECORDS.installed(root) {
         if index.get(&record.hostname).is_none_or(|(_, verified)| !verified && record.verified) {
             index.insert(record.hostname, (id, record.verified));
         }
@@ -123,27 +123,22 @@ fn load_index(root: &Path) -> Index {
 
 pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     let _domains = database_lock(state, "domains").await;
-    write_record(state, id, None).await
+    RECORDS.write(state, id, None).await
 }
 
 pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
     RECORDS.read(&state.data_root, id)
 }
 
-async fn write_record(state: &AppState, id: &str, record: Option<&Record>) -> Result<()> {
-    let previous = read_record(state, id);
-    RECORDS.write(&state.data_root, id, record).await?;
-    RECORDS.with_index(state, |index| {
-        if let Some(previous) = previous {
-            if index.get(&previous.hostname).is_some_and(|(holder, _)| holder == id) {
-                index.remove(&previous.hostname);
-            }
+fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: Option<&Record>) {
+    if let Some(previous) = previous {
+        if index.get(&previous.hostname).is_some_and(|(holder, _)| holder == id) {
+            index.remove(&previous.hostname);
         }
-        if let Some(record) = record {
-            index.insert(record.hostname.clone(), (id.to_owned(), record.verified));
-        }
-    });
-    Ok(())
+    }
+    if let Some(record) = record {
+        index.insert(record.hostname.clone(), (id.to_owned(), record.verified));
+    }
 }
 
 fn request_host(headers: &HeaderMap) -> Option<String> {
@@ -323,13 +318,7 @@ fn view(state: &AppState, deployment: &Deployment, record: Option<&Record>, dns:
 }
 
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
-    let id = &deployment.id;
-    records::with_recovery(
-        state, id, name,
-        || read_record(state, id),
-        admin_call_inner(state, deployment, name, a),
-        async |previous: Option<Record>| write_record(state, id, previous.as_ref()).await,
-    ).await
+    RECORDS.with_recovery(state, &deployment.id, name, admin_call_inner(state, deployment, name, a)).await
 }
 
 async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
@@ -343,7 +332,7 @@ async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str,
         "domain_clear" => {
             let _domains = database_lock(state, "domains").await;
             let previous = read_record(state, &deployment.id);
-            write_record(state, &deployment.id, None).await?;
+            RECORDS.write(state, &deployment.id, None).await?;
             Ok(json!({"deploymentId": deployment.id, "cleared": previous.map(|record| record.hostname), "status": "none", "generatedUrl": deployment.url}))
         }
         "domain_set" => set(state, deployment, a["hostname"].as_str().unwrap_or_default(), resolver()).await,
@@ -365,7 +354,7 @@ async fn set(state: &AppState, deployment: &Deployment, raw: &str, server: Resul
             Some(record) if record.hostname == hostname => (record, false),
             _ => (Record::pending(hostname, token), true),
         };
-        write_record(state, &deployment.id, Some(&record)).await?;
+        RECORDS.write(state, &deployment.id, Some(&record)).await?;
         (record, fresh)
     };
     let name = record.txt_name();
@@ -411,7 +400,7 @@ impl<'a> TxtProof<'a> {
         if !current.verified {
             current.verified = true;
             current.verified_at = Some(now_ms());
-            write_record(state, id, Some(&current)).await?;
+            RECORDS.write(state, id, Some(&current)).await?;
         }
         Ok(current)
     }
@@ -427,7 +416,7 @@ pub async fn arrive(state: &AppState, id: &str, hostname: Option<&str>) -> Resul
     let _domains = database_lock(state, "domains").await;
     ensure_free(state, &id, &hostname).await?;
     let record = Record::pending(hostname, new_token());
-    write_record(state, &id, Some(&record)).await
+    RECORDS.write(state, &id, Some(&record)).await
 }
 
 #[cfg(test)]
