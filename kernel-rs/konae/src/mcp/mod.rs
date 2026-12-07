@@ -494,13 +494,13 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         tool("project_delete", "Delete a project for good: its registry entry, saved editor files and secrets, and, when it is published, its Deployment with the database, app accounts, uploaded files, backups and custom domain. The address stops answering at once. name must equal the project's name. Read back with projects_list.", json!({"projectId":text,"name":text}), &["projectId","name"], false),
     ]));
     groups.push((Authenticated, vec![
-        tool("secrets_list", "List a project's signing secrets: each one's name, use and svixKey, which says whether its value decodes as a svix whsec_ key. Values are never returned.", json!({"projectId":text}), &["projectId"], true),
-        tool("api_keys_list", "List a deployment's API keys without their secrets.", json!({"projectId":text}), &["projectId"], true),
-        domain_read_tool(),
-        path_read_tool(),
-        tool("maintenance_read", "Read whether a deployment is in maintenance and since when. installation names a hold of the whole installation that the app's own state cannot lift.", json!({"projectId":text}), &["projectId"], true),
-        tool("contact_email_read", "Read the app's contact email, where \"notify\": { \"to\": \"owner\" } sends, and ownerNotices, the actions that send there. A contact email of null with ownerNotices listed means those notices are not sent.", json!({"projectId":text}), &["projectId"], true),
-        tool("modules_read", "Read every module's state and options. Read back module_set with this tool.", json!({"projectId":text}), &["projectId"], true),
+        project_read_tool("secrets_list", "List a project's signing secrets: each one's name, use and svixKey, which says whether its value decodes as a svix whsec_ key. Values are never returned."),
+        project_read_tool("api_keys_list", "List a deployment's API keys without their secrets."),
+        project_read_tool("domain_read", "Read a deployment's custom domain: the hostname, whether it serves yet, and the TXT record that proves control of it."),
+        project_read_tool("path_read", "Read a deployment's path address: whether it is on, its name, whether the owner accepted the shared origin, and the addresses it answers on."),
+        project_read_tool("maintenance_read", "Read whether a deployment is in maintenance and since when. installation names a hold of the whole installation that the app's own state cannot lift."),
+        project_read_tool("contact_email_read", "Read the app's contact email, where \"notify\": { \"to\": \"owner\" } sends, and ownerNotices, the actions that send there. A contact email of null with ownerNotices listed means those notices are not sent."),
+        project_read_tool("modules_read", "Read every module's state and options. Read back module_set with this tool."),
     ]));
     groups.push((ModuleConfiguration, vec![
         tool("module_set", "Turn a module on or off, or change its options. Pass the state returned by modules_read as expected. Read the result back with modules_read.", json!({"projectId":text,"module":text,"on":{"type":"boolean"},"options":{"type":"object"},"expected":{"type":"object"}}), &["projectId", "module"], false),
@@ -514,10 +514,10 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
             true,
         ),
     ]));
-    groups.extend([usage_tools(), calls_tools(), mail_tools()].map(|tools| (Authenticated, tools)));
+    groups.push((Authenticated, usage_tools()));
     groups.push((Scope("manage_users"), invitations_tools()));
     groups.push((Scope("manage_users"), vec![
-        tool("ftps_credentials_list", "List this deployment's FTP / FTPS destinations and credentials without passwords.", json!({"projectId":text}), &["projectId"], true),
+        project_read_tool("ftps_credentials_list", "List this deployment's FTP / FTPS destinations and credentials without passwords."),
         tool("ftps_device_create", "Issue a permanent FTP / FTPS credential for one device destination. The password appears once in this answer. transport names the destination policy; tlsAvailable and plainFtpAvailable name usable transports. Read back with ftps_credentials_list.", json!({"projectId":text,"destination":{"type":"string","minLength":1,"maxLength":100},"label":{"type":"string","minLength":1,"maxLength":80}}), &["projectId","destination","label"], false),
         tool("ftps_device_rotate", "Replace a device FTPS password. The new password appears once in this answer. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
         tool("ftps_credential_revoke", "Revoke an FTPS credential. Read back with ftps_credentials_list.", json!({"projectId":text,"credentialId":{"type":"string","minLength":1,"maxLength":100}}), &["projectId","credentialId"], false),
@@ -586,29 +586,6 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     groups
 }
 
-fn calls_tools() -> Vec<Value> {
-    let text = json!({"type": "string", "minLength": 1});
-    vec![tool(
-        "calls_read",
-        "Read a deployment's outbox: the calls its call actions queued, newest first, 50 at a time, with state (pending, delivered or failed), attempts, method, URL, HTTP status, error kind, the first 1 KiB of the answer and what the then mutation did. Pass nextCursor back as cursor for the next page.",
-        json!({"projectId": text, "cursor": {"type": "string", "minLength": 1, "maxLength": 20}}),
-        &["projectId"],
-        true,
-    )]
-}
-
-
-fn domain_read_tool() -> Value {
-    tool(
-        "domain_read",
-        "Read a deployment's custom domain: the hostname, whether it serves yet, and the TXT record that proves control of it.",
-        json!({"projectId":{"type":"string","minLength":1}}),
-        &["projectId"],
-        true,
-    )
-}
-
-
 fn domain_tools() -> Vec<Value> {
     vec![
         tool(
@@ -634,9 +611,6 @@ fn domain_tools() -> Vec<Value> {
         ),
     ]
 }
-
-
-
 
 fn invitations_tools() -> Vec<Value> {
     let text = json!({"type": "string", "minLength": 1});
@@ -695,34 +669,6 @@ fn invitations_tools() -> Vec<Value> {
     ]
 }
 
-
-
-
-
-
-fn mail_tools() -> Vec<Value> {
-    let text = json!({"type": "string", "minLength": 1});
-    vec![tool(
-        "notices_read",
-        "Read the email notices a deployment's mutations queued, newest first, 50 at a time: the action, state (pending, accepted, delivered or failed), attempts, failure kind and times. Names no recipient. Notices the Kernel did not queue are counted under notify by usage_summary. Pass nextCursor back as cursor for the next page.",
-        json!({"projectId": text, "cursor": {"type": "string", "minLength": 1, "maxLength": 20}}),
-        &["projectId"],
-        true,
-    )]
-}
-
-
-fn path_read_tool() -> Value {
-    tool(
-        "path_read",
-        "Read a deployment's path address: whether it is on, its name, whether the owner accepted the shared origin, and the addresses it answers on.",
-        json!({"projectId":{"type":"string","minLength":1}}),
-        &["projectId"],
-        true,
-    )
-}
-
-
 fn path_tools() -> Vec<Value> {
     vec![
         tool(
@@ -749,19 +695,25 @@ fn path_tools() -> Vec<Value> {
 }
 
 
+fn project_read_tool(name: &str, description: &str) -> Value {
+    tool(name, description, json!({"projectId":{"type":"string","minLength":1}}), &["projectId"], true)
+}
+
+fn project_page_tool(name: &str, description: &str, mut properties: Value) -> Value {
+    properties["projectId"] = json!({"type":"string","minLength":1});
+    properties["cursor"] = json!({"type":"string","minLength":1,"maxLength":20});
+    tool(name, description, properties, &["projectId"], true)
+}
+
 fn usage_tools() -> Vec<Value> {
     let text = json!({"type": "string", "minLength": 1});
     let date = json!({"type": "string", "minLength": 10, "maxLength": 10});
     vec![
         tool("usage_summary", "Read daily runtime totals, guard refusals, signed-in account activity, retained scheduled runs, Signals, storage, published settings and coverage for this project. It includes the newest 500 scheduled runs in the inclusive date range. Dates use YYYY-MM-DD, both are required, the range can span at most 400 days, and the answer contains all range results without a cursor. Owner read permission required.", json!({"projectId": text, "from": date, "to": date}), &["projectId", "from", "to"], true),
         tool("usage_overview", "Read usage for this account projects only, including external and unpublished apps, 50 per page. Pass nextCursor back as cursor.", json!({"from": date, "to": date, "cursor": {"type": "string", "maxLength": 100}}), &["from", "to"], true),
-        tool(
-            "signals_read",
-            "Read a deployment's Signals, newest first, 100 at a time, optionally of one name. Pass nextCursor back as cursor for the next page.",
-            json!({"projectId": text, "name": {"type": "string", "minLength": 1, "maxLength": 64}, "cursor": {"type": "string", "minLength": 1, "maxLength": 20}}),
-            &["projectId"],
-            true,
-        ),
+        project_page_tool("signals_read", "Read a deployment's Signals, newest first, 100 at a time, optionally of one name. Pass nextCursor back as cursor for the next page.", json!({"name": {"type": "string", "minLength": 1, "maxLength": 64}})),
+        project_page_tool("calls_read", "Read a deployment's outbox: the calls its call actions queued, newest first, 50 at a time, with state (pending, delivered or failed), attempts, method, URL, HTTP status, error kind, the first 1 KiB of the answer and what the then mutation did. Pass nextCursor back as cursor for the next page.", json!({})),
+        project_page_tool("notices_read", "Read the email notices a deployment's mutations queued, newest first, 50 at a time: the action, state (pending, accepted, delivered or failed), attempts, failure kind and times. Names no recipient. Notices the Kernel did not queue are counted under notify by usage_summary. Pass nextCursor back as cursor for the next page.", json!({})),
     ]
 }
 
