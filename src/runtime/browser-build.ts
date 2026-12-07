@@ -1,4 +1,4 @@
-import { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources, FUNCTIONS_ABI, type ServerArtifact } from "../kernel/functions";
+import { functionsForBuild, validateFunctions, validateServerArtifact, validateFunctionSources, FUNCTIONS_ABI, type ServerArtifact } from "../kernel/functions";
 import { refusal } from "../kernel/refusal";
 import * as esbuild from "esbuild-wasm";
 import wasmUrl from "esbuild-wasm/esbuild.wasm?url";
@@ -17,10 +17,7 @@ let initialized: Promise<void> | undefined;
 
 export async function buildProjectInBrowser(project: MiniAppProject): Promise<BuildArtifact> {
   requireStandardRecipe(project);
-  const manifest = parseFunctionSources(project.files["functions.json"], project.files["crons.json"]);
-  const actions = JSON.parse(project.files["actions.json"] ?? '{"actions":{}}').actions ?? {};
-  const modules = withCronModules(manifest, project.modules, actions);
-  const context = { files: Object.keys(project.files), modules, actions };
+  const { functions: manifest, context } = functionsForBuild(project.files, project.modules);
   if (manifest) {
     validateFunctionSources(manifest, project.files);
     validateFunctions(manifest, context);

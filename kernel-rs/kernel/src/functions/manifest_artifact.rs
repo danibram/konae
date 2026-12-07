@@ -426,20 +426,10 @@ pub fn validate_artifact(manifest: Option<&Manifest>, artifact: Option<&ServerAr
         let file = if manifest.is_some_and(|manifest| manifest.functions == artifact.manifest.functions) { "crons.json" } else { "functions.json" };
         return Err(refuse("function.artifact-manifest", format!("Server Artifact manifest does not match {file}.")));
     }
-    for (name, bundle) in &artifact.bundles {
-        if let Some(module) = unsupported_node_module(bundle) {
-            return Err(refuse("function.node-module-unsupported", format!("Server functions cannot import the Node.js module node:{module}.")));
-        }
-        if !valid_bundle(bundle) { return Err(bundle_contract_refusal(name)); }
+    for (name, source) in &artifact.bundles {
+        check_bundle(name, source)?;
     }
     Ok(Some(Published { version: 1, abi: ABI.into(), manifest: artifact.manifest.clone(), hashes }))
-}
-
-fn unsupported_node_module(source: &str) -> Option<String> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
-    if !parsed.errors.is_empty() { return None; }
-    unsupported_in_parsed(source, &parsed.module_record)
 }
 
 fn unsupported_in_parsed(source: &str, record: &oxc_syntax::module_record::ModuleRecord<'_>) -> Option<String> {
@@ -502,11 +492,9 @@ fn canonical_node_name(raw: &str, builtins: &[&str]) -> Option<String> {
 }
 
 pub fn validate_function_sources(manifest: &Manifest, files: &HashMap<String, String>) -> Checked<()> {
-    let mut pending: Vec<String> = manifest.functions.values().map(|function| function.entry.clone()).collect();
-    pending.sort();
+    let mut pending: BTreeSet<_> = manifest.functions.values().map(|function| function.entry.clone()).collect();
     let mut visited = BTreeSet::new();
-    while let Some(file) = pending.first().cloned() {
-        pending.remove(0);
+    while let Some(file) = pending.pop_first() {
         if !visited.insert(file.clone()) { continue; }
         let Some(source) = files.get(&file) else { continue; };
         let allocator = Allocator::default();
@@ -524,23 +512,29 @@ pub fn validate_function_sources(manifest: &Manifest, files: &HashMap<String, St
             let mut candidates = vec![base.clone()];
             for extension in [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"] { candidates.push(format!("{base}{extension}")); }
             for index in ["index.ts", "index.tsx", "index.js", "index.mjs"] { candidates.push(format!("{base}/{index}")); }
-            if let Some(resolved) = candidates.into_iter().find(|candidate| files.contains_key(candidate)) { pending.push(resolved); }
+            if let Some(resolved) = candidates.into_iter().find(|candidate| files.contains_key(candidate)) { pending.insert(resolved); }
         }
-        pending.sort();
-        pending.dedup();
     }
     Ok(())
 }
 
-fn valid_bundle(source: &str) -> bool {
+fn check_bundle(name: &str, source: &str) -> Checked<()> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
-    parsed.errors.is_empty()
-        && parsed.module_record.requested_modules.is_empty()
-        && parsed.module_record.dynamic_imports.is_empty()
-        && parsed.module_record.local_export_entries.iter().any(|entry| {
+    if !parsed.errors.is_empty() { return Err(bundle_contract_refusal(name)); }
+    let record = &parsed.module_record;
+    if let Some(module) = unsupported_in_parsed(source, record) {
+        return Err(refuse("function.node-module-unsupported", format!("Server functions cannot import the Node.js module node:{module}.")));
+    }
+    if !record.requested_modules.is_empty()
+        || !record.dynamic_imports.is_empty()
+        || !record.local_export_entries.iter().any(|entry| {
             matches!(&entry.export_name, ExportExportName::Name(name) if name.name == "handle")
         })
+    {
+        return Err(bundle_contract_refusal(name));
+    }
+    Ok(())
 }
 
 fn bundle_contract_refusal(name: &str) -> Refusal {
