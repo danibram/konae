@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use crate::ftps_declaration::DestinationKind;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -322,11 +323,7 @@ impl Backend for BackendState {
                 "This destination requires TLS. Use AUTH TLS before USER.".into(),
             ));
         }
-        let target_kind = match target.kind {
-            crate::ftps_declaration::DestinationKind::Member => "member",
-            crate::ftps_declaration::DestinationKind::Device => "device",
-        };
-        if target_kind != managed.kind {
+        if target.kind.as_str() != managed.kind {
             return Err(LoginError::Unavailable);
         }
         if managed.kind == "member" {
@@ -435,11 +432,7 @@ impl Backend for BackendState {
                 &credential.destination,
             )
             .ok_or_else(|| FsError::PermissionDenied)?;
-            let expected_kind = match declaration.kind {
-                crate::ftps_declaration::DestinationKind::Member => "member",
-                crate::ftps_declaration::DestinationKind::Device => "device",
-            };
-            if credential.kind != expected_kind {
+            if credential.kind != declaration.kind.as_str() {
                 return Err(FsError::PermissionDenied);
             }
             let relative_path = destination_path(declaration.folder.as_deref(), &relative_path)?;
@@ -462,7 +455,7 @@ impl Backend for BackendState {
             let auth_state = self.state.clone();
             let auth_deployment = user.deployment.clone();
             let auth_destination = credential.destination.clone();
-            let auth_kind = credential.kind.clone();
+            let auth_kind = declaration.kind;
             let auth_folder = declaration.folder.clone();
             let auth_transport = declaration.transport;
             let authorize = move || -> Result<()> {
@@ -503,12 +496,8 @@ impl Backend for BackendState {
                     current_destination.transport == auth_transport,
                     "FTPS destination transport changed during the transfer."
                 );
-                let current_kind = match current_destination.kind {
-                    crate::ftps_declaration::DestinationKind::Member => "member",
-                    crate::ftps_declaration::DestinationKind::Device => "device",
-                };
                 ensure!(
-                    current_kind == auth_kind,
+                    current_destination.kind == auth_kind,
                     "FTPS destination kind changed during the transfer."
                 );
                 if let Some(owner_id) = auth_credential.user_id.as_deref() {
@@ -523,8 +512,8 @@ impl Backend for BackendState {
                 }
                 Ok(())
             };
-            let accepted = match expected_kind {
-                "member" => crate::files::accept_ftps_staged(
+            let accepted = match declaration.kind {
+                DestinationKind::Member => crate::files::accept_ftps_staged(
                     &self.state,
                     &user.deployment,
                     &upload_id,
@@ -535,7 +524,7 @@ impl Backend for BackendState {
                 )
                 .await
                 .map(|_| ()),
-                _ => crate::file_intake::accept_ftps_staged(
+                DestinationKind::Device => crate::file_intake::accept_ftps_staged(
                     &self.state,
                     &user.deployment,
                     &credential.destination,

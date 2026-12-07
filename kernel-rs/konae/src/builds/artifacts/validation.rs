@@ -154,11 +154,7 @@ fn function_modules(
         .get(kernel::ftps_declaration::DECLARATION_FILE)
         .map(|raw| kernel::ftps_declaration::validate_declaration(raw))
         .transpose()?
-        .is_some_and(|declaration| {
-            declaration.destinations.values().any(|destination| {
-                destination.kind == kernel::ftps_declaration::DestinationKind::Member
-            })
-        });
+        .as_ref().is_some_and(kernel::ftps_declaration::Declaration::has_member_destinations);
     let uses_files = modules::artifact_uses_files(static_bytes())
         || modules::sources_use_files(source_bytes())
         || project["manifest"]["fileAccess"] == "app-users"

@@ -135,7 +135,7 @@ fn validate_release_inner(
     let search = crate::app_data::search::Search::parse(search_source, true)?;
     let ftps_source = input.project.files.get(crate::ftps_declaration::DECLARATION_FILE);
     let ftps_declaration = ftps_source.map(|source| crate::ftps_declaration::validate_declaration(source)).transpose()?;
-    let uses_ftps_member = ftps_declaration.as_ref().is_some_and(|declaration| declaration.destinations.values().any(|destination| destination.kind == crate::ftps_declaration::DestinationKind::Member));
+    let uses_ftps_member = ftps_declaration.as_ref().is_some_and(crate::ftps_declaration::Declaration::has_member_destinations);
     let uses_files = uses_files || uses_ftps_member;
     let uses_documents = crate::modules::sources_use_documents(action_files.iter().copied());
     crate::artifact::check_routing(&input.project.manifest).map_err(anyhow::Error::msg)?;
