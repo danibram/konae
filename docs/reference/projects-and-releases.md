@@ -9,6 +9,9 @@ A project holds an app's sources. A release publishes them as the Deployment, an
 | `project_create` | `write` | `project_inspect` | [Projects](#projects) |
 | `project_sources_save` | `write` | `project_sources_read` | [Projects](#projects) |
 | `project_delete` | `write` | `projects_list` | [Projects](#projects) |
+| `project_build`, `project_build_cancel` | `write` or `publish` | `project_build_read` | [Build and publish](#build-and-publish) |
+| `project_build_read`, `project_build_review` | `read`, `write` or `publish` | Build events or a review URL | [Build and publish](#build-and-publish) |
+| `project_dependencies_edit` | `write` | `project_build_read` | [Propose a dependency edit](#propose-a-dependency-edit) |
 | `release_plan` | `publish` | Its answer is the plan | [Build and publish](#build-and-publish) |
 | `release_apply` | `publish` | `release_read` | [Build and publish](#build-and-publish) |
 | `release_read` | `read` | Its answer is the stored receipt | [Build and publish](#build-and-publish) |
@@ -99,6 +102,12 @@ With managed builds enabled, the editor, CLI and agent compile the candidate on 
 The review Kernel generates temporary credentials for signed routes and authenticated Calls. Planning and applying the release check the credentials configured on the destination installation.
 
 The managed result fixes both artifact trees. If sources, settings or permissions change, plan and apply check whether the reviewed candidate still matches. Imports and restores continue to validate the artifacts in their app folders.
+
+### Propose a dependency edit
+
+Call `project_dependencies_edit` with `projectId`, `baseRevision`, `root`, `package`, an exact npm `version` and a `requestId`. Set `root` to `app` or `app/build`. The job prepares the proposed package manifest and lockfile.
+
+Read the proposal with `project_build_read` and `dependencyDiff: true`. To accept the files, include them in a source save at the same revision and read back the saved revision with `project_sources_read`.
 
 ### Client artifact publishing
 
