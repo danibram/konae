@@ -225,12 +225,7 @@ pub(crate) async fn export(
     crate::package::export(state, deployment, principal, |deployment| {
         let (_, published) =
             mcp::owned_project(state, owner, &deployment.project_id, "export_data")?;
-        let sources: Option<u64> = store(state)?
-            .query_row(
-                "SELECT sources FROM projects WHERE id=?1",
-                [&deployment.project_id],
-                |r| r.get(0),
-            )
+        let sources = super::catalog::sources_revision(&store(state)?, &deployment.project_id)
             .optional()?
             .filter(|saves: &u64| *saves > 0);
         Ok(crate::package::Revisions { published, sources })
@@ -258,11 +253,7 @@ pub(crate) async fn plan(
     {
         return Ok(replay);
     }
-    let source_revision: u64 = store(state)?.query_row(
-        "SELECT sources FROM projects WHERE id=?1",
-        [&input.project.id],
-        |r| r.get(0),
-    )?;
+    let source_revision = super::catalog::sources_revision(&store(state)?, &input.project.id)?;
     let has_deployment =
         find_project_deployment(&*state.deployments.read().await, &input.project.id).is_some();
     let observed = a["observedSourcesRevision"].as_u64();
@@ -372,7 +363,7 @@ async fn apply_plan(
         revision == plan.revision,
         "Project revision changed. Create a new release plan."
     );
-    let source_revision: u64 = store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [&plan.project], |r| r.get(0))?;
+    let source_revision = super::catalog::sources_revision(&store(state)?, &plan.project)?;
     if source_revision != plan.source_revision {
         return Err(source_revision_refusal(plan.source_revision));
     }
