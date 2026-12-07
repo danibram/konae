@@ -3866,3 +3866,14 @@ async fn search_module_publishes_queries_and_rebuilds_exported_indexes() -> Resu
     std::fs::remove_dir_all(&destination)?;
     Ok(())
 }
+
+#[test]
+fn legacy_base64_decoding_keeps_strict_base64url_separate() {
+    assert_eq!(decode_base64(" data:text/plain;base64, Z m=9v= ").unwrap(), b"foo");
+    assert_eq!(decode_base64("_-+").unwrap(), [0xff, 0xef]);
+    assert_eq!(decode_base64("YQAAZ").unwrap(), b"a\0\0");
+    assert_eq!(decode_base64("YQ!").unwrap_err().to_string(), "Initial database must be base64.");
+    assert_eq!(base64url("YQ").unwrap(), b"a");
+    assert_eq!(base64url("YR").unwrap_err().to_string(), "Noncanonical base64url encoding.");
+    assert_eq!(base64url("YQ==").unwrap_err().to_string(), "Invalid base64url encoding.");
+}
