@@ -3,8 +3,13 @@ use super::runtime::origin;
 use anyhow::Context;
 use axum::Extension;
 use axum::extract::{ConnectInfo, Form, Query};
-use kernel::installation::database;
+use kernel::{
+    installation::database,
+    own_page::escape,
+    server::oauth_protocol::{self, is_loopback, valid_redirect},
+};
 use rusqlite::params;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 pub fn routes() -> Router<Konae> {
@@ -99,25 +104,6 @@ async fn server_metadata(State(state): State<Konae>, headers: HeaderMap) -> Resp
     }
     let origin = origin(&state, &headers);
     Json(json!({"issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),"token_endpoint":format!("{origin}/oauth/token"),"registration_endpoint":format!("{origin}/oauth/register"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"scopes_supported":["read","write","publish","manage_users","export_data"],"authorization_response_iss_parameter_supported":true})).into_response()
-}
-
-fn valid_redirect(value: &str) -> bool {
-    let Ok(url) = url::Url::parse(value) else {
-        return false;
-    };
-    url.fragment().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && (url.scheme() == "https"
-            || (url.scheme() == "http"
-                && [Some("127.0.0.1"), Some("localhost"), Some("[::1]")].contains(&url.host_str())))
-}
-
-fn is_loopback(redirect: &str) -> bool {
-    url::Url::parse(redirect).is_ok_and(|url| {
-        url.scheme() == "http"
-            && [Some("127.0.0.1"), Some("localhost"), Some("[::1]")].contains(&url.host_str())
-    })
 }
 
 fn token_lifetime_ms(redirect: &str) -> Result<u64> {
@@ -220,10 +206,7 @@ async fn authorization(
         "Authorization requires code flow and S256 PKCE."
     );
     anyhow::ensure!(
-        get("code_challenge").len() == 43
-            && get("code_challenge")
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
+        oauth_protocol::valid_challenge(get("code_challenge")),
         "Invalid PKCE challenge."
     );
     let client_id = get("client_id").to_owned();
@@ -456,7 +439,7 @@ async fn authorize(
         return StatusCode::FORBIDDEN.into_response();
     }
     let result: Result<String> = async {
-        let RegisteredAuthorization { mut redirect, .. } = authorization(&state, &headers, &a).await?;
+        let RegisteredAuthorization { redirect, .. } = authorization(&state, &headers, &a).await?;
         let owner = mcp::authenticate_owner(&state, &headers)?
             .ok_or_else(|| anyhow::anyhow!("Sign in first."))?;
         anyhow::ensure!(
@@ -471,12 +454,8 @@ async fn authorize(
             issue_code(transaction, &client_id, &code, &body)?;
             Ok(code)
         }).await?;
-        redirect
-            .query_pairs_mut()
-            .append_pair("code", &code)
-            .append_pair("state", a.get("state").map(String::as_str).unwrap_or(""))
-            .append_pair("iss", &origin(&state, &headers));
-        Ok(redirect.to_string())
+        let client_state = a.get("state").map(String::as_str).unwrap_or("");
+        Ok(oauth_protocol::code_location(redirect, &code, client_state, &origin(&state, &headers)))
     }.await;
     match result {
         Ok(uri) => (StatusCode::SEE_OTHER, [(header::LOCATION, uri)]).into_response(),
@@ -536,16 +515,10 @@ async fn token(
         );
         let verifier = get("code_verifier");
         anyhow::ensure!(
-            (43..=128).contains(&verifier.len())
-                && verifier
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-._~".contains(&c)),
+            oauth_protocol::valid_verifier(verifier),
             "Invalid PKCE verifier."
         );
-        let challenge = encode_base64(&Sha256::digest(verifier.as_bytes()))
-            .trim_end_matches('=')
-            .replace('+', "-")
-            .replace('/', "_");
+        let challenge = oauth_protocol::challenge(verifier);
         anyhow::ensure!(
             code["code_challenge"] == challenge,
             "PKCE verification failed."
@@ -586,14 +559,6 @@ fn oauth_error(kind: &str, description: &str) -> Response {
         Json(json!({"error":kind,"error_description":description})),
     )
         .into_response()
-}
-
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ pub mod throttle;
 pub mod operator;
 pub mod runtime;
 pub mod app_oauth;
+pub mod oauth_protocol;
 pub mod security;
 pub mod transfers;
 
