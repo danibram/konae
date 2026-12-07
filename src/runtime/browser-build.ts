@@ -1,3 +1,5 @@
+import { assetDataUrl } from "./asset-data-url";
+import { encodeBase64 } from "../lib/bytes";
 import { functionsForBuild, validateFunctions, validateServerArtifact, validateFunctionSources, FUNCTIONS_ABI, type ServerArtifact } from "../kernel/functions";
 import { refusal } from "../kernel/refusal";
 import * as esbuild from "esbuild-wasm";
@@ -70,7 +72,7 @@ export async function compileProjectInBrowser(project: MiniAppProject): Promise<
     if (target === runtimeFile) return "data:text/javascript,";
     if (!Object.hasOwn(artifact.files, target)) return undefined;
     const script = artifact.files[target];
-    const base64 = artifact.encodings?.[target] === "base64" ? script : bytesToBase64(new TextEncoder().encode(script));
+    const base64 = artifact.encodings?.[target] === "base64" ? script : encodeBase64(new TextEncoder().encode(script));
     return `data:text/javascript;charset=utf-8;base64,${base64}`;
   });
   return { body: previewBody, ...(isDocument(body) ? { styles: "", script: "" } : await compile()) };
@@ -133,7 +135,7 @@ function projectFilesPlugin(files: Record<string, string>, project: MiniAppProje
           if (!source) throw new Error(`${args.importer} references ${args.path}, but the Capsule holds no ${target}.`);
           if (!server && source.startsWith("functions/")) throw new Error("Server function sources cannot be imported by a browser entry.");
           const bytes = sourceBytes(project, source);
-          return { path: `data:${mediaType(target)};base64,${bytesToBase64(bytes)}${fragmentSuffix(args.path)}`, external: true };
+          return { path: `${assetDataUrl(target, bytes)}${fragmentSuffix(args.path)}`, external: true };
         }
         if (!args.importer) return { path: requireProjectFile(args.path.replace(/^\.\//, "")), namespace: "konae" };
         if (!args.path.startsWith(".")) return undefined;
@@ -156,17 +158,6 @@ function projectFilesPlugin(files: Record<string, string>, project: MiniAppProje
 function fragmentSuffix(raw: string): string {
   const fragmentAt = raw.indexOf("#");
   return fragmentAt === -1 ? "" : raw.slice(fragmentAt);
-}
-
-function mediaType(path: string): string {
-  const extension = path.split(".").pop()?.toLowerCase();
-  return ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", ico: "image/x-icon", avif: "image/avif", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf", eot: "application/vnd.ms-fontobject" } as Record<string, string>)[extension ?? ""] ?? "application/octet-stream";
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  return btoa(binary);
 }
 
 export const packageOrigin = "https://esm.sh";

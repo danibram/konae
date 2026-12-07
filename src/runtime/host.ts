@@ -1,3 +1,4 @@
+import { decodeBase64, encodeBase64 } from "../lib/bytes";
 import type { Database, SqlJsStatic, SqlValue } from "sql.js";
 import initSqlJs from "./sqlite/sql-wasm.mjs";
 import wasmUrl from "./sqlite/sql-wasm.wasm?url";
@@ -127,19 +128,6 @@ export function loadSqlJs(): Promise<SqlJsStatic> {
     throw error;
   });
   return sqlPromise;
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 8_192) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8_192));
-  }
-  return btoa(binary);
-}
-
-function base64ToBytes(value: string): Uint8Array {
-  const binary = atob(value);
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
 export type PreviewFailure = {
@@ -334,7 +322,7 @@ export class MiniAppRuntimeHost {
     const db = await this.dbPromise;
     const backups = this.storage.getItem(this.databaseBackupsKey);
     const storage = new MemoryRuntimeStorage();
-    storage.setItem(`konae:database:${appId}`, bytesToBase64(this.exportPreviewDatabase(db)));
+    storage.setItem(`konae:database:${appId}`, encodeBase64(this.exportPreviewDatabase(db)));
     storage.setItem(`konae:files:${appId}`, JSON.stringify(this.getFiles()));
     if (backups !== null) storage.setItem(`konae:database-backups:${appId}`, backups);
 
@@ -364,7 +352,7 @@ export class MiniAppRuntimeHost {
       label,
       createdAt: Date.now(),
       sizeBytes: bytes.byteLength,
-      database: bytesToBase64(bytes),
+      database: encodeBase64(bytes),
     };
     const backups = [backup, ...this.readDatabaseBackups()].slice(0, localBackupLimit);
     this.storage.setItem(this.databaseBackupsKey, JSON.stringify(backups));
@@ -377,7 +365,7 @@ export class MiniAppRuntimeHost {
     if (!backup) throw new Error("Backup not found.");
 
     const SQL = await loadSqlJs();
-    const bytes = base64ToBytes(backup.database);
+    const bytes = decodeBase64(backup.database);
     assertRuntimeDatabaseWithinLimits(bytes);
     const restored = new SQL.Database(bytes);
     const integrity = restored.exec("PRAGMA integrity_check")[0]?.values[0]?.[0];
@@ -605,7 +593,7 @@ export class MiniAppRuntimeHost {
   private async openDatabase(ignoreStored = false): Promise<Database> {
     const SQL = await loadSqlJs();
     const stored = ignoreStored ? null : this.storage.getItem(this.databaseKey);
-    const db = stored ? new SQL.Database(base64ToBytes(stored)) : new SQL.Database();
+    const db = stored ? new SQL.Database(decodeBase64(stored)) : new SQL.Database();
     this.appliedSchema = null;
     this.applySchema(db, this.requestedSchema);
     return db;
@@ -730,7 +718,7 @@ export class MiniAppRuntimeHost {
     } catch (error) {
       const SQL = await loadSqlJs();
       const stored = this.storage.getItem(this.databaseKey);
-      const restored = stored ? new SQL.Database(base64ToBytes(stored)) : new SQL.Database();
+      const restored = stored ? new SQL.Database(decodeBase64(stored)) : new SQL.Database();
       this.applySchema(restored, this.requestedSchema);
       this.dbPromise = Promise.resolve(restored);
       db.close();
@@ -747,7 +735,7 @@ export class MiniAppRuntimeHost {
   private persist(db: Database, exported?: Uint8Array) {
     const bytes = exported ?? this.exportPreviewDatabase(db);
     assertRuntimeDatabaseWithinLimits(bytes);
-    this.storage.setItem(this.databaseKey, bytesToBase64(bytes));
+    this.storage.setItem(this.databaseKey, encodeBase64(bytes));
   }
 
   private tableColumns(db: Database, escapedName: string): string[] {
