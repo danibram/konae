@@ -5,21 +5,15 @@ import { createHash } from "node:crypto";
 import kernelFile from "unkernel/unkernel.wasm" with { type: "file" };
 import manifest from "./guest-toolchain.manifest.json";
 import { appBuildSupportModule } from "./app-build-support";
+import { readFolderAssets, templatesAsset, type EmbeddedResources } from "./cli-assets";
 
-export async function readCliResources(root: string) {
+export async function readCliResources(root: string): Promise<EmbeddedResources> {
   const read = (file: string) => readFile(path.join(root, file), "utf8");
   const directory = "node_modules/typescript/lib";
   const names = (await readdir(path.join(root, directory))).filter(name => /^lib\..+\.d\.ts$/.test(name)).sort();
   return {
-    templates: await read("kernel-rs/konae/src/project-templates.json"),
-    runtime: await read("src/mcp/runtime.js"),
-    staticArtifact: await read("src/lib/static-artifact.js"),
-    localBuilder: await read("src/lib/local-builder.js"),
-    typecheckApp: await read("src/lib/typecheck-app.mjs"),
-    nodeCompat: await read("src/lib/node-compat.js"),
-    nodeCompatProviders: await read("src/lib/node-compat-providers.js"),
-    parserSource: await read("node_modules/@babel/parser/lib/index.js"),
-    parserLicense: await read("node_modules/@babel/parser/LICENSE"),
+    templates: await read(templatesAsset),
+    ...await readFolderAssets(read),
     typeScriptLibs: Object.fromEntries(await Promise.all(names.map(async name => [name, await read(directory + "/" + name)]))),
   };
 }

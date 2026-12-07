@@ -13,29 +13,44 @@ import { writeBuildEntries } from "./standard-build";
 
 export type RehearsalEvidence = { snapshotId: string; candidateSourceDigest: string; sourceBaselineDigest: string | null; sourceBaselineRevision: number | null; snapshotDigest: string; packageId: string };
 
-export async function bootLocalKernel(kernel: { binary: string; env: Record<string, string | undefined> }) {
-  const server = Bun.spawn([kernel.binary], { env: { ...kernel.env, KONAE_KERNEL_PORT: "0" }, stdout: "pipe", stderr: "pipe" });
+type KernelProcess = { binary: string; env: Record<string, string | undefined> };
+
+export function observeLocalKernel(kernel: KernelProcess, reportError?: (text: string) => void) {
+  const server = Bun.spawn([kernel.binary], { env: kernel.env, stdout: "pipe", stderr: "pipe" });
   let output = "";
-  const collect = async (stream: ReadableStream<Uint8Array>) => {
+  const collect = async (stream: ReadableStream<Uint8Array>, report?: (text: string) => void) => {
     const decoder = new TextDecoder();
-    for await (const chunk of stream) output += decoder.decode(chunk);
-  };
-  const stdout = collect(server.stdout as ReadableStream<Uint8Array>);
-  const stderr = collect(server.stderr as ReadableStream<Uint8Array>);
-  try {
-    for (let attempt = 0; attempt < 150 && !/listening on/.test(output); attempt++) {
-      if (server.exitCode !== null) break;
-      await Bun.sleep(100);
+    for await (const chunk of stream) {
+      const text = decoder.decode(chunk, { stream: reportError !== undefined });
+      output += text;
+      report?.(text);
     }
-    if (!/listening on/.test(output) || !/Serving .+ at /.test(output)) throw Error(`The scratch Kernel did not serve the candidate app.\n${output.trim()}`);
+  };
+  const stdout = collect(server.stdout);
+  const stderr = collect(server.stderr, reportError);
+  const listening = () => /listening on/.test(output);
+  const waitForStart = async (canWait: () => boolean) => {
+    while (canWait() && !listening() && server.exitCode === null) await Bun.sleep(100);
+    return { output, listening: listening() };
+  };
+  return { server, waitForStart, drain: () => Promise.all([stdout, stderr]) };
+}
+
+export async function bootLocalKernel(kernel: KernelProcess) {
+  const { server, waitForStart, drain } = observeLocalKernel({ ...kernel, env: { ...kernel.env, KONAE_KERNEL_PORT: "0" } });
+  try {
+    let attempts = 0;
+    const { output, listening } = await waitForStart(() => attempts++ < 150);
+    if (!listening || !/Serving .+ at /.test(output)) throw Error(`The scratch Kernel did not serve the candidate app.
+${output.trim()}`);
   } finally {
     server.kill();
     await server.exited;
-    await Promise.all([stdout, stderr]);
+    await drain();
   }
 }
 
-export async function importWithLocalKernel(kernel: { binary: string; env: Record<string, string | undefined>; run(args: string[]): Promise<string> }, snapshot: string, confirmation?: string) {
+export async function importWithLocalKernel(kernel: KernelProcess & { run(args: string[]): Promise<string> }, snapshot: string, confirmation?: string) {
   await bootLocalKernel(kernel);
   return kernel.run(["import", snapshot, ...(confirmation ? ["--confirm-schema", confirmation] : [])]);
 }
