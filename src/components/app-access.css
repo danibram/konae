@@ -61,21 +61,11 @@
 .access-checks small { color: var(--ds-muted); font-size: 11px; }
 .access-reveal { display: grid; gap: var(--ds-space-3); }
 
-.publish-signup { padding: 0 34px 19px; }
-.publish-access { display: grid; gap: var(--ds-space-2); margin: 0 34px 19px; padding: var(--ds-space-3); border: 1px solid var(--ds-border); background: var(--ds-subtle); color: var(--ds-text); }
-.publish-access dl { display: grid; gap: var(--ds-space-2); margin: 0; }
-.publish-access dt { color: var(--ds-muted); font: 650 11px/1.3 var(--ds-font); }
-.publish-access dd { margin: 0; font-size: 13px; line-height: 1.45; }
-.publish-access p { margin: 0; font-size: 12px; line-height: 1.5; color: var(--ds-text); }
-.published-invite { margin-bottom: var(--ds-space-2); }
-
 @media (max-width: 720px) {
   .access-view { padding-left: 16px; padding-right: 16px; }
   .access-form-row { grid-template-columns: 1fr; }
   .access-list li { grid-template-columns: 1fr auto; }
   .access-list li small { grid-column: 1 / -1; }
-  .publish-signup { padding-left: 22px; padding-right: 22px; }
-  .publish-access { margin-left: 22px; margin-right: 22px; }
 }
 
 .rules-view > .ui-alert { margin: 0; }
