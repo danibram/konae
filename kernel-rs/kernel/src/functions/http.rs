@@ -86,6 +86,18 @@ impl konae_functions_executor::RequestBody for IngressBody {
     }
 }
 impl IngressBody {
+    fn request_fingerprint_input(
+        &self,
+        method: &str,
+        intake: Option<&super::intake::IntakeEvent>,
+    ) -> Option<(usize, [u8; 32])> {
+        if method == "POST" {
+            intake.and_then(|event| event.request_body_summary()).or_else(|| self.summary())
+        } else {
+            Some((0, Sha256::digest([]).into()))
+        }
+    }
+
     fn channel(complete: bool) -> (tokio::sync::mpsc::Sender<BodyFrame>, Arc<Self>) {
         let (sender, receiver) = tokio::sync::mpsc::channel(2);
         let ingress = Arc::new(Self {
@@ -299,19 +311,9 @@ async fn read_replay_body(body: Body, budget: &Budget) -> Result<(usize, [u8; 32
     .await
     .map_err(|_| executor_failure("deadline_exceeded"))?
     {
-        let chunk = chunk.map_err(|_| {
-            failure(
-                400,
-                "invalid_body",
-                "The function request body could not be read.",
-            )
-        })?;
+        let chunk = chunk.map_err(|_| request_body_failure("invalid_body"))?;
         if length.saturating_add(chunk.len()) > MAX_FUNCTION_BODY_BYTES {
-            return Err(failure(
-                413,
-                "body_too_large",
-                "The function request exceeds 100000000 bytes.",
-            ));
+            return Err(request_body_failure("body_too_large"));
         }
         length += chunk.len();
         digest.update(chunk);
@@ -432,61 +434,47 @@ fn failure(status: u16, code: &str, message: &str) -> Response {
 }
 fn executor_failure(code: &str) -> Response {
     let code = public_executor_code(code);
-    let status = match code {
-        "function.operation-forbidden" | file_resources::DESTINATION_REFUSED => 403,
-        "authentication-required" => 401,
-        file_resources::AFTER_ACTION | file_resources::SAVE_CONFLICT => 409,
-        file_resources::INVALID_INPUT => 400,
-        file_resources::LIMIT => 429,
-        "deadline_exceeded" | "cancelled" => 504,
-        "mutation_outcome_unknown" => 409,
-        "function.runner-unavailable"
-        | file_resources::UNAVAILABLE
-        | "sandbox_unavailable"
-        | "containment_unavailable"
-        | "function.capacity"
-        | "worker_protocol_mismatch"
-        | "queue_full"
-        | "cache_busy" => 503,
-        "worker_failed"
-        | "worker_initialization_failed"
-        | "worker_execution_failed"
-        | "worker_protocol_error"
-        | "invalid_response"
-        | "worker_memory_limit"
-        | "response_too_large"
-        | "pending_work" => 502,
-        _ => 500,
+    let (status, message) = match code {
+        "function.operation-forbidden" => (403, "The function cannot invoke this operation."),
+        "authentication-required" => (401, "authentication-required"),
+        file_resources::AFTER_ACTION => (
+            409,
+            "Complete storage, OCR and document rendering before calling Server Actions in this request.",
+        ),
+        file_resources::SAVE_CONFLICT => (409, "This Files idempotency key already names a different save."),
+        file_resources::DESTINATION_REFUSED => (403, "The app did not authorize this file destination."),
+        file_resources::INVALID_INPUT => (400, "The file name, options or idempotency key are invalid."),
+        file_resources::LIMIT => (429, "The function exceeded its Files limit."),
+        file_resources::UNAVAILABLE => (503, "The function could not access Files."),
+        "sandbox_unavailable" => (503, "The host cannot apply the required OS isolation to function workers."),
+        "worker_protocol_mismatch" => (
+            503,
+            "The Function runner protocol is incompatible. Restart the service with a matching Kernel and runner pair.",
+        ),
+        "deadline_exceeded" | "cancelled" => (504, "The function exceeded its execution budget."),
+        "mutation_outcome_unknown" => (
+            409,
+            "The mutation outcome is unknown. Repeat this request with the same Idempotency-Key.",
+        ),
+        "function.runner-unavailable" | "containment_unavailable" | "function.capacity"
+        | "queue_full" | "cache_busy" => (503, "The function executor is unavailable."),
+        "worker_failed" | "worker_initialization_failed" | "worker_execution_failed"
+        | "worker_protocol_error" | "invalid_response" | "worker_memory_limit"
+        | "response_too_large" | "pending_work" => (502, "The function could not complete."),
+        _ => (500, "The function could not complete."),
     };
-    failure(
-        status,
-        code,
-        match code {
-            "function.operation-forbidden" => "The function cannot invoke this operation.",
-            "authentication-required" => "authentication-required",
-            file_resources::AFTER_ACTION => "Complete storage, OCR and document rendering before calling Server Actions in this request.",
-            file_resources::SAVE_CONFLICT => "This Files idempotency key already names a different save.",
-            file_resources::DESTINATION_REFUSED => "The app did not authorize this file destination.",
-            file_resources::INVALID_INPUT => "The file name, options or idempotency key are invalid.",
-            file_resources::LIMIT => "The function exceeded its Files limit.",
-            file_resources::UNAVAILABLE => "The function could not access Files.",
-            "sandbox_unavailable" => {
-                "The host cannot apply the required OS isolation to function workers."
-            }
-            "worker_protocol_mismatch" => {
-                "The Function runner protocol is incompatible. Restart the service with a matching Kernel and runner pair."
-            }
-            _ => match status {
-                504 => "The function exceeded its execution budget.",
-                503 => "The function executor is unavailable.",
-                409 => {
-                    "The mutation outcome is unknown. Repeat this request with the same Idempotency-Key."
-                }
-                _ => "The function could not complete.",
-            },
-        },
-    )
+    failure(status, code, message)
 }
+fn request_body_failure(code: &str) -> Response {
+    let (status, message) = match code {
+        "body_too_large" => (413, "The function request exceeds 100000000 bytes."),
+        "function.capacity" => (503, "The function request capacity is full."),
+        "invalid_body" => (400, "The function request body could not be read."),
+        _ => (504, "The function exceeded its execution budget."),
+    };
+    failure(status, code, message)
+}
+
 fn public_executor_code(code: &str) -> &str {
     match code {
         "resource_byte_limit" | "resource_message_limit" | "resource_handle_limit" => file_resources::LIMIT,
@@ -591,14 +579,7 @@ fn record(
             ..TraceRecord::default()
         });
     }
-    let outcome = match timed.outcome {
-        FunctionOutcome::Ok => "ok",
-        FunctionOutcome::Refused => "refused",
-        FunctionOutcome::Failed => "failed",
-        FunctionOutcome::DeadlineExceeded => "deadline_exceeded",
-        FunctionOutcome::MutationOutcomeUnknown => "mutation_outcome_unknown",
-        FunctionOutcome::Replayed => "replayed",
-    };
+    let outcome = timed.outcome.name();
     let data_root = state.data_root.clone();
     let deployment_id = deployment.id.clone();
     let local = state.execution_mode.is_test();
@@ -750,6 +731,9 @@ pub(super) async fn invoke(
     let budget = Budget::until(started + state.functions.deadline);
     let _cancel = Cancel(budget.clone());
     let deadline = tokio::time::Instant::from_std(budget.deadline());
+    let preparation_timeout = || {
+        interrupted(&budget, "deadline_exceeded", started, &RunProgress::default())
+    };
     let early_admission = if matches!(trigger, Trigger::Http)
         && !crate::is_private(observed)
         && declaration(observed, request.uri().path())
@@ -789,12 +773,7 @@ pub(super) async fn invoke(
         Ok(held) => held,
         Err(_) if matches!(trigger, Trigger::Cron { manual: false, .. }) => return Ok(skip_cron()),
         Err(_) => {
-            let timed = interrupted(
-                &budget,
-                "deadline_exceeded",
-                started,
-                &RunProgress::default(),
-            );
+            let timed = preparation_timeout();
             return Ok(record(
                 state,
                 observed,
@@ -851,13 +830,8 @@ pub(super) async fn invoke(
             (event.function.clone(), function.clone())
         }
     };
-    let server_digest = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(deployment.server.as_ref().unwrap())
-                .expect("published metadata serializes")
-        )
-    );
+    let server_digest = published_digest(deployment.server.as_ref().unwrap())
+        .expect("published metadata serializes");
     if let Trigger::Cron { id, at, manual: false } = trigger {
         let folder = crate::layout::data(&state.data_root, &deployment.id);
         let name = super::cron::run_name(id);
@@ -896,11 +870,7 @@ pub(super) async fn invoke(
             .and_then(|value| value.parse::<usize>().ok())
             .is_some_and(|length| length > MAX_FUNCTION_BODY_BYTES)
         {
-            return Err(failure(
-                413,
-                "body_too_large",
-                "The function request exceeds 100000000 bytes.",
-            ));
+            return Err(request_body_failure("body_too_large"));
         }
         let headers = [header::ACCEPT, header::CONTENT_TYPE]
             .into_iter()
@@ -1046,18 +1016,8 @@ pub(super) async fn invoke(
     };
     let prepared = tokio::time::timeout_at(deadline, prepare).await;
     let timed = match prepared {
-        Err(_) => interrupted(
-            &budget,
-            "deadline_exceeded",
-            started,
-            &RunProgress::default(),
-        ),
-        Ok(Err(_)) if Instant::now() >= budget.deadline() => interrupted(
-            &budget,
-            "deadline_exceeded",
-            started,
-            &RunProgress::default(),
-        ),
+        Err(_) => preparation_timeout(),
+        Ok(Err(_)) if Instant::now() >= budget.deadline() => preparation_timeout(),
         Ok(Err(response)) => Timed::refusal(response, started.elapsed()),
         Ok(Ok(Prepared::Replay(timed))) => timed,
         Ok(Ok(Prepared::Run(PreparedRun {
@@ -1197,17 +1157,10 @@ pub(super) async fn invoke(
                         return Err(code);
                     }
                     if invocation.is_none() {
-                        let (body_len, body_digest) = if request_method == "POST" {
-                            let Some(summary) = intake.as_ref().and_then(|event| event.request_body_summary())
-                                .or_else(|| action_body.summary()) else {
-                                return Err("worker_protocol_error".into());
-                            };
-                            summary
-                        } else {
-                            (0, Sha256::digest([]).into())
-                        };
+                        let summary = action_body.request_fingerprint_input(&request_method, intake.as_ref())
+                            .ok_or("worker_protocol_error")?;
                         let config = config.take().ok_or("worker_protocol_error")?;
-                        match admit_actions(config, (body_len, body_digest)) {
+                        match admit_actions(config, summary) {
                             Ok(Admission::Replay(error)) => {
                                 let code = error.code.to_owned();
                                 replayed = Some(error);
@@ -1305,16 +1258,10 @@ pub(super) async fn invoke(
                     }
                 });
                 if let Err(code) = ingress {
-                    let (status, message) = match code.as_str() {
-                        "body_too_large" => (413, "The function request exceeds 100000000 bytes."),
-                        "function.capacity" => (503, "The function request capacity is full."),
-                        "invalid_body" => (400, "The function request body could not be read."),
-                        _ => (504, "The function exceeded its execution budget."),
-                    };
                     if let Some(mut invocation) = invocation.take() {
                         let _ = invocation.abort();
                     }
-                    return timed(Completion::failure(failure(status, &code, message), &code, None));
+                    return timed(Completion::failure(request_body_failure(&code), &code, None));
                 }
                 if let Err(error) = &run.output {
                     if invocation.is_none() && replayed.is_none() {
@@ -1322,18 +1269,10 @@ pub(super) async fn invoke(
                     }
                 }
                 if replayed.is_none() && invocation.is_none() {
-                    let (body_len, body_digest) = if request_method == "POST" {
-                        let Some(summary) = body.summary() else {
-                            return Timed::refusal(
-                                executor_failure("worker_protocol_error"),
-                                started.elapsed(),
-                            );
-                        };
-                        summary
-                    } else {
-                        (0, Sha256::digest([]).into())
+                    let Some(summary) = body.request_fingerprint_input(&request_method, None) else {
+                        return Timed::refusal(executor_failure("worker_protocol_error"), started.elapsed());
                     };
-                    match admit_actions(config.take().unwrap(), (body_len, body_digest)) {
+                    match admit_actions(config.take().unwrap(), summary) {
                         Ok(Admission::Replay(error)) => replayed = Some(error),
                         Ok(Admission::Run(value)) => invocation = Some(value),
                         Err(error) => {
@@ -1398,6 +1337,10 @@ static BUNDLE_CACHE: OnceLock<
     Mutex<std::collections::HashMap<String, Arc<std::collections::BTreeMap<String, String>>>>,
 > = OnceLock::new();
 
+fn published_digest(metadata: &super::Published) -> serde_json::Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(metadata)?)))
+}
+
 fn pinned_bundle(
     state: &AppState,
     deployment: &Deployment,
@@ -1411,13 +1354,13 @@ fn pinned_bundle(
         published.hashes.contains_key(name),
         "Missing published bundle hash"
     );
-    let server_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(published)?));
+    let server_digest = published_digest(published)?;
     let version_key = format!("{}:{}:", deployment.id, deployment.artifact_version);
     let cache_key = format!("{version_key}{server_digest}");
     let server = crate::layout::server(&state.data_root, &deployment.id);
     let disk_metadata: crate::functions::Published =
         serde_json::from_slice(&std::fs::read(server.join("manifest.json"))?)?;
-    let disk_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&disk_metadata)?));
+    let disk_digest = published_digest(&disk_metadata)?;
     anyhow::ensure!(
         disk_digest == server_digest,
         "Published server artifact changed"
