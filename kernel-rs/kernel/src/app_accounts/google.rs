@@ -167,10 +167,6 @@ fn random_hex() -> String {
     hex::encode(bytes)
 }
 
-fn digest(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
-}
-
 fn base64url(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
@@ -291,7 +287,7 @@ async fn begin(
         db.execute(
             "INSERT INTO google_flows (state_hash, browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![digest(&flow_state), digest(&browser), deployment.id, origin, nonce, verifier, intent_name, intent_value, now + FLOW_TTL_SECONDS],
+            params![crate::digest(flow_state.as_bytes()), crate::digest(browser.as_bytes()), deployment.id, origin, nonce, verifier, intent_name, intent_value, now + FLOW_TTL_SECONDS],
         )?;
         Ok(())
     })();
@@ -336,7 +332,7 @@ fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &st
         .query_row(
             "SELECT browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at
              FROM google_flows WHERE state_hash = ?1",
-            [digest(flow_state)],
+            [crate::digest(flow_state.as_bytes())],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
         )
         .optional()
@@ -347,10 +343,10 @@ fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &st
     if expires_at <= now || flow_deployment != deployment_id || flow_origin != origin {
         return Err(STALE);
     }
-    if browser.map(digest).as_deref() != Some(browser_hash.as_str()) {
+    if browser.map(|value| crate::digest(value.as_bytes())).as_deref() != Some(browser_hash.as_str()) {
         return Err(OTHER_BROWSER);
     }
-    let taken = db.execute("DELETE FROM google_flows WHERE state_hash = ?1", [digest(flow_state)]).map_err(|_| FAILED)?;
+    let taken = db.execute("DELETE FROM google_flows WHERE state_hash = ?1", [crate::digest(flow_state.as_bytes())]).map_err(|_| FAILED)?;
     if taken != 1 {
         return Err(STALE);
     }

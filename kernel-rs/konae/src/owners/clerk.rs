@@ -2,7 +2,6 @@ use anyhow::{Context, Result, ensure};
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::auth::{AuthSession, AuthUser};
@@ -280,7 +279,7 @@ pub fn exchange(
     tx.execute("DELETE FROM creator_sessions WHERE expires<=?1", [now])?;
     tx.execute(
         "INSERT INTO creator_sessions(hash,owner,expires) VALUES(?1,?2,?3)",
-        params![digest(&token), owner, expires_at],
+        params![kernel::digest(token.as_bytes()), owner, expires_at],
     )?;
     tx.commit()?;
     Ok(AuthSession {
@@ -314,7 +313,7 @@ pub fn authenticate(
     else {
         return Ok(None);
     };
-    let record: Option<(String, String)> = db.query_row("SELECT i.owner,i.subject FROM creator_sessions s JOIN creator_identities i ON i.owner=s.owner WHERE s.hash=?1 AND s.expires>?2 AND i.suspended=0 AND i.provider=?3", params![digest(token), now, format!("clerk:{}", config.issuer)], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+    let record: Option<(String, String)> = db.query_row("SELECT i.owner,i.subject FROM creator_sessions s JOIN creator_identities i ON i.owner=s.owner WHERE s.hash=?1 AND s.expires>?2 AND i.suspended=0 AND i.provider=?3", params![kernel::digest(token.as_bytes()), now, format!("clerk:{}", config.issuer)], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
     Ok(record
         .filter(|(_, subject)| config.beta_subjects.contains(subject))
         .map(|(owner, subject)| user(owner, subject)))
@@ -325,7 +324,7 @@ pub fn revoke(db: &Connection, token: Option<&str>) -> Result<()> {
     if let Some(token) = token.filter(|token| token.len() <= 128) {
         db.execute(
             "DELETE FROM creator_sessions WHERE hash=?1",
-            [digest(token)],
+            [kernel::digest(token.as_bytes())],
         )?;
     }
     Ok(())
@@ -414,9 +413,6 @@ fn revoke_delegations(db: &mut Connection, owner: &str) -> Result<()> {
     Ok(())
 }
 
-fn digest(token: &str) -> String {
-    hex::encode(Sha256::digest(token.as_bytes()))
-}
 fn user(owner: String, subject: String) -> AuthUser {
     AuthUser {
         user_id: owner,

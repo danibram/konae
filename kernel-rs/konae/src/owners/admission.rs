@@ -2,7 +2,6 @@
 use super::*;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
-use sha2::{Digest, Sha256};
 
 const DEFAULT_TTL_SECONDS: i64 = 14 * 24 * 60 * 60;
 const MIN_TTL_SECONDS: i64 = 60 * 60;
@@ -57,7 +56,7 @@ fn install(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 fn hash_code(normalized: &str) -> String {
-    hex::encode(Sha256::digest(format!("{STORED_CODE_HASH_PREFIX}{normalized}").as_bytes()))
+    kernel::digest(format!("{STORED_CODE_HASH_PREFIX}{normalized}").as_bytes())
 }
 
 fn normalize_code(raw: &str) -> Option<String> {
