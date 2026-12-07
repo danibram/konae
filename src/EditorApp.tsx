@@ -489,27 +489,23 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         const baseline = JSON.stringify(projectRef.current);
         const latest = await sources.reload(project.id);
         reloadPending = true;
-        if (!active || !latest.project || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
+        const stillCurrent = () => active && projectRef.current.id === project.id && JSON.stringify(projectRef.current) === baseline;
+        const cancelChangedReload = (draftChanged = false) => {
           sources.cancelReload(project.id);
-          if (active && projectRef.current.id === project.id) {
-            showReloadConflict(latest.revision);
-          }
+          if (active && projectRef.current.id === project.id) showReloadConflict(latest.revision, draftChanged);
+        };
+        if (!latest.project || !stillCurrent()) {
+          cancelChangedReload();
           return;
         }
         const compiled = await compilePreviewSnapshot(latest.project);
-        if (!active || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
-          sources.cancelReload(project.id);
-          if (active && projectRef.current.id === project.id) {
-            showReloadConflict(latest.revision);
-          }
+        if (!stillCurrent()) {
+          cancelChangedReload();
           return;
         }
         const currentRevision = await sources.inspectRevision(project.id);
-        if (!active || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
-          sources.cancelReload(project.id);
-          if (active && projectRef.current.id === project.id) {
-            showReloadConflict(latest.revision, true);
-          }
+        if (!stillCurrent()) {
+          cancelChangedReload(true);
           return;
         }
         if (currentRevision !== latest.revision) {
