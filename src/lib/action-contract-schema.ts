@@ -1,3 +1,4 @@
+import type { NotifyDeclaration, PageBinding } from "../kernel/actions";
 import {
   bool as flag, int, lit as literal, map as mapOf, obj, oneOf as enumeration, opt, str as text, unsafe,
   type Properties, type Schema, type Static, type StaticObject,
@@ -28,7 +29,7 @@ export type JsonSchema = {
 };
 
 const positiveInteger = () => int({ minimum: 1 });
-const ref = <T = unknown>(name: string) => unsafe<T>({ $ref: `#/$defs/${name}` });
+const ref = <T>(name: string, _schema: Schema<T>) => unsafe<T>({ $ref: `#/$defs/${name}` });
 const choice = <const Values extends string[]>(...values: Values) => enumeration(values);
 const oneOf = <const Variants extends Schema[]>(...variants: Variants) => unsafe<Static<Variants[number]>>({ oneOf: variants });
 
@@ -96,7 +97,7 @@ function describeContract() {
       tag: opt(text()),
     })),
     fields: opt(unsafe<Record<string, string>>({ type: "object", minProperties: 1, additionalProperties: text() })),
-    callers: arrayOf(ref<Static<typeof caller>>("caller"), { minItems: 1, maxItems: 3 }),
+    callers: arrayOf(ref("caller", caller), { minItems: 1, maxItems: 3 }),
     declaredCallers: opt(arrayOf(choice("signature", "key", "session"), { minItems: 1, maxItems: 3, uniqueItems: true })),
     onlyDoor: choice("always", "on a private Deployment"),
   });
@@ -125,89 +126,101 @@ function describeContract() {
     closedObject({ source: literal("literal"), value: unsafe<string | number | null>({ type: ["string", "number", "null"] }) }),
   );
 
+  const rows = closedObject({
+    kind: literal("rows"),
+    columns: arrayOf(ref("column", column)),
+    unnamed: arrayOf(closedObject({ expression: text() })),
+  });
+  const changes = closedObject({
+    kind: literal("changes"),
+    fields: unsafe<["changes", "lastInsertId"]>(arrayOf(choice("changes", "lastInsertId"), { minItems: 2, maxItems: 2 })),
+  });
+  const signal = closedObject({ kind: literal("signal"), signal: text() });
+  const queued = closedObject({
+    kind: literal("queued"),
+    fields: unsafe<["callId", "queued"]>(arrayOf(choice("callId", "queued"), { minItems: 2, maxItems: 2 })),
+  });
+
+  // The published schema keeps its original access and notice fields.
+  const action = closedObject({
+    name: text(),
+    kind: choice("query", "mutation", "signal", "call"),
+    access: unsafe<"anonymous" | "authenticated" | "scheduled">(choice("anonymous", "authenticated")),
+    actorBound: flag(),
+    inputs: arrayOf(ref("input", input)),
+    output: oneOf(ref("rows", rows), ref("changes", changes), ref("signal", signal), ref("queued", queued)),
+    signal: opt(closedObject({ name: text(), properties: arrayOf(text()) })),
+    guard: opt(text({ minLength: 1, maxLength: 200 })),
+    notify: opt(unsafe<NotifyDeclaration>(closedObject({
+      to: choice("owner", "actor"),
+      subject: text({ minLength: 1, maxLength: 120 }),
+      body: text({ minLength: 1, maxLength: 2000 }),
+    }))),
+    schedule: opt(oneOf(
+      closedObject({ every: text({ pattern: "^[1-9][0-9]{0,4}[mh]$" }) }),
+      closedObject({ daily: text({ pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }) }),
+    )),
+    call: opt(ref("call", call)),
+    search: opt(closedObject({
+      table: text({ pattern: searchIdentifier }),
+      columns: arrayOf(text({ pattern: searchIdentifier }), { minItems: 1, maxItems: 8, uniqueItems: true }),
+      input: text(),
+    })),
+    thenOf: opt(text()),
+    page: opt(unsafe<PageBinding>({
+      type: "object", additionalProperties: false, required: ["path", "file"],
+      properties: { path: text(), file: text(), list: text() },
+    })),
+    runtime: closedObject({
+      endpoint: text(),
+      tool: text(),
+      sdk: text(),
+      callers: arrayOf(ref("caller", caller)),
+    }),
+    http: opt(ref("http", http)),
+    errors: arrayOf(ref("error", error)),
+    limits: ref("limits", limits),
+    statement: text(),
+    bindings: arrayOf(ref("binding", binding)),
+  });
+
+  const contract = closedObject({
+    $schema: opt(text()),
+    format: literal("konae-action-contract"),
+    version: literal(1),
+    project: opt(closedObject({ id: text(), name: text() })),
+    errors: arrayOf(ref("error", error)),
+    actions: arrayOf(ref("action", action), { maxItems: 50 }),
+    notes: arrayOf(text()),
+  });
+
   return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     title: "Konae Action Contract",
     description: "Every Server Action of one Capsule: inputs, output shape, callers, HTTP binding, errors and limits. Generated from actions.json and schema.sql by src/lib/action-contract.ts.",
-    ...closedObject({
-      $schema: opt(text()),
-      format: literal("konae-action-contract"),
-      version: literal(1),
-      project: opt(closedObject({ id: text(), name: text() })),
-      errors: arrayOf(ref("error")),
-      actions: arrayOf(ref("action"), { maxItems: 50 }),
-      notes: arrayOf(text()),
-    }),
+    ...contract,
     $defs: {
-      action: closedObject({
-        name: text(),
-        kind: choice("query", "mutation", "signal", "call"),
-        access: choice("anonymous", "authenticated"),
-        actorBound: flag(),
-        inputs: arrayOf(ref("input")),
-        output: oneOf(ref("rows"), ref("changes"), ref("signal"), ref("queued")),
-        signal: opt(closedObject({ name: text(), properties: arrayOf(text()) })),
-        guard: opt(text({ minLength: 1, maxLength: 200 })),
-        notify: opt(closedObject({
-          to: choice("owner", "actor"),
-          subject: text({ minLength: 1, maxLength: 120 }),
-          body: text({ minLength: 1, maxLength: 2000 }),
-        })),
-        schedule: opt(oneOf(
-          closedObject({ every: text({ pattern: "^[1-9][0-9]{0,4}[mh]$" }) }),
-          closedObject({ daily: text({ pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }) }),
-        )),
-        call: opt(ref("call")),
-        search: opt(closedObject({
-          table: text({ pattern: searchIdentifier }),
-          columns: arrayOf(text({ pattern: searchIdentifier }), { minItems: 1, maxItems: 8, uniqueItems: true }),
-          input: text(),
-        })),
-        thenOf: opt(text()),
-        page: opt({
-          type: "object", additionalProperties: false, required: ["path", "file"],
-          properties: { path: text(), file: text(), list: text() },
-        }),
-        runtime: closedObject({
-          endpoint: text(),
-          tool: text(),
-          sdk: text(),
-          callers: arrayOf(ref("caller")),
-        }),
-        http: opt(ref("http")),
-        errors: arrayOf(ref("error")),
-        limits: ref("limits"),
-        statement: text(),
-        bindings: arrayOf(ref("binding")),
-      }),
+      action,
       input,
       column,
-      rows: closedObject({
-        kind: literal("rows"),
-        columns: arrayOf(ref("column")),
-        unnamed: arrayOf(closedObject({ expression: text() })),
-      }),
-      changes: closedObject({
-        kind: literal("changes"),
-        fields: arrayOf(choice("changes", "lastInsertId"), { minItems: 2, maxItems: 2 }),
-      }),
-      signal: closedObject({ kind: literal("signal"), signal: text() }),
-      queued: closedObject({
-        kind: literal("queued"),
-        fields: arrayOf(choice("callId", "queued"), { minItems: 2, maxItems: 2 }),
-      }),
+      rows,
+      changes,
+      signal,
+      queued,
       call,
       caller,
       http,
       error,
       limits,
       binding,
-
     },
   };
 }
 
 type ContractDefinitions = ReturnType<typeof describeContract>["$defs"];
+export type ContractOutput = Static<ContractDefinitions["action"]>["output"];
+export type ContractAction = Static<ContractDefinitions["action"]>;
+export type ActionContract = Omit<Static<ReturnType<typeof describeContract>>, "$schema">;
 export type ContractInput = Static<ContractDefinitions["input"]>;
 export type ContractColumn = Static<ContractDefinitions["column"]>;
 export type ContractCall = Static<ContractDefinitions["call"]>;
