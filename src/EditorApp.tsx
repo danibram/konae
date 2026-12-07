@@ -259,6 +259,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const workspaceRef = useRef({ projects, project, deployments, publishing });
   const synchronized = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
   const serverSnapshots = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
+  function recordSavedSnapshot(saved: MiniAppProject) {
+    const snapshot = JSON.stringify(saved);
+    synchronized.current.set(saved.id, snapshot);
+    serverSnapshots.current.set(saved.id, snapshot);
+  }
+
   const conflictedRevision = useRef<number | null>(null);
   const previewBuildVersion = useRef(0);
   const workspaceGeneration = useRef(0);
@@ -447,9 +453,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }, [projects, publishing, sources, saveAttempt]);
 
   const installReloadedSources = (loaded: MiniAppProject, compiled: Awaited<ReturnType<typeof compilePreviewSnapshot>>) => {
-    const snapshot = JSON.stringify(loaded);
-    serverSnapshots.current.set(loaded.id, snapshot);
-    synchronized.current.set(loaded.id, snapshot);
+    recordSavedSnapshot(loaded);
     failedProjects.current.delete(loaded.id);
     failedSave.current = failedProjects.current.size > 0;
     setSaveError("");
@@ -736,8 +740,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     activeProjectSelection.current = loadedProject.id;
     if (fromSourceLoad) {
       setProjects((current) => current.map((item) => item.id === loadedProject.id ? loadedProject : item));
-      synchronized.current.set(loadedProject.id, JSON.stringify(loadedProject));
-      serverSnapshots.current.set(loadedProject.id, JSON.stringify(loadedProject));
+      recordSavedSnapshot(loadedProject);
     }
     setProject(loadedProject);
     void compilePreviewSnapshot(loadedProject).then((compiled) => {
@@ -1594,9 +1597,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           projectRef.current = observed.project;
           setProject(observed.project);
           setPreviewProject(observed.project);
-          const observedSnapshot = JSON.stringify(observed.project);
-          synchronized.current.set(project.id, observedSnapshot);
-          serverSnapshots.current.set(project.id, observedSnapshot);
+          recordSavedSnapshot(observed.project);
           setOperationError(reason);
           message = reason;
         } else if (reconciled === "unknown" || dispositionError) {
@@ -1617,9 +1618,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setStaleRecoveryReview(null);
       try { await agentRef.current.recordDisposition("saved", proposal.files, { revision: observed.revision, project: observed.project }); }
       catch (error) { setOperationError(`Saved sources were read back at revision ${observed.revision}, but the saved lifecycle checkpoint did not receive acknowledgement. Recovery will reconcile it on reopen. ${error instanceof Error ? error.message : String(error)}`); }
-      const snapshot = JSON.stringify(next);
-      synchronized.current.set(project.id, snapshot);
-      serverSnapshots.current.set(project.id, snapshot);
+      recordSavedSnapshot(next);
     }
     const hostApplied = await hostLifecycle.applyProposal(approvedPreview.id, {
       schema: next.files["schema.sql"],
@@ -1946,10 +1945,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             if (sameSharedBase() || (agentPublish && agentRef.current === sharedAgent)) sharedAgent?.adoptSavedBaseline?.(observed.project, observed.revision);
           }
           const releasedProject = { ...project, manifest: record.manifest };
-          const releasedSnapshot = JSON.stringify(releasedProject);
           sources.markPublished(project.id, confirmedSourcesRevision, releasedProject);
-          serverSnapshots.current.set(project.id, releasedSnapshot);
-          synchronized.current.set(project.id, releasedSnapshot);
+          recordSavedSnapshot(releasedProject);
           const original = JSON.stringify(project);
           setProject((current) => current.id === project.id && JSON.stringify(current) === original ? releasedProject : current);
           setProjects((current) => current.map((item) => item.id === project.id && JSON.stringify(item) === original ? releasedProject : item));
@@ -2030,9 +2027,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     try {
       const { project: next, entry } = await createSavedProject(workspaceStorage, sources, projects, name, template, description);
       onWorkspaceNotice("");
-      const snapshot = JSON.stringify(next);
-      serverSnapshots.current.set(next.id, snapshot);
-      synchronized.current.set(next.id, snapshot);
+      recordSavedSnapshot(next);
       setProjects((current) => [...current, next]);
       if (projectSelectionVersion.current !== selection || routeRef.current.screen !== "projects") return;
       arrival.current = entry;
