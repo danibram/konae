@@ -412,17 +412,7 @@ async fn replace_configured(
                 .into_values()
                 .find(|app| &app.id == id)
                 .context("The imported publication remains unavailable.")?;
-            state.functions.retain_prepared(id, prepared);
-            state
-                .deployments
-                .write()
-                .await
-                .insert(published.hostname.clone(), published.clone());
-            http::routes_published(&published);
-            state
-                .functions
-                .release_changed(id, &published.artifact_version)
-                .await;
+            crate::deployments::activate_recovered_build(state, published, prepared).await;
             Ok::<_, anyhow::Error>(())
         }
         .await;
