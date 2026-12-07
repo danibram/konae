@@ -208,12 +208,7 @@ fn validate_definition(definition: &Definition) -> Result<(), Refusal> {
 }
 
 fn valid_fingerprint(value: &str) -> bool {
-    value.strip_prefix("sha256:").is_some_and(|hex| {
-        hex.len() == 64
-            && hex
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    })
+    value.strip_prefix("sha256:").is_some_and(crate::is_lower_sha256)
 }
 
 fn validate_statement(statement: &str) -> Result<(), &'static str> {

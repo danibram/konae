@@ -163,10 +163,7 @@ fn ingress_messages_per_minute() -> u32 {
 }
 
 pub(super) fn valid_token(token: &str) -> bool {
-    token.len() == 64
-        && token
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    crate::is_lower_sha256(token)
 }
 
 fn poll_seconds() -> u64 {

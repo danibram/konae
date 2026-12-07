@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use anyhow::ensure;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
-use std::{collections::{HashMap, HashSet}, io::Read, path::Path, time::Duration};
+use std::{collections::{HashMap, HashSet}, io::{self, Read, Write}, path::Path, time::Duration};
 
 pub fn vacuum_into(source: &Path, target: &Path) -> Result<()> {
     let connection = Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -45,16 +45,28 @@ pub fn list_files(root: &Path) -> Result<Vec<ManifestFile>> {
 }
 
 pub fn checksum_file(path: &Path) -> Result<(u64, String)> {
-    let mut file = std::fs::File::open(path)?;
+    checksum_copy(std::fs::File::open(path)?, io::sink())
+}
+
+pub fn copy_file_with_checksum(source: &Path, target: &Path) -> Result<(u64, String)> {
+    let source = std::fs::File::open(source)?;
+    let mut target = std::fs::File::create(target)?;
+    let measured = checksum_copy(source, &mut target)?;
+    target.sync_all()?;
+    Ok(measured)
+}
+
+fn checksum_copy(mut input: impl Read, mut output: impl Write) -> Result<(u64, String)> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut size = 0u64;
     loop {
-        let read = file.read(&mut buffer)?;
+        let read = input.read(&mut buffer)?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
+        output.write_all(&buffer[..read])?;
         size += read as u64;
     }
     Ok((size, hex::encode(hasher.finalize())))

@@ -128,11 +128,7 @@ pub fn check_manifest(manifest: &Manifest, files: &file_store::FileLimits) -> Re
             content.size
         );
         ensure!(
-            content.sha256.len() == 64
-                && content
-                    .sha256
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            crate::is_lower_sha256(&content.sha256),
             "The {} component has no valid SHA-256 in the manifest.",
             content.name
         );
@@ -819,7 +815,7 @@ impl ImportFiles<'_> {
             ensure!(files::file_owner(file).is_some(), "Function file {id} has no owner.");
             for (field, value) in [("functionSaveKey", save_key), ("functionSaveFingerprint", save_fingerprint)] {
                 let hex = value.and_then(Value::as_str)
-                    .filter(|value| value.len() == 64 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+                    .filter(|value| crate::is_lower_sha256(value))
                     .with_context(|| format!("Function file {id} has invalid save metadata."))?;
                 restored[field] = json!(hex);
             }
@@ -1275,23 +1271,9 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
 }
 
 fn copy_verified(source: &Path, target: &Path, content: &Content) -> Result<()> {
-    let mut input = std::fs::File::open(source)?;
-    let mut output = std::fs::File::create(target)?;
-    let mut hasher = sha2::Sha256::default();
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut size = 0u64;
-    loop {
-        let read = input.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        sha2::Digest::update(&mut hasher, &buffer[..read]);
-        output.write_all(&buffer[..read])?;
-        size += read as u64;
-    }
-    output.sync_all()?;
+    let (size, sha256) = konae_backup::copy_file_with_checksum(source, target)?;
     ensure!(
-        size == content.size && hex::encode(sha2::Digest::finalize(hasher)) == content.sha256,
+        size == content.size && sha256 == content.sha256,
         "The {} component does not match the SHA-256 in the manifest.",
         content.name
     );
