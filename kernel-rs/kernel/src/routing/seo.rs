@@ -205,19 +205,9 @@ pub fn page_params_html(html: &[u8], params: &serde_json::Value) -> Vec<u8> {
 }
 
 fn remove_head_tag(html: &mut String, element: &str, key: &str, value: &str) {
-    let boundary = head_end(html);
-    let head = html[..boundary].to_ascii_lowercase();
-    let marker = format!("<{element}");
-    let mut cursor = 0;
-    while let Some(offset) = head[cursor..].find(&marker) {
-        let start = cursor + offset;
-        let Some(end) = head[start..].find('>').map(|end| start + end) else { return };
-        let matches = attribute(&html[start..=end], key).is_some_and(|actual| actual.eq_ignore_ascii_case(value));
-        cursor = end + 1;
-        if matches {
-            html.replace_range(start..cursor, "");
-            return;
-        }
+    let head = &html[..head_end(html)];
+    if let Some(span) = find_head_tag(head, &head.to_ascii_lowercase(), element, key, value) {
+        html.replace_range(span, "");
     }
 }
 
@@ -394,43 +384,18 @@ pub fn title(html: &[u8]) -> Option<String> {
 }
 
 fn title_span(html: &str) -> Option<(usize, usize)> {
-    let (head_start, head_end) = head_range(html);
-    let mut cursor = head_start;
-    let (open, close) = loop {
-        let tag = next_tag(html, cursor)?;
-        cursor = tag.end;
-        if tag.start >= head_end { return None }
-        if tag.comment { continue }
-        if !tag.closing && matches!(tag.name.as_str(), "script" | "style") {
-            cursor = raw_text_end(html, tag.end, &tag.name).unwrap_or(head_end).min(head_end);
-            continue;
-        }
-        if !tag.closing && tag.name == "title" {
-            let lower = html[tag.end..].to_ascii_lowercase();
-            let close = tag.end + lower.find("</title")?;
-            break (tag.end, close)
-        }
-    };
-    Some((open, close))
+    let (start, end) = head_range(html);
+    let tag = document_tags(html, start, end).find(|tag| !tag.closing && tag.name == "title")?;
+    let close = html[tag.end..].to_ascii_lowercase().find("</title")?;
+    Some((tag.end, tag.end + close))
 }
 
 pub fn description(html: &[u8]) -> String {
     let text = String::from_utf8_lossy(html);
     let head = head_content(&text);
-    let lower = head.to_ascii_lowercase();
-    let mut cursor = 0;
-    while let Some(offset) = lower[cursor..].find("<meta") {
-        let start = cursor + offset;
-        let Some(end) = lower[start..].find('>').map(|end| start + end) else {
-            break;
-        };
-        let tag = &head[start..=end];
-        if attribute(tag, "name").is_some_and(|value| value.eq_ignore_ascii_case("description")) {
-            return attribute(tag, "content").unwrap_or_default();
-        }
-        cursor = end + 1;
-    }
-    String::new()
+    find_head_tag(head, &head.to_ascii_lowercase(), "meta", "name", "description")
+        .and_then(|span| attribute(&head[span], "content"))
+        .unwrap_or_default()
 }
 
 fn head_content(html: &str) -> &str {
@@ -470,17 +435,25 @@ fn raw_text_end(html: &str, from: usize, name: &str) -> Option<usize> {
     Some(start + html[start..].find('>')? + 1)
 }
 
+fn document_tags(html: &str, mut cursor: usize, end: usize) -> impl Iterator<Item = HtmlTag> + '_ {
+    std::iter::from_fn(move || {
+        while let Some(tag) = next_tag(html, cursor).filter(|tag| tag.start < end) {
+            cursor = tag.end;
+            if tag.comment { continue }
+            if !tag.closing && matches!(tag.name.as_str(), "script" | "style") {
+                cursor = raw_text_end(html, cursor, &tag.name).unwrap_or(end).min(end);
+                continue;
+            }
+            return Some(tag);
+        }
+        None
+    })
+}
+
 fn head_range(html: &str) -> (usize, usize) {
-    let mut cursor = 0;
     let mut start = 0;
     let mut found = false;
-    while let Some(tag) = next_tag(html, cursor) {
-        cursor = tag.end;
-        if tag.comment { continue }
-        if !tag.closing && matches!(tag.name.as_str(), "script" | "style") {
-            cursor = raw_text_end(html, tag.end, &tag.name).unwrap_or(html.len());
-            continue;
-        }
+    for tag in document_tags(html, 0, html.len()) {
         if !found && !tag.closing && tag.name == "head" {
             start = tag.end;
             found = true;
@@ -635,21 +608,20 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 }
 
 fn has_value(head: &str, element: &str, name: &str, value: &str) -> bool {
+    find_head_tag(head, head, element, name, value).is_some()
+}
+
+fn find_head_tag(html: &str, lowercase: &str, element: &str, name: &str, value: &str) -> Option<std::ops::Range<usize>> {
     let marker = format!("<{element}");
     let mut cursor = 0;
-    while let Some(offset) = head[cursor..].find(&marker) {
+    while let Some(offset) = lowercase[cursor..].find(&marker) {
         let start = cursor + offset;
-        let Some(end) = head[start..].find('>').map(|end| start + end) else {
-            return false;
-        };
-        if attribute(&head[start..=end], name)
-            .is_some_and(|actual| actual.eq_ignore_ascii_case(value))
-        {
-            return true;
+        cursor = start + lowercase[start..].find('>')? + 1;
+        if attribute(&html[start..cursor], name).is_some_and(|actual| actual.eq_ignore_ascii_case(value)) {
+            return Some(start..cursor);
         }
-        cursor = end + 1;
     }
-    false
+    None
 }
 
 #[cfg(test)]
