@@ -474,20 +474,11 @@ export class MiniAppRuntimeHost {
       ? quoteIdentifier(options.sortColumn)
       : null;
     const order = sortColumn ? ` ORDER BY ${sortColumn} ${options.sortDirection === "DESC" ? "DESC" : "ASC"}` : "";
-    const statement = db.prepare(
-      `SELECT rowid AS __konae_rowid, * FROM ${quotedTable}${order} LIMIT ? OFFSET ?`,
-    );
     const rows: DatabasePage["rows"] = [];
-    try {
-      statement.bind([pageSize, page * pageSize]);
-      while (statement.step()) {
-        const record = statement.getAsObject();
-        const rowId = record.__konae_rowid ?? null;
-        delete record.__konae_rowid;
-        rows.push({ rowId, values: record });
-      }
-    } finally {
-      statement.free();
+    for (const record of queryRows(db, `SELECT rowid AS __konae_rowid, * FROM ${quotedTable}${order} LIMIT ? OFFSET ?`, [pageSize, page * pageSize])) {
+      const rowId = record.__konae_rowid ?? null;
+      delete record.__konae_rowid;
+      rows.push({ rowId, values: record });
     }
     const totalRows = Number(db.exec(`SELECT COUNT(*) FROM ${quotedTable}`)[0]?.values[0]?.[0] ?? 0);
     return { columns, rows, totalRows, page, pageSize };
@@ -612,21 +603,13 @@ export class MiniAppRuntimeHost {
     const { sql, params } = this.parseSqlPayload(payload, "query");
     const db = await this.dbPromise;
     this.assertSingleRuntimeStatement(db, sql);
-    const statement = db.prepare(sql);
-    try {
-      statement.bind(params);
-      const rows: Record<string, SqlValue>[] = [];
-      while (statement.step()) {
-        rows.push(statement.getAsObject());
-        if (rows.length > runtimeLimits.resultRows) {
-          throw new Error(queryResultTooLarge);
-        }
-      }
-      assertRuntimeResultWithinLimits(rows);
-      return rows;
-    } finally {
-      statement.free();
+    const rows: Record<string, SqlValue>[] = [];
+    for (const row of queryRows(db, sql, params)) {
+      rows.push(row);
+      if (rows.length > runtimeLimits.resultRows) throw new Error(queryResultTooLarge);
     }
+    assertRuntimeResultWithinLimits(rows);
+    return rows;
   }
 
   private async invokeAction(payload: unknown) {
@@ -896,6 +879,16 @@ export class MiniAppRuntimeHost {
 
 const badFileVisibility = "File visibility must be private or public.";
 const notFileUploader = "Only the person who uploaded this file may change or delete it.";
+
+function* queryRows(db: Database, sql: string, params: SqlValue[]) {
+  const statement = db.prepare(sql);
+  try {
+    statement.bind(params);
+    while (statement.step()) yield statement.getAsObject();
+  } finally {
+    statement.free();
+  }
+}
 
 function requireFileId(payload: unknown): string {
   const id = (payload as { fileId?: unknown } | null)?.fileId;
