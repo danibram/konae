@@ -7,7 +7,7 @@ import { sourceFilesFrom, type SourceFiles } from "../src/lib/source-files";
 
 export type SourceTree = SourceFiles & { directories: string[] };
 
-export async function readSourceTree(directory: string, declared?: SourceFiles["encodings"]): Promise<SourceTree> {
+export async function readSourceTree(directory: string, declared?: SourceFiles["encodings"], { includeAll = false } = {}): Promise<SourceTree> {
   const directories: string[] = [];
   const files: [string, Uint8Array][] = [];
   await visit("");
@@ -15,7 +15,7 @@ export async function readSourceTree(directory: string, declared?: SourceFiles["
 
   async function visit(prefix: string) {
     for (const entry of await readdir(path.join(directory, prefix), { withFileTypes: true })) {
-      if (skippedName(entry.name)) continue;
+      if (!includeAll && skippedName(entry.name)) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory()) {
         directories.push(relative);
