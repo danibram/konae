@@ -467,17 +467,7 @@ pub(super) fn declared_source(active: &Deployment, id: &str) -> Result<(Source, 
 }
 
 pub(super) async fn current_deployment(state: &AppState, deployment: &Deployment) -> Result<Deployment> {
-    state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|current| {
-            current.id == deployment.id
-                && current.project_id == deployment.project_id
-                && current.artifact_version == deployment.artifact_version
-        })
-        .cloned()
+    crate::deployments::deployment_at_release(state, deployment).await
         .context("File intake caller did not resolve the current app Deployment.")
 }
 
