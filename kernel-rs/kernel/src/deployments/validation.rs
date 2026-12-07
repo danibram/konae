@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState, DeployInput, SignupPolicy, database_path,
-    find_project_deployment, initialize_database, safe_relative_path,
+    artifact, find_project_deployment, initialize_database,
 };
 
 pub async fn validate_release(state: &AppState, input: &DeployInput, against: Option<&Path>) -> Result<crate::schema_change::Change> {
@@ -110,36 +110,15 @@ fn validate_release_inner(
     if let Some(initial_package) = input.initial_package.as_ref() {
         crate::modules::validate_state(&initial_package.manifest.modules).map_err(anyhow::Error::new)?;
     }
-    anyhow::ensure!(
-        input.artifact.version == 1
-            && input.artifact.entrypoint == "index.html"
-            && input.artifact.files.contains_key("index.html"),
-        "Invalid Build Artifact."
-    );
+    artifact::check_entry(&input.artifact)?;
     anyhow::ensure!(
         ["public", "private"].contains(&input.visibility.as_str()),
         "Invalid visibility."
     );
-    anyhow::ensure!(
-        input.artifact.files.len() <= 1000,
-        "Artifact has too many files."
-    );
-    for path in input.artifact.files.keys() {
-        anyhow::ensure!(
-            safe_relative_path(path)
-                && !path.starts_with("_konae/")
-                && !path.starts_with("oauth/")
-                && !path.starts_with(".well-known/")
-                && path != "mcp"
-                && path != "server" && !path.starts_with("server/")
-                && path != "functions" && !path.starts_with("functions/")
-                && (path != crate::app_data::search::FILE || !input.project.files.contains_key(path))
-                && (path != "crons.json" || !input.project.files.contains_key("crons.json"))
-                && (path != crate::files::DECLARATION_FILE || !input.project.files.contains_key(path)),
-            "Invalid or reserved artifact path."
-        );
-    }
-    let artifact_files = crate::artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
+    artifact::check_paths(&input.artifact, &input.project.files, |path| {
+        path.starts_with("_konae/") || matches!(path.split('/').next(), Some("server" | "functions"))
+    })?;
+    let artifact_files = artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
     let destinations = input.project.files.get(crate::files::DECLARATION_FILE).map(String::as_str);
     let uses_files = destinations.is_some() || crate::modules::artifact_uses_files(artifact_files.values().map(Vec::as_slice))
         || crate::modules::sources_use_files(input.project.files.values().map(String::as_bytes))

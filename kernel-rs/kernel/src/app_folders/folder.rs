@@ -99,10 +99,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         record.actions.clone()
     } else { source_actions().await };
     let program = crate::action_shape::read(&actions)?;
-    for (name, action) in &program.actions {
-        let Some(file) = action.page.as_ref().and_then(|page| page.get("file")).and_then(Value::as_str) else { continue };
-        ensure!(dist.contains_key(file), "Action {name} names {file} as its page file, but the Build Artifact does not contain it.");
-    }
+    crate::artifact::check_page_files(&program, &dist).map_err(|refusal| anyhow::Error::msg(refusal.message))?;
     let schema = if !actions_enabled {
         String::new()
     } else if candidate_sources || rebuilt || (released.is_none() && stored.is_none()) {

@@ -9,7 +9,7 @@ use axum::{
 use base64::Engine;
 use serde_json::Value;
 
-use crate::BuildArtifact;
+use crate::{ActionProgram, BuildArtifact, refusal::{Refusal, refuse}};
 
 pub const ROUTING_MESSAGE: &str = "Routing must be \"pages\" or \"spa\".";
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +35,44 @@ pub fn check_routing(manifest: &Value) -> Result<(), String> {
 
 pub fn routing(manifest: &Value) -> Routing {
     Routing::parse(manifest).unwrap_or(Routing::Pages)
+}
+
+pub(crate) fn check_entry(artifact: &BuildArtifact) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        artifact.version == 1 && artifact.entrypoint == "index.html" && artifact.files.contains_key("index.html"),
+        "Invalid Build Artifact."
+    );
+    Ok(())
+}
+
+pub(crate) fn check_paths(artifact: &BuildArtifact, sources: &HashMap<String, String>, reserved: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    anyhow::ensure!(artifact.files.len() <= 1000, "Artifact has too many files.");
+    for path in artifact.files.keys() {
+        anyhow::ensure!(
+            crate::safe_relative_path(path)
+                && !reserved(path)
+                && !path.starts_with("oauth/")
+                && !path.starts_with(".well-known/")
+                && path != "mcp"
+                && (path != crate::app_data::search::FILE || !sources.contains_key(path))
+                && (path != "crons.json" || !sources.contains_key(path))
+                && (path != crate::files::DECLARATION_FILE || !sources.contains_key(path)),
+            "Invalid or reserved artifact path."
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn check_page_files<T>(program: &ActionProgram, files: &HashMap<String, T>) -> Result<(), Refusal> {
+    for (name, action) in &program.actions {
+        let Some(file) = action.page.as_ref().and_then(|page| page.get("file")).and_then(Value::as_str) else { continue };
+        if !files.contains_key(file) {
+            return Err(refuse("page.file-missing", format!(
+                "Action {name} names {file} as its page file, but the Build Artifact does not contain it."
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn decode(artifact: &BuildArtifact) -> Result<HashMap<String, Vec<u8>>, String> {

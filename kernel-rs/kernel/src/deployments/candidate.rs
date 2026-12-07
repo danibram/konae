@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     ActionProgram, DeployInput, Deployment, ProjectInput, Settings, SignupPolicy,
-    default_sign_in_methods, folder, is_private, now_ms, refusal, runtime,
+    artifact, default_sign_in_methods, folder, is_private, now_ms, runtime,
     sign_in_methods_from_input, sources,
 };
 
@@ -70,23 +70,8 @@ pub(super) fn prepare_candidate(
         .cloned()
         .unwrap_or_else(|| r#"{"version":1,"actions":{}}"#.to_owned());
     let program = validated.program;
-    for (name, action) in &program.actions {
-        let Some(file) = action
-            .page
-            .as_ref()
-            .and_then(|page| page.get("file"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        if !input.artifact.files.contains_key(file) {
-            return refused(&refusal::refuse(
-                "page.file-missing",
-                format!(
-                    "Action {name} names {file} as its page file, but the Build Artifact does not contain it."
-                ),
-            ));
-        }
+    if let Err(refusal) = artifact::check_page_files(&program, &input.artifact.files) {
+        return refused(&refusal);
     }
     if !runtime::valid_app_id(&input.project.id) {
         return failed(FailureKind::Invalid, "Invalid project ID.");
