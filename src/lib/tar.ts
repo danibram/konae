@@ -1,3 +1,5 @@
+import { isRelativePath } from "./relative-path";
+
 export type TarEntry = {
   path: string;
   contents: string | Uint8Array;
@@ -23,8 +25,7 @@ export function createTar(entries: readonly TarEntry[]): Uint8Array {
 
 export function normalizeArchivePath(value: string): string {
   const path = value.replaceAll("\\", "/");
-  const parts = path.split("/");
-  if (!path || /[\0-\x1f]/.test(path) || path.startsWith("/") || /^[A-Za-z]:/.test(path) || parts.some((part) => !part || part === "." || part === "..")) {
+  if (!isRelativePath(path) || /[\0-\x1f]/.test(path) || /^[A-Za-z]:/.test(path)) {
     throw new Error(`Invalid archive path: ${value}`);
   }
   return path;

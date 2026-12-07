@@ -13,7 +13,7 @@ export function sourcePathHeld(path: string): boolean {
     && !edgeSpace.test(path)
     && !control.test(path)
     && !path.includes("\\")
-    && path.split("/").every((part) => part !== "" && !part.startsWith(".") && part !== "node_modules");
+    && path.split("/").every((part) => part !== "" && !skippedName(part));
 }
 
 export function skippedName(name: string): boolean {

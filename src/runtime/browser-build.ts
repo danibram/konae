@@ -1,6 +1,6 @@
 import { assetDataUrl } from "./asset-data-url";
 import { encodeBase64 } from "../lib/bytes";
-import { functionsForBuild, validateFunctions, validateServerArtifact, validateFunctionSources, FUNCTIONS_ABI, type ServerArtifact } from "../kernel/functions";
+import { functionsForBuild, validateFunctions, validateServerArtifact, FUNCTIONS_ABI, type ServerArtifact } from "../kernel/functions";
 import { refusal } from "../kernel/refusal";
 import * as esbuild from "esbuild-wasm";
 import wasmUrl from "esbuild-wasm/esbuild.wasm?url";
@@ -20,10 +20,6 @@ let initialized: Promise<void> | undefined;
 export async function buildProjectInBrowser(project: MiniAppProject): Promise<BuildArtifact> {
   requireStandardRecipe(project);
   const { functions: manifest, context } = functionsForBuild(project.files, project.modules);
-  if (manifest) {
-    validateFunctionSources(manifest, project.files);
-    validateFunctions(manifest, context);
-  }
   const files = textFiles(project);
   const runtime = renderFunctionClientRuntime(hostedRuntime, manifest);
   const artifact = await assembleStaticArtifact({

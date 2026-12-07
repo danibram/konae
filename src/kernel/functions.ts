@@ -1,5 +1,5 @@
 import { refusal } from "./refusal";
-import { checksum } from "../mcp/client";
+import { sha256Hex } from "../lib/bytes";
 import { parse as parseEsm } from "@babel/parser";
 import functionContract from "../../kernel-rs/kernel/src/function-operations.json" with { type: "json" };
 
@@ -15,9 +15,6 @@ export type FunctionsManifest = { version: 1; functions: Record<string, Function
 export type ServerArtifact = { version: 1; abi: typeof FUNCTIONS_ABI; manifest: FunctionsManifest; bundles: Record<string, string> };
 export type FunctionsContext = { files: Iterable<string>; modules?: Record<string, { on?: boolean }>; actions?: Record<string, unknown>; staticPaths?: string[] };
 
-function functionsContract(refuse: (code: Parameters<typeof refusal>[0], message: string) => Error = (code, message) => Object.assign(new Error(message), { code }), parseBundle: typeof parseEsm, operationsByName: typeof operationContract) {
-  const FUNCTIONS_ABI = "konae-functions/1";
-  const refusal = refuse;
 function bundleAstNode(value: unknown): value is { type: string; [key: string]: unknown } {
   return value !== null && typeof value === "object" && !Array.isArray(value) && typeof (value as { type?: unknown }).type === "string";
 }
@@ -53,7 +50,7 @@ function bundleExportedHandle(value: unknown): boolean {
 function* astNodes(source: string, bundle: boolean) {
   let program: unknown;
   try {
-    program = parseBundle(source, bundle
+    program = parseEsm(source, bundle
       ? { sourceType: "module", createImportExpressions: true }
       : { sourceType: "unambiguous", plugins: ["typescript", "jsx"], createImportExpressions: true }).program;
   } catch {
@@ -118,10 +115,10 @@ function sourceImports(source: string) {
   return { unsupported, specifiers: [...new Set([...imports, ...requires])].sort(byteOrder) };
 }
 
-function nodeModuleFromSource(source: string): string | undefined {
+export function nodeModuleFromSource(source: string): string | undefined {
   return sourceImports(source).unsupported;
 }
-function validateFunctionSources(manifest: FunctionsManifest, files: Record<string, string>): void {
+export function validateFunctionSources(manifest: FunctionsManifest, files: Record<string, string>): void {
   const visited = new Set<string>();
   const pending = Object.values(manifest.functions).map((fn) => fn.entry).sort(byteOrder);
   while (pending.length) {
@@ -167,11 +164,11 @@ function functionPathsOverlap(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 function isOperation(name: string): name is FunctionOperation {
-  return Object.hasOwn(operationsByName, name);
+  return Object.hasOwn(operationContract, name);
 }
 function checkOperation(operation: string, name: string, access: FunctionDefinition["access"], methods: FunctionDefinition["methods"]): FunctionOperation {
   if (!isOperation(operation)) throw refusal("function.operation-unknown", `Function ${name} names unknown operation ${operation}.`);
-  const contract = operationsByName[operation];
+  const contract = operationContract[operation];
   const trigger = access === "scheduled" ? (contract.triggers.includes("intake") ? "intake" : "scheduled") : "http";
   if (!contract.triggers.includes(trigger)) {
     throw refusal("function.operation-trigger", `Function ${name} cannot use operation ${operation} with the ${trigger} trigger.`);
@@ -223,7 +220,7 @@ function invalidClient(name: string) {
   return refusal("function.client-invalid", `Function ${name} client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205.`);
 }
 
-function parseFunctions(source: string): FunctionsManifest {
+export function parseFunctions(source: string): FunctionsManifest {
   let value: unknown;
   try { value = JSON.parse(source); } catch { value = null; }
   if (!object(value) || value.version !== 1 || !object(value.functions)) throw refusal("function.invalid", "functions.json must be a JSON object with version 1 and a functions object.");
@@ -312,7 +309,7 @@ function readCrons(value: unknown, manifest: FunctionsManifest | undefined): Rec
   }));
 }
 
-function parseFunctionSources(functions: string | undefined, crons: string | undefined): FunctionsManifest | undefined {
+export function parseFunctionSources(functions: string | undefined, crons: string | undefined): FunctionsManifest | undefined {
   const manifest = functions === undefined ? undefined : parseFunctions(functions);
   if (crons !== undefined) {
     let parsed: unknown;
@@ -336,7 +333,7 @@ function parseServerManifest(value: unknown): FunctionsManifest {
   return manifest;
 }
 
-function withCronModules(
+export function withCronModules(
   manifest: FunctionsManifest | undefined,
   modules: Record<string, { on: boolean; [option: string]: unknown }> | undefined,
   actions: Record<string, unknown>,
@@ -353,18 +350,18 @@ function withCronModules(
   };
 }
 
-function functionsForBuild(
-  files: Record<string, string>,
-  modules?: Record<string, { on: boolean; [option: string]: unknown }>,
-  actionsSource = files["actions.json"],
-  paths = Object.keys(files),
-) {
+export function functionsForBuild(files: Record<string, string>, modules?: Record<string, { on: boolean; [option: string]: unknown }>) {
   const functions = parseFunctionSources(files["functions.json"], files["crons.json"]);
-  const actions = JSON.parse(actionsSource ?? '{"actions":{}}').actions ?? {};
-  return { functions, context: { files: paths, modules: withCronModules(functions, modules, actions), actions } };
+  const actions = JSON.parse(files["actions.json"] ?? '{"actions":{}}').actions ?? {};
+  const context = { files: Object.keys(files), modules: withCronModules(functions, modules, actions), actions };
+  if (functions) {
+    validateFunctionSources(functions, files);
+    validateFunctions(functions, context);
+  }
+  return { functions, context };
 }
 
-function validateFunctions(manifest: FunctionsManifest, context: FunctionsContext): void {
+export function validateFunctions(manifest: FunctionsManifest, context: FunctionsContext): void {
   const entries = Object.entries(manifest.functions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const files = new Set(context.files);
   for (const [name, fn] of entries) if (!files.has(fn.entry)) throw refusal("function.entry-missing", `Function ${name} entry ${fn.entry} is missing from the app sources.`);
@@ -375,7 +372,7 @@ function validateFunctions(manifest: FunctionsManifest, context: FunctionsContex
   }
   for (const [name, fn] of entries) {
     for (const operation of fn.operations ?? []) {
-      const required = operationsByName[checkOperation(operation, name, fn.access, fn.methods)].module;
+      const required = operationContract[checkOperation(operation, name, fn.access, fn.methods)].module;
       if (context.modules?.[required]?.on !== true) throw refusal("module.requires", `Module functions requires ${required}, which is off. Turn ${required} on first.`);
     }
   }
@@ -408,7 +405,7 @@ function validateFunctions(manifest: FunctionsManifest, context: FunctionsContex
   }
 }
 
-function validateServerArtifact(manifest: FunctionsManifest | undefined, input: unknown): ServerArtifact | undefined {
+export function validateServerArtifact(manifest: FunctionsManifest | undefined, input: unknown): ServerArtifact | undefined {
   if (input === undefined || input === null) {
     if (manifest && Object.keys(manifest.functions).length) throw refusal("function.artifact-missing", "Declared functions require a Server Artifact.");
     return undefined;
@@ -442,7 +439,7 @@ function validateServerArtifact(manifest: FunctionsManifest | undefined, input: 
   return { version: 1, abi: FUNCTIONS_ABI, manifest, bundles };
 }
 
-function serverManifestText(manifest: FunctionsManifest, hashes: Record<string, string>): string {
+export function serverManifestText(manifest: FunctionsManifest, hashes: Record<string, string>): string {
   const ordered = <T>(entries: Record<string, T>) => Object.fromEntries(
     Object.keys(entries).sort(byteOrder).map(key => [key, entries[key]]),
   );
@@ -477,28 +474,15 @@ function serverManifestText(manifest: FunctionsManifest, hashes: Record<string, 
   return JSON.stringify({ version: 1, abi: FUNCTIONS_ABI, manifest: declarations, hashes: orderedHashes }, null, 2);
 }
 
-async function serverEntries(artifact: ServerArtifact, hash: (bundle: string) => string | Promise<string>) {
+export async function serverFolderEntries(artifact: ServerArtifact): Promise<{ path: string; contents: string }[]> {
+  validateServerArtifact(artifact.manifest, artifact);
+  const encoder = new TextEncoder();
   const bundles = Object.entries(artifact.bundles);
-  const hashes = Object.fromEntries(await Promise.all(bundles.map(async ([name, bundle]) => [name, await hash(bundle)])));
+  const hashes = Object.fromEntries(await Promise.all(bundles.map(async ([name, bundle]) => [name, await sha256Hex(encoder.encode(bundle))])));
   return [
     { path: "server/manifest.json", contents: serverManifestText(artifact.manifest, hashes) },
     ...bundles.map(([name, contents]) => ({ path: `server/${name}.mjs`, contents })),
   ];
-}
-
-  return { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources, functionsForBuild, serverEntries };
-}
-
-const { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources, functionsForBuild, serverEntries } = functionsContract(refusal, parseEsm, operationContract);
-export { parseFunctions, parseFunctionSources, withCronModules, validateFunctions, serverManifestText, validateServerArtifact, nodeModuleFromSource, validateFunctionSources, functionsForBuild };
-
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-export async function serverFolderEntries(artifact: ServerArtifact): Promise<{ path: string; contents: string }[]> {
-  validateServerArtifact(artifact.manifest, artifact);
-  return serverEntries(artifact, bundle => checksum(new TextEncoder().encode(bundle)));
 }
 
 function readServerFolder(files: Record<string, Uint8Array>) {
@@ -527,7 +511,7 @@ async function checkServerFolder(files: Record<string, Uint8Array>) {
   const names = Object.keys(artifact.bundles);
   const declared = published.hashes;
   if (!object(declared) || Object.keys(declared).length !== names.length) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
-  const hashes = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await checksum(files[`${name}.mjs`])] as const)));
+  const hashes = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await sha256Hex(files[`${name}.mjs`])] as const)));
   if (names.some((name) => declared[name] !== hashes[name])) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
   return { ...folder, hashes };
 }
@@ -544,9 +528,4 @@ export async function canonicalServerOutput(files: Record<string, Uint8Array>, f
   const artifact = validateServerArtifact(functions, folder?.artifact);
   if (!artifact || !folder) return;
   return { artifact, manifest: serverManifestText(artifact.manifest, folder.hashes) };
-}
-
-export function functionsBuildSupport(): string {
-  return `const parseEsm = createRequire(import.meta.url)('./babel-parser.cjs').parse;
-const { functionsForBuild, validateFunctions, validateServerArtifact, validateFunctionSources, serverEntries } = (${functionsContract.toString()})(undefined, parseEsm, ${JSON.stringify(operationContract)});`;
 }

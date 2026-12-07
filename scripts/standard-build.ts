@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { serverFolderEntries, validateFunctions, type FunctionsManifest } from "../src/kernel/functions";
+import { functionsForBuild, serverFolderEntries, validateFunctions, type FunctionsManifest } from "../src/kernel/functions";
 import { generateActionContract } from "../src/lib/action-contract";
 import { ACTION_TYPES_FILE, renderActionTypes, renderFunctionContextTypes } from "../src/lib/action-types";
 import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientRuntime, renderFunctionClientTypes } from "../src/lib/function-client";
@@ -13,7 +13,6 @@ import { checkSourceFiles } from "../src/lib/source-rules";
 import type { appEntry, assembleStaticArtifact } from "../src/lib/static-artifact.js";
 import type { checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck } from "../src/lib/typecheck-app.mjs";
 import { commitBuildGeneration } from "./build-generation";
-import { buildDeclarations } from "./build-outputs";
 import { folderBuildCandidate } from "./folder-build-candidate";
 import { settingsDigest } from "./settings-digest";
 import { readSourceTree, type SourceTree } from "./source-tree";
@@ -152,9 +151,10 @@ export async function runGeneratedBuild(root: string, options: {
   const settings: AppSettings = JSON.parse(await readFile(path.join(root, "konae.json"), "utf8"));
   const source = await readSourceTree(path.join(root, "app"), settings.sourceEncodings);
   checkSourceFiles(source);
-  const { functions, context } = buildDeclarations(source, settings);
+  const files = textFiles(source);
+  const { functions, context } = functionsForBuild(files, settings.modules);
   const pageRuntime = renderFunctionClientRuntime(runtime, functions);
-  const sdk = pageRuntime !== runtime || sdkRequired(context.modules, textFiles(source), settings.visibility);
+  const sdk = pageRuntime !== runtime || sdkRequired(context.modules, files, settings.visibility);
   const direct = pagesOnly || privateOutput;
   const work = direct ? root : await mkdtemp(path.join(tmpdir(), "konae-generated-build-"));
   try {
@@ -178,7 +178,7 @@ export async function runGeneratedBuild(root: string, options: {
       await writeBuildEntries(root, entries);
     } else {
       const { candidateDigest } = await folderBuildCandidate(root, source, settings);
-      await writeBuildTypes(root, textFiles(source), functions);
+      await writeBuildTypes(root, files, functions);
       await commitBuildGeneration(root, entries, {
         candidateDigest, mode: development ? "development" : "production", ...(configDigest ? { configDigest } : {}),
         ...(externalInputs ? { externalInputs: true } : {}),

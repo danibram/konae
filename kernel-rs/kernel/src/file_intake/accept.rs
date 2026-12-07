@@ -780,11 +780,8 @@ pub fn normalize_relative_path(path: &str) -> Result<String> {
             && !path.bytes().any(|byte| byte.is_ascii_control()),
         "File intake path must be a normalized relative path of at most 1024 bytes."
     );
-    let parts = path.split('/').collect::<Vec<_>>();
     ensure!(
-        parts
-            .iter()
-            .all(|part| !part.is_empty() && *part != "." && *part != ".."),
+        crate::safe_relative_path(path),
         "File intake path must not contain empty, '.' or '..' components."
     );
     Ok(path.to_owned())

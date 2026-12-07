@@ -46,7 +46,7 @@ pub fn validate_action(name: &str, action: &ActionDefinition) -> Result<(), crat
     if params.iter().collect::<HashSet<_>>().len() != params.len() || params.len() != inputs.len() || params.iter().any(|param| !inputs.contains(param)) {
         return Err(crate::refusal::refuse("page.bindings", format!("Action {name} declares page parameters that do not match its input bindings.")));
     }
-    if !safe_file(file) { return Err(invalid()) }
+    if !crate::safe_relative_path(file) { return Err(invalid()) }
     if let Some(list) = record.get("list") {
         if !list.as_str().is_some_and(crate::action_shape::dotted_name) {
             return Err(crate::refusal::refuse("page.list-invalid", format!("Action {name} has an invalid page list. Name an anonymous query with no input bindings.")));
@@ -126,8 +126,4 @@ fn selected_columns(statement: &str) -> Option<HashSet<String>> {
         start = end + 1;
     }
     Some(columns)
-}
-
-fn safe_file(file: &str) -> bool {
-    !file.is_empty() && !file.starts_with('/') && !file.contains('\\') && file.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }

@@ -441,7 +441,7 @@ fn check_option(module: &str, description: &Value, key: &str, value: &Value) -> 
         Some("enum") => option["values"].as_array().into_iter().flatten().any(|candidate| candidate == value),
         Some("signup-policy") => value.is_null() || (matches!(value["mode"].as_str(), Some("open" | "invitation" | "closed" | "allowlist")) && value["allowlist"].as_array().is_some_and(|items| items.iter().all(Value::is_string))),
         Some("sign-in-methods") => value.as_array().is_some_and(|items| items.len() == 1 && items[0] == "password" || items.len() == 2 && items[0] == "password" && items[1] == "google"),
-        Some("path") => value.is_null() || value.as_str().is_some_and(|path| !path.is_empty() && !path.starts_with('/') && !path.contains('\\') && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")),
+        Some("path") => value.is_null() || value.as_str().is_some_and(crate::safe_relative_path),
         _ => false,
     };
     if !valid {
