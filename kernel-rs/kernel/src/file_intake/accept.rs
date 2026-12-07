@@ -498,10 +498,7 @@ pub(super) async fn accept(
     let staging = state.data_root.join("transfers");
     tokio::fs::create_dir_all(&staging).await?;
     let frozen_path = staging.join(format!(".intake-{}", uuid::Uuid::new_v4()));
-    let open_path = frozen_path.clone();
-    let (_frozen, file) = tokio::task::spawn_blocking(move || TemporaryFile::create(open_path))
-        .await??;
-    let mut target = tokio::fs::File::from_std(file);
+    let (_frozen, mut target) = TemporaryFile::create_async(frozen_path.clone()).await?;
     let mut source_file = tokio::fs::File::open(staged_bytes)
         .await?
         .take(metadata.len().saturating_add(1));

@@ -24,13 +24,7 @@ pub(crate) fn managed() -> bool {
 
 pub(crate) fn open(root: &Path) -> Result<Connection> {
     let dir = root.join("builds");
-    let mut directory = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        directory.mode(0o700);
-    }
-    directory.recursive(true).create(&dir)?;
+    kernel::private_dir_builder().recursive(true).create(&dir)?;
     let db = Connection::open(dir.join("jobs.sqlite"))?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.pragma_update(None, "foreign_keys", true)?;

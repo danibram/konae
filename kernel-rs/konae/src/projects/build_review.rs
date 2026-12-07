@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
@@ -169,7 +168,7 @@ struct Directory(PathBuf);
 impl Directory {
     fn create() -> Result<Self> {
         let path = PathBuf::from("/tmp").join(format!("konae-review-{}", Uuid::new_v4().simple()));
-        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        kernel::private_dir_builder().create(&path)?;
         Ok(Self(path))
     }
 }
@@ -280,8 +279,7 @@ async fn open_review(state: &Konae, owner: &Owner, args: &Value) -> Result<Value
     url.set_fragment(None);
     let expires = valid_until.min(now_ms() + LIFETIME_MS);
     let root = Directory::create()?;
-    std::fs::DirBuilder::new()
-        .mode(0o700)
+    kernel::private_dir_builder()
         .create(root.0.join("cache"))?;
     let input = payload(input, published.as_ref());
     let path = root.0.join("input.json");
