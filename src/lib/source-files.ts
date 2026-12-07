@@ -25,6 +25,11 @@ export function sourceFilesFrom(entries: Iterable<readonly [ProjectFile, Uint8Ar
   return Object.keys(encodings).length ? { files, encodings } : { files };
 }
 
+export function changedSourcePaths(base: SourceFiles, next: SourceFiles, priorityPaths: readonly ProjectFile[] = []) {
+  const paths = new Set([...priorityPaths, ...Object.keys(base.files), ...Object.keys(next.files)]);
+  return [...paths].filter(path => base.files[path] !== next.files[path] || base.encodings?.[path] !== next.encodings?.[path]);
+}
+
 export function isEncoded(source: SourceFiles, path: ProjectFile): boolean {
   return source.encodings?.[path] === "base64" && Object.hasOwn(source.files, path);
 }
