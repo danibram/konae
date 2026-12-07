@@ -2,6 +2,7 @@ use super::*;
 use super::runtime::*;
 use super::transfers::{ADMIN_CHUNK, ADMIN_MCP_BODY_BYTES, MAX_TRANSFER, transfer, transfer_call, transfer_path};
 use rusqlite::params;
+use kernel::{CookieSameSite, http_only_cookie};
 
 mod audit;
 mod builds;
@@ -1580,11 +1581,7 @@ async fn owner_clerk(State(state): State<Konae>, request: Request) -> Response {
         Ok(session) => session,
         Err(_) => return error(StatusCode::UNAUTHORIZED, "Sign-in failed or this account has not been admitted to the beta."),
     };
-    let cookie_name = owner_cookie_name(&state);
-    let secure = if cookie_name.starts_with("__Host-") { "; Secure" } else { "" };
-    let mut response = Json(json!({"result":{"user":session.user,"expiresAt":session.expires_at}})).into_response();
-    response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&format!("{cookie_name}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600{secure}", session.token)).unwrap());
-    kernel::security::no_store(response)
+    owner_cookie_response(&state, session, 3600)
 }
 
 pub(super) async fn owner_login(State(state): State<Konae>, request: Request) -> Response {
@@ -1707,24 +1704,12 @@ async fn claim_for_first_owner(state: &Konae, user_id: &str) {
 
 
 pub(super) fn owner_session_response(state: &Konae, session: auth::AuthSession) -> Response {
-    let cookie_name = owner_cookie_name(state);
-    let secure = if cookie_name.starts_with("__Host-") {
-        "; Secure"
-    } else {
-        ""
-    };
-    let mut response =
-        Json(json!({"result":{"user":session.user,"expiresAt":session.expires_at}}))
-            .into_response();
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        HeaderValue::from_str(&format!(
-            "{cookie_name}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800{secure}",
-            session.token
-        ))
-        .unwrap(),
-    );
-    kernel::security::no_store(response)
+    owner_cookie_response(state, session, 604800)
+}
+
+fn owner_cookie_response(state: &Konae, session: auth::AuthSession, max_age: i64) -> Response {
+    let cookie = http_only_cookie(owner_cookie_name(state), &session.token, max_age, CookieSameSite::Strict).unwrap();
+    kernel::accounts::session_response(session, cookie)
 }
 
 async fn owner_logout(State(state): State<Konae>, headers: HeaderMap) -> Response {
@@ -1742,11 +1727,10 @@ async fn owner_logout(State(state): State<Konae>, headers: HeaderMap) -> Respons
     if let Ok(auth) = super::owners::creator_store(&state) {
         let _ = auth.logout(cookie_value(&headers, cookie_name).as_deref());
     }
-    let secure = if cookie_name.starts_with("__Host-") { "; Secure" } else { "" };
     let mut response = Json(json!({"result":{"ok":true}})).into_response();
-    response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&format!(
-        "{cookie_name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}"
-    )).unwrap());
+    response.headers_mut().insert(
+        header::SET_COOKIE, http_only_cookie(cookie_name, "", 0, CookieSameSite::Strict).unwrap(),
+    );
     kernel::security::no_store(response)
 }
 

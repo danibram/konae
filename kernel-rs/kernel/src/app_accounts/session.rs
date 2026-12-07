@@ -212,8 +212,18 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Respon
 
 pub fn cleared_app_cookie(state: &AppState, deployment_id: &str, headers: &HeaderMap) -> HeaderValue {
     let name = app_cookie_name(state, deployment_id, headers);
-    HeaderValue::from_str(&format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}", cookie_secure(&name)))
-        .unwrap()
+    http_only_cookie(&name, "", 0, CookieSameSite::Lax).unwrap()
+}
+
+pub enum CookieSameSite { Lax, Strict }
+
+pub fn http_only_cookie(
+    name: &str, value: &str, max_age: i64, same_site: CookieSameSite,
+) -> Result<HeaderValue, header::InvalidHeaderValue> {
+    let same_site = match same_site { CookieSameSite::Lax => "Lax", CookieSameSite::Strict => "Strict" };
+    HeaderValue::from_str(&format!(
+        "{name}={value}; Path=/; HttpOnly; SameSite={same_site}; Max-Age={max_age}{}", cookie_secure(name)
+    ))
 }
 
 pub fn cookie_secure(name: &str) -> &'static str {
