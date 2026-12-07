@@ -207,12 +207,7 @@ pub fn validate_consumers(
             )
         })?;
         validate_consumer_action(&consumer.id, name, action)?;
-        let allowed = action
-            .bindings
-            .iter()
-            .filter(|binding| binding.source == "input")
-            .filter_map(|binding| binding.key.as_deref())
-            .collect::<std::collections::HashSet<_>>();
+        let allowed = action.input_keys().collect::<std::collections::HashSet<_>>();
         let input = consumer
             .input
             .as_object()
@@ -230,11 +225,7 @@ pub fn validate_consumers(
             "File intake consumer {} input has an undeclared action field.",
             consumer.id
         );
-        for binding in action
-            .bindings
-            .iter()
-            .filter(|binding| binding.source == "input")
-        {
+        for binding in action.inputs() {
             if let Some(key) = binding.key.as_deref() {
                 let supplied_by_version =
                     matches!(key, "versionId" | "sourceId" | "path" | "sha256" | "size");

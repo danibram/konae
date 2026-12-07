@@ -260,12 +260,7 @@ fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
     let action: crate::actions::ActionDefinition = serde_json::from_str(&saved_action)
         .context("The accepted file intake action cannot be read.")?;
     super::accept::validate_consumer_action(&consumer_id, &action_name, &action)?;
-    let accepted = action
-        .bindings
-        .iter()
-        .filter(|binding| binding.source == "input")
-        .filter_map(|binding| binding.key.as_deref())
-        .collect::<std::collections::HashSet<_>>();
+    let accepted = action.input_keys().collect::<std::collections::HashSet<_>>();
     input
         .as_object_mut()
         .expect("validated object")
