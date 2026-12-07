@@ -193,12 +193,9 @@
         headers: input.headers,
         body,
       });
-      const context = {
-        actor: Object.freeze({ userId: input.actor || null }),
-        actions: Object.freeze({
-          call: async (name, args = {}) => call(capability, 'action', { name, input: args }),
-        }),
-      };
+      const context = actionContext(input.actor, {
+        call: async (name, args = {}) => call(capability, 'action', { name, input: args }),
+      }, value => Object.freeze(value));
       attachModuleClients(context, input.operations, streamClass,
         (operation, args) => call(capability, operation, args),
         handle => resource(capability, handle, 64 * 1024),
@@ -206,11 +203,7 @@
         (handle, bytes) => writeResource(capability, handle, bytes));
       try {
         const response = await handler(request, context);
-        if (!(response instanceof responseClass)) reject('invalid_response');
-        const headers = [...response.headers];
-        let headerBytes = 0;
-        for (const [name, value] of headers) headerBytes += encode(name).byteLength + encode(value).byteLength;
-        if (headers.length > 128 || headerBytes > 16384) reject('response_too_large');
+        const headers = responseHeaders(response, responseClass, text => encode(text).byteLength, reject);
         const chunks = [];
         let total = 0;
         if (response.body) {
