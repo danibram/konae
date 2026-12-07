@@ -204,3 +204,20 @@ pub async fn read_s3_bytes(s3: &S3Client, bucket: &str, key: &str) -> Result<Vec
     let object = s3.get_object().bucket(bucket).key(key).send().await?;
     Ok(object.body.collect().await?.into_bytes().to_vec())
 }
+
+pub fn s3_status<E>(error: &aws_sdk_s3::error::SdkError<E>) -> Option<u16> {
+    Some(error.raw_response()?.status().as_u16())
+}
+
+pub(crate) async fn read_bounded_s3_body(
+    mut body: ByteStream, limit: usize, limit_exceeded: impl FnOnce() -> anyhow::Error,
+) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.try_next().await? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(limit_exceeded());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
