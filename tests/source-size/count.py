@@ -16,10 +16,13 @@ EXCLUDED_PATHS = {"vendor", "target", "node_modules", "dist", "fixtures", "test-
 EXCLUDED_ROOTS = {"spikes", "docs", "tests", ".bb", ".claude", ".codex", ".cursor", ".github", ".worktrees"}
 GENERATED = {
     "examples/site/pages/es/index.html",
+    "kernel-rs/kernel/src/modules.json",
+    "kernel-rs/konae/src/project-templates.json",
     "kernel-rs/konae/src/sdk-guide.json",
     "src/runtime/sqlite/sql-wasm.mjs",
 }
 EXAMPLE_CHECKS = {"examples/product-fit/smoke.ts", "examples/replay-support.ts"}
+SHARED_FIXTURES = {"kernel-rs/kernel/src/build-identity-case.json"}
 
 def is_source(name):
     path = PurePosixPath(name)
@@ -27,7 +30,7 @@ def is_source(name):
         return False
     if name.startswith(("examples/probes/", "kernel-rs/functions-runner-wasm/measure/")):
         return False
-    if name in EXAMPLE_CHECKS or (name.startswith("examples/showcase/") and path.name in {"replay.ts", "replay-all.ts"}):
+    if name in EXAMPLE_CHECKS | SHARED_FIXTURES or (name.startswith("examples/showcase/") and path.name in {"replay.ts", "replay-all.ts"}):
         return False
     if path.name == "package-lock.json" or (path.suffix == ".py" and path.name.startswith("test_")):
         return False
