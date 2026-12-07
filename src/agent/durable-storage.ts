@@ -208,34 +208,26 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
           const checkpoint = draft ? await prepareAtomicCheckpoint(options, draft, uploadedBlobs) : undefined;
           const exactBody = JSON.stringify({ requestId, expectedSeq: prepared.seq, generation, writes: [prepared.writes], ...(checkpoint ? { checkpoint } : {}) });
           let receipt: NativeReceipt;
-          try { receipt = await sendCommit(exactBody, requestId); }
-          catch (failure) {
-            if (failure instanceof HttpFailure && failure.status === 422) {
-              acknowledge();
-              return { stored, refused: new Error(refusalMessage(failure)) };
-            }
-            if (failure instanceof HttpFailure && failure.status < 500) {
-              await closeView();
-              throw failure;
-            }
-            try { receipt = await readReceipt(requestId); }
-            catch (missing) {
-              if (!(missing instanceof MissingReceipt)) {
-                await closeView();
-                throw missing;
+          for (let attempt = 0; ; attempt += 1) {
+            try {
+              receipt = await sendCommit(exactBody, requestId);
+              break;
+            } catch (failure) {
+              if (failure instanceof HttpFailure && failure.status === 422) {
+                acknowledge();
+                return { stored, refused: new Error(refusalMessage(failure)) };
               }
-              try { receipt = await sendCommit(exactBody, requestId); }
-              catch (retryFailure) {
-                if (retryFailure instanceof HttpFailure && retryFailure.status === 422) {
-                  acknowledge();
-                  return { stored, refused: new Error(refusalMessage(retryFailure)) };
-                }
-                if (retryFailure instanceof HttpFailure && retryFailure.status < 500) {
-                  await closeView();
-                  throw retryFailure;
-                }
-                try { receipt = await readReceipt(requestId); }
-                catch { await closeView(); throw retryFailure; }
+              if (failure instanceof HttpFailure && failure.status < 500) {
+                await closeView();
+                throw failure;
+              }
+              try {
+                receipt = await readReceipt(requestId);
+                break;
+              } catch (readFailure) {
+                if (attempt === 0 && readFailure instanceof MissingReceipt) continue;
+                await closeView();
+                throw attempt === 0 ? readFailure : failure;
               }
             }
           }
