@@ -197,16 +197,10 @@ pub async fn reconcile_ftps_uploads(
         if !has_journal(&db)? {
             return Ok(());
         }
-        let mut statement = db.prepare("SELECT upload_id,file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending' ORDER BY upload_id")?;
-        statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+        crate::query_rows(&db,
+            "SELECT upload_id,file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending' ORDER BY upload_id",
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+        )?
     };
     if pending.is_empty() {
         return Ok(());
