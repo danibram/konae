@@ -3,7 +3,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { defineExtension, defineTool, hook, Harness, createRegistry, GenerationTask, ToolTask, ToolResultEntry, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { MiniAppProject } from "../lib/types";
 import type { AgentExecution } from "../mcp/client";
-import { textFiles, type SourceFiles } from "../lib/source-files";
+import { changedSourcePaths, textFiles, type SourceFiles } from "../lib/source-files";
 import { materializeScratch } from "./apply";
 import { buildSystemPrompt } from "./system-prompt";
 import { createDurableModels, durableModelFor, modelsWithConfiguredModel } from "./durable-models";
@@ -110,10 +110,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
   };
   const proposal = () => {
     const candidate = candidateSnapshot();
-    const paths = new Set([...workspace.changedFiles(), ...Object.keys(currentProject.files), ...Object.keys(candidate.files)]);
-    const changedFiles = [...paths].filter((path) =>
-      currentProject.files[path] !== candidate.files[path] || currentProject.encodings?.[path] !== candidate.encodings[path]);
-    return { ...candidate, changedFiles };
+    return { ...candidate, changedFiles: changedSourcePaths(currentProject, candidate, workspace.changedFiles()) };
   };
   const validator = createCapsuleValidator(options.loadSql);
   const hooks: CapsuleToolHooks = {
