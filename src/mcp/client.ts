@@ -9,6 +9,10 @@ export { checksum, decodeBase64, encodeBase64 };
 export type Transfer = { transferId: string; size: number; sha256: string; chunkBytes: number };
 export type AgentExecution = { projectId: string; conversationId: string; executorId: string; generation: number; callId: string; observesCallId?: string };
 
+export function observeAgentCall({ projectId, conversationId, executorId, generation, callId }: AgentExecution): AgentExecution {
+  return { projectId, conversationId, executorId, generation, callId: crypto.randomUUID(), observesCallId: callId };
+}
+
 export type McpRefusal = { code: string; message: string; hint?: RefusalHint };
 
 export function readMcpRefusal(value: unknown): McpRefusal | undefined {

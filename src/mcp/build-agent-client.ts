@@ -1,6 +1,6 @@
 import type { DurableEffectReceipt } from "../agent/durable-storage";
 import { lookupProjectBuild } from "./project-build";
-import { McpClient, platformMcp, type AgentExecution } from "./client";
+import { McpClient, observeAgentCall, platformMcp, type AgentExecution } from "./client";
 
 export function buildAgentClient(execution: AgentExecution, assertCurrent: () => Promise<void>): McpClient {
   return new class extends McpClient {
@@ -31,10 +31,7 @@ export async function observeBuildEffect(projectId: string, conversationId: stri
   const client = {
     async call(name: string, args: object, signal?: AbortSignal) {
       if (observed) return platformMcp.call(name, args, signal);
-      const readback = await platformMcp.callForAgent(name, args, {
-        projectId, conversationId, executorId: effect.executorId, generation: effect.generation,
-        observesCallId: effect.callId, callId: crypto.randomUUID(),
-      }, signal);
+      const readback = await platformMcp.callForAgent(name, args, observeAgentCall({ ...effect, projectId, conversationId }), signal);
       observed = true;
       return readback;
     },
