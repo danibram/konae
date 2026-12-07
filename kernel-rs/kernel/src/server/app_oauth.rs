@@ -16,7 +16,6 @@ use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::oauth_protocol::{self, valid_redirect, valid_verifier};
 use crate::{AppState, Deployment, auth::AuthUser, deployment_for, error, modules, own_page::escape};
@@ -162,10 +161,6 @@ fn now() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64
-}
-
-fn hash(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
 }
 
 fn random(prefix: &str) -> anyhow::Result<String> {
@@ -475,7 +470,7 @@ async fn consent(
         form.request.resource.clone(),
         requested.join(" "),
     );
-    let hash_code = hash(&code);
+    let hash_code = crate::digest(code.as_bytes());
     let inserted = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         let _write_guard = write_guard;
         let db = open_store(&path)?;
@@ -546,7 +541,7 @@ async fn token(
     let store_guard = crate::named_lock(&state, "app-oauth-store", true).await;
     let path = store_path(&state);
     let identity_path = crate::layout::identity(&state.data_root, &deployment.id);
-    let code_hash = hash(&form.code);
+    let code_hash = crate::digest(form.code.as_bytes());
     let current_tools = crate::server::runtime::published_mcp_tools(&deployment)
         .iter()
         .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
@@ -557,7 +552,7 @@ async fn token(
         form.redirect_uri.clone(),
         form.resource.clone(),
     );
-    let access_hash = hash(&access);
+    let access_hash = crate::digest(access.as_bytes());
     let verification = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(String, String)>> {
         let _release = release;
         let _identity = identity;
@@ -608,7 +603,7 @@ async fn revoke(
         Err(failure) => return oauth_store_failure("revocation client lookup", &failure),
     }
     let guard = crate::named_lock(&state, "app-oauth-store", true).await;
-    let token_hash = hash(&form.token);
+    let token_hash = crate::digest(form.token.as_bytes());
     let app_id = deployment.id;
     let client_id = form.client_id;
     let written = tokio::spawn(async move {
@@ -660,7 +655,7 @@ pub async fn authenticate(
         crate::named_lock(state, &format!("identity:{}", deployment.id), false).await;
     let store_guard = crate::named_lock(state, "app-oauth-store", false).await;
     let path = store_path(state);
-    let token_hash = hash(token);
+    let token_hash = crate::digest(token.as_bytes());
     let app_id = deployment.id.clone();
     let db_result = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<(String,String,String)>> {
         let _store_guard = store_guard;
