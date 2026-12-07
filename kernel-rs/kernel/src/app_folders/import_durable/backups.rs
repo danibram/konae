@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use rusqlite::{OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::{fs, path::Path};
 
 use crate::{AppState, DatabaseBackup, app_recovery::StorageConfig, layout};
@@ -11,7 +11,7 @@ pub(crate) struct DurableBackup {
     pub package: String,
 }
 
-fn decode(app: String, id: String, json: String, package: String) -> Result<DurableBackup> {
+fn decode((app, id, json, package): BackupFields) -> Result<DurableBackup> {
     ensure!(
         crate::runtime::valid_app_id(&app) && uuid::Uuid::parse_str(&id).is_ok(),
         "Invalid durable app backup identity."
@@ -28,52 +28,37 @@ fn decode(app: String, id: String, json: String, package: String) -> Result<Dura
     })
 }
 
+type BackupFields = (String, String, String, String);
+
+fn fields(row: &Row<'_>) -> rusqlite::Result<BackupFields> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+}
+
+fn read_backups<T: Default>(path: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    let db = crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let result = if crate::table_exists(&db, "installation_app_import_backups")? {
+        read(&db)?
+    } else {
+        T::default()
+    };
+    db.verified_read(result)
+}
+
 pub(crate) fn catalogue(root: &Path) -> Result<Vec<DurableBackup>> {
     let path = crate::installation::database::path(root);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let db =
-        crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if !crate::table_exists(&db, "installation_app_import_backups")? {
-        db.verify_read()?;
-        return Ok(Vec::new());
-    }
     let sql = "SELECT app_id, backup_id, record, package FROM installation_app_import_backups ORDER BY app_id, backup_id";
-    let rows = crate::query_rows(&db, sql, [], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?, row.get::<_, String>(3)?))
-    })?;
-    db.verify_read()?;
-    rows.into_iter()
-        .map(|row| decode(row.0, row.1, row.2, row.3))
-        .collect()
+    let rows = read_backups(&path, |db| Ok(crate::query_rows(db, sql, [], fields)?))?;
+    rows.into_iter().map(decode).collect()
 }
 
 pub(crate) fn reference(root: &Path, app: &str, id: &str) -> Result<Option<DurableBackup>> {
-    let db = crate::installation::database::open_with_flags(
-        crate::installation::database::path(root),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    if !crate::table_exists(&db, "installation_app_import_backups")? {
-        db.verify_read()?;
-        return Ok(None);
-    }
-    let row = db
-        .query_row(
-            "SELECT app_id, backup_id, record, package FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2",
-            params![app, id],
-            |row| Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            )),
-        )
-        .optional()?;
-    db.verify_read()?;
-    row.map(|row| decode(row.0, row.1, row.2, row.3))
-        .transpose()
+    let sql = "SELECT app_id, backup_id, record, package FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2";
+    read_backups(&crate::installation::database::path(root), |db| {
+        Ok(db.query_row(sql, params![app, id], fields).optional()?)
+    })?.map(decode).transpose()
 }
 
 pub(crate) async fn prepare_for_copy(

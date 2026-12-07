@@ -225,6 +225,11 @@ impl ProtectedConnection {
         Ok(())
     }
 
+    pub(crate) fn verified_read<T>(&self, result: T) -> Result<T> {
+        self.verify_read()?;
+        Ok(result)
+    }
+
     pub fn verify_read(&self) -> Result<()> {
         let mut apps = Vec::new();
         if let Some(guard) = self.guard.as_ref() {
