@@ -314,6 +314,19 @@ fn raw_response(body: String) -> Response {
     response
 }
 
+fn serialized_response(value: &impl Serialize) -> Response {
+    match serde_json::to_string(value) {
+        Ok(body) => raw_response(body),
+        Err(error) => internal(error),
+    }
+}
+
+fn decode_stored_json(payload: String, column: usize) -> rusqlite::Result<Box<RawValue>> {
+    RawValue::from_string(payload).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
+    })
+}
+
 fn query_rows<T>(
     db: &Connection,
     sql: &str,
@@ -1230,36 +1243,22 @@ async fn batches(
         );
     }
     let after = page.after.unwrap_or(0);
-    let mut statement=match db.prepare("SELECT DISTINCT r.seq FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0 AND r.seq>?4 ORDER BY r.seq LIMIT ?5"){Ok(v)=>v,Err(e)=>return internal(e)};
-    let sequences = match statement.query_map(
-        params![conversation, owner, project, after, limit as i64],
-        |r| r.get::<_, i64>(0),
+    let sequences = match query_rows(&db,
+        "SELECT DISTINCT r.seq FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0 AND r.seq>?4 ORDER BY r.seq LIMIT ?5",
+        params![conversation, owner, project, after, limit as i64], |row| row.get::<_, i64>(0),
     ) {
-        Ok(v) => match v.collect::<rusqlite::Result<Vec<_>>>() {
-            Ok(v) => v,
-            Err(e) => return internal(e),
-        },
-        Err(e) => return internal(e),
+        Ok(values) => values,
+        Err(error) => return internal(error),
     };
     let mut grouped: Vec<NativeBatchResponse> = Vec::new();
     let mut page_bytes = 128usize;
     for sequence in sequences {
-        let mut q=match db.prepare("SELECT payload FROM conversation_records WHERE conversation=?1 AND seq=?2 ORDER BY ordinal"){Ok(v)=>v,Err(e)=>return internal(e)};
-        let writes = match q.query_map(params![conversation, sequence], |r| {
-            let payload: String = r.get(0)?;
-            RawValue::from_string(payload).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    0,
-                    rusqlite::types::Type::Text,
-                    Box::new(e),
-                )
-            })
-        }) {
-            Ok(v) => match v.collect::<rusqlite::Result<Vec<_>>>() {
-                Ok(v) => v,
-                Err(e) => return internal(e),
-            },
-            Err(e) => return internal(e),
+        let writes = match query_rows(&db,
+            "SELECT payload FROM conversation_records WHERE conversation=?1 AND seq=?2 ORDER BY ordinal",
+            params![conversation, sequence], |row| decode_stored_json(row.get(0)?, 0),
+        ) {
+            Ok(values) => values,
+            Err(error) => return internal(error),
         };
         let batch = NativeBatchResponse { sequence, writes };
         if let Some(max_bytes) = max_bytes {
@@ -1281,13 +1280,7 @@ async fn batches(
         };
         if has_more { Some(last.sequence) } else { None }
     } else { None };
-    match serde_json::to_string(&NativeBatchesResponse {
-        batches: grouped,
-        next_cursor,
-    }) {
-        Ok(body) => raw_response(body),
-        Err(error) => internal(error),
-    }
+    serialized_response(&NativeBatchesResponse { batches: grouped, next_cursor })
 }
 
 async fn receipt(
@@ -1452,10 +1445,7 @@ async fn checkpoints(
     }
     let single = query.latest.unwrap_or(false) || query.checkpoint_id.is_some();
     let items = match query_rows(&db, "SELECT p.checkpoint_id,p.seq,p.payload,p.created_at FROM conversation_checkpoints p JOIN conversations c ON c.id=p.conversation WHERE p.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND (?4 IS NULL OR p.checkpoint_id=?4) ORDER BY p.seq DESC,p.checkpoint_id DESC LIMIT CASE WHEN ?5 THEN 1 ELSE 50 END", params![conversation, owner, project, query.checkpoint_id.as_deref(), single], |r| {
-        let payload: String = r.get(2)?;
-        let payload = RawValue::from_string(payload).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
-        })?;
+        let payload = decode_stored_json(r.get(2)?, 2)?;
         Ok(Item {
             checkpoint_id: r.get(0)?,
             sequence: r.get(1)?,
@@ -1466,10 +1456,7 @@ async fn checkpoints(
         Ok(values) => values,
         Err(error) => return internal(error),
     };
-    match serde_json::to_string(&Page { items }) {
-        Ok(body) => raw_response(body),
-        Err(e) => internal(e),
-    }
+    serialized_response(&Page { items })
 }
 
 fn is_digest(value: &str) -> bool {
@@ -1583,20 +1570,12 @@ async fn download(
     let Some((format, pi, registry, title, project_id)) = record else {
         return fail(StatusCode::NOT_FOUND, "Conversation is not available.");
     };
-    let records = match query_rows(&db, "SELECT payload FROM conversation_records WHERE conversation=?1 ORDER BY seq,ordinal", [&conversation], |r| {
-        let payload: String = r.get(0)?;
-        RawValue::from_string(payload).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
-        })
-    }) {
+    let records = match query_rows(&db, "SELECT payload FROM conversation_records WHERE conversation=?1 ORDER BY seq,ordinal", [&conversation], |row| decode_stored_json(row.get(0)?, 0)) {
         Ok(values) => values,
         Err(error) => return internal(error),
     };
     let checkpoints = match query_rows(&db, "SELECT checkpoint_id,seq,payload,created_at FROM conversation_checkpoints WHERE conversation=?1 ORDER BY seq,checkpoint_id", [&conversation], |r| {
-        let payload: String = r.get(2)?;
-        let payload = RawValue::from_string(payload).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
-        })?;
+        let payload = decode_stored_json(r.get(2)?, 0)?;
         Ok(DownloadCheckpoint { checkpoint_id: r.get(0)?, sequence: r.get(1)?, payload, created_at: r.get(3)? })
     }) {
         Ok(values) => values,
