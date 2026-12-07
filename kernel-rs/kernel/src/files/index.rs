@@ -150,10 +150,8 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
         return Ok(None);
     }
     let path = crate::layout::files(&state.data_root, deployment).join("index.json");
-    let mut file = match tokio::fs::File::open(&path).await {
-        Ok(file) => file,
-        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(failure) => return Err(failure.into()),
+    let Some(mut file) = crate::optional_file(tokio::fs::File::open(&path).await)? else {
+        return Ok(None);
     };
     let version = file.metadata().await.ok().and_then(|metadata| index_version(&metadata));
     if let Some(version) = version {

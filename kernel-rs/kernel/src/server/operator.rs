@@ -82,10 +82,9 @@ pub fn mail_key(data_root: &std::path::Path) -> Result<String> {
 }
 
 fn read_mail_key(path: &std::path::Path) -> Result<Option<String>> {
-    let kept = match std::fs::read_to_string(path) {
-        Ok(key) => key,
-        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(failure) => return Err(anyhow::Error::from(failure).context(format!("{} cannot be read", path.display()))),
+    let Some(kept) = crate::optional_file(std::fs::read_to_string(path))
+        .with_context(|| format!("{} cannot be read", path.display()))? else {
+        return Ok(None);
     };
     ensure!(
         kept.len() >= 32,

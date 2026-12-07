@@ -26,10 +26,8 @@ pub(super) fn resolve_existing_ancestors(path: &Path) -> Result<std::path::PathB
             continue;
         }
         resolved.push(component);
-        match resolved.symlink_metadata() {
-            Ok(_) => resolved = resolved.canonicalize()?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        if crate::optional_file(resolved.symlink_metadata())?.is_some() {
+            resolved = resolved.canonicalize()?;
         }
     }
     Ok(resolved)

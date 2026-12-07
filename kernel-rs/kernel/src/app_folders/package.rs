@@ -569,11 +569,8 @@ pub(crate) fn folder_files_tar_with_references(
 ) -> Result<()> {
     write_files_tar_with_references(directory, target, references, IndexEncoding::Portable, |id| {
         let path = directory.join(format!("{id}.blob"));
-        match std::fs::File::open(&path) {
-            Ok(file) => Ok(Some((file.metadata()?.len(), file))),
-            Err(error_value) if error_value.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error_value) => Err(error_value.into()),
-        }
+        let Some(file) = crate::optional_file(std::fs::File::open(&path))? else { return Ok(None); };
+        Ok(Some((file.metadata()?.len(), file)))
     })
 }
 
