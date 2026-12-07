@@ -314,13 +314,6 @@ fn signed_message(timestamp: u64, nonce: &str, request: &SignedRequest<'_>) -> V
     [head.as_bytes(), request.body].concat()
 }
 
-fn valid_nonce(nonce: &str) -> bool {
-    (1..=64).contains(&nonce.len())
-        && nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
 pub fn sign(secret: &str, timestamp: u64, nonce: &str, request: &SignedRequest<'_>) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
     let tag = ring::hmac::sign(&key, &signed_message(timestamp, nonce, request));
@@ -357,7 +350,7 @@ pub fn verify_signature(
             {
                 timestamp = digits.parse::<u64>().ok();
             }
-            Some(("n", text)) if valid_nonce(text) => nonce = Some(text.to_owned()),
+            Some(("n", text)) if crate::valid_component_id(text) => nonce = Some(text.to_owned()),
             Some(("v1", tag)) => match hex::decode(tag) {
                 Ok(bytes) if bytes.len() == SIGNATURE_TAG_BYTES => tags.push(bytes),
                 _ => {}
