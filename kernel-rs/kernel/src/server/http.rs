@@ -16,6 +16,10 @@ use crate::{
     serve_root, signup,
 };
 
+pub fn request_peer(request: &Request) -> Option<std::net::SocketAddr> {
+    request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0)
+}
+
 pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>, name: &str) -> Result<()> {
     let listener = bind(startup).await?;
     println!("{name} listening on {}", startup.port);

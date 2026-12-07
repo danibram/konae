@@ -397,13 +397,6 @@ pub fn verify_signature(
 }
 
 
-fn peer(request: &Request) -> Option<std::net::SocketAddr> {
-    request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0)
-}
-
 pub struct RouteTable {
     program: ActionProgram,
     routes: HashMap<String, (String, HttpBinding)>,
@@ -582,7 +575,7 @@ async fn get_route_inner(state: AppState, relative: String, request: Request) ->
                 Ok(input) => input,
                 Err(message) => return refusal(StatusCode::BAD_REQUEST, &message),
             };
-            let client = state.guards.client_ip(peer(&request), request.headers());
+            let client = state.guards.client_ip(crate::request_peer(&request), request.headers());
             let mut response = run_route(
                 &state,
                 &deployment,
@@ -859,7 +852,7 @@ pub async fn post_route(State(state): State<AppState>, request: Request) -> Resp
         if let Err(refused) = crate::modules::require_on(&deployment.modules, "http") {
             return crate::refusal_error(&refused);
         }
-        let client = state.guards.client_ip(peer(&request), &headers);
+        let client = state.guards.client_ip(crate::request_peer(&request), &headers);
         let raw_query = request.uri().query().unwrap_or("").to_owned();
         let body = match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
             Ok(body) => body,
@@ -1273,7 +1266,7 @@ async fn read_file(
     AxumPath(id): AxumPath<String>,
     request: Request,
 ) -> Response {
-    let client = state.guards.client_ip(peer(&request), request.headers());
+    let client = state.guards.client_ip(crate::request_peer(&request), request.headers());
     let headers = request.headers().clone();
     let Some(deployment) = deployment_for(&state, &headers).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");

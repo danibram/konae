@@ -13,6 +13,6 @@ mod http;
 mod mcp_protocol;
 
 pub use startup::{Startup, Running, start, start_locked, state_from_env, bind, enroll_storage_app};
-pub use http::{listen, serve, shutdown_signal, stack, health, same_origin};
+pub use http::{listen, serve, shutdown_signal, stack, health, request_peer, same_origin};
 pub(crate) use http::{ACTION_REQUEST, DatabaseReadResponse, Operation};
 pub use state::{AppState};

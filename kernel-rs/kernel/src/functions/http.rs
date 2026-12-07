@@ -884,9 +884,7 @@ pub(super) async fn invoke(
         }
         let actor_id = match trigger {
             Trigger::Http => {
-                let peer = request.extensions()
-                    .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-                    .map(|value| value.0);
+                let peer = crate::request_peer(&request);
                 http_actor(state, &deployment, &function, request.method(), request.headers(), peer).await?
             }
             Trigger::Cron { .. } | Trigger::Intake(_) => None,

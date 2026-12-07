@@ -157,16 +157,9 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
     Ok(RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard: release_guard })
 }
 
-fn peer_of(request: &Request) -> Option<std::net::SocketAddr> {
-    request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0)
-}
-
 async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<String>, request: Request) -> Response {
     let headers = request.headers().clone();
-    let caller = match runtime_caller(&state, &headers, peer_of(&request)).await {
+    let caller = match runtime_caller(&state, &headers, crate::request_peer(&request)).await {
         Ok(caller) => caller,
         Err(response) => return response,
     };
@@ -260,7 +253,7 @@ async fn receive_direct_upload(
 pub async fn runtime(State(state): State<AppState>, request: Request) -> Response {
     let deferred = request.extensions().get::<super::http::RuntimeAppCheck>().cloned();
     let headers = request.headers().clone();
-    let peer = peer_of(&request);
+    let peer = crate::request_peer(&request);
     let RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard } = match runtime_caller(&state, &headers, peer).await {
         Ok(caller) => caller,
         Err(response) => return response,

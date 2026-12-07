@@ -1596,7 +1596,7 @@ async fn owner_clerk(State(state): State<Konae>, request: Request) -> Response {
         Ok(Some(config)) => config,
         _ => return error(StatusCode::SERVICE_UNAVAILABLE, "Clerk sign-in is not configured."),
     };
-    let client = state.guards.client_ip(request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0), &headers);
+    let client = state.guards.client_ip(kernel::request_peer(&request), &headers);
     if let Err(wait) = state.guards.auth_attempt("owner", client, "clerk") { return too_many_attempts(wait); }
     let bytes = match axum::body::to_bytes(request.into_body(), 20_000).await { Ok(bytes) => bytes, Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response() };
     let body: Value = match serde_json::from_slice(&bytes) { Ok(body) => body, Err(_) => return error(StatusCode::BAD_REQUEST, "Invalid sign-in request.") };
@@ -1628,10 +1628,7 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Response {
         Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "Owner identity is not configured."),
     }
     let headers = request.headers().clone();
-    let peer = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0);
+    let peer = kernel::request_peer(&request);
     if !same_origin(&headers)
         || !super::owners::oauth::valid_owner_host(&state, &headers).await
     {
