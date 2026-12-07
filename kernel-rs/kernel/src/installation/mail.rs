@@ -1063,7 +1063,7 @@ pub async fn status_tool(state: &AppState, refresh: bool) -> Result<Value> {
 const NOTICE_PAGE: i64 = 50;
 
 pub async fn notices_tool(state: &AppState, deployment: &Deployment, a: &Value) -> Result<Value> {
-    let before = crate::calls::page_before(a)?;
+    let before = crate::row_page::before(a.get("cursor").and_then(Value::as_str))?;
     let path = state.accounts.queue.as_ref().map(|queue| queue.database_path().to_path_buf()).unwrap_or_else(|| state.data_root.join(MAIL_DATABASE));
     let scope = format!("deployment:{}", deployment.id);
     tokio::task::spawn_blocking(move || read_notices(&path, &scope, before)).await?
@@ -1075,32 +1075,24 @@ fn read_notices(path: &Path, scope: &str, before: i64) -> Result<Value> {
     }
     let db = crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(5))?;
-    let mut query = db.prepare(
+    Ok(crate::row_page::read(
+        &db,
         "SELECT rowid, id, action, state, attempts, error_kind, created_at, updated_at, next_attempt_at
-         FROM jobs WHERE scope = ?1 AND purpose = 'notify' AND rowid < ?2 ORDER BY rowid DESC LIMIT ?3",
-    )?;
-    let rows = query
-        .query_map(params![scope, before, NOTICE_PAGE + 1], |row| {
+         FROM jobs WHERE scope = ?2 AND purpose = 'notify' AND rowid < ?1 ORDER BY rowid DESC LIMIT ?3",
+        before, scope, NOTICE_PAGE, "notices", |row| {
             let state: String = row.get(3)?;
-            Ok((
-                row.get::<_, i64>(0)?,
-                json!({
-                    "noticeId": row.get::<_, String>(1)?,
-                    "action": row.get::<_, Option<String>>(2)?,
-                    "attempts": row.get::<_, i64>(4)?,
-                    "errorKind": row.get::<_, Option<String>>(5)?,
-                    "createdAt": row.get::<_, i64>(6)?,
-                    "updatedAt": row.get::<_, i64>(7)?,
-                    "nextAttemptAt": if state == "pending" { Some(row.get::<_, i64>(8)?) } else { None },
-                    "state": state,
-                }),
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let more = rows.len() as i64 > NOTICE_PAGE;
-    let page: Vec<_> = rows.into_iter().take(NOTICE_PAGE as usize).collect();
-    let next = if more { page.last().map(|(rowid, _)| rowid.to_string()) } else { None };
-    Ok(json!({"notices": page.into_iter().map(|(_, notice)| notice).collect::<Vec<_>>(), "nextCursor": next}))
+            Ok(json!({
+                "noticeId": row.get::<_, String>(1)?,
+                "action": row.get::<_, Option<String>>(2)?,
+                "attempts": row.get::<_, i64>(4)?,
+                "errorKind": row.get::<_, Option<String>>(5)?,
+                "createdAt": row.get::<_, i64>(6)?,
+                "updatedAt": row.get::<_, i64>(7)?,
+                "nextAttemptAt": if state == "pending" { Some(row.get::<_, i64>(8)?) } else { None },
+                "state": state,
+            }))
+        },
+    )?)
 }
 
 fn check_job_budget(

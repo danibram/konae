@@ -256,18 +256,9 @@ fn queue_notices(
     }
 }
 
-fn read_only(path: &std::path::Path) -> anyhow::Result<Option<crate::app_recovery::ProtectedConnection>> {
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    let connection = crate::app_recovery::open_read_only(path)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    Ok(Some(connection))
-}
-
 fn verified_email(state: &AppState, deployment_id: &str, account: &str) -> anyhow::Result<Option<String>> {
     let path = crate::layout::identity(&state.data_root, &deployment_id);
-    let Some(db) = read_only(&path)? else { return Ok(None) };
+    let Some(db) = crate::app_db::read_optional(&path)? else { return Ok(None) };
     Ok(db
         .query_row(
             "SELECT email FROM app_users WHERE id = ?1 AND state = 'active' AND verified_at IS NOT NULL",
