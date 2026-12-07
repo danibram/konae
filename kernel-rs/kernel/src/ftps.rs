@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 mod credentials;
 
-use crate::{AppState, Deployment};
+use crate::{AppState, Deployment, temporary::TemporaryFile};
 
 const SETTINGS_FILE: &str = "ftp.json";
 const DEFAULT_MAX_UPLOAD_BYTES: u64 = 16 * 1024 * 1024;
@@ -167,26 +167,9 @@ impl fmt::Debug for BackendState {
     }
 }
 
-struct StagedFile {
-    path: PathBuf,
-}
-
-impl StagedFile {
-    fn open(staging: &Path) -> std::io::Result<(std::fs::File, Self)> {
-        std::fs::create_dir_all(staging)?;
-        let path = staging.join(format!("{}.part", Uuid::new_v4()));
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)?;
-        Ok((file, Self { path }))
-    }
-}
-
-impl Drop for StagedFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
+fn open_staged_file(staging: &Path) -> std::io::Result<(TemporaryFile, std::fs::File)> {
+    std::fs::create_dir_all(staging)?;
+    TemporaryFile::create(staging.join(format!("{}.part", Uuid::new_v4())))
 }
 
 fn normalize_device_path(path: &FtpPath) -> std::result::Result<String, FsError> {
@@ -236,9 +219,9 @@ async fn stage(
     input: &mut (dyn AsyncRead + Send + Unpin),
     staging: &Path,
     max_bytes: u64,
-) -> std::result::Result<(StagedFile, u64), FsError> {
+) -> std::result::Result<(TemporaryFile, u64), FsError> {
     let staging = staging.to_owned();
-    let (file, staged) = tokio::task::spawn_blocking(move || StagedFile::open(&staging))
+    let (staged, file) = tokio::task::spawn_blocking(move || open_staged_file(&staging))
         .await
         .map_err(|error| FsError::Local(format!("Could not open FTPS staging file: {error}")))?
         .map_err(file_error)?;
@@ -461,7 +444,7 @@ impl Backend for BackendState {
             crate::file_intake::accept_legacy_ftps_staged(
                 &self.state,
                 binding,
-                &staged.path,
+                staged.path(),
                 &relative_path,
             )
             .await
@@ -569,7 +552,7 @@ impl Backend for BackendState {
                     &upload_id,
                     owner_id.as_deref().unwrap_or_default(),
                     &relative_path,
-                    &staged.path,
+                    staged.path(),
                     authorize,
                 )
                 .await
@@ -578,7 +561,7 @@ impl Backend for BackendState {
                     &self.state,
                     &user.deployment,
                     &credential.destination,
-                    &staged.path,
+                    staged.path(),
                     &relative_path,
                     &upload_id,
                     authorize,
@@ -1265,8 +1248,8 @@ mod tests {
         let task = tokio::task::spawn_blocking({
             let staging = staging.clone();
             move || {
-                let opened = StagedFile::open(&staging).unwrap();
-                opened_tx.send(opened.1.path.clone()).unwrap();
+                let opened = open_staged_file(&staging).unwrap();
+                opened_tx.send(opened.0.path().to_owned()).unwrap();
                 release_rx.recv().unwrap();
                 opened
             }

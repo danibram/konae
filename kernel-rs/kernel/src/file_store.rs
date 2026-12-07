@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use crate::temporary::TemporaryFile;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 mod migration;
@@ -110,55 +111,38 @@ impl LocalFolder {
         let directory = target.parent().context("A file has no folder.")?;
         let stream = UploadStream { body, size: expected_size, sha256: expected_sha256 };
         let (staged, output) = receive_stream(directory, file, stream).await?;
-        staged.commit(output, &target).await
+        commit_blob(staged, output, &target).await
     }
 }
 
-struct StagedBlob(PathBuf);
-
-impl StagedBlob {
-    fn path(&self) -> &Path {
-        &self.0
-    }
-
-    async fn commit(self, file: tokio::fs::File, target: &Path) -> Result<()> {
-        file.sync_all().await?;
-        drop(file);
-        tokio::fs::rename(self.path(), target).await?;
-        let directory = target.parent().context("A file has no folder.")?.to_owned();
-        tokio::task::spawn_blocking(move || {
-            std::fs::File::open(&directory)?.sync_all()?;
-            if let Some(parent) = directory.parent() {
-                std::fs::File::open(parent)?.sync_all()?;
-            }
-            Ok::<_, std::io::Error>(())
-        }).await??;
-        Ok(())
-    }
-
-    async fn create(path: PathBuf) -> Result<(Self, tokio::fs::File)> {
-        let (file, staged) = tokio::task::spawn_blocking(move || {
-            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-            Ok::<_, std::io::Error>((file, Self(path)))
-        }).await??;
-        Ok((staged, tokio::fs::File::from_std(file)))
-    }
+async fn commit_blob(staged: TemporaryFile, file: tokio::fs::File, target: &Path) -> Result<()> {
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(staged.path(), target).await?;
+    let directory = target.parent().context("A file has no folder.")?.to_owned();
+    tokio::task::spawn_blocking(move || {
+        std::fs::File::open(&directory)?.sync_all()?;
+        if let Some(parent) = directory.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok::<_, std::io::Error>(())
+    }).await??;
+    Ok(())
 }
 
-impl Drop for StagedBlob {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+async fn stage_blob(path: PathBuf) -> Result<(TemporaryFile, tokio::fs::File)> {
+    let (staged, file) = tokio::task::spawn_blocking(move || TemporaryFile::create(path)).await??;
+    Ok((staged, tokio::fs::File::from_std(file)))
 }
 
 async fn receive_stream(
     directory: &Path,
     file: &str,
     upload: UploadStream<'_>,
-) -> Result<(StagedBlob, tokio::fs::File)> {
+) -> Result<(TemporaryFile, tokio::fs::File)> {
     tokio::fs::create_dir_all(directory).await?;
     let path = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
-    let (staged, mut output) = StagedBlob::create(path).await?;
+    let (staged, mut output) = stage_blob(path).await?;
     let (size, sha256) = crate::body_file::write(upload.body, &mut output, upload.size).await?;
     ensure!(
         size == upload.size && sha256 == upload.sha256,
@@ -192,10 +176,10 @@ impl FileStore for LocalFolder {
             let directory = target.parent().context("A file has no folder.")?;
             tokio::fs::create_dir_all(directory).await?;
             let temp = directory.join(format!(".{file}.blob.tmp-{}", uuid::Uuid::new_v4()));
-            let (staged, mut output) = StagedBlob::create(temp).await?;
+            let (staged, mut output) = stage_blob(temp).await?;
             let mut input = tokio::fs::File::open(source).await?;
             tokio::io::copy(&mut input, &mut output).await?;
-            staged.commit(output, &target).await
+            commit_blob(staged, output, &target).await
         })
     }
 

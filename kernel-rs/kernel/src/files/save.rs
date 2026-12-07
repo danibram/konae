@@ -6,13 +6,14 @@ use super::{
     json, modules,
     upload::publish_index_entry,
 };
+use crate::temporary::TemporaryFile;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     future::Future,
     os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::Path,
 };
 use tokio::io::AsyncWriteExt;
 
@@ -45,7 +46,7 @@ pub(crate) enum SaveError {
 
 pub(crate) struct FileSave {
     output: tokio::fs::File,
-    staged: StagedUpload,
+    staged: TemporaryFile,
     metadata: Value,
     destination: Option<DestinationRef>,
     digest: Sha256,
@@ -53,33 +54,23 @@ pub(crate) struct FileSave {
     maximum: u64,
 }
 
-struct StagedUpload(PathBuf);
-
-impl StagedUpload {
-    async fn create(root: &Path) -> Result<(Self, tokio::fs::File), SaveError> {
-        let directory = root.join("transfers");
-        tokio::fs::create_dir_all(&directory)
-            .await
-            .map_err(unavailable)?;
-        let path = directory.join(format!(".function-upload-{}", Uuid::new_v4()));
-        tokio::task::spawn_blocking(move || {
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)?;
-            Ok::<_, std::io::Error>((Self(path), tokio::fs::File::from_std(file)))
-        })
+async fn stage_upload(root: &Path) -> Result<(TemporaryFile, tokio::fs::File), SaveError> {
+    let directory = root.join("transfers");
+    tokio::fs::create_dir_all(&directory)
         .await
-        .map_err(unavailable)?
-        .map_err(unavailable)
-    }
-}
-
-impl Drop for StagedUpload {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+        .map_err(unavailable)?;
+    let path = directory.join(format!(".function-upload-{}", Uuid::new_v4()));
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?;
+        Ok::<_, std::io::Error>((TemporaryFile(path), tokio::fs::File::from_std(file)))
+    })
+    .await
+    .map_err(unavailable)?
+    .map_err(unavailable)
 }
 
 impl FileSave {
@@ -119,7 +110,7 @@ impl FileSave {
         let id = Uuid::new_v4().to_string();
         let mut metadata = upload.metadata(&id, actor, 0, "");
         metadata[SAVE_KEY] = json!(digest_fields(b"konae-file-save-key-v1", &[actor, key]));
-        let (staged, output) = StagedUpload::create(&state.data_root).await?;
+        let (staged, output) = stage_upload(&state.data_root).await?;
         Ok(Self {
             output,
             staged,
@@ -232,7 +223,7 @@ impl FileSave {
         state
             .files
             .store
-            .put(&deployment.id, id, &staged.0)
+            .put(&deployment.id, id, staged.path())
             .await
             .map_err(unavailable)?;
         publish_index_entry(index, deployment, actor, metadata)

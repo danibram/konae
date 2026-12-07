@@ -186,41 +186,31 @@ pub async fn download(
         bytes.len() <= MAX_TRANSFER,
         "Download exceeds transfer limit."
     );
-    let (scratch, mut file) = ScratchDownload::create(state).await?;
+    let (scratch, mut file) = stage_download(&state.data_root).await?;
     file.write_all(bytes).await?;
     file.flush().await?;
     drop(file);
     publish_download(state, principal, json!({
         "size":bytes.len(),"sha256":digest(bytes),"projectId":project
-    }), &scratch.0).await
+    }), scratch.path()).await
 }
 
-struct ScratchDownload(PathBuf);
-
-impl ScratchDownload {
-    async fn create(state: &AppState) -> Result<(Self, tokio::fs::File)> {
-        let directory = state.data_root.join("transfers");
-        tokio::fs::create_dir_all(&directory).await?;
-        let path = directory.join(format!(".download-{}", Uuid::new_v4()));
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-        Ok((Self(path), tokio::fs::File::from_std(file)))
-    }
-}
-
-impl Drop for ScratchDownload {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+async fn stage_download(root: &Path) -> Result<(crate::temporary::TemporaryFile, tokio::fs::File)> {
+    let directory = root.join("transfers");
+    tokio::fs::create_dir_all(&directory).await?;
+    let path = directory.join(format!(".download-{}", Uuid::new_v4()));
+    let (scratch, file) = crate::temporary::TemporaryFile::create(path)?;
+    Ok((scratch, tokio::fs::File::from_std(file)))
 }
 
 pub async fn download_body(state: &AppState, principal: &str, body: Body) -> Result<Value> {
-    let (scratch, mut output) = ScratchDownload::create(state).await?;
+    let (scratch, mut output) = stage_download(&state.data_root).await?;
     let (size, sha256) = crate::body_file::write(body, &mut output, u64::MAX).await?;
     output.flush().await?;
     drop(output);
     publish_download(state, principal, json!({
         "size":size,"sha256":sha256,"projectId":null
-    }), &scratch.0).await
+    }), scratch.path()).await
 }
 
 

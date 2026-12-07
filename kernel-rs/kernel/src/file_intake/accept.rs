@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{AppState, Deployment, app_data::database_lock};
+use crate::{AppState, Deployment, app_data::database_lock, temporary::TemporaryFile};
 
 pub const DECLARATION_FILE: &str = "file-intake.json";
 pub const MAX_DECLARATION_BYTES: usize = 64 * 1024;
@@ -14,13 +14,6 @@ pub const MAX_SOURCES: usize = 32;
 pub const MAX_CONSUMERS: usize = 32;
 pub const MAX_PATH_BYTES: usize = 1024;
 pub const MAX_PENDING_JOBS_PER_APP: usize = 1000;
-
-struct StagedInput(std::path::PathBuf);
-impl Drop for StagedInput {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -523,14 +516,8 @@ pub(super) async fn accept(
     tokio::fs::create_dir_all(&staging).await?;
     let frozen_path = staging.join(format!(".intake-{}", uuid::Uuid::new_v4()));
     let open_path = frozen_path.clone();
-    let (_frozen, file) = tokio::task::spawn_blocking(move || {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&open_path)?;
-        Ok::<_, std::io::Error>((StagedInput(open_path), file))
-    })
-    .await??;
+    let (_frozen, file) = tokio::task::spawn_blocking(move || TemporaryFile::create(open_path))
+        .await??;
     let mut target = tokio::fs::File::from_std(file);
     let mut source_file = tokio::fs::File::open(staged_bytes)
         .await?
