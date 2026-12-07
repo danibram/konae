@@ -252,7 +252,7 @@ pub fn pending(database: &Path) -> Result<bool> {
 }
 
 fn table_exists(db: &Connection) -> rusqlite::Result<bool> {
-    db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_documents')", [], |row| row.get(0))
+    crate::exact_table_exists(db, "__konae_documents")
 }
 
 pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
