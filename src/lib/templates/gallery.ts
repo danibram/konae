@@ -1,4 +1,5 @@
-import { templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
+import { templateCatalog } from "./catalog";
+import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS photos (
@@ -20,21 +21,16 @@ const actions = {
       statement: "SELECT id, file_id, title, created_at FROM photos ORDER BY id DESC LIMIT 60",
       bindings: [],
     },
-    "photos.mine": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT file_id FROM photos WHERE user_id = ?1 ORDER BY id DESC LIMIT 60",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "photos.mine": queryWithActor("SELECT file_id FROM photos WHERE user_id = ?1 ORDER BY id DESC LIMIT 60"),
     "photos.add": {
       kind: "mutation",
       access: "authenticated",
       statement: "INSERT INTO photos (user_id, file_id, title, created_at) VALUES (?1, ?2, ?3, ?4)",
       bindings: [
-        { source: "actor", field: "id" },
+        actorId,
         { source: "input", key: "fileId", type: "string", maxLength: 64 },
         { source: "input", key: "title", type: "string", maxLength: 120 },
-        { source: "kernel", field: "now" },
+        kernelNow,
       ],
     },
     "photos.remove": {
@@ -43,7 +39,7 @@ const actions = {
       guard: "Only the person who added this image can remove it.",
       statement: "DELETE FROM photos WHERE file_id = ?2 AND user_id = ?1",
       bindings: [
-        { source: "actor", field: "id" },
+        actorId,
         { source: "input", key: "fileId", type: "string", maxLength: 64 },
       ],
     },
@@ -122,9 +118,6 @@ ${templateStart}
 `;
 
 export const galleryTemplate: TemplateSource = {
-  id: "gallery",
-  name: "File gallery",
-  sentence: "Signed-in people add images and every visitor sees them.",
-  visibility: "public",
+  ...templateCatalog.gallery,
   files: templateFiles(html, script, schema, actions),
 };

@@ -1,5 +1,6 @@
+import { templateCatalog } from "./catalog";
 import {
-  staffAction, staffSchema, staffSession,
+  kernelNow, queryWithActor, staffAction, staffSchema, staffSession,
   templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus,
 } from "./shared";
 import type { TemplateSource } from "./types";
@@ -25,7 +26,7 @@ const actions = {
         { source: "input", key: "name", type: "string", maxLength: 120 },
         { source: "input", key: "email", type: "string", maxLength: 254 },
         { source: "input", key: "message", type: "string", maxLength: 4000 },
-        { source: "kernel", field: "now" },
+        kernelNow,
       ],
       notify: {
         to: "owner",
@@ -33,12 +34,7 @@ const actions = {
         body: "{input.name} ({input.email}) wrote:\n{input.message}\nSign in to the app to read every message.",
       },
     },
-    "messages.list": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT id, name, email, body, received_at FROM messages WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "messages.list": queryWithActor("SELECT id, name, email, body, received_at FROM messages WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100"),
     "admins.me": staffAction,
   },
 };
@@ -90,9 +86,6 @@ ${templateStart}
 `;
 
 export const formTemplate: TemplateSource = {
-  id: "form",
-  name: "Public form",
-  sentence: "Anyone can send a message; the owner gets an email and reads them all here.",
-  visibility: "public",
+  ...templateCatalog.form,
   files: templateFiles(html, script, schema, actions),
 };

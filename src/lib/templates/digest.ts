@@ -1,4 +1,5 @@
-import { templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
+import { templateCatalog } from "./catalog";
+import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS entries (
@@ -13,20 +14,15 @@ const schema = `CREATE TABLE IF NOT EXISTS entries (
 const actions = {
   version: 1,
   actions: {
-    "entries.list": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT id, body, created_at, digested_at FROM entries WHERE user_id = ?1 ORDER BY id DESC LIMIT 50",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "entries.list": queryWithActor("SELECT id, body, created_at, digested_at FROM entries WHERE user_id = ?1 ORDER BY id DESC LIMIT 50"),
     "entries.add": {
       kind: "mutation",
       access: "authenticated",
       statement: "INSERT INTO entries (user_id, body, created_at) VALUES (?1, ?2, ?3)",
       bindings: [
-        { source: "actor", field: "id" },
+        actorId,
         { source: "input", key: "body", type: "string", maxLength: 500 },
-        { source: "kernel", field: "now" },
+        kernelNow,
       ],
     },
     "digest.send": {
@@ -34,7 +30,7 @@ const actions = {
       access: "authenticated",
       schedule: { daily: "07:00" },
       statement: "UPDATE entries SET digested_at = ?1 WHERE digested_at IS NULL AND created_at < CAST(?1 / 86400000 AS INTEGER) * 86400000",
-      bindings: [{ source: "kernel", field: "now" }],
+      bindings: [kernelNow],
       notify: {
         to: { column: "user_id" },
         changes: ["body"],
@@ -97,9 +93,6 @@ ${templateStart}
 `;
 
 export const digestTemplate: TemplateSource = {
-  id: "digest",
-  name: "Nightly digest",
-  sentence: "Members write entries; each morning every member gets an email listing what they wrote the day before.",
-  visibility: "private",
+  ...templateCatalog.digest,
   files: templateFiles(html, script, schema, actions),
 };

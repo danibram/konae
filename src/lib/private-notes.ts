@@ -1,5 +1,5 @@
 import type { MiniAppProject } from "./types";
-import { appStyles, escapeHtmlSource } from "./templates/shared";
+import { actorId, kernelNow, queryWithActor, appStyles, escapeHtmlSource } from "./templates/shared";
 
 const privateNotesSchema = `CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -11,20 +11,15 @@ const privateNotesSchema = `CREATE TABLE IF NOT EXISTS notes (
 const privateNotesActions = {
   version: 1,
   actions: {
-    "notes.list": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT id, title, created_at FROM notes WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "notes.list": queryWithActor("SELECT id, title, created_at FROM notes WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100"),
     "notes.create": {
       kind: "mutation",
       access: "authenticated",
       statement: "INSERT INTO notes (owner_id, title, created_at) VALUES (?, ?, ?)",
       bindings: [
-        { source: "actor", field: "id" },
+        actorId,
         { source: "input", key: "title", type: "string", maxLength: 500 },
-        { source: "kernel", field: "now" },
+        kernelNow,
       ],
     },
     "notes.delete": {
@@ -33,7 +28,7 @@ const privateNotesActions = {
       statement: "DELETE FROM notes WHERE id = ? AND owner_id = ?",
       bindings: [
         { source: "input", key: "id", type: "number" },
-        { source: "actor", field: "id" },
+        actorId,
       ],
     },
   },

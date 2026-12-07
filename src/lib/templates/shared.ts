@@ -53,12 +53,14 @@ export const staffSchema = `CREATE TABLE IF NOT EXISTS admins (
 );
 `;
 
-export const staffAction = {
-  kind: "query",
-  access: "authenticated",
-  statement: "SELECT count(*) AS admin FROM admins WHERE user_id = ?1",
-  bindings: [{ source: "actor", field: "id" }],
-};
+export const actorId = { source: "actor", field: "id" } as const;
+export const kernelNow = { source: "kernel", field: "now" } as const;
+
+export function queryWithActor(statement: string) {
+  return { kind: "query", access: "authenticated", statement, bindings: [actorId] } as const;
+}
+
+export const staffAction = queryWithActor("SELECT count(*) AS admin FROM admins WHERE user_id = ?1");
 
 export const staffSession = `  const session = await miniapp.auth.session();
   $('#identity').textContent = session.role === 'anonymous' ? '' : session.name;
