@@ -1,5 +1,6 @@
+import { templateCatalog } from "./catalog";
 import {
-  staffAction, staffSchema, staffSession,
+  kernelNow, queryWithActor, staffAction, staffSchema, staffSession,
   templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus,
 } from "./shared";
 import type { TemplateSource } from "./types";
@@ -32,15 +33,10 @@ const actions = {
         { source: "input", key: "id", type: "string", maxLength: 100 },
         { source: "input", key: "title", type: "string", maxLength: 200 },
         { source: "input", key: "repo", type: "string", maxLength: 200, nullable: true },
-        { source: "kernel", field: "now" },
+        kernelNow,
       ],
     },
-    "events.list": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT id, external_id, title, repo, received_at FROM events WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "events.list": queryWithActor("SELECT id, external_id, title, repo, received_at FROM events WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100"),
     "admins.me": staffAction,
   },
 };
@@ -76,9 +72,6 @@ ${templateStart}
 `;
 
 export const webhookTemplate: TemplateSource = {
-  id: "webhook",
-  name: "Webhook receiver",
-  sentence: "Another service sends signed events to the app; the owner reads them here.",
-  visibility: "private",
+  ...templateCatalog.webhook,
   files: templateFiles(html, script, schema, actions),
 };
