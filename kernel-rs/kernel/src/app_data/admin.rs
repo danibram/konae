@@ -121,11 +121,25 @@ pub fn table_exists(db: &Connection, table: &str) -> Result<bool> {
         .is_some())
 }
 
-pub(crate) fn clear_existing_tables(db: &Connection, tables: &[&str]) -> Result<usize> {
+pub fn clear_existing_tables(db: &Connection, tables: &[&str]) -> Result<usize> {
+    delete_existing_rows(db, tables, "", [])
+}
+
+pub(crate) fn clear_existing_app_rows(db: &Connection, tables: &[&str], app: &str) -> Result<()> {
+    delete_existing_rows(db, tables, " WHERE app_id=?1", [app]).map(|_| ())
+}
+
+fn delete_existing_rows(
+    db: &Connection,
+    tables: &[&str],
+    predicate: &str,
+    params: impl rusqlite::Params + Copy,
+) -> Result<usize> {
     let mut removed = 0;
     for table in tables {
         if table_exists(db, table)? {
-            removed += db.execute(&format!("DELETE FROM {}", quote_identifier(table)), [])?;
+            let sql = format!("DELETE FROM {}{predicate}", quote_identifier(table));
+            removed += db.execute(&sql, params)?;
         }
     }
     Ok(removed)

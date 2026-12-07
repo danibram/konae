@@ -301,9 +301,7 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
 pub fn retire_recovered_work(root: &Path, installation: &super::Installation) -> Result<()> {
     let mut db = open(root)?;
     let tx = db.transaction()?;
-    for table in ["transfers", "app_oauth_codes", "app_oauth_tokens"] {
-        if crate::table_exists(&tx, table)? { tx.execute(&format!("DELETE FROM {table}"), [])?; }
-    }
+    crate::app_data::clear_existing_tables(&tx, &["transfers", "app_oauth_codes", "app_oauth_tokens"])?;
     (installation.retire_work)(&tx)?;
     super::mail::retire_inflight_after_recovery(&tx)?;
     tx.commit()?;
