@@ -252,17 +252,10 @@ fn plan(state: &AppState, database: Option<&Path>, target: &Target) -> Result<Ch
         .join("transfers")
         .join(format!(".import-plan-{}.sqlite", Uuid::new_v4()));
     std::fs::create_dir_all(state.data_root.join("transfers"))?;
-    let result = std::fs::copy(database, &scratch)
-        .map_err(anyhow::Error::from)
-        .and_then(|_| {
-            schema_change::apply_target(
-                &scratch,
-                target.schema(),
-                Mode::Plan,
-            )
-        });
-    remove_database(&scratch);
-    result
+    schema_change::plan_copy(&scratch, target.schema(), |path| {
+        std::fs::copy(database, path)?;
+        Ok(())
+    })
 }
 
 pub async fn import_data(

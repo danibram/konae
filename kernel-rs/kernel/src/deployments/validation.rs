@@ -225,25 +225,20 @@ fn validate_release_inner(
     if let Some(policy) = input.initial_signup_policy.as_ref() {
         SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
     }
-    let temp = root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
-    let result = (|| -> Result<crate::schema_change::Change> {
-        if !crate::modules::is_on(&candidate_modules, "actions") {
-            return Ok(crate::schema_change::Change::default());
-        }
-        std::fs::create_dir_all(root)?;
-        prepare_database(&temp)?;
-        crate::schema_change::apply_target(
-            &temp,
-            crate::schema_change::TargetSchema {
-                definition: input.project.files.get("schema.sql").map(String::as_str).unwrap_or(""),
-                actions: &program,
-                transforms: input.project.files.get("schema-transforms.json").map(String::as_str),
-                search: &search,
-            },
-            crate::schema_change::Mode::Plan,
-        )
-    })();
-    let _ = std::fs::remove_file(temp);
+    let result = if crate::modules::is_on(&candidate_modules, "actions") {
+        let temp = root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
+        crate::schema_change::plan_copy(&temp, crate::schema_change::TargetSchema {
+            definition: input.project.files.get("schema.sql").map(String::as_str).unwrap_or(""),
+            actions: &program,
+            transforms: input.project.files.get("schema-transforms.json").map(String::as_str),
+            search: &search,
+        }, |path| {
+            std::fs::create_dir_all(root)?;
+            prepare_database(path)
+        })
+    } else {
+        Ok(crate::schema_change::Change::default())
+    };
     crate::modules::complete(&mut candidate_modules);
     Ok(ValidatedRelease {
         change: result?, modules: candidate_modules, artifact_files, program, search, server,
