@@ -240,7 +240,3 @@ export function submitBlocker(provider: ProviderConfig, hasKey: boolean, modelId
 export function carriesSnapshot(event: AgentUiEvent): boolean {
   return event.type === "tool-end" || event.type === "turn-end" || event.type === "validation" || event.type === "error";
 }
-
-export function noteAction(text: string): AgentThreadAction {
-  return { type: "note", text };
-}

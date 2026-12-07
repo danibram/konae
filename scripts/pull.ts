@@ -1,6 +1,5 @@
 import { cp, mkdir, mkdtemp, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { McpError, type McpClient, type Transfer } from "../src/mcp/client";
 import { checkPackageManifest, packageComponentFiles, type PackageComponentName, type PackageManifest } from "../src/lib/portable-package";
@@ -48,17 +47,6 @@ export async function downloadPackage(client: McpClient, deploymentId: string, d
     return { manifest, files, folderFile };
   } finally {
     for (const transfer of [...Object.values(exported.downloads), ...(exported.folder ? [exported.folder] : [])]) await client.cancel(transfer.transferId).catch(() => {});
-  }
-}
-
-export async function downloadData(client: McpClient, deploymentId: string, folder: string) {
-  const scratch = await mkdtemp(path.join(tmpdir(), "konae-data-"));
-  try {
-    const { manifest, files } = await downloadPackage(client, deploymentId, scratch, false);
-    await writePackageData(folder, files);
-    return manifest;
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
   }
 }
 
