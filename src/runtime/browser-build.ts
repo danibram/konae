@@ -12,7 +12,7 @@ import { appEntry, assembleStaticArtifact, compileAppEntry, isDocument, resolveR
 import { renderFunctionClientRuntime } from "../lib/function-client";
 import { requireStandardRecipe } from "../lib/build-project";
 import { sdkRequired } from "../lib/module-use";
-import { nodeCompatBuildError, nodeCompatGlobals, nodeCompatPlugin } from "../lib/node-compat.js";
+import { bundledFunctionHasHandler, functionBuildPlugins, nodeCompatBuildError, nodeCompatGlobals, pinnedPackageVersion } from "../lib/node-compat.js";
 import { actionsModuleBody } from "../sdk/functions";
 
 let initialized: Promise<void> | undefined;
@@ -28,7 +28,7 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
   validateFunctions(manifest, { ...context, staticPaths: Object.keys(artifact.files) });
   const bundles: Record<string, string> = {};
   for (const [name, fn] of Object.entries(manifest.functions)) {
-    const bundle = await bundleInBrowser(project, files, fn.entry, true, true, name, actionsModuleBody());
+    const bundle = await bundleInBrowser(project, files, fn.entry, { name, actions: actionsModuleBody() });
     Object.defineProperty(bundles, name, { value: bundle.script, enumerable: true });
   }
   const serverArtifact: ServerArtifact = { version: 1, abi: FUNCTIONS_ABI, manifest, bundles };
@@ -38,7 +38,7 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
 
 function browserPages(project: MiniAppProject, files: Record<string, string>, release: boolean) {
   const paths = Object.keys(project.files);
-  const bundle = (path: string) => bundleInBrowser(project, files, path, release);
+  const bundle = (path: string) => bundleInBrowser(project, files, path, release ? "release" : "preview");
   let compiled: ReturnType<typeof compileAppEntry> | undefined;
   const compile = () => compiled ??= compileAppEntry(appEntry(paths), bundle, () => project.files["styles.css"] ?? "");
   const assemble = (runtime: string, sdk: boolean) => assembleStaticArtifact({
@@ -70,13 +70,17 @@ export async function buildPreviewProject(project: MiniAppProject): Promise<Mini
   return { ...project, files: { ...project.files, "index.html": body, "styles.css": styles, "app.js": script } };
 }
 
-async function bundleInBrowser(project: MiniAppProject, files: Record<string, string>, entrypoint: string, release = false, server = false, functionName = entrypoint, actionsSource?: string): Promise<{ script: string; styles: string }> {
+type BuildKind = "preview" | "release" | { name: string; actions: string };
+
+async function bundleInBrowser(project: MiniAppProject, files: Record<string, string>, entrypoint: string, kind: BuildKind): Promise<{ script: string; styles: string }> {
+  const server = typeof kind === "object";
+  const release = kind !== "preview";
   initialized ??= esbuild.initialize({ wasmURL: wasmUrl, worker: true }).catch((error) => {
     initialized = undefined;
     throw error;
   });
   await initialized;
-  let result: esbuild.BuildResult;
+  let result: esbuild.BuildResult<{ metafile: true }>;
   try { result = await esbuild.build({
     entryPoints: [entrypoint],
     bundle: true,
@@ -90,25 +94,15 @@ async function bundleInBrowser(project: MiniAppProject, files: Record<string, st
     logOverride: { "unsupported-dynamic-import": "error", "unsupported-require-call": "error" },
     ...(server ? { inject: [nodeCompatGlobals()], define: { process: "process", global: "globalThis" } }
       : { define: { "process.env.NODE_ENV": JSON.stringify(release ? "production" : "development") } }),
-    plugins: [...(server ? [nodeCompatPlugin(), actionsVirtualPlugin(actionsSource ?? actionsModuleBody())] : []), projectFilesPlugin(files, project, server), packagesPlugin(declaredPackages(files))],
+    plugins: [...(server ? functionBuildPlugins(kind.actions) : []), projectFilesPlugin(files, project, server), packagesPlugin(declaredPackages(files))],
   }); } catch (error) { throw nodeCompatBuildError(error); }
   const outputFiles = result.outputFiles ?? [];
-  if (server) {
-    const output = Object.entries(result.metafile!.outputs).find(([file]) => file.endsWith(".js"));
-      if (!output || output[1].imports.length || !output[1].exports.includes("handle") || outputFiles.length !== 1) {
-      throw refusal("function.bundle-contract", `Function ${functionName} bundle must be a self-contained ESM module exporting handle.`);
-    }
+  if (server && !bundledFunctionHasHandler(result)) {
+    throw refusal("function.bundle-contract", `Function ${kind.name} bundle must be a self-contained ESM module exporting handle.`);
   }
   const script = outputFiles.find((file) => file.path.endsWith(".js"))?.text;
   if (script === undefined) throw new Error("The browser builder did not produce JavaScript.");
   return { script, styles: outputFiles.find((file) => file.path.endsWith(".css"))?.text ?? "" };
-}
-
-function actionsVirtualPlugin(source: string): esbuild.Plugin {
-  return { name: "konae-actions", setup(build) {
-    build.onResolve({ filter: /^konae:actions$/ }, () => ({ path: "konae:actions", namespace: "konae-actions" }));
-    build.onLoad({ filter: /.*/, namespace: "konae-actions" }, () => ({ contents: source, loader: "js" }));
-  } };
 }
 
 function projectFilesPlugin(files: Record<string, string>, project: MiniAppProject, server: boolean): esbuild.Plugin {
@@ -154,8 +148,6 @@ function fragmentSuffix(raw: string): string {
 
 export const packageOrigin = "https://esm.sh";
 
-const exactVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
-
 export function declaredPackages(files: Record<string, string>): Map<string, string> {
   const source = files["package.json"];
   if (source === undefined) return new Map();
@@ -163,14 +155,7 @@ export function declaredPackages(files: Record<string, string>): Map<string, str
   try { manifest = JSON.parse(source); } catch { throw new Error("package.json is not valid JSON."); }
   const dependencies = (manifest as { dependencies?: unknown } | null)?.dependencies ?? {};
   if (typeof dependencies !== "object" || dependencies === null || Array.isArray(dependencies)) throw new Error("package.json dependencies must be an object of package names and versions.");
-  const result = new Map<string, string>();
-  for (const [name, version] of Object.entries(dependencies)) {
-    if (typeof version !== "string" || !exactVersion.test(version)) {
-      throw new Error(`package.json asks for ${name} ${JSON.stringify(version)}. Name an exact version, such as "1.2.3", so every build gets the same code.`);
-    }
-    result.set(name, version);
-  }
-  return result;
+  return new Map(Object.entries(dependencies).map(([name, version]) => [name, pinnedPackageVersion(name, version)]));
 }
 
 function splitSpecifier(specifier: string): { name: string; subpath: string } {
