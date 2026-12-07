@@ -1,6 +1,6 @@
 import type { ApiKey, AppInvitation, AppUserState, InvitationDelivery, InvitationResult, MailStatus, SignupMode } from "../deployments/client";
 import type { DeploymentVisibility } from "../deployments/manifest";
-import { parseServerActionSource, type ServerActionDefinition } from "../kernel/actions";
+import { actionsForDisplay } from "../kernel/actions";
 import { bodyFromFields } from "../kernel/route-declaration";
 import { ownerFixes } from "../kernel/refusal";
 import { McpError } from "../mcp/client";
@@ -147,17 +147,8 @@ export function expiryText(invitation: Pick<AppInvitation, "status" | "expiresAt
 
 export type RouteAction = { name: string; method: "GET" | "POST"; path: string; signature?: { header: string; secret: string }; fields?: Record<string, string>; inputs: Array<{ key: string; type: string }> };
 
-function actionsOf(source: string | undefined): ServerActionDefinition[] {
-  if (!source) return [];
-  try {
-    return Object.values(parseServerActionSource(source).actions);
-  } catch {
-    return [];
-  }
-}
-
 export function routeActions(source: string | undefined): RouteAction[] {
-  return actionsOf(source).flatMap((action) => action.http ? [{
+  return actionsForDisplay(source).flatMap((action) => action.http ? [{
     name: action.name,
     method: action.http.method,
     path: action.http.path,

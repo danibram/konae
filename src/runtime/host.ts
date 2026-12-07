@@ -12,7 +12,7 @@ import {
   runtimeLimits,
   validateRuntimeParams,
 } from "./security";
-import { parseServerActionSource, resolveServerAction, routeCallers, type ServerActionProgram } from "../kernel/actions";
+import { emptyActionSource, parseServerActionSource, resolveServerAction, routeCallers, type ServerActionProgram } from "../kernel/actions";
 import { thenOf } from "../kernel/calls";
 import { previewSearchUnavailable } from "../kernel/search";
 import { queryRows, quoteIdentifier, tableColumnNames, tableInfo } from "./preview-sqlite";
@@ -145,7 +145,6 @@ export type RuntimeDiagnostics = {
 };
 
 const emptyActionProgram: ServerActionProgram = { version: 1, actions: {} };
-const emptyActionSource = '{"version":1,"actions":{}}';
 
 function withSavepoint<T>(db: Database, name: string, write: () => T): T {
   db.run(`SAVEPOINT ${name}`);

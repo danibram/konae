@@ -1,8 +1,9 @@
-import { parseServerActionSource, routeCallers, type HttpBinding, type RouteCaller } from "../kernel/actions";
+import { actionsForDisplay, emptyActionSource, parseServerActionSource, routeCallers, type HttpBinding, type RouteCaller } from "../kernel/actions";
 import { releaseRefusal, type ReleaseFacts } from "../agent/release-check";
 import { ownerFixes } from "../kernel/refusal";
 import { locateTopLevelLimit, unboundedQueryReason } from "../lib/query-bound";
 import { sqlTokens, type SqlToken } from "../lib/sql-tokens";
+import { byteOrder } from "../lib/size";
 import type { RuntimeActionAccess } from "../deployments/manifest";
 
 export type DescribedAction = {
@@ -14,14 +15,12 @@ type Visibility = "public" | "private";
 export { ownerFixes };
 export type { ReleaseFacts };
 
-export const emptyActionProgram = '{"version":1,"actions":{}}';
-
 export function deployReadiness(
   project: { files: Record<string, string | undefined> },
   facts: ReleaseFacts = {},
 ): { refusal: string | null; ownerActs: boolean; actions: DescribedAction[] } {
   try {
-    const program = parseServerActionSource(project.files["actions.json"] ?? emptyActionProgram);
+    const program = parseServerActionSource(project.files["actions.json"] ?? emptyActionSource);
     const refusal = releaseRefusal(program, facts);
     return { refusal: refusal?.message ?? null, ownerActs: ownerFixes(refusal?.code), actions: Object.values(program.actions) };
   } catch (error) {
@@ -31,14 +30,9 @@ export function deployReadiness(
 
 export function namedSecrets(source: string | undefined): Map<string, { actions: string[]; route: boolean }> {
   const named = new Map<string, { actions: string[]; route: boolean }>();
-  let program;
-  try {
-    program = parseServerActionSource(source ?? "");
-  } catch {
-    return named;
-  }
-  for (const name of Object.keys(program.actions).sort()) {
-    const action = program.actions[name];
+  const actions = actionsForDisplay(source).sort((a, b) => byteOrder(a.name, b.name));
+  for (const action of actions) {
+    const { name } = action;
     const uses: [string | undefined, boolean][] = [[action.http?.signature?.secret, true], [action.call?.auth?.secretName, false]];
     for (const [secret, route] of uses) {
       if (!secret) continue;
@@ -187,14 +181,10 @@ function displayLimit(top: SqlToken[], index: number) {
 export function actionReadout(source: string, visibility: Visibility): { refusal: string | null; lines: string[] } {
   try {
     const actions = Object.values(parseServerActionSource(source).actions);
-    return { refusal: null, lines: actions.map((action) => `${actionDoes(action.name)}. ${actionSentence(action, visibility)}`) };
+    return { refusal: null, lines: actions.map((action) => `${actionTitle(action.name)}. ${actionSentence(action, visibility)}`) };
   } catch (error) {
     return { refusal: error instanceof Error ? error.message : String(error), lines: [] };
   }
-}
-
-function actionDoes(name: string): string {
-  return actionTitle(name);
 }
 
 export function actionTitle(name: string): string {

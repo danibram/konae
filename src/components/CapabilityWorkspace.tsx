@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { DatabaseAdminHost, MiniAppRuntimeHost, StoredFile } from "../runtime/host";
-import { parseServerActionSource, routeCallers } from "../kernel/actions";
+import { actionsForDisplay, routeCallers } from "../kernel/actions";
 import { Button, Card, EmptyState as UiEmptyState, Field, Select, TabBar } from "./ui";
 import { DatabaseStudio } from "./DatabaseStudio";
 import { AppUsersView, OpenAccessFields } from "./AppUsersView";
@@ -135,7 +135,7 @@ function RulesView({ host, onFilesChanged, actionsSource, onSetAccess, visibilit
   const [actor, setActor] = useState(host.getPreviewActor());
   const refusal = actionsSource ? deployReadiness({ files: { "actions.json": actionsSource } }).refusal : null;
   const previewName = actor === "alice" ? "a signed-in person" : actor === "bob" ? "another signed-in person" : "someone who has not signed in";
-  const actions = rules(actionsSource);
+  const actions = actionsForDisplay(actionsSource);
   return (
     <div className="access-view rules-view">
       {deployment && accessUndeployed && <p className="access-note access-saved" role="status">Saved. It applies to the live app when you deploy.</p>}
@@ -190,16 +190,6 @@ function EmptyState({ text, onUpload, disabled, reason }: { text: string; onUplo
     {reason && <p id={reasonId} className="cap-empty-reason">{reason}</p>}
   </div>} />;
 }
-
-function rules(source: string | undefined) {
-  if (!source) return [];
-  try {
-    return Object.values(parseServerActionSource(source).actions);
-  } catch {
-    return [];
-  }
-}
-
 
 function readFile(file: globalThis.File): Promise<string> {
   return new Promise((resolve, reject) => {
