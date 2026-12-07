@@ -705,24 +705,8 @@ impl Worker {
         budget: &impl ExecutionBudget,
         callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
     ) -> Result<Output> {
-        if !self.functions.contains(function) {
-            return Err(fail("invalid_function_name"));
-        }
         let body = std::mem::take(&mut input.body);
-        if body.len() != input.body_len
-            || body.len() > 100_000_000
-            || header_bytes(&input.headers) > protocol::MAX_HEADER_BYTES
-            || input.url.len() > 8192
-            || input.actor.len() > 4096
-        {
-            return Err(fail("invalid_input"));
-        }
-        let capability = self.capability()?;
-        let message = ParentMessage::Invoke {
-            capability: capability.clone(),
-            function: function.to_owned(),
-            input,
-        };
+        let (message, capability) = self.request(function, input, Some(body.len()))?;
         let body: Arc<dyn crate::RequestBody> = Arc::new(Mutex::new(BufferedBody {
             bytes: body,
             offset: 0,
@@ -759,10 +743,20 @@ impl Worker {
         budget: &impl ExecutionBudget,
         callback: &mut dyn FnMut(&str, Value) -> std::result::Result<Value, String>,
     ) -> Result<Output> {
+        let (message, capability) = self.request(function, input, None)?;
+        self.execute(message, capability, body, resources, budget, callback)
+    }
+    fn request(
+        &mut self,
+        function: &str,
+        input: Input,
+        buffered_length: Option<usize>,
+    ) -> Result<(ParentMessage, Capability)> {
         if !self.functions.contains(function) {
             return Err(fail("invalid_function_name"));
         }
-        if !input.body.is_empty()
+        if buffered_length.is_some_and(|length| length != input.body_len)
+            || !input.body.is_empty()
             || input.body_len > 100_000_000
             || header_bytes(&input.headers) > protocol::MAX_HEADER_BYTES
             || input.url.len() > 8192
@@ -776,7 +770,7 @@ impl Worker {
             function: function.to_owned(),
             input,
         };
-        self.execute(message, capability, body, resources, budget, callback)
+        Ok((message, capability))
     }
     pub fn spin(&mut self, budget: &impl ExecutionBudget) -> Result<Output> {
         let capability = self.capability()?;
