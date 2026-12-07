@@ -54,12 +54,7 @@ export async function inspectCheckpointCandidate(checkpoint: DurableCheckpoint, 
   if (!refs || typeof refs !== "object" || !payload.base?.manifest || !payload.scratch?.manifest) throw new Error("The saved proposal file references are malformed.");
   const byteTotal = [payload.base, payload.scratch].reduce((total: number, set: any) => total + Object.values(set.manifest as Record<string, { byteLength?: number }>).reduce((sum, file) => sum + (Number.isSafeInteger(file.byteLength) ? file.byteLength! : 0), 0), 0);
   if (byteTotal > 2 * 1024 * 1024) throw new Error("Saved proposal comparison exceeds the 2 MiB keyless inspection limit.");
-  const cache = new Map<string, Promise<Uint8Array>>();
-  const cachedRead = (digest: string) => {
-    let pending = cache.get(digest);
-    if (!pending) { pending = readBlob(digest); cache.set(digest, pending); }
-    return pending;
-  };
+  const cachedRead = cacheBlobReads(readBlob);
   const [base, scratch] = await Promise.all([decodeFiles(payload.base, refs, cachedRead), decodeFiles(payload.scratch, refs, cachedRead)]);
   return { id: checkpoint.checkpointId, sequence: checkpoint.sequence, sourcesRevision: payload.sourcesRevision as number, status: payload.status as CheckpointStatus, base, scratch };
 }
@@ -115,12 +110,7 @@ export async function recoverCheckpoint(
     const refs = p.blobFiles as Record<string, string>;
     if (!Number.isSafeInteger(p.sourcesRevision) || p.sourcesRevision < 0 || !Array.isArray(p.blobs) || !["working", "proposal", "applied-unsaved", "saved", "discarded", "stale", "apply-unknown"].includes(p.status)) throw new Error("Checkpoint source revision or lifecycle status is malformed.");
     if (!refs || typeof refs !== "object" || !p.modelContext || p.modelContext.sequence !== checkpoint.sequence || p.modelContext.kind !== "native-prefix") throw new Error("Checkpoint references or model context boundary are malformed.");
-    const readCache = new Map<string, Promise<Uint8Array>>();
-    const cachedRead = (digestValue: string) => {
-      let pending = readCache.get(digestValue);
-      if (!pending) { pending = readBlob(digestValue); readCache.set(digestValue, pending); }
-      return pending;
-    };
+    const cachedRead = cacheBlobReads(readBlob);
     const base = await decodeFiles(p.base, refs, cachedRead);
     const scratch = await decodeFiles(p.scratch, refs, cachedRead);
     const modelView = await decodeFiles(p.modelView, refs, cachedRead);
@@ -173,6 +163,15 @@ async function sameFiles(left: CheckpointFiles, right: CheckpointFiles) {
     if (await sha256Hex(sourceBytes(left, path as never)) !== await sha256Hex(sourceBytes(right, path as never))) return false;
   }
   return true;
+}
+
+function cacheBlobReads(readBlob: (digest: string) => Promise<Uint8Array>) {
+  const cache = new Map<string, Promise<Uint8Array>>();
+  return (digest: string) => {
+    let pending = cache.get(digest);
+    if (!pending) { pending = readBlob(digest); cache.set(digest, pending); }
+    return pending;
+  };
 }
 
 async function decodeFiles(value: any, refs: Record<string, string>, readBlob: (digest: string) => Promise<Uint8Array>): Promise<CheckpointFiles> {
