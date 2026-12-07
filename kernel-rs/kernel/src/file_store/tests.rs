@@ -602,6 +602,26 @@ async fn the_local_folder_keeps_the_store_contract() {
 }
 
 #[tokio::test]
+async fn copying_a_blob_checks_declared_size_while_measuring_it_reads_all_bytes() -> Result<()> {
+    let root = crate::temporary::TemporaryDirectory::create(&std::env::temp_dir(), "konae-blob-digest-")?;
+    let target = root.0.join("saved");
+    let blob = |length| Blob {
+        length,
+        reader: Box::pin(std::io::Cursor::new(b"abc")),
+    };
+    let expected = (3, crate::digest(b"abc"));
+    assert_eq!(blob_digest(blob(1)).await?, expected);
+    assert_eq!(
+        save_blob(blob(1), &target).await.unwrap_err().to_string(),
+        "The file store sent more bytes than declared.",
+    );
+    assert!(tokio::fs::read(&target).await?.is_empty());
+    assert_eq!(save_blob(blob(3), &target).await?, expected);
+    assert_eq!(tokio::fs::read(&target).await?, b"abc");
+    Ok(())
+}
+
+#[tokio::test]
 async fn local_upload_stream_checks_bytes_and_leaves_no_partial_file() {
     use sha2::Digest;
 

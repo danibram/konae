@@ -8,7 +8,6 @@ use anyhow::{Context, Result, ensure};
 use konae_backup::database_log::{AppCutPackage, AppCutReuse, PreparedAppCut, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
@@ -316,7 +315,7 @@ pub async fn publish_verified_file_blobs(
             "Restored Files blob {} changed size in its FileStore.",
             blob.id
         );
-        let digest = digest_async(stored_blob.reader).await?;
+        let (_, digest) = crate::file_store::blob_digest(stored_blob).await?;
         ensure!(
             digest == blob.sha256,
             "Restored Files blob {} changed in its FileStore.",
@@ -975,22 +974,6 @@ fn references_for_database(
         }
     }
     modules::blob_references_in_data_dir(&data)
-}
-
-async fn digest_async(
-    mut reader: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
-) -> Result<String> {
-    use tokio::io::AsyncReadExt;
-    let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = reader.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-    }
-    Ok(hex::encode(digest.finalize()))
 }
 
 #[cfg(test)]

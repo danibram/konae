@@ -617,26 +617,17 @@ pub async fn save_blob(blob: Blob, target: &Path) -> Result<(u64, String)> {
     save_blob_to(blob, tokio::fs::File::create(target).await?).await
 }
 
-async fn save_blob_to(mut blob: Blob, mut output: tokio::fs::File) -> Result<(u64, String)> {
-    let mut hasher = sha2::Sha256::default();
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut length = 0u64;
-    loop {
-        let read = blob.reader.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        ensure!(length.saturating_add(read as u64) <= blob.length, "The file store sent more bytes than declared.");
-        sha2::Digest::update(&mut hasher, &buffer[..read]);
-        output.write_all(&buffer[..read]).await?;
-        length += read as u64;
-    }
-    output.sync_all().await?;
-    Ok((length, hex::encode(sha2::Digest::finalize(hasher))))
+async fn save_blob_to(blob: Blob, output: tokio::fs::File) -> Result<(u64, String)> {
+    measure_blob(blob, Some(output)).await
 }
 
-pub(crate) async fn blob_digest(mut blob: Blob) -> Result<(u64, String)> {
-    let mut hasher = sha2::Sha256::default();
+pub(crate) async fn blob_digest(blob: Blob) -> Result<(u64, String)> {
+    measure_blob(blob, None).await
+}
+
+async fn measure_blob(mut blob: Blob, mut output: Option<tokio::fs::File>) -> Result<(u64, String)> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut length = 0u64;
     loop {
@@ -644,10 +635,18 @@ pub(crate) async fn blob_digest(mut blob: Blob) -> Result<(u64, String)> {
         if read == 0 {
             break;
         }
-        sha2::Digest::update(&mut hasher, &buffer[..read]);
+        let bytes = &buffer[..read];
+        if let Some(output) = &mut output {
+            ensure!(length.saturating_add(read as u64) <= blob.length, "The file store sent more bytes than declared.");
+            output.write_all(bytes).await?;
+        }
+        hasher.update(bytes);
         length += read as u64;
     }
-    Ok((length, hex::encode(sha2::Digest::finalize(hasher))))
+    if let Some(output) = output {
+        output.sync_all().await?;
+    }
+    Ok((length, hex::encode(hasher.finalize())))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
