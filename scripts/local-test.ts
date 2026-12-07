@@ -1,5 +1,6 @@
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { decodeChunks, readBoundedText } from "./bounded-input";
 
 export type LocalTestRunner = { run(args: string[], input?: string): Promise<string> };
 export type TestScenario = {
@@ -48,24 +49,12 @@ async function readBoundedFile(filename: string, limit: number) {
       if (length > limit) throw Error(`File must be no larger than ${limit} bytes.`);
       chunks.push(chunk.subarray(0, bytesRead));
     }
-    const bytes = new Uint8Array(length); let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return decodeChunks(chunks, length);
   } finally { await handle.close(); }
 }
 
-export async function readReplyInput(stream: ReadableStream<Uint8Array>) {
-  const reader = stream.getReader(); const chunks: Uint8Array[] = []; let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > REPLY_MAX_BYTES) { await reader.cancel(); throw Error(`Reply JSON exceeds ${REPLY_MAX_BYTES} bytes.`); }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(length); let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+export function readReplyInput(stream: ReadableStream<Uint8Array>) {
+  return readBoundedText(stream, REPLY_MAX_BYTES, "Reply JSON");
 }
 
 function parse<T>(text: string, label = "Kernel"): T {
