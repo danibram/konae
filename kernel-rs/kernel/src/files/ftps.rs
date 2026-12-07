@@ -274,7 +274,7 @@ fn create_journal(db: &Connection) -> anyhow::Result<()> {
 }
 
 fn has_journal(db: &Connection) -> anyhow::Result<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='__konae_ftps_uploads')", [], |row| row.get(0))?)
+    Ok(crate::exact_table_exists(db, "__konae_ftps_uploads")?)
 }
 
 fn journal_receipt(

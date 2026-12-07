@@ -487,11 +487,7 @@ pub(super) fn clear_stopped_reservations(root: &Path, app_id: &str) -> Result<us
         return Ok(0);
     }
     let connection = crate::app_recovery::open_read_write(&path)?;
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='__konae_ftps_credentials' AND type='table')",
-        [], |row| row.get(0),
-    )?;
-    if !exists {
+    if !crate::exact_table_exists(&connection, "__konae_ftps_credentials")? {
         return Ok(0);
     }
     Ok(connection.execute(

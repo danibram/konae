@@ -532,11 +532,7 @@ pub(crate) fn record_delivery_result(
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     anyhow::ensure!(
-        transaction
-            .prepare(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_notify_intents'"
-            )?
-            .exists([])?,
+        crate::exact_table_exists(&transaction, "__konae_notify_intents")?,
         "Mail receipt for notice intent {intent_id} cannot be copied because the app database has no portable notice table."
     );
     let payload = transaction.query_row(
