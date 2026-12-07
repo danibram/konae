@@ -85,6 +85,16 @@ unsafe extern "C" fn check_action(ptr: *mut u8, len: usize, mutation: u32) -> us
     }
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn check_transform(ptr: *mut u8, len: usize) -> usize {
+    let input = unsafe { std::slice::from_raw_parts(ptr.add(HEADER), len) };
+    let source = std::str::from_utf8(input).expect("TextEncoder emits UTF-8");
+    match sql_policy::check_transform_words(source.split('\0').map(str::to_owned).collect()) {
+        Ok(()) => 0,
+        Err(message) => unsafe { write_result(ptr, message.to_owned()) },
+    }
+}
+
 unsafe fn write_result(input: *mut u8, result: String) -> usize {
     let result = result.into_bytes().into_boxed_slice();
     let len = result.len();
