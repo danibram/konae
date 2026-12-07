@@ -846,29 +846,17 @@ pub(super) async fn invoke(
             }
             Trigger::Cron { .. } | Trigger::Intake(_) => None,
         };
-        if request
-            .headers()
-            .get(header::CONTENT_LENGTH)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<usize>().ok())
-            .is_some_and(|length| length > MAX_FUNCTION_BODY_BYTES)
-        {
+        if crate::server::declared_body_exceeds(request.headers(), MAX_FUNCTION_BODY_BYTES) {
             return Err(request_body_failure("body_too_large"));
         }
         let headers = [header::ACCEPT, header::CONTENT_TYPE]
             .into_iter()
             .filter_map(|name| {
-                request
-                    .headers()
-                    .get(&name)
-                    .and_then(|value| value.to_str().ok())
+                crate::server::header_text(request.headers(), &name)
                     .map(|value| (name.as_str().to_owned(), value.trim().to_owned()))
             })
             .collect::<Vec<_>>();
-        let key = request
-            .headers()
-            .get("idempotency-key")
-            .and_then(|value| value.to_str().ok())
+        let key = crate::server::header_text(request.headers(), "idempotency-key")
             .map(str::to_owned);
         let path = request
             .uri()

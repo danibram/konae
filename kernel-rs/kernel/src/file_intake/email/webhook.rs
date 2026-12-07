@@ -109,10 +109,7 @@ async fn receive(
         );
     };
 
-    let media_type = request
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
+    let media_type = crate::server::header_text(request.headers(), header::CONTENT_TYPE)
         .and_then(|value| value.split(';').next())
         .map(str::trim);
     if !media_type.is_some_and(|value| value.eq_ignore_ascii_case("message/rfc822"))
@@ -123,13 +120,7 @@ async fn receive(
             "Send the raw email as message/rfc822.",
         );
     }
-    if request
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<usize>().ok())
-        .is_some_and(|length| length > endpoint.max_message_bytes)
-    {
+    if crate::server::declared_body_exceeds(request.headers(), endpoint.max_message_bytes) {
         return message_too_large();
     }
 
@@ -163,14 +154,8 @@ async fn receive(
                 "The email event webhook has no configured recipient address.",
             );
         };
-        let from = parts
-            .headers
-            .get("x-konae-mail-from")
-            .and_then(|value| value.to_str().ok());
-        let to = parts
-            .headers
-            .get("x-konae-mail-to")
-            .and_then(|value| value.to_str().ok());
+        let from = crate::server::header_text(&parts.headers, "x-konae-mail-from");
+        let to = crate::server::header_text(&parts.headers, "x-konae-mail-to");
         let Some((from, to)) = from
             .zip(to)
             .filter(|(from, to)| from.len() <= 254 && config::valid_address(to))
