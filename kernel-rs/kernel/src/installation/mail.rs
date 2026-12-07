@@ -1404,33 +1404,27 @@ pub(super) fn retire_inflight_after_recovery(tx: &rusqlite::Transaction<'_>) -> 
 }
 
 pub fn end_pending_after_restore(path: &Path) -> Result<usize> {
-    let connection = crate::installation::database::open_path(path)?;
-    let exists: bool = crate::exact_table_exists(&connection, "jobs")?;
-    if !exists {
-        return Ok(0);
-    }
-    Ok(connection.execute(
-        "UPDATE jobs SET state = 'failed', error_kind = 'restored', link_nonce = NULL, link_sealed = NULL,
-           leased_until = NULL, updated_at = ?1
-         WHERE state = 'pending'",
-        [now()],
-    )?)
+    end_pending(path, "restored", None)
 }
 
 pub fn end_pending_for_local_reset(path: &Path, app_id: &str) -> Result<usize> {
     if !path.exists() {
         return Ok(0);
     }
+    end_pending(path, "local-reset", Some(&auth::deployment_scope(app_id)))
+}
+
+fn end_pending(path: &Path, error_kind: &str, scope: Option<&str>) -> Result<usize> {
     let connection = crate::installation::database::open_path(path)?;
-    let exists: bool = crate::exact_table_exists(&connection, "jobs")?;
-    if !exists {
+    if !crate::exact_table_exists(&connection, "jobs")? {
         return Ok(0);
     }
+    let selected = if scope.is_some() { "scope = ?3" } else { "?3 IS NULL" };
     Ok(connection.execute(
-        "UPDATE jobs SET state = 'failed', error_kind = 'local-reset', link_nonce = NULL, link_sealed = NULL,
-           leased_until = NULL, updated_at = ?1
-         WHERE state = 'pending' AND scope = ?2",
-        params![now(), auth::deployment_scope(app_id)],
+        &format!("UPDATE jobs SET state = 'failed', error_kind = ?1, link_nonce = NULL, link_sealed = NULL,
+           leased_until = NULL, updated_at = ?2
+         WHERE state = 'pending' AND {selected}"),
+        params![error_kind, now(), scope],
     )?)
 }
 
