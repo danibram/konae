@@ -267,26 +267,28 @@
           <button class="tab" type="button" role="tab" id="tab-own" aria-controls="panel-own" data-t="dev.own.tab">Alojarlo tú</button>
         </div>
         <article class="tab-panel" id="panel-cli" role="tabpanel" aria-labelledby="tab-cli">
-          <div><h3 class="h3" data-t="dev.cli.t">Edita los archivos en tu máquina</h3><p data-t="dev.cli.p">Conecta la CLI desde el navegador, crea la carpeta de la app, ejecútala en un servidor local y publícala aquí. Los comandos se ejecutan con Bun desde una copia del repositorio, y el servidor local necesita además Rust. La carpeta son archivos normales que puedes guardar en Git.</p><a class="more" href="../docs/guides/edit-files-with-the-cli" data-link="cli" data-t="dev.cli.more">La guía de la CLI</a></div>
-          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre><span data-t="dev.c1"># Una vez, desde una copia del repositorio</span>
-git clone https://github.com/danibram/konae
-cd konae &amp;&amp; bun install
-<span data-t="dev.c2"># Para cada app</span>
+          <div><h3 class="h3" data-t="dev.cli.t">Edita los archivos en tu máquina</h3><p data-t="dev.cli.p">Descarga la CLI, crea la carpeta de la app y ejecútala en tu ordenador, sin cuenta. Solo entras desde el navegador para publicarla aquí. La CLI no necesita Bun ni Rust, y la carpeta son archivos normales que puedes guardar en Git.</p><a class="more" href="../docs/guides/edit-files-with-the-cli" data-link="cli" data-t="dev.cli.more">La guía de la CLI</a></div>
+          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre><span data-t="dev.c1"># Una vez, la CLI para un Mac con Apple silicon. La release tiene las demás.</span>
+curl -fLo konae https://github.com/danibram/konae/releases/download/v0.18.0/konae-0.18.0-darwin-arm64
+chmod +x konae
+<span data-t="dev.c2"># Cada app. Solo login y publish necesitan cuenta.</span>
+./konae init --dir app --name "<span data-t="dev.appname">Fútbol</span>" --template tasks
+./konae dev --dir app
 URL=<span data-text="editor-origin">https://app.example.com</span>
-bun run konae -- login --browser --dir app --url $URL
-bun run konae -- init --dir app --name "<span data-t="dev.appname">Fútbol</span>" --url $URL
-bun run konae -- dev --dir app
-bun run konae -- publish --dir app</pre></figure>
+./konae login --browser --dir app --url $URL
+./konae publish --dir app</pre></figure>
         </article>
         <article class="tab-panel" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp">
           <div><h3 class="h3" data-t="dev.mcp.t">Conecta un agente</h3><p data-t="dev.mcp.p">Conecta un cliente MCP al MCP del dueño. Con write y publish puede crear el proyecto, guardar los archivos y desplegar. Las comprobaciones coinciden con Deploy en el editor. Empieza por la herramienta <code class="ui-code">platform_guide</code>.</p><p class="dev-links"><a class="more" href="../docs/mcp-guide" data-link="mcp-guide" data-t="dev.mcp.more">La referencia</a> <a class="more" href="../llms.txt" data-link="llms">llms.txt</a></p></div>
           <figure class="ui-pre code"><figcaption><span data-t="dev.endpoint">Endpoint MCP</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre data-text="mcp">https://app.example.com/mcp</pre></figure>
         </article>
         <article class="tab-panel" id="panel-own" role="tabpanel" aria-labelledby="tab-own">
-          <div><h3 class="h3" data-t="dev.own.t">Monta tu propia instalación</h3><p data-t="dev.own.p">El editor, el servidor y el almacenamiento en un solo despliegue. El editor abre en app.localhost:8080, y el primer propietario se registra con la clave de configuración de la instalación. En el despliegue local esa clave es <code class="ui-code">local-development-key</code>. Pon la tuya con <code class="ui-code">KONAE_SETUP_KEY</code> antes de que nadie más pueda llegar al servidor.</p><a class="more" href="../docs/operate" data-link="operate" data-t="dev.own.more">Operar una instalación</a></div>
-          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre>git clone https://github.com/danibram/konae
-cd konae
-docker compose up --build</pre></figure>
+          <div><h3 class="h3" data-t="dev.own.t">Monta tu propia instalación</h3><p data-t="dev.own.p">Un contenedor guarda el editor, el servidor que ejecuta las apps y sus datos. Elige una clave de configuración larga y tuya, abre localhost:8787 y pulsa Create owner account con esa clave. Antes de que otras personas puedan llegar, configura su dominio, un proxy con TLS y el correo.</p><a class="more" href="../docs/operate" data-link="operate" data-t="dev.own.more">Operar una instalación</a></div>
+          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre>docker run -d --name konae -p 127.0.0.1:8787:8787 \
+  -v konae-data:/data \
+  -e KONAE_SETUP_KEY='your-setup-key' \
+  -e KONAE_PUBLIC_ORIGIN=http://localhost:8787 \
+  ghcr.io/danibram/konae:latest</pre></figure>
         </article>
       </div>
 
@@ -322,9 +324,9 @@ docker compose up --build</pre></figure>
         <details><summary data-t="faq.1.q">¿Necesito saber programar?</summary><p data-t="faq.1.a">No. Describes la app y pides los cambios con tus palabras. La app sigue siendo archivos normales, así que alguien que programa puede abrirlos y seguir trabajando en la misma app.</p></details>
         <details><summary data-t="faq.2.q">¿Para qué tipo de app sirve?</summary><p data-t="faq.2.a">Para apps pequeñas de un grupo: una hoja de inscripción, una reserva de salas, un inventario, una zona de socios. Cada app tiene su propia base de datos, sus propias cuentas y su propia dirección.</p></details>
         <details><summary data-t="faq.3.q">¿Cuánto cuesta el asistente?</summary><p data-t="faq.3.a">El asistente funciona con tu propia clave de Anthropic, OpenAI u OpenRouter, y ese proveedor te cobra lo que use. Pegas la clave en el editor y se queda en tu navegador. Este sitio no da una clave ni revende llamadas al modelo.</p></details>
-        <details><summary data-t="faq.4.q">¿Cómo entro?</summary><p data-t="faq.4.a"><a href="../p/invitation/" data-link="invite">Pide una invitación</a> con tu correo. Quienes gestionan este sitio te envían un código, y lo usas una vez para crear tu cuenta. También puedes montar tu propia instalación, y ahí decides tú quién entra.</p></details>
+        <details><summary data-t="faq.4.q">¿Cómo entro?</summary><p data-t="faq.4.a"><a href="../p/invitation/" data-link="invite">Pide una invitación</a> con tu correo. Quienes gestionan este sitio te envían un código, y lo usas una vez para crear tu cuenta. Para probar Konae antes, la <a href="#developers">CLI</a> ejecuta una app en tu ordenador sin cuenta. También puedes montar tu propia instalación, y ahí decides tú quién entra.</p></details>
         <details><summary data-t="faq.5.q">¿Qué pasa con mi app si me voy de este sitio?</summary><p data-t="faq.5.a">La exportas como una carpeta y la abres en otro servidor con Konae, o la ejecutas sola con Docker. Los miembros conservan su contraseña y cada dato sigue donde estaba. El acceso con Google y las claves de los servicios conectados se configuran de nuevo.</p></details>
-        <details><summary data-t="faq.6.q">¿De verdad es código abierto?</summary><p data-t="faq.6.a">Sí. El editor y el servidor están en <a href="https://github.com/danibram/konae">GitHub</a> con licencia MIT, y un <code class="ui-code">docker compose up</code> arranca tu propia instalación.</p></details>
+        <details><summary data-t="faq.6.q">¿De verdad es código abierto?</summary><p data-t="faq.6.a">Sí. El editor y el servidor están en <a href="https://github.com/danibram/konae">GitHub</a> con licencia MIT, y un solo <code class="ui-code">docker run</code> arranca tu propia instalación.</p></details>
       </div>
     </div>
   </section>

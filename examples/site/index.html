@@ -267,26 +267,28 @@
           <button class="tab" type="button" role="tab" id="tab-own" aria-controls="panel-own" data-t="dev.own.tab">Host it yourself</button>
         </div>
         <article class="tab-panel" id="panel-cli" role="tabpanel" aria-labelledby="tab-cli">
-          <div><h3 class="h3" data-t="dev.cli.t">Edit the files on your machine</h3><p data-t="dev.cli.p">Sign the CLI in through the browser, make the app's folder, run it on a local server and publish it here. Commands run from a checkout with Bun, and the local server also needs Rust. The folder is plain files you can keep in Git.</p><a class="more" href="docs/guides/edit-files-with-the-cli" data-link="cli" data-t="dev.cli.more">The CLI guide</a></div>
-          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre><span data-t="dev.c1"># Once, from a checkout of the repository</span>
-git clone https://github.com/danibram/konae
-cd konae &amp;&amp; bun install
-<span data-t="dev.c2"># Each app</span>
+          <div><h3 class="h3" data-t="dev.cli.t">Edit the files on your machine</h3><p data-t="dev.cli.p">Download the CLI, make the app's folder and run it on your computer, with no account. You sign in through the browser only to publish it here. The CLI needs no Bun or Rust, and the folder is plain files you can keep in Git.</p><a class="more" href="docs/guides/edit-files-with-the-cli" data-link="cli" data-t="dev.cli.more">The CLI guide</a></div>
+          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre><span data-t="dev.c1"># Once, the CLI for a Mac with Apple silicon. The release lists the others.</span>
+curl -fLo konae https://github.com/danibram/konae/releases/download/v0.18.0/konae-0.18.0-darwin-arm64
+chmod +x konae
+<span data-t="dev.c2"># Each app. Only login and publish need an account.</span>
+./konae init --dir app --name "<span data-t="dev.appname">Football</span>" --template tasks
+./konae dev --dir app
 URL=<span data-text="editor-origin">https://app.example.com</span>
-bun run konae -- login --browser --dir app --url $URL
-bun run konae -- init --dir app --name "<span data-t="dev.appname">Football</span>" --url $URL
-bun run konae -- dev --dir app
-bun run konae -- publish --dir app</pre></figure>
+./konae login --browser --dir app --url $URL
+./konae publish --dir app</pre></figure>
         </article>
         <article class="tab-panel" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp">
           <div><h3 class="h3" data-t="dev.mcp.t">Connect an agent</h3><p data-t="dev.mcp.p">Connect an MCP client to the owner's MCP. With write and publish it can create the project, save the files and deploy. The checks match Deploy in the editor. Start with the <code class="ui-code">platform_guide</code> tool.</p><p class="dev-links"><a class="more" href="docs/mcp-guide" data-link="mcp-guide" data-t="dev.mcp.more">The reference</a> <a class="more" href="llms.txt" data-link="llms">llms.txt</a></p></div>
           <figure class="ui-pre code"><figcaption><span data-t="dev.endpoint">MCP endpoint</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre data-text="mcp">https://app.example.com/mcp</pre></figure>
         </article>
         <article class="tab-panel" id="panel-own" role="tabpanel" aria-labelledby="tab-own">
-          <div><h3 class="h3" data-t="dev.own.t">Run your own installation</h3><p data-t="dev.own.p">The editor, the server and storage in one stack. The editor opens at app.localhost:8080, and the first owner signs up with the installation's setup key. On the local stack that key is <code class="ui-code">local-development-key</code>. Set your own with <code class="ui-code">KONAE_SETUP_KEY</code> before anyone else can reach the server.</p><a class="more" href="docs/operate" data-link="operate" data-t="dev.own.more">Operate an installation</a></div>
-          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre>git clone https://github.com/danibram/konae
-cd konae
-docker compose up --build</pre></figure>
+          <div><h3 class="h3" data-t="dev.own.t">Run your own installation</h3><p data-t="dev.own.p">One container holds the editor, the server that runs apps and their data. Choose a long setup key of your own, open localhost:8787 and press Create owner account with that key. Before other people can reach it, set its domain, a proxy with TLS and email.</p><a class="more" href="docs/operate" data-link="operate" data-t="dev.own.more">Operate an installation</a></div>
+          <figure class="ui-pre code"><figcaption><span data-t="dev.terminal">Terminal</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre>docker run -d --name konae -p 127.0.0.1:8787:8787 \
+  -v konae-data:/data \
+  -e KONAE_SETUP_KEY='your-setup-key' \
+  -e KONAE_PUBLIC_ORIGIN=http://localhost:8787 \
+  ghcr.io/danibram/konae:latest</pre></figure>
         </article>
       </div>
 
@@ -322,9 +324,9 @@ docker compose up --build</pre></figure>
         <details><summary data-t="faq.1.q">Do I need to know how to code?</summary><p data-t="faq.1.a">No. You describe the app and ask for changes in plain words. The app is still made of ordinary files, so someone who codes can open them and keep working on the same app.</p></details>
         <details><summary data-t="faq.2.q">What kind of app is it for?</summary><p data-t="faq.2.a">Small apps for a group: a sign-up sheet, a room booking, a stock list, a members' area. Each app has its own database, its own accounts and its own address.</p></details>
         <details><summary data-t="faq.3.q">What does the assistant cost?</summary><p data-t="faq.3.a">The assistant runs on your own key from Anthropic, OpenAI or OpenRouter, and that provider bills you for what it uses. You paste the key in the editor and it stays in your browser. This site does not provide a key or resell model calls.</p></details>
-        <details><summary data-t="faq.4.q">How do I get in?</summary><p data-t="faq.4.a"><a href="p/invitation/" data-link="invite">Request an invitation</a> with your email. The people who run this site send you a code, and you use it once to create your account. You can also run your own installation, where you decide who gets in.</p></details>
+        <details><summary data-t="faq.4.q">How do I get in?</summary><p data-t="faq.4.a"><a href="p/invitation/" data-link="invite">Request an invitation</a> with your email. The people who run this site send you a code, and you use it once to create your account. To try Konae first, the <a href="#developers">CLI</a> runs an app on your computer with no account. You can also run your own installation, where you decide who gets in.</p></details>
         <details><summary data-t="faq.5.q">What happens to my app if I leave this site?</summary><p data-t="faq.5.a">You export it as one folder and open it on another Konae server, or run it alone with Docker. Members keep their passwords and every record is where it was. You set up Google sign-in and the keys of connected services again.</p></details>
-        <details><summary data-t="faq.6.q">Is it really open source?</summary><p data-t="faq.6.a">Yes. The editor and the server are on <a href="https://github.com/danibram/konae">GitHub</a> under the MIT licence, and one <code class="ui-code">docker compose up</code> starts your own installation.</p></details>
+        <details><summary data-t="faq.6.q">Is it really open source?</summary><p data-t="faq.6.a">Yes. The editor and the server are on <a href="https://github.com/danibram/konae">GitHub</a> under the MIT licence, and one <code class="ui-code">docker run</code> starts your own installation.</p></details>
       </div>
     </div>
   </section>
