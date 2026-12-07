@@ -84,16 +84,10 @@ async fn capture_version(root: &Path, id: &str) -> Result<Version> {
 }
 
 async fn capture_metadata(root: &Path, id: &str) -> Result<(Settings, Option<Installed>)> {
-    let settings = sources::settings_for_export(root, id).await?;
-    let installed = match tokio::fs::read(layout::record(root, id)).await {
-        Ok(bytes) => {
-            let mut installed: Installed = serde_json::from_slice(&bytes)?;
-            installed.released = settings.released.clone();
-            Some(installed)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let (settings, mut installed) = sources::settings_and_record_for_export(root, id).await?;
+    if let Some(record) = &mut installed {
+        record.released = settings.released.clone();
+    }
     Ok((settings, installed))
 }
 
@@ -351,11 +345,8 @@ fn draft_settings_with_recovered_publication(
 
 async fn restore(root: &Path, id: &str, version: &Version) -> Result<()> {
     validate(version, id)?;
-    let existing = match tokio::fs::read(layout::record(root, id)).await {
-        Ok(bytes) => Some(serde_json::from_slice::<Installed>(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let existing = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
+        .map(|bytes| serde_json::from_slice::<Installed>(&bytes)).transpose()?;
     let (settings, mismatch) =
         draft_settings_with_recovered_publication(root, id, version, existing.as_ref())?;
     let installed = existing.as_ref().or(version.installed.as_ref());
