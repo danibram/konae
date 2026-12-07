@@ -69,7 +69,7 @@ const decoder = new TextDecoder();
 
 class CapsuleEnvWorkspace implements CapsuleWorkspace {
   readonly env: ExecutionEnv;
-  private readonly seed: CapsuleFiles;
+  private seed: CapsuleFiles;
   private readonly writeOrder: ProjectFile[] = [];
   private readonly listeners = new Set<(mutation: CapsuleMutation) => void>();
   private readonly mtimes = new Map<ProjectFile, number>();
@@ -111,13 +111,9 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
   }
 
   reseed(files: CapsuleFiles): void {
-    this.current = { ...files };
-    for (const key of Object.keys(this.seed) as ProjectFile[]) delete this.seed[key];
-    Object.assign(this.seed, files);
-    this.writeOrder.length = 0;
-    const created = Date.now();
+    this.seed = { ...files };
     this.mtimes.clear();
-    for (const name of Object.keys(this.current)) this.mtimes.set(name, created);
+    this.reset();
   }
 
   adoptBaseline(files: CapsuleFiles): void {

@@ -141,6 +141,13 @@ export type ApplyGateStatus =
   | { state: "blocked"; changedFiles: ProjectFile[]; result: ValidationResult }
   | { state: "ready"; changedFiles: ProjectFile[]; result: ValidationResult };
 
+export function gateStatusFor(changedFiles: ProjectFile[], result: ValidationResult | null): ApplyGateStatus {
+  if (changedFiles.length === 0) return { state: "empty" };
+  if (!result) return { state: "unvalidated", changedFiles };
+  const state = result.ok && result.functionPreparation?.status !== "pending" ? "ready" : "blocked";
+  return { state, changedFiles, result };
+}
+
 export interface KonaeAgent {
   send(prompt: string): Promise<void>;
   interrupt(): void;
