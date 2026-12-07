@@ -1,5 +1,5 @@
 import { templateCatalog } from "./catalog";
-import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
+import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSession, templateSignIn, templateStart, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 export const adminCheck = "(SELECT role FROM profiles WHERE user_id = ?1) IN ('admin', 'owner')";
@@ -115,10 +115,7 @@ async function loadMembers() {
 }
 
 async function start() {
-  const session = await miniapp.auth.session();
-  const signedIn = session.role !== 'anonymous';
-  $('#identity').textContent = signedIn ? session.name : '';
-  $('#sign-in').hidden = signedIn;
+${templateSession}
   $('#sign-out').hidden = !signedIn;
   $('#landing').hidden = signedIn;
   $('#member-area').hidden = !signedIn;

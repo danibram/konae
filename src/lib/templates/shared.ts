@@ -79,6 +79,18 @@ export function queryWithActor(statement: string) {
 
 export const staffAction = queryWithActor("SELECT count(*) AS admin FROM admins WHERE user_id = ?1");
 
+export const templateSession = `  const session = await miniapp.auth.session();
+  const signedIn = session.role !== 'anonymous';
+  $('#identity').textContent = signedIn ? session.name : '';
+  $('#sign-in').hidden = signedIn;`;
+
+export function staffList(section: string, label: string, list: string): string {
+  return `  <section id="${section}" hidden>
+    <div class="ui-section-head"><span>${label}</span><span>Only the accounts in admins see these</span></div>
+    <div id="${list}" class="ui-list"></div>
+  </section>`;
+}
+
 export const staffSession = `  const session = await miniapp.auth.session();
   $('#identity').textContent = session.role === 'anonymous' ? '' : session.name;
   $('#sign-in').hidden = session.role !== 'anonymous';

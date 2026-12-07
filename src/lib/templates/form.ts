@@ -1,6 +1,6 @@
 import { templateCatalog } from "./catalog";
 import {
-  kernelNow, queryWithActor, staffAction, staffSchema, staffSession,
+  kernelNow, queryWithActor, staffAction, staffList, staffSchema, staffSession,
   templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus,
 } from "./shared";
 import type { TemplateSource } from "./types";
@@ -53,10 +53,7 @@ const html = templatePage({
   </form>
   ${templateStatus}
 
-  <section id="inbox" hidden>
-    <div class="ui-section-head"><span>Messages</span><span>Only the accounts in admins see these</span></div>
-    <div id="messages" class="ui-list"></div>
-  </section>`);
+${staffList("inbox", "Messages", "messages")}`);
 
 const script = `${templateHelpers}
 async function start() {

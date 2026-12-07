@@ -1,6 +1,6 @@
 import { templateCatalog } from "./catalog";
 import {
-  kernelNow, queryWithActor, staffAction, staffSchema, staffSession,
+  kernelNow, queryWithActor, staffAction, staffList, staffSchema, staffSession,
   templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus,
 } from "./shared";
 import type { TemplateSource } from "./types";
@@ -50,10 +50,7 @@ const html = templatePage({
 }, `  <p class="ui-lede">Point a GitHub webhook for issue events at <code>/hooks/github</code> on this app, with the secret you save as <code>github_webhook</code> under Integrations. The Kernel checks every signature and drops a redelivery.</p>
   ${templateStatus}
 
-  <section id="feed" hidden>
-    <div class="ui-section-head"><span>Events</span><span>Only the accounts in admins see these</span></div>
-    <div id="events" class="ui-list"></div>
-  </section>`);
+${staffList("feed", "Events", "events")}`);
 
 const script = `${templateHelpers}
 async function start() {
