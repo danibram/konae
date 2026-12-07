@@ -1,3 +1,4 @@
+import { byteSizeLabel } from "../lib/size";
 import {
   Check,
   ChevronDown,
@@ -503,7 +504,7 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
           <ul className="backup-list" aria-label="Database backups">
             {backups.map((backup) => (
               <li key={backup.id}>
-                <div><strong>{backup.label}</strong><small>{new Date(backup.createdAt).toLocaleString()} · {formatBytes(backup.sizeBytes)}{backup.holds?.length ? ` · ${backupHolds(backup.holds)}` : ""}</small></div>
+                <div><strong>{backup.label}</strong><small>{new Date(backup.createdAt).toLocaleString()} · {byteSizeLabel(backup.sizeBytes)}{backup.holds?.length ? ` · ${backupHolds(backup.holds)}` : ""}</small></div>
                 {restoreId === backup.id ? (
                   <div className="backup-confirm"><span>{backup.holds?.length ? `Replace the app's ${backupHolds(backup.holds)}?` : "Replace the current database?"}</span><button onClick={() => void restoreBackup()} disabled={busy}>Confirm restore</button><button onClick={() => setRestoreId("")} disabled={busy}>Cancel</button></div>
                 ) : <button onClick={() => setRestoreId(backup.id)} disabled={busy}>Restore</button>}
@@ -558,9 +559,4 @@ function formatCellText(value: unknown): string {
   if (value instanceof Uint8Array) return `[blob · ${value.byteLength} bytes]`;
   if (typeof value === "number" && value > 1_000_000_000_000) return new Date(value).toLocaleString();
   return String(value);
-}
-
-function formatBytes(value: number): string {
-  if (value < 1024) return `${value} B`;
-  return `${(value / 1024).toFixed(1)} KiB`;
 }

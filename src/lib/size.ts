@@ -14,6 +14,10 @@ export function sizeText(bytes: number): string {
   return `${Math.floor(mib / 10)}.${mib % 10} MiB`;
 }
 
+export function byteSizeLabel(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
 export function byteOrder(a: string, b: string): number {
   const left = [...a];
   const right = [...b];
