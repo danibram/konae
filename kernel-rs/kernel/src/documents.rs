@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     extract::{Path as AxumPath, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -118,125 +118,68 @@ async fn download(
     State(state): State<crate::AppState>,
     AxumPath(key): AxumPath<String>,
     request: Request,
-) -> Response {
-    let headers = request.headers().clone();
-    let Some(deployment) = crate::deployment_for(&state, &headers).await else {
-        return (StatusCode::NOT_FOUND, "Deployment not found.").into_response();
-    };
+) -> Result<Response, Response> {
+    let deployment_missing = || (StatusCode::NOT_FOUND, "Deployment not found.").into_response();
+    let document_missing = || (StatusCode::NOT_FOUND, "Document not found.").into_response();
+    let rule_unavailable = || (StatusCode::INTERNAL_SERVER_ERROR, "Document access rule is unavailable.").into_response();
+
+    let headers = request.headers();
+    let deployment = crate::deployment_for(&state, headers).await.ok_or_else(deployment_missing)?;
     let app_lock = crate::action_lock(&state, &deployment.id, "query").await;
-    let deployment = match crate::deployment_by_id(&state, &deployment.id).await
-    {
-        Some(current) => current,
-        None => return (StatusCode::NOT_FOUND, "Deployment not found.").into_response(),
-    };
-    if let Err(refused) = crate::modules::require_on(&deployment.modules, "documents") {
-        return (StatusCode::FORBIDDEN, refused.message).into_response();
-    }
-    let actor = match crate::authenticate_deployment(&state, &deployment, &headers).await {
-        Ok(Some(actor)) => actor,
-        Ok(None) => {
-            return (StatusCode::UNAUTHORIZED, "Sign in to read this document.").into_response();
-        }
-        Err(response) => return response,
-    };
+    let deployment = crate::deployment_by_id(&state, &deployment.id).await.ok_or_else(deployment_missing)?;
+    crate::modules::require_on(&deployment.modules, "documents")
+        .map_err(|refused| (StatusCode::FORBIDDEN, refused.message).into_response())?;
+    let actor = crate::authenticate_deployment(&state, &deployment, headers).await?
+        .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Sign in to read this document.").into_response())?;
+
     let database = crate::layout::database(&state.data_root, &deployment.id);
-    let record = match tokio::task::spawn_blocking({ let database=database.clone(); let key=key.clone(); let lock = app_lock.clone(); move || -> Result<Option<(String,String,String,i64)>> {
+    let query_key = key.clone();
+    let lock = app_lock.clone();
+    let record = tokio::task::spawn_blocking(move || -> Result<Option<(String, String, String, i64)>> {
         let _lock = lock;
-        let db=Connection::open(database)?;
-        if !table_exists(&db)? { return Ok(None); }
-        Ok(db.query_row("SELECT release,read_rule_json,pdf_blob,pdf_size FROM __konae_documents WHERE issue_key=?1 AND state='ready'", [key], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?)
-    }}).await {
-        Ok(Ok(Some(record))) => record,
-        _ => return (StatusCode::NOT_FOUND, "Document not found.").into_response(),
-    };
-    if record.0.is_empty() {
-        return (StatusCode::NOT_FOUND, "Document not found.").into_response();
-    }
-    let rule: crate::ActionDefinition =
-        match serde_json::from_str::<crate::ActionDefinition>(&record.1) {
-            Ok(rule) if rule.kind == "query" && rule.access == "authenticated" => rule,
-            _ => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Document access rule is unavailable.",
-                )
-                    .into_response();
-            }
-        };
-    let params = match crate::resolve_bindings(
-        &rule,
-        &serde_json::json!({"issueKey": key}),
-        Some(&actor.user_id),
-    ) {
-        Ok(params) => params,
-        Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Document access rule is unavailable.",
-            )
-                .into_response();
+        let db = Connection::open(database)?;
+        if !table_exists(&db)? {
+            return Ok(None);
         }
-    };
-    let permit = match state.guards.statement_permit(&deployment.id).await {
-        Ok(permit) => permit,
-        Err(wait) => return crate::integrations::http::rate_limited(wait),
-    };
-    let allowed = match app_lock.run_sql(
-        &rule, params, permit, crate::actions::SqlExecution::Standard,
-    ).await {
-        Ok(result) => result
-            .answer
-            .as_array()
-            .is_some_and(|rows| !rows.is_empty()),
-        Err(_) => false,
-    };
+        let row = db.query_row(
+            "SELECT release,read_rule_json,pdf_blob,pdf_size FROM __konae_documents WHERE issue_key=?1 AND state='ready'",
+            [query_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).optional()?;
+        Ok(row)
+    }).await;
+    let (_, stored_rule, file, size) = record.ok().and_then(Result::ok).flatten()
+        .filter(|(release, _, _, _)| !release.is_empty())
+        .ok_or_else(document_missing)?;
+    let rule = serde_json::from_str::<crate::ActionDefinition>(&stored_rule).ok()
+        .filter(|rule| rule.kind == "query" && rule.access == "authenticated")
+        .ok_or_else(rule_unavailable)?;
+    let params = crate::resolve_bindings(&rule, &serde_json::json!({"issueKey": key}), Some(&actor.user_id))
+        .map_err(|_| rule_unavailable())?;
+    let permit = state.guards.statement_permit(&deployment.id).await
+        .map_err(crate::integrations::http::rate_limited)?;
+    let allowed = app_lock.run_sql(&rule, params, permit, crate::actions::SqlExecution::Standard).await
+        .is_ok_and(|result| result.answer.as_array().is_some_and(|rows| !rows.is_empty()));
     if !allowed {
-        return (StatusCode::NOT_FOUND, "Document not found.").into_response();
+        return Err(document_missing());
     }
-    let Some(blob) = state
-        .files
-        .store
-        .get(&deployment.id, &record.2, None)
-        .await
-        .ok()
-        .flatten()
-    else {
-        return (StatusCode::NOT_FOUND, "Document not found.").into_response();
-    };
-    if blob.length != record.3 as u64 || blob.length > MAX_PDF_BYTES {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Stored document size does not match its record.",
-        )
-            .into_response();
+
+    let blob = state.files.store.get(&deployment.id, &file, None).await
+        .ok().flatten().ok_or_else(document_missing)?;
+    if blob.length != size as u64 || blob.length > MAX_PDF_BYTES {
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Stored document size does not match its record.").into_response());
     }
     let mut bytes = Vec::with_capacity(blob.length as usize);
-    if tokio::io::AsyncReadExt::take(blob.reader, MAX_PDF_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .await
-        .is_err()
+    if blob.reader.take(MAX_PDF_BYTES + 1).read_to_end(&mut bytes).await.is_err()
         || bytes.len() as u64 != blob.length
     {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not read the stored document.",
-        )
-            .into_response();
+        return Err((StatusCode::INTERNAL_SERVER_ERROR, "Could not read the stored document.").into_response());
     }
-    let mut response = bytes.into_response();
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/pdf"),
-    );
-    response.headers_mut().insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_static("attachment; filename=\"document.pdf\""),
-    );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
-    response
+    Ok(([
+        (header::CONTENT_TYPE, "application/pdf"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"document.pdf\""),
+        (header::CACHE_CONTROL, "private, no-store"),
+    ], bytes).into_response())
 }
 
 pub fn pending(database: &Path) -> Result<bool> {

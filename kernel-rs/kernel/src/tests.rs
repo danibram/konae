@@ -556,20 +556,37 @@ async fn a_server_action_renders_a_pdf_and_the_named_rule_separates_accounts() {
         let state = state_for_get.clone();
         async move {
             use tower::ServiceExt;
-            let request = Request::builder().uri("/_konae/documents/invoice-17").header(header::HOST,host)
-                .header(header::COOKIE, headers.get(header::COOKIE).unwrap().clone()).body(Body::empty()).unwrap();
+            let mut request = Request::builder().uri("/_konae/documents/invoice-17").header(header::HOST, host);
+            if let Some(cookie) = headers.get(header::COOKIE) {
+                request = request.header(header::COOKIE, cookie.clone());
+            }
+            let request = request.body(Body::empty()).unwrap();
             assert!(crate::deployment_for(&state, request.headers()).await.is_some(), "request host: {:?}", request.headers().get(header::HOST));
             app.oneshot(request).await.unwrap()
         }
     };
-    let pdf = get(alice).await;
+    let pdf = get(alice.clone()).await;
     let pdf_status = pdf.status();
     let pdf_headers = pdf.headers().clone();
     let bytes = axum::body::to_bytes(pdf.into_body(), crate::documents::MAX_PDF_BYTES as usize).await.unwrap();
     assert_eq!(pdf_status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
     assert_eq!(pdf_headers[header::CONTENT_TYPE], "application/pdf");
+    assert_eq!(pdf_headers[header::CONTENT_DISPOSITION], "attachment; filename=\"document.pdf\"");
+    assert_eq!(pdf_headers[header::CACHE_CONTROL], "private, no-store");
     assert!(bytes.starts_with(b"%PDF-"));
     assert_eq!(get(bob).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get(HeaderMap::new()).await.status(), StatusCode::UNAUTHORIZED);
+
+    let db = Connection::open(&database).unwrap();
+    db.execute("UPDATE __konae_documents SET read_rule_json='invalid' WHERE issue_key='invoice-17'", []).unwrap();
+    let refused = get(alice.clone()).await;
+    assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(axum::body::to_bytes(refused.into_body(), 1000).await.unwrap(), "Document access rule is unavailable.");
+
+    db.execute("UPDATE __konae_documents SET read_rule_json=?1, pdf_size=pdf_size+1 WHERE issue_key='invoice-17'", [rule_json]).unwrap();
+    let refused = get(alice).await;
+    assert_eq!(refused.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(axum::body::to_bytes(refused.into_body(), 1000).await.unwrap(), "Stored document size does not match its record.");
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
