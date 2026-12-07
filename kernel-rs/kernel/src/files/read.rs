@@ -307,9 +307,7 @@ fn file_not_found() -> Response {
 }
 
 pub fn requested_range(headers: &HeaderMap, size: u64) -> Result<Option<std::ops::Range<u64>>, ()> {
-    let Some(value) = headers
-        .get(header::RANGE)
-        .and_then(|value| value.to_str().ok())
+    let Some(value) = crate::server::header_text(headers, header::RANGE)
     else {
         return Ok(None);
     };
@@ -420,9 +418,7 @@ async fn file_response(file: AuthorizedFile<'_>, headers: &HeaderMap) -> Respons
 pub const FILE_CACHE_CONTROL: &str = "private, no-cache";
 
 fn if_none_match(headers: &HeaderMap, etag: &HeaderValue) -> bool {
-    let Some(value) = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
+    let Some(value) = crate::server::header_text(headers, header::IF_NONE_MATCH)
     else {
         return false;
     };

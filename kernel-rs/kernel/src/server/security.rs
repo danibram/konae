@@ -152,7 +152,7 @@ fn normalize_newlines(text: &[u8]) -> Vec<u8> {
 }
 
 pub async fn from_app_origin(state: &AppState, headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|value| value.to_str().ok()) else {
+    let Some(origin) = crate::server::header_text(headers, header::ORIGIN) else {
         return false;
     };
     let Some(host) = url::Url::parse(origin).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase)) else {

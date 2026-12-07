@@ -113,7 +113,7 @@ pub fn is_app_token(token: &str) -> bool {
 pub fn resource_url(state: &AppState, headers: &HeaderMap) -> String {
     format!(
         "{}{}/_konae/mcp",
-        app_origin(state, headers),
+        super::http::host_origin(state, headers),
         crate::path::prefix(headers).unwrap_or("")
     )
 }
@@ -121,22 +121,9 @@ pub fn resource_url(state: &AppState, headers: &HeaderMap) -> String {
 pub fn protected_resource_url(state: &AppState, headers: &HeaderMap) -> String {
     format!(
         "{}{}/.well-known/oauth-protected-resource/_konae/mcp",
-        app_origin(state, headers),
+        super::http::host_origin(state, headers),
         crate::path::prefix(headers).unwrap_or("")
     )
-}
-
-fn app_origin(state: &AppState, headers: &HeaderMap) -> String {
-    let scheme = if state.public_origin.starts_with("https://") {
-        "https"
-    } else {
-        "http"
-    };
-    let host = headers
-        .get(header::HOST)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("localhost");
-    format!("{scheme}://{host}")
 }
 
 fn enabled(deployment: &Deployment) -> bool {
@@ -381,7 +368,7 @@ async fn sign_in(
         .get(header::HOST)
         .cloned()
         .unwrap_or_else(|| HeaderValue::from_static("localhost"));
-    let origin = app_origin(&state, &headers);
+    let origin = super::http::host_origin(&state, &headers);
     let request = Request::builder()
         .method("POST")
         .uri("/_konae/auth/login")

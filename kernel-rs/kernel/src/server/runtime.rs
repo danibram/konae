@@ -798,7 +798,7 @@ pub async fn runtime_call(
 
 
 pub fn valid_host(state: &AppState, headers: &HeaderMap) -> bool {
-    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+    let Some(host) = crate::server::header_text(headers, header::HOST) else {
         return false;
     };
     let Ok(url) = url::Url::parse(&format!("http://{host}")) else {
@@ -832,16 +832,7 @@ pub fn origin(state: &AppState, headers: &HeaderMap) -> String {
     if let Some(origin) = configured_request_origin(state) {
         return origin.trim_end_matches('/').to_owned();
     }
-    let scheme = if state.public_origin.starts_with("https://") {
-        "https"
-    } else {
-        "http"
-    };
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("localhost");
-    format!("{scheme}://{host}")
+    super::http::host_origin(state, headers)
 }
 
 

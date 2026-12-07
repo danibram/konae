@@ -16,6 +16,22 @@ use crate::{
     serve_root, signup,
 };
 
+pub fn header_text(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<&str> {
+    headers.get(name)?.to_str().ok()
+}
+
+pub(super) fn host_origin(state: &AppState, headers: &HeaderMap) -> String {
+    let scheme = if state.public_origin.starts_with("https://") { "https" } else { "http" };
+    let host = header_text(headers, header::HOST).unwrap_or("localhost");
+    format!("{scheme}://{host}")
+}
+
+pub(crate) fn declared_body_exceeds(headers: &HeaderMap, maximum: usize) -> bool {
+    header_text(headers, header::CONTENT_LENGTH)
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|length| length > maximum)
+}
+
 pub fn request_peer(request: &Request) -> Option<std::net::SocketAddr> {
     request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0)
 }
@@ -196,16 +212,14 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 pub fn same_origin(headers: &HeaderMap) -> bool {
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok());
-    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+    let host = header_text(headers, header::HOST);
+    if let Some(site) = header_text(headers, "sec-fetch-site") {
         if site == "cross-site" {
             return false;
         }
     }
     match (
-        headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()),
+        header_text(headers, header::ORIGIN),
         host,
     ) {
         (Some(origin), Some(host)) => url::Url::parse(origin).ok().is_some_and(|origin| {
