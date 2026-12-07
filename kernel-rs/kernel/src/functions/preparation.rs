@@ -624,11 +624,10 @@ impl NativeCache {
     fn lock(&self, deadline: Instant) -> Result<File> {
         let cache = &self.directory;
         check_cache_directory(cache)?;
-        let lock = OpenOptions::new()
+        let lock = crate::private_file_options()
             .read(true)
             .write(true)
             .create(true)
-            .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(cache.join(".prepare.lock"))?;
         ensure!(
@@ -876,14 +875,10 @@ fn install_alias(cache: &Path, key: &str, object: &Path, digest: &str) -> Result
     let filename = object.file_name().context("Prepared object has no name")?;
     let temporary = cache.join(format!(".alias-{key}-{}", uuid::Uuid::new_v4()));
     let destination = cache.join(format!(".alias-{key}"));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&temporary)?;
+    let mut file = crate::private_file_options()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
     writeln!(file, "{} {digest}", filename.to_string_lossy())?;
     file.sync_all()?;
     let result = replace_cache_entry(&temporary, &destination);
