@@ -15,6 +15,7 @@ import {
 import { parseServerActionSource, resolveServerAction, routeCallers, type ServerActionProgram } from "../kernel/actions";
 import { thenOf } from "../kernel/calls";
 import { previewSearchUnavailable } from "../kernel/search";
+import { queryRows, quoteIdentifier, tableColumnNames, tableInfo } from "./preview-sqlite";
 
 function readFileFolder(value: unknown): string | undefined {
   if (value === undefined) return undefined;
@@ -426,11 +427,10 @@ export class MiniAppRuntimeHost {
     )[0]?.values.flat().map(String) ?? [];
 
     return names.map((name) => {
-      const escapedName = name.replaceAll('"', '""');
-      const count = db.exec(`SELECT COUNT(*) FROM "${escapedName}"`)[0]?.values[0]?.[0];
+      const count = db.exec(`SELECT COUNT(*) FROM ${quoteIdentifier(name)}`)[0]?.values[0]?.[0];
       return {
         name,
-        columns: this.tableColumns(db, escapedName),
+        columns: tableColumnNames(db, name),
         totalRows: Number(count ?? 0),
       };
     });
@@ -581,12 +581,15 @@ export class MiniAppRuntimeHost {
   }
 
   private async openDatabase(ignoreStored = false): Promise<Database> {
-    const SQL = await loadSqlJs();
-    const stored = ignoreStored ? null : this.storage.getItem(this.databaseKey);
-    const db = stored ? new SQL.Database(decodeBase64(stored)) : new SQL.Database();
+    const db = this.openStoredDatabase(await loadSqlJs(), ignoreStored);
     this.appliedSchema = null;
     this.applySchema(db, this.requestedSchema);
     return db;
+  }
+
+  private openStoredDatabase(SQL: SqlJsStatic, ignoreStored = false) {
+    const stored = ignoreStored ? null : this.storage.getItem(this.databaseKey);
+    return stored ? new SQL.Database(decodeBase64(stored)) : new SQL.Database();
   }
 
   private getRuntimeSession(): RuntimeSession {
@@ -698,9 +701,7 @@ export class MiniAppRuntimeHost {
     try {
       this.persist(db);
     } catch (error) {
-      const SQL = await loadSqlJs();
-      const stored = this.storage.getItem(this.databaseKey);
-      const restored = stored ? new SQL.Database(decodeBase64(stored)) : new SQL.Database();
+      const restored = this.openStoredDatabase(await loadSqlJs());
       this.applySchema(restored, this.requestedSchema);
       this.dbPromise = Promise.resolve(restored);
       db.close();
@@ -720,20 +721,10 @@ export class MiniAppRuntimeHost {
     this.storage.setItem(this.databaseKey, encodeBase64(bytes));
   }
 
-  private tableColumns(db: Database, escapedName: string): string[] {
-    return db.exec(`PRAGMA table_info("${escapedName}")`)[0]?.values.map((row) => String(row[1])) ?? [];
-  }
-
   private describeTable(db: Database, tableName: string): DatabaseColumn[] {
-    const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
-    try {
-      exists.bind([tableName]);
-      if (!exists.step()) throw new Error(`Table not found: ${tableName}`);
-    } finally {
-      exists.free();
-    }
-    const escapedName = tableName.replaceAll('"', '""');
-    return (db.exec(`PRAGMA table_info("${escapedName}")`)[0]?.values ?? []).map((row) => ({
+    const [exists] = queryRows(db, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", [tableName]);
+    if (!exists) throw new Error(`Table not found: ${tableName}`);
+    return tableInfo(db, tableName).map((row) => ({
       name: String(row[1]),
       type: String(row[2] || "ANY"),
       notNull: Boolean(row[3]),
@@ -879,16 +870,6 @@ export class MiniAppRuntimeHost {
 const badFileVisibility = "File visibility must be private or public.";
 const notFileUploader = "Only the person who uploaded this file may change or delete it.";
 
-function* queryRows(db: Database, sql: string, params: SqlValue[]) {
-  const statement = db.prepare(sql);
-  try {
-    statement.bind(params);
-    while (statement.step()) yield statement.getAsObject();
-  } finally {
-    statement.free();
-  }
-}
-
 function requireFileId(payload: unknown): string {
   const id = (payload as { fileId?: unknown } | null)?.fileId;
   if (typeof id !== "string" || !id) throw new Error("A file ID is required.");
@@ -897,8 +878,4 @@ function requireFileId(payload: unknown): string {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function quoteIdentifier(value: string): string {
-  return `"${value.replaceAll('"', '""')}"`;
 }

@@ -1,6 +1,7 @@
 import { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources } from "../kernel/functions";
 import { servedPath } from "../lib/static-artifact.js";
 import type { Database, SqlJsStatic } from "sql.js";
+import { tableColumnNames } from "../runtime/preview-sqlite";
 import { checkSearchActions, installSearch, parseSearch, removeSearch, SEARCH_FILE } from "../kernel/search-index";
 import { notifyColumnRefusal, notifyReturning, notifyReturningStatement, parseServerActionSource, resolveServerAction, type ServerActionDefinition, type ServerActionProgram } from "../kernel/actions";
 import { checkSchemaSql } from "../lib/sql-policy";
@@ -380,8 +381,8 @@ function divergence(fresh: Database, clone: Database): string[] {
       found.push(`It has no table ${table}.`);
       continue;
     }
-    const existing = new Set(tableColumns(clone, table));
-    const missing = tableColumns(fresh, table).filter((column) => !existing.has(column));
+    const existing = new Set(tableColumnNames(clone, table));
+    const missing = tableColumnNames(fresh, table).filter((column) => !existing.has(column));
     if (missing.length > 0) found.push(`Its table ${table} has no ${missing.join(", ")}.`);
   }
   return found;
@@ -423,11 +424,6 @@ function userTables(db: Database): string[] {
   return db
     .exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")[0]
     ?.values.flat().map(String) ?? [];
-}
-
-function tableColumns(db: Database, table: string): string[] {
-  const escaped = table.replaceAll('"', '""');
-  return db.exec(`PRAGMA table_info("${escaped}")`)[0]?.values.map((row) => String(row[1])) ?? [];
 }
 
 function failure(error: ValidationError, checked: ValidationStage[] = []): ValidationResult {
