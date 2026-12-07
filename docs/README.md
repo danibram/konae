@@ -15,10 +15,11 @@ From the first publish the app has accounts, its database and an address. Photos
 
 ## Start
 
-- [Make your first app in the editor](./guides/first-app-from-the-editor.md). You need an API key from Anthropic, OpenAI or OpenRouter for the build agent.
-- [Make your first app with the CLI](./guides/edit-files-with-the-cli.md). Run the app locally before you sign in to publish.
+Pick where the app runs first.
 
-To run Konae yourself, start with the repository's [README](../README.md#run-it-locally), then [Operate an installation](./operate.md).
+- **On your computer, with no account.** Download the CLI and run `konae init` and `konae dev`. [Make your first app with the CLI](./guides/edit-files-with-the-cli.md) has the commands. Publishing comes later and needs an installation.
+- **On konae.es.** konae.es is one installation, open by invitation. [Request an invitation](https://konae.app/p/invitation/), create your owner account with the code, then [make your first app in the editor](./guides/first-app-from-the-editor.md) at `https://app.konae.es`. The build agent needs your own API key from Anthropic, OpenAI or OpenRouter.
+- **On your own installation.** One `docker run` of the published image starts the editor and its Kernel, as the repository's [README](../README.md#run-it-in-docker) shows. [Operate an installation](./operate.md) covers the rest. To work on Konae itself, [run it from a checkout](../README.md#run-it-locally).
 
 ```mermaid
 flowchart TB
@@ -43,13 +44,29 @@ flowchart TB
 
 The editor and the CLI both publish through that MCP. An outside agent can call it directly. The editor's Validation Gate checks a change before you apply it. The Kernel enforces the same app rules when you publish and when you run the folder elsewhere. [Preview and Deployment differences](./divergences.md) names what the editor preview cannot run.
 
-## Five words to know
+## Words to know
 
 - **Konae** is the platform: the editor, the build agent, the owner accounts and the project list.
+- **An installation** is one running Konae with its data. konae.es is one. Your own is another.
+- **The editor** is the web page where an owner makes and manages apps. Its build agent writes the app's files from plain words.
+- **The CLI** is the `konae` command. It creates an app folder, runs it on your computer and publishes it.
 - **The Kernel** is the server that runs apps. Konae has one inside, and the `kernel` binary runs an app folder with no Konae around it.
+- **An owner** has a Konae account on an installation and makes, publishes and exports apps.
+- **An app user** has an account in one app. The account lives in the app's folder and moves with it. The folder carries no owner.
 - **The [app folder](./architecture.md#the-app-folder)** is the app: `konae.json`, the sources in `app/`, the built pages in `dist/` and the data in `data/`.
 - **The [Capsule](./capsule.md)** is the part you edit, `app/`: pages, scripts, `schema.sql` and `actions.json`.
 - **A [Server Action](./server-actions.md)** is how a page reads or writes the database. It is a named SQL statement in `actions.json`. The page sends the name and the input, and the SQL stays on the server.
+- **The Validation Gate** is the editor's check of a change before **Apply**. The Kernel runs the same rules at publish.
+
+## Where the data and the permissions come from
+
+The app's own files state them, and the Kernel enforces them on every installation the app runs on.
+
+- `app/schema.sql` declares the tables. A publish changes the app's SQLite database to match, and asks before it deletes a table or a column.
+- `app/actions.json` lists every Server Action with its `access`. `anonymous` lets a signed-out visitor call it, and `authenticated` needs an app account. A role, such as administrator, is a column in the app's own table that the action's SQL checks.
+- `konae.json` holds the visibility, public or private, and the Signup Policy, which says who may create an app account: Open, Allowlist, Invitation only or Closed.
+
+[Accounts and access](./accounts-and-access.md) has the details.
 
 ## Check that it works
 
