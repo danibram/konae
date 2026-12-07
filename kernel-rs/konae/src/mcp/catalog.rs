@@ -164,7 +164,11 @@ pub fn initialize_store(root: &Path) -> Result<()> {
     ensure_columns(
         &db,
         "projects",
-        &[("sources", "INTEGER NOT NULL DEFAULT 0")],
+        &[
+            ("sources", "INTEGER NOT NULL DEFAULT 0"),
+            ("saved_candidate", "TEXT"),
+            ("candidate_revision", "INTEGER"),
+        ],
     )?;
     ensure_columns(
         &db,
@@ -174,11 +178,18 @@ pub fn initialize_store(root: &Path) -> Result<()> {
             ("source_revision", "INTEGER NOT NULL DEFAULT 0"),
             ("cleanup_uploads", "TEXT NOT NULL DEFAULT '[]'"),
             ("package_id", "TEXT"),
+            ("reviewed_build", "TEXT"),
+            ("managed_policy", "INTEGER NOT NULL DEFAULT 0"),
         ],
     )?;
 
+    db.execute(
+        "UPDATE plans SET expires=0 WHERE receipt IS NULL AND expires>0 AND managed_policy<>?1",
+        [crate::builds::managed()],
+    )?;
     db.execute("CREATE INDEX IF NOT EXISTS audit_at ON audit(at)", [])?;
     super::owners::oauth::install(&db)?;
+    if crate::builds::managed() { crate::builds::open(root)?; }
     db.verify_read()
 }
 
@@ -229,10 +240,14 @@ mod tests {
             ("credentials", "audience"),
             ("audit", "detail"),
             ("projects", "sources"),
+            ("projects", "saved_candidate"),
+            ("projects", "candidate_revision"),
             ("plans", "sources"),
             ("plans", "source_revision"),
             ("plans", "cleanup_uploads"),
             ("plans", "package_id"),
+            ("plans", "reviewed_build"),
+            ("plans", "managed_policy"),
         ] {
             assert!(
                 table_columns(&db, table).unwrap().contains(expected),
