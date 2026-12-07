@@ -55,6 +55,21 @@ impl Change {
         })
     }
 
+    fn check_confirmation(&self, mode: &Mode<'_>) -> Result<()> {
+        let Mode::Apply(provided) = mode else { return Ok(()); };
+        let Some(expected) = self.confirmation() else { return Ok(()); };
+        if *provided == Some(expected.as_str()) { return Ok(()); }
+        let lead = match (self.transformations.is_some(), provided.is_some()) {
+            (false, false) => "This schema change loses data.",
+            (false, true) => "The schema change differs from the plan that was confirmed.",
+            (true, false) => "The schema transformation writes existing data.",
+            (true, true) => "The schema transformation differs from the plan that was confirmed.",
+        };
+        let details = self.losses.iter().map(|loss| loss.sentence.as_str()).collect::<Vec<_>>().join(" ");
+        let details = if self.transformations.is_some() { String::new() } else { format!(" {details}") };
+        anyhow::bail!(refuse(NEEDS_CONFIRMATION, format!("{lead}{details} Confirm the plan release_plan returns to apply it.")));
+    }
+
     pub(crate) fn changes_database(&self) -> bool {
         !self.statements.is_empty()
             || self.transformations.as_ref().is_some_and(|items| !items.is_empty())
@@ -120,8 +135,7 @@ fn apply_plain(path: &Path, schema: &str, program: &ActionProgram, search: &supe
     connection.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
     connection.execute_batch("PRAGMA foreign_keys=OFF")?;
     let transaction = connection.transaction()?;
-    let search_indexes_rebuilt = super::search::has_indexes(&transaction)? || search.active();
-    super::search::remove(&transaction)?;
+    let search_indexes_rebuilt = detach_search_indexes(&transaction, search)?;
     transaction.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,
         AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. } => Authorization::Deny,
@@ -136,15 +150,7 @@ fn apply_plain(path: &Path, schema: &str, program: &ActionProgram, search: &supe
         anyhow::bail!("schema.sql changes a table so that rows no longer match a foreign key. Keep the referenced columns, or change the rows first.");
     }
     install_search_and_check_actions(&transaction, search, program)?;
-    if let Mode::Apply(confirmation) = mode {
-        if let Some(expected) = change.confirmation() {
-            if confirmation != Some(expected.as_str()) {
-                let sentences = change.losses.iter().map(|loss| loss.sentence.as_str()).collect::<Vec<_>>().join(" ");
-                let lead = if confirmation.is_some() { "The schema change differs from the plan that was confirmed." } else { "This schema change loses data." };
-                anyhow::bail!(refuse(NEEDS_CONFIRMATION, format!("{lead} {sentences} Confirm the plan release_plan returns to apply it.")));
-            }
-        }
-    }
+    change.check_confirmation(&mode)?;
     transaction.commit()?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
     Ok(change)
@@ -163,6 +169,14 @@ pub fn apply_with_transforms(
         transforms: document,
         search: &super::search::Search::default(),
     }, mode)
+}
+
+pub(crate) fn plan_copy(path: &Path, target: TargetSchema<'_>, prepare: impl FnOnce(&Path) -> Result<()>) -> Result<Change> {
+    let result = prepare(path).and_then(|()| apply_target(path, target, Mode::Plan));
+    for file in konae_backup::sqlite_files::paths(path) {
+        let _ = std::fs::remove_file(file);
+    }
+    result
 }
 
 pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>) -> Result<Change> {
@@ -196,8 +210,7 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let transaction = connection.transaction()?;
     transaction.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
-    let search_indexes_rebuilt = super::search::has_indexes(&transaction)? || search.active();
-    super::search::remove(&transaction)?;
+    let search_indexes_rebuilt = detach_search_indexes(&transaction, search)?;
     let (applied, transformation_confirmation) = if super::schema_transform::user_schema_is_empty(&transaction)?
         && super::schema_transform::load_history(&transaction).map_err(anyhow::Error::new)?.entries.is_empty()
     {
@@ -234,19 +247,18 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
     anyhow::ensure!(violations == 0, "schema transformations leave rows that do not match a foreign key.");
     let integrity = konae_backup::sqlite_files::integrity_check(&transaction)?;
     anyhow::ensure!(integrity == "ok", "schema transformations fail SQLite integrity_check: {integrity}");
+    change.check_confirmation(&mode)?;
     match mode {
-        Mode::Apply(confirmation) => {
-            if let Some(expected) = change.confirmation() {
-                if confirmation != Some(expected.as_str()) {
-                    let lead = if confirmation.is_some() { "The schema transformation differs from the plan that was confirmed." } else { "The schema transformation writes existing data." };
-                    anyhow::bail!(refuse(NEEDS_CONFIRMATION, format!("{lead} Confirm the plan release_plan returns to apply it.")));
-                }
-            }
-            transaction.commit()?;
-        }
+        Mode::Apply(_) => transaction.commit()?,
         Mode::Plan => transaction.rollback()?,
     }
     Ok(change)
+}
+
+fn detach_search_indexes(transaction: &rusqlite::Transaction<'_>, search: &super::search::Search) -> Result<bool> {
+    let rebuild = super::search::has_indexes(transaction)? || search.active();
+    super::search::remove(transaction)?;
+    Ok(rebuild)
 }
 
 fn configure_schema_change(connection: &Connection) -> Result<()> {
