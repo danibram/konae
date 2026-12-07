@@ -246,9 +246,7 @@ pub fn artifact_uses_auth<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> bool
 
 pub fn sources_use_auth<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> bool {
     files.into_iter().any(|bytes| {
-        contains(bytes, b"miniapp.auth")
-            || contains(bytes, b"miniapp.files")
-            || contains(bytes, b"/_konae/files/")
+        artifact_uses_auth([bytes])
             || contains(bytes, b"\"access\":\"authenticated\"")
             || contains(bytes, b"\"access\": \"authenticated\"")
             || contains(bytes, b"\"source\":\"actor\"")

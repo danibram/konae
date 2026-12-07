@@ -12,6 +12,12 @@ pub struct Declaration {
     pub destinations: std::collections::BTreeMap<String, Destination>,
 }
 
+impl Declaration {
+    pub fn has_member_destinations(&self) -> bool {
+        self.destinations.values().any(|destination| destination.kind == DestinationKind::Member)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Destination {
@@ -27,6 +33,15 @@ pub struct Destination {
 pub enum DestinationKind {
     Member,
     Device,
+}
+
+impl DestinationKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Device => "device",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -124,8 +139,7 @@ pub fn published_destination(
 }
 
 pub(crate) fn manifest_uses_member(manifest: &Value) -> bool {
-    pinned(manifest).is_some_and(|declaration|
-        declaration.destinations.values().any(|destination| destination.kind == DestinationKind::Member))
+    pinned(manifest).as_ref().is_some_and(Declaration::has_member_destinations)
 }
 
 #[cfg(test)]
