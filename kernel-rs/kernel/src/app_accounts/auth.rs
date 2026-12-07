@@ -214,6 +214,23 @@ impl From<rusqlite::Error> for AuthError {
     }
 }
 
+pub(super) fn account_state(db: &Connection, email: &str) -> rusqlite::Result<Option<(String, String)>> {
+    db.query_row(
+        "SELECT id, state FROM app_users WHERE email = ?1 COLLATE NOCASE",
+        [email],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()
+}
+
+pub(super) fn insert_pending_account(db: &Connection, email: &str) -> rusqlite::Result<String> {
+    let id = Uuid::new_v4().to_string();
+    db.execute(
+        "INSERT INTO app_users (id, email, password_hash, created_at, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
+        params![id, email, NO_PASSWORD, now_seconds()],
+    )?;
+    Ok(id)
+}
+
 impl AuthService {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AuthError> {
         Self::install(path, "", Verification::Local, false)
@@ -261,8 +278,7 @@ impl AuthService {
                entered_by TEXT NOT NULL,
                expires_at INTEGER NOT NULL
              );",
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         migrate(&mut connection, apply_mode.then_some(verification))?;
         Ok(service)
     }
@@ -297,21 +313,20 @@ impl AuthService {
             entered_by: None,
         };
         let mut connection = self.connection()?;
-        let transaction = connection.transaction().map_err(AuthError::Storage)?;
+        let transaction = connection.transaction()?;
         let inserted = transaction
             .execute(
                 "INSERT OR IGNORE INTO app_users (id, email, password_hash, created_at, state)
              VALUES (?1, ?2, ?3, ?4, 'active')",
                 params![user.user_id, account.email, account.password_hash, now_seconds()],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         if inserted == 0 {
             admit(&transaction, None)?;
             return Err(AuthError::EmailTaken);
         }
         admit(&transaction, Some(&user.user_id))?;
         let session = issue_session(&transaction, user)?;
-        transaction.commit().map_err(AuthError::Storage)?;
+        transaction.commit()?;
         Ok(session)
     }
 
@@ -323,7 +338,7 @@ impl AuthService {
             "SELECT id, password_hash FROM app_users WHERE email = ?1 COLLATE NOCASE",
             [&email],
             |row| Ok(StoredLogin { user_id: row.get(0)?, password_hash: row.get(1)? }),
-        ).optional().map_err(AuthError::Storage)?;
+        ).optional()?;
         Ok(record)
     }
 
@@ -387,8 +402,7 @@ impl AuthService {
                     ))
                 },
             )
-            .optional()
-            .map_err(AuthError::Storage)?;
+            .optional()?;
         let Some((user_id, email, expires_at, entered_by)) = record else {
             return Ok(None);
         };
@@ -397,8 +411,7 @@ impl AuthService {
                 .execute(
                     "DELETE FROM app_sessions WHERE token_hash = ?1",
                     [&token_hash],
-                )
-                .map_err(AuthError::Storage)?;
+                )?;
             return Ok(None);
         }
         Ok(Some(AuthUser {
@@ -416,8 +429,7 @@ impl AuthService {
             .execute(
                 "DELETE FROM app_sessions WHERE token_hash = ?1",
                 [hash_token(token)],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         Ok(())
     }
 
@@ -444,40 +456,18 @@ impl AuthService {
         let email = normalize_email(email)?;
         let mut connection = self.connection_with(outbox)?;
         let transaction = immediate(&mut connection)?;
-        let existing: Option<(String, String)> = transaction
-            .query_row(
-                "SELECT id, state FROM app_users WHERE email = ?1 COLLATE NOCASE",
-                [&email],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(AuthError::Storage)?;
+        let existing = account_state(&transaction, &email)?;
         let user_id = match existing {
             Some((user_id, state)) if state == "pending" => user_id,
             Some(_) => {
                 admit(&transaction, None)?;
-                transaction.commit().map_err(AuthError::Storage)?;
+                transaction.commit()?;
                 return Ok(None);
             }
-            None => {
-                let user_id = Uuid::new_v4().to_string();
-                transaction
-                    .execute(
-                        "INSERT INTO app_users (id, email, password_hash, created_at, state)
-                         VALUES (?1, ?2, ?3, ?4, 'pending')",
-                        params![user_id, email, NO_PASSWORD, now_seconds()],
-                    )
-                    .map_err(AuthError::Storage)?;
-                user_id
-            }
+            None => insert_pending_account(&transaction, &email)?,
         };
         admit(&transaction, Some(&user_id))?;
-        let challenge = self.issue_challenge(&transaction, &user_id, &email, Purpose::Verification)?;
-        if let Some(outbox) = outbox {
-            outbox.record(&transaction, &challenge, &hash_token(&challenge.token))?;
-        }
-        transaction.commit().map_err(AuthError::Storage)?;
-        Ok(Some(challenge))
+        self.commit_challenge(transaction, &user_id, &email, Purpose::Verification, outbox).map(Some)
     }
 
     #[allow(dead_code)]
@@ -502,26 +492,30 @@ impl AuthService {
         };
         let mut connection = self.connection_with(outbox)?;
         let transaction = immediate(&mut connection)?;
-        let existing: Option<(String, String)> = transaction
-            .query_row(
-                "SELECT id, state FROM app_users WHERE email = ?1 COLLATE NOCASE",
-                [&email],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(AuthError::Storage)?;
+        let existing = account_state(&transaction, &email)?;
         let purpose = match existing.as_ref().map(|(_, state)| state.as_str()) {
             Some("active") => Purpose::Recovery,
             Some("pending") => Purpose::Verification,
             _ => return Ok(None),
         };
         let (user_id, _) = existing.unwrap();
-        let challenge = self.issue_challenge(&transaction, &user_id, &email, purpose)?;
+        self.commit_challenge(transaction, &user_id, &email, purpose, outbox).map(Some)
+    }
+
+    fn commit_challenge(
+        &self,
+        transaction: rusqlite::Transaction<'_>,
+        user_id: &str,
+        email: &str,
+        purpose: Purpose,
+        outbox: Option<&dyn ChallengeOutbox>,
+    ) -> Result<IssuedChallenge, AuthError> {
+        let challenge = self.issue_challenge(&transaction, user_id, email, purpose)?;
         if let Some(outbox) = outbox {
             outbox.record(&transaction, &challenge, &hash_token(&challenge.token))?;
         }
-        transaction.commit().map_err(AuthError::Storage)?;
-        Ok(Some(challenge))
+        transaction.commit()?;
+        Ok(challenge)
     }
 
     pub fn complete_challenge(
@@ -560,8 +554,7 @@ impl AuthService {
                 params![token_hash, purpose.as_str(), self.scope, now],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .optional()
-            .map_err(AuthError::Storage)?;
+            .optional()?;
         let Some((user_id, email, state)) = record else {
             return Err(AuthError::InvalidChallenge);
         };
@@ -579,8 +572,7 @@ impl AuthService {
                 "UPDATE account_challenges SET consumed_at = ?1
                  WHERE token_hash = ?2 AND consumed_at IS NULL",
                 params![now, token_hash],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         if consumed != 1 {
             return Err(AuthError::InvalidChallenge);
         }
@@ -591,17 +583,14 @@ impl AuthService {
                    verified_at = COALESCE(verified_at, ?2)
                  WHERE id = ?3",
                 params![password.hash, now, user_id],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         transaction
             .execute(
                 "DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL",
                 [&user_id],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         transaction
-            .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])
-            .map_err(AuthError::Storage)?;
+            .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])?;
         let session = issue_session(
             &transaction,
             AuthUser {
@@ -610,7 +599,7 @@ impl AuthService {
                 entered_by: None,
             },
         )?;
-        transaction.commit().map_err(AuthError::Storage)?;
+        transaction.commit()?;
         Ok(session)
     }
 
@@ -643,23 +632,19 @@ impl AuthService {
                 [&email],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(AuthError::Storage)?
+            .optional()?
             .ok_or(AuthError::InvalidCredentials)?;
         transaction
-            .execute("UPDATE app_users SET state = 'suspended' WHERE id = ?1", [&user_id])
-            .map_err(AuthError::Storage)?;
+            .execute("UPDATE app_users SET state = 'suspended' WHERE id = ?1", [&user_id])?;
         transaction
-            .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])
-            .map_err(AuthError::Storage)?;
+            .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])?;
         transaction
             .execute(
                 "DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL",
                 [&user_id],
-            )
-            .map_err(AuthError::Storage)?;
-        record(&transaction, &user_id).map_err(AuthError::Storage)?;
-        transaction.commit().map_err(AuthError::Storage)?;
+            )?;
+        record(&transaction, &user_id)?;
+        transaction.commit()?;
         Ok(user_id)
     }
 
@@ -673,8 +658,7 @@ impl AuthService {
                 [&email],
                 |row| row.get(0),
             )
-            .optional()
-            .map_err(AuthError::Storage)?
+            .optional()?
             .ok_or(AuthError::InvalidCredentials)?;
         transaction
             .execute(
@@ -682,12 +666,10 @@ impl AuthService {
                    WHEN verified_at IS NOT NULL OR ?2 THEN 'active' ELSE 'pending' END
                  WHERE id = ?1",
                 params![user_id, self.verification == Verification::Local],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         let state: String = transaction
-            .query_row("SELECT state FROM app_users WHERE id = ?1", [&user_id], |row| row.get(0))
-            .map_err(AuthError::Storage)?;
-        transaction.commit().map_err(AuthError::Storage)?;
+            .query_row("SELECT state FROM app_users WHERE id = ?1", [&user_id], |row| row.get(0))?;
+        transaction.commit()?;
         Ok((user_id, state))
     }
 
@@ -713,8 +695,7 @@ impl AuthService {
                         params![token_hash, self.scope, now],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                     )
-                    .optional()
-                    .map_err(AuthError::Storage)?;
+                    .optional()?;
                 let Some((user_id, invited, state)) = record else {
                     return Err(AuthError::InvalidChallenge);
                 };
@@ -733,8 +714,7 @@ impl AuthService {
                     .execute(
                         "UPDATE account_challenges SET consumed_at = ?1 WHERE token_hash = ?2 AND consumed_at IS NULL",
                         params![now, token_hash],
-                    )
-                    .map_err(AuthError::Storage)?;
+                    )?;
                 if consumed != 1 {
                     return Err(AuthError::InvalidChallenge);
                 }
@@ -746,14 +726,11 @@ impl AuthService {
                            state = 'active', verified_at = COALESCE(verified_at, ?3)
                          WHERE id = ?4",
                         params![NO_PASSWORD, unusable_password_hash()?, now, user_id],
-                    )
-                    .map_err(AuthError::Storage)?;
+                    )?;
                 transaction
-                    .execute("DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL", [&user_id])
-                    .map_err(AuthError::Storage)?;
+                    .execute("DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL", [&user_id])?;
                 transaction
-                    .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])
-                    .map_err(AuthError::Storage)?;
+                    .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])?;
                 let session = issue_session(&transaction, AuthUser { user_id, name: invited, entered_by: None })?;
                 IdentitySignIn { session, outcome: IdentityOutcome::Created }
             }
@@ -764,8 +741,7 @@ impl AuthService {
                         [&email],
                         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                     )
-                    .optional()
-                    .map_err(AuthError::Storage)?;
+                    .optional()?;
                 match existing {
                     Some((user_id, account_email, state, verified_at)) => {
                         match state.as_str() {
@@ -778,14 +754,11 @@ impl AuthService {
                                 .execute(
                                     "UPDATE app_users SET password_hash = ?1, verified_at = ?2 WHERE id = ?3",
                                     params![unusable_password_hash()?, now, user_id],
-                                )
-                                .map_err(AuthError::Storage)?;
+                                )?;
                             transaction
-                                .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])
-                                .map_err(AuthError::Storage)?;
+                                .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])?;
                             transaction
-                                .execute("DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL", [&user_id])
-                                .map_err(AuthError::Storage)?;
+                                .execute("DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL", [&user_id])?;
                         }
                         let session = issue_session(&transaction, AuthUser { user_id, name: account_email, entered_by: None })?;
                         IdentitySignIn { session, outcome: IdentityOutcome::SignedIn }
@@ -800,15 +773,14 @@ impl AuthService {
                                 "INSERT INTO app_users (id, email, password_hash, created_at, state, verified_at)
                                  VALUES (?1, ?2, ?3, ?4, 'active', ?4)",
                                 params![user_id, email, unusable_password_hash()?, now],
-                            )
-                            .map_err(AuthError::Storage)?;
+                            )?;
                         let session = issue_session(&transaction, AuthUser { user_id, name: email.clone(), entered_by: None })?;
                         IdentitySignIn { session, outcome: IdentityOutcome::Created }
                     }
                 }
             }
         };
-        transaction.commit().map_err(AuthError::Storage)?;
+        transaction.commit()?;
         Ok(outcome)
     }
 
@@ -819,7 +791,7 @@ impl AuthService {
         let mut connection = self.connection()?;
         let transaction = immediate(&mut connection)?;
         let value = work(&transaction)?;
-        transaction.commit().map_err(AuthError::Storage)?;
+        transaction.commit()?;
         Ok(value)
     }
 
@@ -848,8 +820,7 @@ impl AuthService {
                 "DELETE FROM account_challenges
                  WHERE expires_at <= ?1 OR (user_id = ?2 AND purpose = ?3 AND consumed_at IS NULL)",
                 params![now, user_id, purpose.as_str()],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         let token = random_token()?;
         let expires_at = now + ttl;
         transaction
@@ -857,8 +828,7 @@ impl AuthService {
                 "INSERT INTO account_challenges (token_hash, user_id, email, purpose, scope, created_at, expires_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![hash_token(&token), user_id, email, purpose.as_str(), self.scope, now, expires_at],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
         Ok(IssuedChallenge {
             user_id: user_id.to_owned(),
             token,
@@ -881,23 +851,19 @@ impl AuthService {
     }
 
     fn connection(&self) -> Result<crate::installation::database::ProtectedConnection, AuthError> {
-        let connection = crate::installation::database::open_path(&self.path).map_err(AuthError::Storage)?;
+        let connection = crate::installation::database::open_path(&self.path)?;
         connection
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(AuthError::Storage)?;
+            .busy_timeout(std::time::Duration::from_secs(5))?;
         connection
-            .execute_batch("PRAGMA foreign_keys = ON;")
-            .map_err(AuthError::Storage)?;
+            .execute_batch("PRAGMA foreign_keys = ON;")?;
         if self.path.file_name().is_some_and(|name| name == crate::installation::database::FILE) {
             return Ok(connection);
         }
         let page_size: u64 = connection
-            .query_row("PRAGMA page_size", [], |row| row.get(0))
-            .map_err(AuthError::Storage)?;
+            .query_row("PRAGMA page_size", [], |row| row.get(0))?;
         let pages = (MAX_IDENTITY_DATABASE_BYTES / page_size.max(1)).max(1);
         connection
-            .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
-            .map_err(AuthError::Storage)?;
+            .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))?;
         Ok(connection)
     }
 }
@@ -937,22 +903,19 @@ fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession,
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     let now = now_seconds();
     connection
-        .execute("DELETE FROM app_sessions WHERE expires_at <= ?1", [now])
-        .map_err(AuthError::Storage)?;
+        .execute("DELETE FROM app_sessions WHERE expires_at <= ?1", [now])?;
     let expires_at = now + SESSION_TTL_SECONDS;
     connection
         .execute(
             "INSERT INTO app_sessions (token_hash, user_id, expires_at, entered_by) VALUES (?1, ?2, ?3, ?4)",
             params![hash_token(&token), user.user_id, expires_at, user.entered_by],
-        )
-        .map_err(AuthError::Storage)?;
+        )?;
     connection
         .execute(
             "DELETE FROM app_sessions WHERE user_id = ?1 AND rowid NOT IN
                (SELECT rowid FROM app_sessions WHERE user_id = ?1 ORDER BY expires_at DESC, rowid DESC LIMIT ?2)",
             params![user.user_id, MAX_SESSIONS_PER_ACCOUNT],
-        )
-        .map_err(AuthError::Storage)?;
+        )?;
     Ok(AuthSession {
         token,
         user,
@@ -973,40 +936,32 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>) -> R
         .or_else(|error_value| match error_value {
             rusqlite::Error::SqliteFailure(_, _) => Ok(false),
             other => Err(other),
-        })
-        .map_err(AuthError::Storage)?;
+        })?;
     if current {
         return Ok(());
     }
     let transaction = immediate(connection)?;
     let has_entered_by: bool = transaction
-        .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_sessions') WHERE name = 'entered_by')", [], |row| row.get(0))
-        .map_err(AuthError::Storage)?;
+        .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_sessions') WHERE name = 'entered_by')", [], |row| row.get(0))?;
     if !has_entered_by {
         transaction
-            .execute("ALTER TABLE app_sessions ADD COLUMN entered_by TEXT", [])
-            .map_err(AuthError::Storage)?;
+            .execute("ALTER TABLE app_sessions ADD COLUMN entered_by TEXT", [])?;
     }
     let columns: Vec<String> = transaction
-        .prepare("PRAGMA table_info(app_users)")
-        .map_err(AuthError::Storage)?
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(AuthError::Storage)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(AuthError::Storage)?;
+        .prepare("PRAGMA table_info(app_users)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<_>>()?;
     if !columns.iter().any(|name| name == "state") {
         transaction
             .execute(
                 "ALTER TABLE app_users ADD COLUMN state TEXT NOT NULL DEFAULT 'active'
                  CHECK (state IN ('pending', 'active', 'suspended'))",
                 [],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
     }
     if !columns.iter().any(|name| name == "verified_at") {
         transaction
-            .execute("ALTER TABLE app_users ADD COLUMN verified_at INTEGER", [])
-            .map_err(AuthError::Storage)?;
+            .execute("ALTER TABLE app_users ADD COLUMN verified_at INTEGER", [])?;
     }
     transaction
         .execute_batch(
@@ -1023,37 +978,32 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>) -> R
              CREATE INDEX IF NOT EXISTS account_challenges_user ON account_challenges(user_id, purpose);
              CREATE INDEX IF NOT EXISTS account_challenges_expiry ON account_challenges(expires_at);
              CREATE TABLE IF NOT EXISTS account_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-        )
-        .map_err(AuthError::Storage)?;
+        )?;
     let Some(verification) = verification else {
         return transaction.commit().map_err(AuthError::Storage);
     };
     let recorded: Option<String> = transaction
         .query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0))
-        .optional()
-        .map_err(AuthError::Storage)?;
+        .optional()?;
     if recorded.as_deref() != Some(verification.as_str()) {
         if verification == Verification::Required {
             transaction
                 .execute(
                     "UPDATE app_users SET state = 'pending' WHERE state = 'active' AND verified_at IS NULL",
                     [],
-                )
-                .map_err(AuthError::Storage)?;
+                )?;
             transaction
                 .execute(
                     "DELETE FROM app_sessions WHERE user_id IN (SELECT id FROM app_users WHERE state <> 'active')",
                     [],
-                )
-                .map_err(AuthError::Storage)?;
+                )?;
         }
         transaction
             .execute(
                 "INSERT INTO account_meta (key, value) VALUES ('verification', ?1)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [verification.as_str()],
-            )
-            .map_err(AuthError::Storage)?;
+            )?;
     }
     transaction.commit().map_err(AuthError::Storage)
 }
@@ -1071,7 +1021,7 @@ pub(crate) fn runtime_session(
 }
 
 pub(crate) fn active_user(path: &Path, user_id: &str) -> Result<Option<AuthUser>, AuthError> {
-    let connection = crate::app_db::identity_reader(path).map_err(AuthError::Storage)?;
+    let connection = crate::app_db::identity_reader(path)?;
     connection.query_row(
         "SELECT id, email FROM app_users WHERE id = ?1 AND state = 'active'",
         [user_id],
