@@ -6,7 +6,7 @@ import type { DeploymentRecord, DeploymentVisibility } from "./manifest";
 import type { BuildArtifact } from "../runtime/artifact";
 import { defaultModuleStates } from "../lib/app-folder";
 import { sourcesUseAuth } from "../lib/module-use";
-import { McpError, platformMcp, type McpClient, type Transfer } from "../mcp/client";
+import { McpError, platformMcp, withProjectExport, type McpClient } from "../mcp/client";
 import { publishProject, type ConfirmSchema, type PublishedRelease } from "./release";
 
 export type DeploymentReceipt = DeploymentRecord;
@@ -309,13 +309,8 @@ export class HostedDatabaseClient implements DatabaseAdminHost {
   }
 
 
-  async exportDatabase() {
-    const exported = await platformMcp.call<{ downloads: Record<string, Transfer>; folder: Transfer }>("project_export", { projectId: this.deploymentId });
-    try {
-      return await platformMcp.download(exported.downloads.database);
-    } finally {
-      for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await platformMcp.cancel(transfer.transferId).catch(() => {});
-    }
+  exportDatabase() {
+    return withProjectExport(platformMcp, this.deploymentId, ({ downloads }) => platformMcp.download(downloads.database));
   }
 
   private async request<T = unknown>(payload: Record<string, unknown>): Promise<T> {

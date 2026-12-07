@@ -107,6 +107,17 @@ export function parseServerActionSource(source: string): ServerActionProgram {
   return { version: 1, actions };
 }
 
+export const emptyActionSource = '{"version":1,"actions":{}}';
+
+export function actionsForDisplay(source: string | undefined): ServerActionDefinition[] {
+  if (!source) return [];
+  try {
+    return Object.values(parseServerActionSource(source).actions);
+  } catch {
+    return [];
+  }
+}
+
 export const MAX_ACTIONS = 100;
 const MAX_ACTION_NAME = 100;
 const DOTTED_NAME = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/;

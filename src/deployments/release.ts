@@ -1,5 +1,5 @@
 import { parseFunctionSources, validateServerArtifact, type ServerArtifact } from "../kernel/functions";
-import { McpError, type McpClient, type Transfer } from "../mcp/client";
+import { cancelTransfers, McpError, type McpClient, type Transfer } from "../mcp/client";
 import { checkArtifact, checkRelease, checkSourceUpload } from "../lib/size";
 import { checkSourceFiles } from "../lib/source-rules";
 import type { SourceFiles } from "../lib/source-files";
@@ -241,7 +241,7 @@ async function withReleasePlan<T>(client: ReleaseClient, contents: ReleaseConten
     preserve = error instanceof ReleaseOutcomeUnknown;
     throw error;
   } finally {
-    if (!preserve) for (const transfer of transfers) await client.cancel(transfer.transferId).catch((error: unknown) => request.onCancelFailed?.(error));
+    if (!preserve) await cancelTransfers(client, transfers, (error) => request.onCancelFailed?.(error));
   }
 }
 
