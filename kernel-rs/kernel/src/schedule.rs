@@ -80,7 +80,7 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Sched
     if action.kind != "mutation" {
         return Err(refuse("schedule.not-mutation", format!("Action {name} is a signal action, so it cannot declare a schedule. Declare it on a mutation.")));
     }
-    if action.bindings.iter().any(|binding| binding.source == "input") {
+    if action.inputs().next().is_some() {
         return Err(refuse("schedule.input", format!(
             "Action {name} declares a schedule, so it cannot take input. A scheduled run has no caller to supply it; bind only actor, kernel and literal values."
         )));

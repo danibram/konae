@@ -53,6 +53,16 @@ pub struct ActionDefinition {
     pub extra: serde_json::Map<String, Value>,
 }
 
+impl ActionDefinition {
+    pub(crate) fn inputs(&self) -> impl Iterator<Item = &ActionBinding> {
+        self.bindings.iter().filter(|binding| binding.source == "input")
+    }
+
+    pub(crate) fn input_keys(&self) -> impl Iterator<Item = &str> {
+        self.inputs().filter_map(|binding| binding.key.as_deref())
+    }
+}
+
 pub(crate) fn mcp_query_description<'a>(
     kind: &str,
     access: &str,

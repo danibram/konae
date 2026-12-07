@@ -129,7 +129,7 @@ pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
         let Some(issue) = &action.issue else { continue; };
         let valid = program.actions.get(&issue.download).is_some_and(|rule| rule.kind == "query" && rule.access == "authenticated"
             && rule.bindings.iter().any(|binding| binding.source == "actor" && binding.field.as_deref() == Some("id"))
-            && rule.bindings.iter().any(|binding| binding.source == "input" && binding.key.as_deref() == Some("issueKey") && binding.value_type.as_deref() == Some("string")));
+            && rule.inputs().any(|binding| binding.key.as_deref() == Some("issueKey") && binding.value_type.as_deref() == Some("string")));
         if !valid {
             return Err(refuse("documents.download-rule-invalid", format!("Action {name} issue.download must name an authenticated query with an actor binding and the issue key input.")));
         }
@@ -168,7 +168,7 @@ pub fn check_action(name: &str, action: &ActionDefinition) -> Result<(), Refusal
         return Err(refuse("action.limits-exceeded", format!("Action {name} exceeds statement or binding limits.")));
     }
     if let Some(issue) = &action.issue {
-        let input_key = action.bindings.iter().any(|binding| binding.source == "input" && binding.key.as_deref() == Some(issue.key.as_str()) && binding.value_type.as_deref() == Some("string"));
+        let input_key = action.inputs().any(|binding| binding.key.as_deref() == Some(issue.key.as_str()) && binding.value_type.as_deref() == Some("string"));
         if action.kind != "mutation" || action.access != "authenticated" || !input_key {
             return Err(refuse("documents.issue-key-invalid", format!("Action {name} issue.key must name a string input binding on an authenticated mutation.")));
         }

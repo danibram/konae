@@ -706,7 +706,7 @@ fn page_query_input(
     params: &serde_json::Map<String, Value>,
 ) -> serde_json::Map<String, Value> {
     let mut input = params.clone();
-    for binding in action.bindings.iter().filter(|binding| binding.source == "input") {
+    for binding in action.inputs() {
         let Some(key) = binding.key.as_deref() else { continue; };
         let Some(Value::String(value)) = params.get(key) else { continue; };
         if let Some(typed) = typed_route_input(binding.value_type.as_deref(), value) {
@@ -847,12 +847,7 @@ fn query_input(program: &ActionProgram, name: &str, query: &str) -> Result<Value
         if input.contains_key(&key) {
             return Err(format!("Repeated query parameter: {key}"));
         }
-        let declared = action
-            .bindings
-            .iter()
-            .find(|binding| {
-                binding.source == "input" && binding.key.as_deref() == Some(key.as_str())
-            })
+        let declared = action.inputs().find(|binding| binding.key.as_deref() == Some(key.as_str()))
             .and_then(|binding| binding.value_type.as_deref());
         let value = typed_route_input(declared, &text)
             .unwrap_or_else(|| Value::String(text.into_owned()));

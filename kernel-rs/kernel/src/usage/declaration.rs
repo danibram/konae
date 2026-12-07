@@ -81,12 +81,7 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Signa
             format!("Action {name} names more than 8 signal properties."),
         ));
     }
-    let inputs: Vec<&str> = action
-        .bindings
-        .iter()
-        .filter(|binding| binding.source == "input")
-        .filter_map(|binding| binding.key.as_deref())
-        .collect();
+    let inputs: Vec<&str> = action.input_keys().collect();
     let mut seen = std::collections::HashSet::new();
     for key in &properties {
         if !seen.insert(key.as_str()) {

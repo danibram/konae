@@ -26,7 +26,7 @@ pub fn validate_action(name: &str, action: &ActionDefinition) -> Result<(), crat
         return Err(crate::refusal::refuse("page.path-reserved", format!("Action {name} binds the reserved path {path}. Paths under /_konae, /oauth, /.well-known and /mcp belong to the Kernel.")));
     }
     let params = parts.filter_map(|part| part.strip_prefix(':')).collect::<Vec<_>>();
-    let inputs = action.bindings.iter().filter(|binding| binding.source == "input").filter_map(|binding| binding.key.as_deref()).collect::<Vec<_>>();
+    let inputs = action.input_keys().collect::<Vec<_>>();
     if params.iter().collect::<HashSet<_>>().len() != params.len() || params.len() != inputs.len() || params.iter().any(|param| !inputs.contains(param)) {
         return Err(crate::refusal::refuse("page.bindings", format!("Action {name} declares page parameters that do not match its input bindings.")));
     }
@@ -69,7 +69,7 @@ pub fn check_program(program: &ActionProgram) -> Result<(), crate::refusal::Refu
         let Some(target) = program.actions.get(list) else {
             return Err(crate::refusal::refuse("page.list-undeclared", format!("Action {name} names {list} as its page list, which is not declared.")));
         };
-        if target.kind != "query" || target.access != "anonymous" || target.bindings.iter().any(|binding| binding.source == "input") {
+        if target.kind != "query" || target.access != "anonymous" || target.inputs().next().is_some() {
             return Err(crate::refusal::refuse("page.list-invalid", format!("Action {name} has an invalid page list. Name an anonymous query with no input bindings.")));
         }
         let Some(columns) = selected_columns(&target.statement) else { continue };

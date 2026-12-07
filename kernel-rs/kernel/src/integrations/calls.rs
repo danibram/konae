@@ -493,7 +493,7 @@ pub fn check_program(program: &ActionProgram) -> Result<(), Refusal> {
                 "Action {name} names {target} as its then, which binds the actor. A then mutation runs with no caller."
             )));
         }
-        let inputs: Vec<&ActionBinding> = mutation.bindings.iter().filter(|binding| binding.source == "input").collect();
+        let inputs = mutation.inputs().collect::<Vec<_>>();
         for (key, _) in &then.inputs {
             if !inputs.iter().any(|binding| binding.key.as_deref() == Some(key.as_str())) {
                 return Err(refuse("call.then-fills-unknown", format!("Action {name} fills {key}, which is not an input of {target}.")));
