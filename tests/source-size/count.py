@@ -16,6 +16,7 @@ EXCLUDED_PATHS = {"vendor", "target", "node_modules", "dist", "fixtures", "test-
 EXCLUDED_ROOTS = {"spikes", "docs", "tests", ".bb", ".claude", ".codex", ".cursor", ".github", ".worktrees"}
 GENERATED = {
     "examples/site/pages/es/index.html",
+    "examples/site/styles.css",
     "kernel-rs/kernel/src/modules.json",
     "kernel-rs/konae/src/project-templates.json",
     "kernel-rs/konae/src/sdk-guide.json",
@@ -25,6 +26,8 @@ GENERATED = {
 VALIDATION_ONLY = {
     "examples/product-fit/smoke.ts",
     "examples/replay-support.ts",
+    "kernel-rs/backup/block-measure.py",
+    "kernel-rs/kernel/examples/block-format.rs",
     "kernel-rs/kernel/src/copies/pilot.rs",
     "kernel-rs/kernel/src/sqlite_bench.rs",
     "scripts/durable-browser-smoke.mjs",
