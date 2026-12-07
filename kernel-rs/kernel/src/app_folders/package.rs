@@ -79,6 +79,16 @@ pub struct Content {
     pub sha256: String,
 }
 
+impl Content {
+    fn check_bytes(&self, (size, sha256): (u64, String)) -> Result<()> {
+        ensure!(
+            size == self.size && sha256 == self.sha256,
+            "The {} component does not match the SHA-256 in the manifest.", self.name
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InitialPackage {
@@ -1114,12 +1124,7 @@ pub async fn verify<'a>(
         .is_none_or(|state| state["on"] != false);
     tokio::task::spawn_blocking(move || {
         for (content, path) in &uploads {
-            let (size, sha256) = copies::checksum_file(path)?;
-            ensure!(
-                size == content.size && sha256 == content.sha256,
-                "The {} component does not match the SHA-256 in the manifest.",
-                content.name
-            );
+            content.check_bytes(copies::checksum_file(path)?)?;
         }
         let components = uploads
             .into_iter()
@@ -1269,11 +1274,7 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
             revoke_access(&identity)?;
         }
         if let Some((content, source)) = find("files") {
-            let (size, sha256) = copies::checksum_file(source)?;
-            ensure!(
-                size == content.size && sha256 == content.sha256,
-                "The files component does not match the SHA-256 in the manifest."
-            );
+            content.check_bytes(copies::checksum_file(source)?)?;
             let accounts = crate::app_db::read_optional(&identity)?;
             materialize_archive(
                 source, Some(&directory.join("database.sqlite")), &directory,
@@ -1291,13 +1292,7 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
 }
 
 fn copy_verified(source: &Path, target: &Path, content: &Content) -> Result<()> {
-    let (size, sha256) = konae_backup::copy_file_with_checksum(source, target)?;
-    ensure!(
-        size == content.size && sha256 == content.sha256,
-        "The {} component does not match the SHA-256 in the manifest.",
-        content.name
-    );
-    Ok(())
+    content.check_bytes(konae_backup::copy_file_with_checksum(source, target)?)
 }
 
 #[cfg(test)]

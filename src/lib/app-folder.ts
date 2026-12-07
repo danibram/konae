@@ -152,19 +152,22 @@ export const gitignore = `data/
 node_modules/
 `;
 
+const functionRunnerEnv = {
+  KONAE_FUNCTIONS_RUNNER: "/usr/local/lib/konae/functions-runner-wasm",
+  KONAE_FUNCTIONS_RUNNER_KIND: "wasm",
+  KONAE_FUNCTIONS_PREPARER: "/usr/local/lib/konae/functions-prepare",
+  KONAE_FUNCTIONS_WASM_CACHE: "/kernel/.konae/wasm-cache",
+  KONAE_FUNCTIONS_UID: "10002",
+  KONAE_FUNCTIONS_GID: "10002",
+};
+
 function envExample(settings: AppSettings, hasFunctions: boolean) {
   return `KONAE_KERNEL_IMAGE=ghcr.io/danibram/konae-kernel:${settings.kernel}
 KONAE_PORT=8787
 KONAE_PUBLIC_ORIGIN=http://localhost:8787
 KONAE_HOST_SUFFIX=localhost
 KONAE_MAIL_TRANSPORT=
-${hasFunctions ? `KONAE_FUNCTIONS_RUNNER=/usr/local/lib/konae/functions-runner-wasm
-KONAE_FUNCTIONS_RUNNER_KIND=wasm
-KONAE_FUNCTIONS_PREPARER=/usr/local/lib/konae/functions-prepare
-KONAE_FUNCTIONS_WASM_CACHE=/kernel/.konae/wasm-cache
-KONAE_FUNCTIONS_UID=10002
-KONAE_FUNCTIONS_GID=10002
-` : ""}
+${hasFunctions ? Object.entries(functionRunnerEnv).map(([name, value]) => `${name}=${value}\n`).join("") : ""}
 `;
 }
 
@@ -177,13 +180,7 @@ function composeFile(settings: AppSettings, hasFunctions: boolean) {
       KONAE_BIND: "0.0.0.0"
       KONAE_KERNEL_PORT: "8787"
       KONAE_DATA_DIR: /kernel
-${hasFunctions ? `      KONAE_FUNCTIONS_RUNNER: \${KONAE_FUNCTIONS_RUNNER:-/usr/local/lib/konae/functions-runner-wasm}
-      KONAE_FUNCTIONS_RUNNER_KIND: \${KONAE_FUNCTIONS_RUNNER_KIND:-wasm}
-      KONAE_FUNCTIONS_PREPARER: \${KONAE_FUNCTIONS_PREPARER:-/usr/local/lib/konae/functions-prepare}
-      KONAE_FUNCTIONS_WASM_CACHE: \${KONAE_FUNCTIONS_WASM_CACHE:-/kernel/.konae/wasm-cache}
-      KONAE_FUNCTIONS_UID: \${KONAE_FUNCTIONS_UID:-10002}
-      KONAE_FUNCTIONS_GID: \${KONAE_FUNCTIONS_GID:-10002}
-` : ""}    ports:
+${hasFunctions ? Object.entries(functionRunnerEnv).map(([name, value]) => `      ${name}: \${${name}:-${value}}\n`).join("") : ""}    ports:
       - "127.0.0.1:\${KONAE_PORT:-8787}:8787"
 ${hasFunctions ? `    cap_add:
       - SETUID
