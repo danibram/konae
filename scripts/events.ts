@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { readBoundedText } from "./bounded-input";
 import type { McpClient } from "../src/mcp/client";
 import { usageRange, type UsageSummary } from "../src/lib/usage";
 import { whatHappened, type Call, type Notice, type Signal, type Sources } from "../src/lib/what-happened";
@@ -45,22 +46,6 @@ export type LocalTestControls = {
   reply(callId: string, body: string): Promise<unknown>;
   schedule(action: string): Promise<unknown>;
 };
-
-async function boundedBody(request: Request, maxBytes: number) {
-  const reader = request.body?.getReader();
-  if (!reader) return "";
-  const chunks: Uint8Array[] = []; let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > maxBytes) { await reader.cancel(); throw Error(`Request body exceeds ${maxBytes} bytes.`); }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(length); let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-}
 
 export function deploymentRecord(client: Pick<McpClient, "call">, deploymentId: string): ReadRecord {
   return async (range) => {
@@ -270,7 +255,7 @@ export function serveEvents(read: ReadRecord, deploymentId: string, mailbox: str
       if (controls && match && request.method === "POST") {
         if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return Response.json({ error: "Content-Type must be application/json." }, { status: 415, headers });
         let body: string;
-        try { body = await boundedBody(request, 65536); }
+        try { body = await readBoundedText(request.body, 65536, "Request body"); }
         catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 413, headers }); }
         try {
           if (match[1] === "schedule") {
