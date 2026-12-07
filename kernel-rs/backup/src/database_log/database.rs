@@ -208,30 +208,15 @@ impl Database {
     }
 
     pub async fn sequence(&self) -> Result<u64> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.confirmed_sequence());
-            })
-        })
-        .await
+        self.run(async |writer| writer.confirmed_sequence()).await
     }
 
     pub async fn read_revision(&self) -> Result<ReadRevision> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.confirmed_read_revision());
-            })
-        })
-        .await
+        self.run(async |writer| writer.confirmed_read_revision()).await
     }
 
     pub async fn verify_reader(&self) -> Result<()> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.verify_reader().await);
-            })
-        })
-        .await
+        self.run(async |writer| writer.verify_reader().await).await
     }
 
     pub async fn verify_read_response(&self) -> Result<()> {
@@ -259,11 +244,7 @@ impl Database {
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
         let result = self
-            .run(move |writer, reply| {
-                Box::pin(async move {
-                    let _ = reply.send(writer.read_confirmed(work).await);
-                })
-            })
+            .run(async move |writer| writer.read_confirmed(work).await)
             .await?;
         if !self.is_ready_for_read() {
             anyhow::bail!("Durable database lease is expired or unavailable.");
@@ -292,12 +273,7 @@ impl Database {
         work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let access = self.external.access.clone().write_owned().await;
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.write_admitted(access, app_cut, work).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.write_admitted(access, app_cut, work).await).await
     }
 
     pub async fn prepare_app_cut(
@@ -307,40 +283,21 @@ impl Database {
         published_revision: u64,
         permissions_sha256: String,
     ) -> Result<PreparedAppCut> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(
-                    writer
-                        .prepare_app_cut(
-                            &staging,
-                            metadata,
-                            published_revision,
-                            &permissions_sha256,
-                        )
-                        .await,
-                );
-            })
+        self.run(async move |writer| {
+            writer
+                .prepare_app_cut(&staging, metadata, published_revision, &permissions_sha256)
+                .await
         })
         .await
     }
 
     pub async fn publish_app_cut(&self, app_cut: PreparedAppCut) -> Result<AppCutRef> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.publish_app_cut(app_cut).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.publish_app_cut(app_cut).await).await
     }
 
     pub async fn app_cut_ref(&self) -> Result<Option<AppCutRef>> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let result = writer.confirmed_sequence().map(|_| writer.app_cut_ref());
-                let _ = reply.send(result);
-            })
-        })
-        .await
+        self.run(async |writer| writer.confirmed_sequence().map(|_| writer.app_cut_ref()))
+            .await
     }
 
     pub async fn replace_with_app_cut(
@@ -348,21 +305,11 @@ impl Database {
         image: PathBuf,
         app_cut: PreparedAppCut,
     ) -> Result<()> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.replace_with_app_cut(&image, app_cut).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.replace_with_app_cut(&image, app_cut).await).await
     }
 
     pub async fn replace_image(&self, image: PathBuf) -> Result<()> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.replace_image(&image).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.replace_image(&image).await).await
     }
 
     pub async fn begin_external_commit(&self) -> Result<ExternalCommitGuard> {
@@ -372,27 +319,17 @@ impl Database {
         let gate = self.external.access.clone().write_owned().await;
         let requests = self.requests.downgrade();
         let external = self.external.clone();
-        let guard = self
-            .run(move |writer, reply| {
-                Box::pin(async move {
-                    let guard = ExternalCommitGuard {
-                        requests,
-                        external,
-                        _gate: gate,
-                        resolved: false,
-                    };
-                    match writer.begin_external_commit().await {
-                        Ok(()) => {
-                            let _ = reply.send(Ok(guard));
-                        }
-                        Err(failure) => {
-                            let _ = reply.send(Err(failure));
-                        }
-                    }
-                })
-            })
-            .await?;
-        Ok(guard)
+        self.run(async move |writer| {
+            let guard = ExternalCommitGuard {
+                requests,
+                external,
+                _gate: gate,
+                resolved: false,
+            };
+            writer.begin_external_commit().await?;
+            Ok(guard)
+        })
+        .await
     }
 
     pub async fn confirm_external_commit(
@@ -400,53 +337,32 @@ impl Database {
         frames: u32,
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.confirm_external_commit(frames, app_cut).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.confirm_external_commit(frames, app_cut).await).await
     }
 
     pub async fn confirm_external_commits(&self, frames: Vec<u32>) -> Result<u64> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.confirm_external_commits(&frames).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.confirm_external_commits(&frames).await).await
     }
 
     pub async fn maintain(&self) -> Result<()> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.maintain().await);
-            })
-        })
-        .await
+        self.run(async |writer| writer.maintain().await).await
     }
 
     pub async fn snapshot(&self) -> Result<()> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.snapshot().await);
-            })
-        })
-        .await
+        self.run(async |writer| writer.snapshot().await).await
     }
 
     async fn run<T: Send + 'static>(
         &self,
-        work: impl for<'a> FnOnce(
-            &'a mut Writer,
-            oneshot::Sender<Result<T>>,
-        ) -> Pin<Box<dyn Future<Output = ()> + 'a>>
-        + Send
-        + 'static,
+        work: impl for<'a> AsyncFnOnce(&'a mut Writer) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (reply, waiting) = oneshot::channel();
-        self.send(Job::Run(Box::new(move |writer| work(writer, reply))))
-            .await?;
+        let job = Job::Run(Box::new(move |writer| {
+            Box::pin(async move {
+                let _ = reply.send(work(writer).await);
+            })
+        }));
+        self.send(job).await?;
         waiting
             .await
             .context("Durable database stopped before returning a result.")?
