@@ -3,6 +3,35 @@ const includes = Function.call.bind(Array.prototype.includes);
 const chunkBytes = 64 * 1024;
 const stringChunkUnits = Math.floor(chunkBytes / 3);
 
+const cryptoHashes = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'];
+const keyFormats = ['raw', 'jwk', 'spki', 'pkcs8'];
+
+function keyFormat(value) {
+  const format = String(value);
+  if (!keyFormats.includes(format)) throw new TypeError('Invalid key format.');
+  return format;
+}
+
+function uint32(value) {
+  const number = Math.trunc(+value);
+  if (!Number.isFinite(number) || number < 0 || number > 0xffffffff) {
+    throw new TypeError('Expected an unsigned 32-bit integer.');
+  }
+  return number;
+}
+
+function installDate(currentTime) {
+  const NativeDate = Date;
+  function KonaeDate(...args) {
+    if (!new.target) return new NativeDate(currentTime()).toString();
+    return args.length ? new NativeDate(...args) : new NativeDate(currentTime());
+  }
+  KonaeDate.prototype = NativeDate.prototype;
+  Object.setPrototypeOf(KonaeDate, NativeDate);
+  KonaeDate.now = currentTime;
+  globalThis.Date = KonaeDate;
+}
+
 function attachModuleClients(context, operations = [], Stream, call, read, close, write) {
   function fileWithBody(file) {
     const { handle, id, name, type, size, folder } = file;
@@ -115,4 +144,4 @@ function attachModuleClients(context, operations = [], Stream, call, read, close
   }
 }
 
-module.exports = { attachModuleClients };
+module.exports = { attachModuleClients, cryptoHashes, installDate, keyFormat, uint32 };
