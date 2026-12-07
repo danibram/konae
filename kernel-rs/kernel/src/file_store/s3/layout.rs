@@ -224,10 +224,7 @@ impl S3Store {
             .bucket(&self.settings.bucket)
             .key(format!("{}{ACTIVE}", self.key_prefix))
             .body(digest.as_bytes().to_vec().into());
-        match previous {
-            Some((_, etag)) => request.if_match(etag),
-            None => request.if_none_match("*"),
-        }
+        konae_backup::put_if_current(request, previous.map(|(_, etag)| etag.as_str()))
         .send()
         .await
         .context(

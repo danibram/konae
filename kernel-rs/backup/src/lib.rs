@@ -16,7 +16,7 @@ pub use reader::{CopyReader, Source, UnencryptedS3Copy, check_sealed, newest_aut
 pub use reader::manifest_cache_key;
 pub use writer::{checksum_file, copy_file_with_checksum, copy_tree_with, expired_copies, list_files, prune_directory, send_to_directory, vacuum_into};
 #[cfg(feature = "s3")]
-pub use s3::{S3CopyTarget, list_s3_keys, prune_s3_cached, read_s3_bytes, s3_status, send_to_s3};
+pub use s3::{S3CopyTarget, list_s3_keys, prune_s3_cached, put_if_current, read_s3_bytes, s3_status, send_to_s3};
 
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
