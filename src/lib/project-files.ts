@@ -55,10 +55,14 @@ export function normalizeProjectPath(input: string): string | null {
   return isRelativePath(trimmed) ? trimmed : null;
 }
 
+export function ancestorsOf(path: string): string[] {
+  const parts = path.split("/").slice(0, -1);
+  return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+}
+
 export function fileAncestor(files: Record<string, string>, path: string): string | null {
-  const parts = path.split("/");
-  for (let index = 1; index < parts.length; index += 1) {
-    const parent = existingFile(files, parts.slice(0, index).join("/"));
+  for (const ancestor of ancestorsOf(path)) {
+    const parent = existingFile(files, ancestor);
     if (parent) return parent;
   }
   return null;
@@ -101,29 +105,19 @@ export function removePath(tree: ProjectTree, input: string): ProjectTree {
 }
 
 export function directoriesForFiles(files: Record<string, string>): string[] {
-  let directories: string[] = [];
-  for (const path of Object.keys(files)) {
-    const parts = path.split("/").slice(0, -1);
-    for (let index = 1; index <= parts.length; index += 1) {
-      directories = mergeDirectories(directories, parts.slice(0, index).join("/"));
-    }
-  }
-  return directories;
+  return [...new Set(Object.keys(files).flatMap(ancestorsOf))].sort();
 }
 
 function mergeDirectories(current: string[], path: string): string[] {
-  const parts = path.split("/");
-  const next = new Set(current);
-  for (let index = 1; index <= parts.length; index += 1) next.add(parts.slice(0, index).join("/"));
-  return [...next].sort();
+  return [...new Set([...current, ...ancestorsOf(path), path])].sort();
 }
 
-function requireNoFile(files: Record<string, string>, path: string) {
+export function requireNoFile(files: Record<string, string>, path: string) {
   const existing = existingFile(files, path);
   if (existing) throw new Error(`A file already exists at ${existing}.`);
 }
 
-function requireNoFileAncestor(files: Record<string, string>, path: string) {
+export function requireNoFileAncestor(files: Record<string, string>, path: string) {
   const blocking = fileAncestor(files, path);
   if (blocking) throw new Error(`${blocking} is a file, so it cannot contain ${path}.`);
 }
