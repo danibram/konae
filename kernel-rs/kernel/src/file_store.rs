@@ -1,3 +1,4 @@
+use crate::boxed_async::boxed_async;
 
 use std::{
     future::Future,
@@ -157,22 +158,20 @@ impl FileStore for LocalFolder {
         "local"
     }
 
-    fn put_stream<'a>(
-        &'a self,
-        deployment: &'a str,
-        file: &'a str,
-        _staging: &'a Path,
-        stream: UploadStream<'a>,
-    ) -> BoxFuture<'a, Result<(), UploadStreamError>> {
-        Box::pin(async move {
+    boxed_async! {
+        async fn put_stream<'a>(
+            &'a self,
+            deployment: &'a str,
+            file: &'a str,
+            _staging: &'a Path,
+            stream: UploadStream<'a>,
+        ) -> Result<(), UploadStreamError> {
             self.receive_upload(deployment, file, stream.body, stream.size, stream.sha256)
                 .await
                 .map_err(UploadStreamError::Receive)
-        })
-    }
+        }
 
-    fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
+        async fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> Result<()> {
             let target = self.path(deployment, file);
             let directory = target.parent().context("A file has no folder.")?;
             tokio::fs::create_dir_all(directory).await?;
@@ -181,11 +180,9 @@ impl FileStore for LocalFolder {
             let mut input = tokio::fs::File::open(source).await?;
             tokio::io::copy(&mut input, &mut output).await?;
             commit_blob(staged, output, &target).await
-        })
-    }
+        }
 
-    fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> BoxFuture<'a, Result<Option<Blob>>> {
-        Box::pin(async move {
+        async fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> Result<Option<Blob>> {
             let mut handle = match tokio::fs::File::open(self.path(deployment, file)).await {
                 Ok(handle) => handle,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -197,20 +194,16 @@ impl FileStore for LocalFolder {
             handle.seek(std::io::SeekFrom::Start(range.start)).await?;
             let length = range.end - range.start;
             Ok(Some(Blob { length, reader: Box::pin(handle.take(length)) }))
-        })
-    }
+        }
 
-    fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
+        async fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> Result<()> {
             match tokio::fs::remove_file(self.path(deployment, file)).await {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
                 _ => Ok(()),
             }
-        })
-    }
+        }
 
-    fn objects<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<StoredObject>>> {
-        Box::pin(async move {
+        async fn objects<'a>(&'a self, deployment: &'a str) -> Result<Vec<StoredObject>> {
             let mut objects = Vec::new();
             let mut entries = match tokio::fs::read_dir(crate::layout::files(&self.root, deployment)).await {
                 Ok(entries) => entries,
@@ -232,11 +225,9 @@ impl FileStore for LocalFolder {
             }
             objects.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(objects)
-        })
-    }
+        }
 
-    fn deployments(&self) -> BoxFuture<'_, Result<Vec<String>>> {
-        Box::pin(async move {
+        async fn deployments<'a>(&'a self) -> Result<Vec<String>> {
             let mut ids = Vec::new();
             let mut entries = match tokio::fs::read_dir(crate::layout::apps(&self.root)).await {
                 Ok(entries) => entries,
@@ -252,7 +243,7 @@ impl FileStore for LocalFolder {
             }
             ids.sort();
             Ok(ids)
-        })
+        }
     }
 }
 
