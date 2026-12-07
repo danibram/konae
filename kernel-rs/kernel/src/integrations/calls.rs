@@ -1593,27 +1593,20 @@ async fn process(state: &AppState, mut job: Claimed) -> Result<()> {
         }
         attempt
     };
-    let then = match (&call.then, &job.continuation) {
-        (Some(then), Some(continuation)) => {
-            let continuation_definition: ActionDefinition = serde_json::from_value(continuation["definition"].clone())?;
-            let program = ActionProgram { version: 1, actions: [(then.action.clone(), continuation_definition)].into_iter().collect() };
-            run_then(
-                state,
-                &deployment,
-                &program,
-                then,
-                &job.input,
-                &attempt,
-                ThenAttempt { call_id: &job.id, release: &job.release, number: job.attempts, leased_until: job.leased_until },
-            )
-            .await?;
-            return Ok(());
-        },
-        (None, _) => None,
-        (Some(_), None) => Some((call.then.as_ref().unwrap().action.clone(), ("failed", Some(String::from("The accepted continuation declaration is missing."))))),
+    let Some(then) = &call.then else {
+        return finish(&data_root, &job, &attempt, None);
     };
-    let then = then.as_ref().map(|(action, (state, message))| (action.as_str(), *state, message.as_deref()));
-    finish(&data_root, &job, &attempt, then)
+    let Some(continuation) = &job.continuation else {
+        return finish(&data_root, &job, &attempt, Some((
+            &then.action, "failed", Some("The accepted continuation declaration is missing."),
+        )));
+    };
+    let definition = serde_json::from_value(continuation["definition"].clone())?;
+    let program = ActionProgram { version: 1, actions: [(then.action.clone(), definition)].into_iter().collect() };
+    run_then(
+        state, &deployment, &program, then, &job.input, &attempt,
+        ThenAttempt { call_id: &job.id, release: &job.release, number: job.attempts, leased_until: job.leased_until },
+    ).await
 }
 
 async fn send(
@@ -1664,7 +1657,6 @@ async fn send_to_target(
         _ => {}
     }
     if let Some(traceparent) = traceparent.filter(|_| !headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("traceparent"))) {
-        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("traceparent"));
         if let Some(attempt_traceparent) = crate::functions::trace::child_traceparent(traceparent) {
             headers.push(("traceparent".into(), attempt_traceparent));
         }
