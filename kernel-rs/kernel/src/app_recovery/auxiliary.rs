@@ -274,20 +274,7 @@ async fn start_one(
         repository.seed_database_recovery(&seed, &restored).await?
     };
     recovery.verify_lease().await?;
-    let quarantine = root
-        .join(".s3-auxiliary-quarantine")
-        .join(uuid::Uuid::new_v4().to_string());
-    fs::create_dir_all(&quarantine)?;
-    let filename = destination
-        .file_name()
-        .context("Auxiliary path has no filename.")?
-        .to_string_lossy();
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let previous = destination.with_file_name(format!("{filename}{suffix}"));
-        if previous.try_exists()? {
-            fs::rename(previous, quarantine.join(format!("{filename}{suffix}")))?;
-        }
-    }
+    super::storage::quarantine_database(root, ".s3-auxiliary-quarantine", &destination)?;
     recovery.relocate_database(&destination)?;
     let database = Database::open_recovered(recovery).await?;
     stores.install_database(id, destination, repository, database)?;

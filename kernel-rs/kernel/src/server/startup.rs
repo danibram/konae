@@ -1,7 +1,6 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -266,7 +265,7 @@ async fn state_from_configuration(
             let mut recovered_cuts = std::collections::BTreeSet::new();
             for id in crate::app_recovery::storage::list_apps(&data_root)? {
                 let app = config.app_config(id.clone())?;
-                let repository = durability_repository(&app)?;
+                let repository = app.repository()?;
                 if pending.contains(&id) && !repository.has_head().await? {
                     if enrollment_source_matches(&data_root, &id).await? {
                         enroll_storage_app(&state, &id).await?;
@@ -315,9 +314,9 @@ async fn state_from_configuration(
             bootstrap_app(&state, config).await?;
         }
         Some(config) => {
-            let repository = durability_repository(config)?;
+            let repository = config.repository()?;
             recover_app(&state, config, repository).await?;
-            let deployments = startup_deployments(&data_root, &public_origin, Some(&config.app_id)).await?;
+            let deployments = crate::deployments::load_deployments_after_recovery(&data_root, &public_origin, Some(&config.app_id)).await?;
             *state.deployments.write().await = deployments;
             let deployment = crate::deployment_by_id(&state, &config.app_id).await
                 .with_context(|| format!("Recovered app {} has no Installed deployment record.", config.app_id))?;
@@ -403,7 +402,7 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
         storage::begin_app_enrollment(root, &id)?;
         if id != legacy.app_id {
             let config = target.app_config(id.clone())?;
-            let repository = durability_repository(&config)?;
+            let repository = config.repository()?;
             if repository.has_head().await? {
                 recover_app(&target_state, &config, repository).await?;
             } else {
@@ -435,20 +434,10 @@ pub async fn enroll_storage_app(state: &AppState, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn durability_repository(config: &crate::app_recovery::config::Config) -> Result<konae_backup::database_log::Repository> {
-    konae_backup::database_log::Repository::new(
-        file_store::s3_client(&config.s3),
-        config.s3.bucket.clone(),
-        &config.app_id,
-        config.key.clone(),
-        Duration::from_secs(15),
-    )
-}
-
 async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::Config) -> Result<()> {
     let database_path = crate::layout::database(&state.data_root, &config.app_id);
     ensure!(database_path.is_file(), "Bootstrap app {} has no local business database to seed.", config.app_id);
-    let repository = durability_repository(config)?;
+    let repository = config.repository()?;
     let cut = crate::app_recovery::repository::prepare(
         &repository,
         &state.data_root,
@@ -465,7 +454,7 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
     let snapshot = konae_backup::SqliteSnapshot::pin(&database_path)?;
     snapshot.materialize(&seed_image, || Ok(()))?;
     let recovery = repository.seed_recovery(&seed_image, cut, &replayed_database).await?;
-    finish_recovery(state, config, repository, recovery, staging, &replayed_database, false).await
+    finish_recovery(state, config, repository, recovery, staging, false).await
 }
 
 async fn recover_app(
@@ -486,7 +475,7 @@ async fn recover_app(
     ensure!(manifest["metadata"]["appId"].as_str() == Some(config.app_id.as_str()), "Durable head names a different app.");
     ensure!(manifest["metadata"]["publishedRevision"].as_u64() == Some(reference.published_revision), "Durable head and app-cut revision differ.");
     ensure!(manifest["metadata"]["permissionsSha256"].as_str() == Some(reference.permissions_sha256.as_str()), "Durable head and app-cut permissions differ.");
-    finish_recovery(state, config, repository, recovery, staging, &replayed_database, true).await
+    finish_recovery(state, config, repository, recovery, staging, true).await
 }
 
 async fn finish_recovery(
@@ -495,20 +484,15 @@ async fn finish_recovery(
     repository: konae_backup::database_log::Repository,
     mut recovery: konae_backup::database_log::Recovery,
     staging: &Path,
-    replayed_database: &Path,
     recovering: bool,
 ) -> Result<()> {
     if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
         crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
     }
     let materialized = staging.join("materialized");
-    let package = recovery.materialize_app_cut(&materialized).await?;
-    crate::app_recovery::repository::validate_restored(
-        &materialized,
-        &config.app_id,
-        &package,
-        replayed_database,
-    )?;
+    let package = crate::app_recovery::repository::materialize_validated_cut(
+        &mut recovery, &materialized, &config.app_id,
+    ).await?;
     let publication = match crate::app_recovery::StorageConfig::from_env()? {
         Some(storage) if recovering => crate::deployments::publication::RecoveredPublication::read(
             &state.data_root, &materialized, &config.app_id, &storage,
@@ -520,7 +504,11 @@ async fn finish_recovery(
         &crate::layout::secrets(&materialized, &config.app_id),
     )?;
     if state.files.store.kind() == "s3" {
-        publish_restore_blobs(state, config, &mut recovery, &materialized, replayed_database, &package).await?;
+        let replayed_database = recovery.destination().to_owned();
+        crate::app_recovery::repository::publish_file_blobs(
+            &materialized, &config.app_id, &replayed_database, &package,
+            state.files.store.as_ref(), Some(&mut recovery),
+        ).await?;
     }
 
     let app_folder = crate::layout::folder(&state.data_root, &config.app_id);
@@ -570,87 +558,6 @@ async fn finish_recovery(
         publication.complete(state)?;
     }
     Ok(())
-}
-
-async fn publish_restore_blobs(
-    state: &AppState,
-    config: &crate::app_recovery::config::Config,
-    recovery: &mut konae_backup::database_log::Recovery,
-    materialized: &Path,
-    replayed_database: &Path,
-    package: &konae_backup::database_log::AppCutPackage,
-) -> Result<()> {
-    for blob in crate::app_recovery::repository::verified_file_blobs(
-        materialized,
-        &config.app_id,
-        replayed_database,
-        package,
-    )? {
-        recovery.renew().await?;
-        state.files.store.put(&config.app_id, &blob.id, &blob.path).await?;
-        let stored = state.files.store.get(&config.app_id, &blob.id, None).await?
-            .with_context(|| format!("Restored Files blob {} is absent from its FileStore.", blob.id))?;
-        ensure!(stored.length == blob.size, "Restored Files blob {} changed size in its FileStore.", blob.id);
-        let (size, digest) = crate::file_store::blob_digest(stored).await?;
-        ensure!(size == blob.size && digest == blob.sha256, "Restored Files blob {} changed in its FileStore.", blob.id);
-        recovery.renew().await?;
-    }
-    recovery.verify_lease().await?;
-    Ok(())
-}
-
-async fn startup_deployments(
-    root: &Path,
-    public_origin: &str,
-    protected_app: Option<&str>,
-) -> Result<std::collections::HashMap<String, crate::Deployment>> {
-    let Some(protected_app) = protected_app else {
-        return load_deployments(root, public_origin).await;
-    };
-    let mut result = std::collections::HashMap::new();
-    let mut entries = tokio::fs::read_dir(crate::layout::apps(root)).await?;
-    let mut protected_loaded = false;
-    while let Some(entry) = entries.next_entry().await? {
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        if id == protected_app {
-            let installed: crate::Installed = serde_json::from_slice(
-                &tokio::fs::read(crate::layout::record(root, &id)).await?,
-            ).context("Recovered Installed record is invalid.")?;
-            let settings = crate::Settings::read(root, &id)?;
-            ensure!(settings.id == id, "Recovered app settings name a different app.");
-            let deployment = settings.deployment(installed, public_origin);
-            result.insert(deployment.hostname.clone(), deployment);
-            protected_loaded = true;
-            continue;
-        }
-        if tokio::fs::read(crate::layout::record(root, &id)).await.is_err() {
-            continue;
-        }
-        if let Err(error) = crate::folder::decide_app_modules(root, &id, crate::folder::ModuleSource::Installed).await {
-            eprintln!("konae: skipping apps/{id}: {error:#}");
-            continue;
-        }
-        let installed: crate::Installed = match tokio::fs::read(crate::layout::record(root, &id)).await
-            .map_err(anyhow::Error::from)
-            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(anyhow::Error::from)) {
-            Ok(installed) => installed,
-            Err(error) => {
-                eprintln!("konae: skipping apps/{id}: {error:#}");
-                continue;
-            }
-        };
-        let settings = match crate::Settings::read(root, &id) {
-            Ok(settings) => settings,
-            Err(error) => {
-                eprintln!("konae: skipping apps/{id}: {} is not readable: {error:#}", crate::layout::settings(root, &id).display());
-                continue;
-            }
-        };
-        let deployment = settings.deployment(installed, public_origin);
-        result.insert(deployment.hostname.clone(), deployment);
-    }
-    ensure!(protected_loaded, "Recovered app {protected_app} has no Installed deployment record.");
-    Ok(result)
 }
 
 pub async fn bind(startup: &Startup) -> Result<tokio::net::TcpListener> {
