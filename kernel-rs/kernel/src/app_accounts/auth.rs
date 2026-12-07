@@ -110,6 +110,12 @@ fn delete_pending_challenges(db: &Connection, user: &str) -> rusqlite::Result<us
     db.execute("DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL", [user])
 }
 
+struct PendingChallenge {
+    user_id: String,
+    email: String,
+    state: String,
+}
+
 pub trait ChallengeOutbox {
     fn database(&self) -> &Path;
     fn record(&self, transaction: &Connection, challenge: &IssuedChallenge, token_hash: &str) -> Result<(), AuthError>;
@@ -553,18 +559,8 @@ impl AuthService {
         let now = now_seconds();
         let mut connection = self.connection()?;
         let transaction = immediate(&mut connection)?;
-        let record: Option<(String, String, String)> = transaction
-            .query_row(
-                "SELECT u.id, u.email, u.state FROM account_challenges c JOIN app_users u ON u.id = c.user_id
-                 WHERE c.token_hash = ?1 AND c.purpose = ?2 AND c.scope = ?3
-                   AND c.consumed_at IS NULL AND c.expires_at > ?4",
-                params![token_hash, purpose.as_str(), self.scope, now],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        let Some((user_id, email, state)) = record else {
-            return Err(AuthError::InvalidChallenge);
-        };
+        let PendingChallenge { user_id, email, state } =
+            self.pending_challenge(&transaction, purpose, &token_hash, now)?;
         match (purpose, state.as_str()) {
             (_, "suspended") => return Err(AuthError::AccountSuspended),
             (Purpose::Invitation, "active") => return Err(AuthError::AccountExists),
@@ -574,15 +570,7 @@ impl AuthService {
         if purpose != Purpose::Recovery && !admits(&email) {
             return Err(AuthError::SignupClosed);
         }
-        let consumed = transaction
-            .execute(
-                "UPDATE account_challenges SET consumed_at = ?1
-                 WHERE token_hash = ?2 AND consumed_at IS NULL",
-                params![now, token_hash],
-            )?;
-        if consumed != 1 {
-            return Err(AuthError::InvalidChallenge);
-        }
+        consume_challenge(&transaction, &token_hash, now)?;
         on_consumed(&transaction, &user_id, &token_hash)?;
         transaction
             .execute(
@@ -591,18 +579,27 @@ impl AuthService {
                  WHERE id = ?3",
                 params![password.hash, now, user_id],
             )?;
-        delete_pending_challenges(&transaction, &user_id)?;
-        delete_user_sessions(&transaction, &user_id)?;
-        let session = issue_session(
-            &transaction,
-            AuthUser {
-                user_id,
-                name: email,
-                entered_by: None,
-            },
-        )?;
+        let session = issue_session_after_challenge(&transaction, user_id, email)?;
         transaction.commit()?;
         Ok(session)
+    }
+
+    fn pending_challenge(
+        &self,
+        db: &Connection,
+        purpose: Purpose,
+        token_hash: &str,
+        now: i64,
+    ) -> Result<PendingChallenge, AuthError> {
+        db.query_row(
+            "SELECT u.id, u.email, u.state FROM account_challenges c JOIN app_users u ON u.id = c.user_id
+             WHERE c.token_hash = ?1 AND c.purpose = ?2 AND c.scope = ?3
+               AND c.consumed_at IS NULL AND c.expires_at > ?4",
+            params![token_hash, purpose.as_str(), self.scope, now],
+            |row| Ok(PendingChallenge { user_id: row.get(0)?, email: row.get(1)?, state: row.get(2)? }),
+        )
+        .optional()?
+        .ok_or(AuthError::InvalidChallenge)
     }
 
     pub fn is_active(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -684,18 +681,8 @@ impl AuthService {
         let transaction = immediate(&mut connection)?;
         let outcome = match intent {
             IdentityIntent::Invitation { token_hash } => {
-                let record: Option<(String, String, String)> = transaction
-                    .query_row(
-                        "SELECT u.id, u.email, u.state FROM account_challenges c JOIN app_users u ON u.id = c.user_id
-                         WHERE c.token_hash = ?1 AND c.purpose = 'invitation' AND c.scope = ?2
-                           AND c.consumed_at IS NULL AND c.expires_at > ?3",
-                        params![token_hash, self.scope, now],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                    )
-                    .optional()?;
-                let Some((user_id, invited, state)) = record else {
-                    return Err(AuthError::InvalidChallenge);
-                };
+                let PendingChallenge { user_id, email: invited, state } =
+                    self.pending_challenge(&transaction, Purpose::Invitation, token_hash, now)?;
                 match state.as_str() {
                     "suspended" => return Err(AuthError::AccountSuspended),
                     "active" => return Err(AuthError::AccountExists),
@@ -707,14 +694,7 @@ impl AuthService {
                 if !admits_invited(&invited) {
                     return Err(AuthError::SignupClosed);
                 }
-                let consumed = transaction
-                    .execute(
-                        "UPDATE account_challenges SET consumed_at = ?1 WHERE token_hash = ?2 AND consumed_at IS NULL",
-                        params![now, token_hash],
-                    )?;
-                if consumed != 1 {
-                    return Err(AuthError::InvalidChallenge);
-                }
+                consume_challenge(&transaction, token_hash, now)?;
                 on_invitation(&transaction, &user_id, token_hash)?;
                 transaction
                     .execute(
@@ -724,9 +704,7 @@ impl AuthService {
                          WHERE id = ?4",
                         params![NO_PASSWORD, unusable_password_hash()?, now, user_id],
                     )?;
-                delete_pending_challenges(&transaction, &user_id)?;
-                delete_user_sessions(&transaction, &user_id)?;
-                let session = issue_session(&transaction, AuthUser { user_id, name: invited, entered_by: None })?;
+                let session = issue_session_after_challenge(&transaction, user_id, invited)?;
                 IdentitySignIn { session, outcome: IdentityOutcome::Created }
             }
             IdentityIntent::SignIn => {
@@ -890,6 +868,23 @@ fn require_active(state: &str) -> Result<(), AuthError> {
         "suspended" => Err(AuthError::AccountSuspended),
         _ => Err(AuthError::AccountPending),
     }
+}
+
+fn consume_challenge(db: &Connection, token_hash: &str, now: i64) -> Result<(), AuthError> {
+    let consumed = db.execute(
+        "UPDATE account_challenges SET consumed_at = ?1 WHERE token_hash = ?2 AND consumed_at IS NULL",
+        params![now, token_hash],
+    )?;
+    if consumed != 1 {
+        return Err(AuthError::InvalidChallenge);
+    }
+    Ok(())
+}
+
+fn issue_session_after_challenge(db: &Connection, user_id: String, email: String) -> Result<AuthSession, AuthError> {
+    delete_pending_challenges(db, &user_id)?;
+    delete_user_sessions(db, &user_id)?;
+    issue_session(db, AuthUser { user_id, name: email, entered_by: None })
 }
 
 fn issue_session(connection: &Connection, user: AuthUser) -> Result<AuthSession, AuthError> {
