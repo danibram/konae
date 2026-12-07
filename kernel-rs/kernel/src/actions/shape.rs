@@ -258,12 +258,15 @@ pub fn check_keys(name: &str, action: &ActionDefinition) -> Result<(), Refusal> 
 }
 
 fn valid_name(name: &str) -> bool {
-    name.len() <= MAX_NAME_CHARS
-        && name.split('.').count() >= 2
-        && name.split('.').all(|word| {
-            word.chars().next().is_some_and(|first| first.is_ascii_lowercase())
-                && word.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        })
+    name.len() <= MAX_NAME_CHARS && dotted_name(name)
+}
+
+pub(crate) fn dotted_name(name: &str) -> bool {
+    name.contains('.') && name.split('.').all(|word| {
+        let mut bytes = word.bytes();
+        bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
+            && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    })
 }
 
 #[cfg(test)]

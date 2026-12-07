@@ -59,7 +59,7 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Signa
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(invalid)?;
-    if !valid_name(signal_name) {
+    if signal_name.len() > 64 || !crate::action_shape::dotted_name(signal_name) {
         return Err(refuse(
             "signal.name-invalid",
             format!(
@@ -116,15 +116,4 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Signa
         name: signal_name.to_owned(),
         properties,
     }))
-}
-
-fn valid_name(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('.').collect();
-    name.len() <= 64
-        && parts.len() >= 2
-        && parts.iter().all(|part| {
-            let mut bytes = part.bytes();
-            bytes.next().is_some_and(|c| c.is_ascii_lowercase())
-                && bytes.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        })
 }

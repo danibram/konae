@@ -4,7 +4,7 @@ import { thenOf, type CallDeclaration } from "../kernel/calls";
 import type { SearchDeclaration } from "../kernel/search";
 import { sdkContract, type SdkError } from "../sdk/contract";
 import { limitIndex } from "./query-bound";
-import { sqlStatementTokens, sqlTokens, type SqlToken } from "./sql-tokens";
+import { splitTopLevelCommas, sqlStatementTokens, sqlTokens, type SqlToken } from "./sql-tokens";
 import contractSchema from "./action-contract.schema.json";
 
 export const actionContractSchema = contractSchema as unknown as JsonSchema;
@@ -479,7 +479,7 @@ export function parseSchemaTables(schemaSql: string): SchemaTables {
     const open = statement[at + 1];
     if (!name || !isSymbol(open, "(")) continue;
     const columns: SchemaColumn[] = [];
-    for (const definition of splitTopLevel(statement.slice(at + 2), 1)) {
+    for (const definition of splitTopLevelCommas(statement.slice(at + 2), 1)) {
       const first = definition[0];
       if (!first) continue;
       const head = first.kind === "word" ? first.text.toUpperCase() : "";
@@ -530,7 +530,7 @@ export function deriveOutputColumns(statement: string, tables: SchemaTables): { 
 
   const columns: ContractColumn[] = [];
   const unnamed: { expression: string }[] = [];
-  for (const expression of splitTopLevel(list, 0)) {
+  for (const expression of splitTopLevelCommas(list, 0)) {
     if (expression.length === 0) continue;
     const text = statement.slice(expression[0].start, expression[expression.length - 1].end);
     if (isSymbol(expression[expression.length - 1], "*") && (expression.length === 1 || (expression.length === 3 && isSymbol(expression[1], ".")))) {
@@ -705,16 +705,6 @@ function expressionType(tokens: SqlToken[]): Pick<ContractColumn, "type" | "null
     if (tokens[0].kind === "symbol" && /^[\d.]+(e\d+)?$/i.test(tokens[0].text)) return { type: "real", nullable: false };
   }
   return { type: "unknown", nullable: null };
-}
-
-function splitTopLevel(tokens: SqlToken[], depth: number): SqlToken[][] {
-  const parts: SqlToken[][] = [[]];
-  for (const token of tokens) {
-    if (token.depth < depth) break;
-    if (token.depth === depth && isSymbol(token, ",")) { parts.push([]); continue; }
-    parts[parts.length - 1].push(token);
-  }
-  return parts;
 }
 
 function isWord(token: SqlToken | undefined, word: string): boolean {

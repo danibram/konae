@@ -5,7 +5,7 @@ import { parseRouteFields, parseRouteSignature, type RouteSignature } from "./ro
 import { refusal } from "./refusal";
 import { assertActionStatement } from "./sql-rules";
 import { checkSearchStatement } from "./search-index";
-import { sqlTokens } from "../lib/sql-tokens";
+import { splitTopLevelCommas, sqlTokens } from "../lib/sql-tokens";
 import { assertCallTargets, assertNoCallKeys, parseCall, type CallDeclaration } from "./calls";
 import { readSearch, type SearchDeclaration } from "./search";
 
@@ -83,7 +83,7 @@ export function parseServerActionSource(source: string): ServerActionProgram {
 
   const declared = record.actions as Record<string, unknown>;
   if (Object.keys(declared).length > MAX_ACTIONS) throw refusal("action.count-over", `A project may declare at most ${MAX_ACTIONS} actions.`);
-  const invalidNames = Object.keys(declared).filter((name) => !ACTION_NAME.test(name) || name.length > MAX_ACTION_NAME).sort();
+  const invalidNames = Object.keys(declared).filter((name) => !DOTTED_NAME.test(name) || name.length > MAX_ACTION_NAME).sort();
   if (invalidNames.length > 1) throw refusal("action.name-invalid", `Invalid server action names: ${invalidNames.join(", ")}`);
   const parsed = new Map(Object.keys(declared).sort().map((name) => [name, parseAction(name, declared[name])]));
   const actions: Record<string, ServerActionDefinition> = {};
@@ -105,7 +105,7 @@ export function parseServerActionSource(source: string): ServerActionProgram {
 
 export const MAX_ACTIONS = 100;
 const MAX_ACTION_NAME = 100;
-const ACTION_NAME = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/;
+const DOTTED_NAME = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/;
 const MAX_STATEMENT_BYTES = 20_000;
 const MAX_BINDINGS = 100;
 
@@ -154,7 +154,7 @@ function parseAction(name: string, value: unknown): ServerActionDefinition {
 }
 
 function parseActionBody(name: string, value: unknown): ServerActionDefinition {
-  if (name.length > MAX_ACTION_NAME || !ACTION_NAME.test(name)) throw refusal("action.name-invalid", `Invalid server action name: ${name}`);
+  if (name.length > MAX_ACTION_NAME || !DOTTED_NAME.test(name)) throw refusal("action.name-invalid", `Invalid server action name: ${name}`);
   if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("action.invalid", `Invalid server action: ${name}`);
   const candidate = value as Record<string, unknown>;
   if (candidate.access === "granted") {
@@ -237,7 +237,7 @@ function parseIssue(name: string, kind: string, access: RuntimeActionAccess, bin
   if (typeof issue.key !== "string" || !bindings.some((binding) => binding.source === "input" && binding.key === issue.key && binding.type === "string")) {
     throw refusal("documents.issue-key-invalid", `Action ${name} issue.key must name a string input binding on an authenticated mutation.`);
   }
-  if (typeof issue.download !== "string" || !/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/.test(issue.download)) throw refusal("documents.download-rule-invalid", `Action ${name} issue.download must name an authenticated query with an actor binding and the issue key input.`);
+  if (typeof issue.download !== "string" || !DOTTED_NAME.test(issue.download)) throw refusal("documents.download-rule-invalid", `Action ${name} issue.download must name an authenticated query with an actor binding and the issue key input.`);
   if (!Array.isArray(issue.snapshot) || issue.snapshot.length < 1 || issue.snapshot.length > 32 || issue.snapshot.some((column) => typeof column !== "string" || !/^[A-Za-z0-9_]{1,64}$/.test(column))) {
     throw refusal("documents.snapshot-invalid", `Action ${name} issue.snapshot must name 1 to 32 returned columns.`);
   }
@@ -280,7 +280,7 @@ function parsePageBinding(name: string, kind: string, access: string, value: unk
     throw refusal("page.bindings", `Action ${name} declares page parameters that do not match its input bindings.`);
   }
   if (record.file.startsWith("/") || record.file.includes("\\") || record.file.split("/").some((part) => !part || part === "." || part === "..")) throw refusal("page.invalid", invalid);
-  if (record.list !== undefined && (typeof record.list !== "string" || !/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/.test(record.list))) throw refusal("page.list-invalid", `Action ${name} has an invalid page list. Name an anonymous query with no input bindings.`);
+  if (record.list !== undefined && (typeof record.list !== "string" || !DOTTED_NAME.test(record.list))) throw refusal("page.list-invalid", `Action ${name} has an invalid page list. Name an anonymous query with no input bindings.`);
   return { path, file: record.file, ...(typeof record.list === "string" ? { list: record.list } : {}) };
 }
 
@@ -292,11 +292,7 @@ function selectedColumns(statement: string): Set<string> | null {
   const projection = tokens.slice(select + 1, end < 0 ? tokens.length : end);
   if (projection.length === 1 && projection[0].kind === "symbol" && projection[0].depth === 0 && projection[0].text === "*") return null;
   const columns = new Set<string>();
-  let start = 0;
-  for (let end = 0; end <= projection.length; end += 1) {
-    const separator = projection[end];
-    if (separator && !(separator.kind === "symbol" && separator.depth === 0 && separator.text === ",")) continue;
-    const expression = projection.slice(start, end);
+  for (const expression of splitTopLevelCommas(projection, 0)) {
     let aliasAt = expression.length - 1;
     while (aliasAt >= 0) {
       const token = expression[aliasAt];
@@ -305,7 +301,6 @@ function selectedColumns(statement: string): Set<string> | null {
     }
     const column = aliasAt >= 0 ? expression[aliasAt + 1] : expression.at(-1);
     if (column && (column.kind === "word" || column.kind === "identifier")) columns.add(column.text.toLowerCase());
-    start = end + 1;
   }
   return columns;
 }
@@ -499,7 +494,6 @@ function assertPlaceholders(name: string, field: "subject" | "body", template: s
   return named;
 }
 
-const SIGNAL_NAME = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/;
 const MAX_SIGNAL_PROPERTIES = 8;
 const SIGNAL_ACTOR = "actor";
 
@@ -516,7 +510,7 @@ function parseSignal(name: string, kind: "query" | "mutation" | "signal", bindin
   const record = value as Record<string, unknown>;
   if (Object.keys(record).some((key) => key !== "name" && key !== "properties")) throw refusal("signal.invalid", invalid);
   if (typeof record.name !== "string") throw refusal("signal.invalid", invalid);
-  if (record.name.length > 64 || !SIGNAL_NAME.test(record.name)) {
+  if (record.name.length > 64 || !DOTTED_NAME.test(record.name)) {
     throw refusal("signal.name-invalid", `Action ${name} names an invalid signal. Use dot-separated lowercase words, such as "order.placed", up to 64 characters.`);
   }
   const properties = record.properties === undefined ? [] : record.properties;
