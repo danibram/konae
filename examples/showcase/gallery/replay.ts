@@ -9,7 +9,7 @@ import { kernelTarget } from "../../../scripts/conform";
 import { generateActionContract } from "../../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../../src/lib/action-conformance";
 import { fakeResolver } from "../../probes/_dns";
-import { buildKernel, clientWithHeaders, ownerSession, png, repo, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, png, spawnCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const here = import.meta.dir;
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-gallery-"));
@@ -456,7 +456,6 @@ try {
   }
 
   const contractDir = path.join(scratch, "contract");
-  const cli = (args: string[]) => Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
   const written = cli(["contract", "--dir", cliCopy, "--out", contractDir]);
   const [writtenCode, writtenOut, writtenErr] = await Promise.all([written.exited, new Response(written.stdout).text(), new Response(written.stderr).text()]);
   assert.equal(writtenCode, 0, writtenErr);
