@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result};
@@ -264,11 +264,16 @@ pub fn program() -> String {
         .unwrap_or_else(|| "kernel".into())
 }
 
+pub(crate) fn duration_since_unix_epoch() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    duration_since_unix_epoch().as_millis() as u64
+}
+
+pub fn saturating_now_ms() -> i64 {
+    duration_since_unix_epoch().as_millis().min(i64::MAX as u128) as i64
 }
 pub fn env(name: &str, default: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| default.into())
