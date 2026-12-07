@@ -218,15 +218,22 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
     setPage(0);
   };
 
-  const commitEdit = async () => {
-    if (!editing) return;
+  const writeRow = async (change: () => Promise<unknown>, finish: () => void) => {
     try {
-      await host.updateCell(tableName, editing.rowId, editing.column, editing.value === "" ? null : editing.value);
-      setEditing(null);
+      await change();
+      finish();
       onMutated();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
+  };
+
+  const commitEdit = async () => {
+    if (!editing) return;
+    await writeRow(
+      () => host.updateCell(tableName, editing.rowId, editing.column, editing.value === "" ? null : editing.value),
+      () => setEditing(null),
+    );
   };
 
   const openInsert = () => {
@@ -237,7 +244,7 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
 
   const commitInsert = async () => {
     if (!data) return;
-    try {
+    await writeRow(() => {
       const values = Object.fromEntries(
         data.columns
           .filter((column) => !column.primaryKey)
@@ -247,27 +254,16 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
             return [[column.name, value === "" ? null : value]];
           }),
       );
-      await host.insertRow(
-        tableName,
-        values,
-      );
+      return host.insertRow(tableName, values);
+    }, () => {
       setInsertOpen(false);
       setPage(0);
-      onMutated();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
+    });
   };
 
   const commitDelete = async () => {
     if (deleteRowId === null) return;
-    try {
-      await host.deleteRow(tableName, deleteRowId);
-      setDeleteRowId(null);
-      onMutated();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
+    await writeRow(() => host.deleteRow(tableName, deleteRowId), () => setDeleteRowId(null));
   };
 
   const pages = Math.max(1, Math.ceil((data?.totalRows ?? 0) / 50));
@@ -456,15 +452,15 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
 
   useEffect(() => { void loadBackups().catch((cause) => setError(String(cause))); }, [host]);
 
-  const createBackup = async () => {
-    if (!host.createDatabaseBackup) return;
+  const saveBackup = async (change: () => Promise<unknown>, success: string, afterReadBack?: () => void) => {
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      await host.createDatabaseBackup("Manual backup");
+      await change();
       await loadBackups();
-      setMessage("Backup created");
+      afterReadBack?.();
+      setMessage(success);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -472,22 +468,19 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
     }
   };
 
-  const restoreBackup = async () => {
-    if (!host.restoreDatabaseBackup || !restoreId) return;
-    setBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      await host.restoreDatabaseBackup(restoreId);
+  const createBackup = () => {
+    const create = host.createDatabaseBackup;
+    if (!create) return;
+    return saveBackup(() => create.call(host, "Manual backup"), "Backup created");
+  };
+
+  const restoreBackup = () => {
+    const restore = host.restoreDatabaseBackup;
+    if (!restore || !restoreId) return;
+    return saveBackup(async () => {
+      await restore.call(host, restoreId);
       setRestoreId("");
-      await loadBackups();
-      onRestored();
-      setMessage("Backup restored");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
+    }, "Backup restored", onRestored);
   };
 
   return (
