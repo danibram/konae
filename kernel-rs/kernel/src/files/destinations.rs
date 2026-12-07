@@ -40,20 +40,13 @@ impl DestinationRef {
     }
 
     fn valid(&self) -> bool {
-        valid_id(&self.id)
+        crate::valid_component_id(&self.id)
             && self
                 .input
                 .values()
                 .all(|value| !value.is_object() && !value.is_array())
             && serde_json::to_vec(&self.input).is_ok_and(|bytes| bytes.len() <= MAX_INPUT_BYTES)
     }
-}
-
-fn valid_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 pub(crate) fn valid_destination_reference(value: &Value) -> bool {
@@ -71,7 +64,7 @@ fn parse_declaration(value: &Value) -> Option<Destinations> {
     }
     let destinations =
         serde_json::from_value::<Destinations>(value["destinations"].clone()).ok()?;
-    ((1..=32).contains(&destinations.len()) && destinations.keys().all(|id| valid_id(id)))
+    ((1..=32).contains(&destinations.len()) && destinations.keys().all(|id| crate::valid_component_id(id)))
         .then_some(destinations)
 }
 

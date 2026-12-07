@@ -465,9 +465,6 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
     let snapshot = konae_backup::SqliteSnapshot::pin(&database_path)?;
     snapshot.materialize(&seed_image, || Ok(()))?;
     let recovery = repository.seed_recovery(&seed_image, cut, &replayed_database).await?;
-    if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
-        crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
-    }
     finish_recovery(state, config, repository, recovery, staging, &replayed_database, false).await
 }
 
@@ -489,9 +486,6 @@ async fn recover_app(
     ensure!(manifest["metadata"]["appId"].as_str() == Some(config.app_id.as_str()), "Durable head names a different app.");
     ensure!(manifest["metadata"]["publishedRevision"].as_u64() == Some(reference.published_revision), "Durable head and app-cut revision differ.");
     ensure!(manifest["metadata"]["permissionsSha256"].as_str() == Some(reference.permissions_sha256.as_str()), "Durable head and app-cut permissions differ.");
-    if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
-        crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
-    }
     finish_recovery(state, config, repository, recovery, staging, &replayed_database, true).await
 }
 
@@ -504,6 +498,9 @@ async fn finish_recovery(
     replayed_database: &Path,
     recovering: bool,
 ) -> Result<()> {
+    if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
+        crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
+    }
     let materialized = staging.join("materialized");
     let package = recovery.materialize_app_cut(&materialized).await?;
     crate::app_recovery::repository::validate_restored(
@@ -537,16 +534,13 @@ async fn finish_recovery(
     } else {
         false
     };
-    let previous_build = previous_app.clone();
-    let app_folder_on_error = app_folder.clone();
-    let previous_app_on_error = previous_app.clone();
-    let install = async move {
+    let install = async {
         crate::app_recovery::repository::install(
             &crate::layout::folder(&materialized, &config.app_id),
             &app_folder,
         )?;
         if moved_previous {
-            crate::deployments::retain_recovered_build(&previous_build, &app_folder, &config.app_id).await?;
+            crate::deployments::retain_recovered_build(&previous_app, &app_folder, &config.app_id).await?;
         }
         let database_path = crate::layout::database(&state.data_root, &config.app_id);
         recovery.relocate_database(&database_path)?;
@@ -561,12 +555,12 @@ async fn finish_recovery(
         Ok::<_, anyhow::Error>(())
     }.await;
     if let Err(failure) = install {
-        let _ = std::fs::remove_dir_all(&app_folder_on_error);
+        let _ = std::fs::remove_dir_all(&app_folder);
         if moved_previous {
-            if let Err(rollback) = std::fs::rename(&previous_app_on_error, &app_folder_on_error) {
+            if let Err(rollback) = std::fs::rename(&previous_app, &app_folder) {
                 return Err(failure).context(format!(
                     "Recovered app could not be installed, and the previous app remains in quarantine at {} because rollback failed: {rollback}",
-                    previous_app_on_error.display(),
+                    previous_app.display(),
                 ));
             }
         }
