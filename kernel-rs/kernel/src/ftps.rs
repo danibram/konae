@@ -255,14 +255,7 @@ impl Backend for BackendState {
             return Ok(true);
         }
         let app_key = username.split('.').nth(1).ok_or(LoginError::Incorrect)?;
-        let deployment = self
-            .state
-            .deployments
-            .read()
-            .await
-            .values()
-            .find(|deployment| deployment.id == app_key)
-            .cloned()
+        let deployment = crate::deployment_by_id(&self.state, app_key).await
             .ok_or(LoginError::Incorrect)?;
         let destination =
             credentials::destination_for_login(&self.state.data_root, &deployment.id, username)
@@ -304,14 +297,7 @@ impl Backend for BackendState {
             if !bool::from(supplied.ct_eq(&expected)) {
                 return Err(LoginError::Incorrect);
             }
-            let deployment = self
-                .state
-                .deployments
-                .read()
-                .await
-                .values()
-                .find(|deployment| deployment.id == credential.app_id)
-                .cloned()
+            let deployment = crate::deployment_by_id(&self.state, &credential.app_id).await
                 .ok_or(LoginError::Unavailable)?;
             ensure_declared_source(&deployment, &credential.source_id)
                 .map_err(|_| LoginError::Unavailable)?;
@@ -322,14 +308,7 @@ impl Backend for BackendState {
             });
         }
         let app_key = username.split('.').nth(1).ok_or(LoginError::Incorrect)?;
-        let deployment = self
-            .state
-            .deployments
-            .read()
-            .await
-            .values()
-            .find(|deployment| deployment.id == app_key)
-            .cloned()
+        let deployment = crate::deployment_by_id(&self.state, app_key).await
             .ok_or(LoginError::Unavailable)?;
         let managed =
             credentials::verify(&self.state.data_root, &deployment.id, username, password)

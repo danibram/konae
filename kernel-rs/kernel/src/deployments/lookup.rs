@@ -15,3 +15,7 @@ pub fn find_project_deployment(
 pub async fn deployment_by_id(state: &AppState, id: &str) -> Option<Deployment> {
     state.deployments.read().await.values().find(|deployment| deployment.id == id).cloned()
 }
+
+pub(crate) async fn deployment_ids(state: &AppState) -> Vec<String> {
+    state.deployments.read().await.values().map(|deployment| deployment.id.clone()).collect()
+}

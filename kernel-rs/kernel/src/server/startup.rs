@@ -307,9 +307,7 @@ async fn state_from_configuration(
         Some(config) if config.bootstrap => {
             let deployments = load_deployments(&data_root, &public_origin).await?;
             *state.deployments.write().await = deployments;
-            let deployment = state.deployments.read().await.values()
-                .find(|deployment| deployment.id == config.app_id)
-                .cloned()
+            let deployment = crate::deployment_by_id(&state, &config.app_id).await
                 .with_context(|| format!("Bootstrap app {} is not installed on this volume.", config.app_id))?;
             if conversion.is_none() && crate::modules::is_on(&deployment.modules, "auth") {
                 crate::open_auth(&state, &deployment)
@@ -322,9 +320,7 @@ async fn state_from_configuration(
             recover_app(&state, config, repository).await?;
             let deployments = startup_deployments(&data_root, &public_origin, Some(&config.app_id)).await?;
             *state.deployments.write().await = deployments;
-            let deployment = state.deployments.read().await.values()
-                .find(|deployment| deployment.id == config.app_id)
-                .cloned()
+            let deployment = crate::deployment_by_id(&state, &config.app_id).await
                 .with_context(|| format!("Recovered app {} has no Installed deployment record.", config.app_id))?;
             if crate::modules::is_on(&deployment.modules, "auth") {
                 crate::open_auth(&state, &deployment)

@@ -694,7 +694,7 @@ fn runtime_action_result(reply: crate::actions::ActionReply) -> (Result<Value>, 
 pub use crate::deployments::{validate_import_release, validate_release};
 
 async fn counted(state: &AppState, app: &str, headers: &HeaderMap) -> bool {
-    let deployment = state.deployments.read().await.values().find(|d| d.id == app).cloned();
+    let deployment = crate::deployment_by_id(state, app).await;
     match deployment {
         Some(deployment) => !crate::enter::entered_request(state, &deployment, headers).await,
         None => true,
