@@ -138,11 +138,6 @@ pub(crate) const INVALID_FOLDER: &str =
 
 pub(crate) fn valid_folder(folder: &str) -> bool {
     folder.is_empty()
-        || (folder.len() <= 256
-            && folder.split('/').all(|segment| {
-                !matches!(segment, "" | "." | "..")
-                    && segment.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-')
-                    })
-            }))
+        || (folder.len() <= 256 && crate::safe_relative_path(folder)
+            && folder.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/')))
 }

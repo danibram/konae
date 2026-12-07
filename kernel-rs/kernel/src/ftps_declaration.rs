@@ -69,7 +69,7 @@ fn parse_declaration(raw: &str) -> Result<Declaration> {
     );
     for (id, destination) in destinations {
         ensure!(
-            valid_id(id),
+            crate::valid_component_id(id),
             "FTPS destination ID must use 1 to 64 ASCII letters, digits, '_' or '-'."
         );
         ensure!(
@@ -101,14 +101,6 @@ fn parse_declaration(raw: &str) -> Result<Declaration> {
         version: 1,
         destinations: serde_json::from_value(value["destinations"].clone())?,
     })
-}
-
-fn valid_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn normalize_folder(id: &str, folder: &str) -> Result<()> {

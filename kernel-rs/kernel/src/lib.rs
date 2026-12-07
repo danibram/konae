@@ -164,6 +164,11 @@ pub(crate) async fn write_optional(path: &Path, bytes: Option<&[u8]>) -> std::io
     }
 }
 
+pub(crate) fn valid_component_id(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 pub fn accepted_owner_id(value: &str) -> bool {
     (1..=80).contains(&value.len())
         && value

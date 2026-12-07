@@ -123,8 +123,7 @@ fn keys(value: &Value, allowed: &[&str], label: &str) -> Checked<()> {
     Ok(())
 }
 pub(super) fn identifier(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64 && name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    crate::valid_component_id(name) && name.as_bytes()[0].is_ascii_alphabetic()
 }
 fn entry_path(path: &str) -> bool {
     path.starts_with("functions/") && crate::safe_relative_path(path)
