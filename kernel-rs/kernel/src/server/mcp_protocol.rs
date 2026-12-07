@@ -65,6 +65,34 @@ pub fn without_id(method: &str) -> Response {
     }
 }
 
+pub enum McpDispatch<'a> {
+    Tool { id: Value, name: &'a str },
+    Reply(Response),
+}
+
+pub fn dispatch<'a, Tools: serde::Serialize>(
+    call: &'a Value,
+    version: &str,
+    instructions: &str,
+    tools: impl FnOnce() -> Tools,
+) -> McpDispatch<'a> {
+    let method = call["method"].as_str().unwrap();
+    let Some(id) = call.get("id").cloned() else {
+        return McpDispatch::Reply(without_id(method));
+    };
+    let result = match method {
+        "initialize" => initialize(version, instructions),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": tools()}),
+        "tools/call" => return match call["params"]["name"].as_str() {
+            Some(name) => McpDispatch::Tool { id, name },
+            None => McpDispatch::Reply(rpc_error(id, -32602, "Tool name is required.")),
+        },
+        _ => return McpDispatch::Reply(rpc_error(id, -32601, "Method not found.")),
+    };
+    McpDispatch::Reply(answer(id, Ok(result)))
+}
+
 pub fn initialize(server_version: &str, instructions: &str) -> Value {
     json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"konae","version":server_version},"instructions":instructions})
 }
