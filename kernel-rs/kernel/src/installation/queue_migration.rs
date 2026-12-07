@@ -120,7 +120,7 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
             ];
             for column in columns {
                 ensure!(
-                    has_column(&db, "jobs", column)?,
+                    crate::table_has_column(&db, "jobs", column)?,
                     "mail.sqlite uses an unsupported jobs format (missing {column}). Preserve the backup and run the matching previous Kernel to drain or upgrade this queue."
                 );
             }
@@ -292,10 +292,6 @@ fn record_backup_file(
 
 fn checksum(path: &Path) -> Result<String> {
     crate::copies::checksum_file(path).map(|(_, sha256)| sha256)
-}
-
-fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    Ok(crate::table_column_names(db, table)?.contains(column))
 }
 
 fn migration_secret(data_root: &Path) -> Result<String> {

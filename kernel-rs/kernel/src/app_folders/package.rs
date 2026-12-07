@@ -1233,8 +1233,7 @@ fn no_trigger_or_view(path: &Path, label: &str, what: &str) -> Result<()> {
 fn integrity(path: &Path, label: &str) -> Result<()> {
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("The {label} component is not a SQLite database."))?;
-    let result: String = db
-        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+    let result = konae_backup::sqlite_files::integrity_check(&db)
         .with_context(|| format!("The {label} component is not a SQLite database."))?;
     ensure!(
         result == "ok",

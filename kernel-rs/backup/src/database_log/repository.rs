@@ -1327,11 +1327,8 @@ fn read_block(input: &mut impl Read, size: usize) -> Result<Option<Vec<u8>>> {
 }
 
 fn validate_image(path: &Path) -> Result<()> {
-    let connection =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let check: String = connection.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
     ensure!(
-        check == "ok",
+        crate::sqlite_files::check_image(path)?,
         "SQLite integrity check refused the durable image."
     );
     Ok(())

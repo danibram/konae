@@ -39,6 +39,16 @@ pub fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
+pub fn integrity_check(connection: &rusqlite::Connection) -> rusqlite::Result<String> {
+    connection.query_row("PRAGMA integrity_check", [], |row| row.get(0))
+}
+
+pub(crate) fn check_image(path: &Path) -> rusqlite::Result<bool> {
+    let connection = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let result: String = connection.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
+    Ok(result == "ok")
+}
+
 pub fn close_image(path: &Path, image: &Path) -> anyhow::Result<()> {
     SqliteSnapshot::pin(path)?.materialize(image, || Ok(()))?;
     for sidecar in sidecars(path) {
