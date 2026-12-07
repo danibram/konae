@@ -49,7 +49,7 @@ pub struct Carried {
 
 
 type Index = HashMap<String, String>;
-static RECORDS: records::Store<Index> = records::Store::new(RECORD_FILE, load_index);
+static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
 pub fn load(state: &AppState) {
     RECORDS.with_index(state, |_| ());
@@ -57,7 +57,7 @@ pub fn load(state: &AppState) {
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    for (id, record) in RECORDS.installed::<Record>(root) {
+    for (id, record) in RECORDS.installed(root) {
         if record.enabled {
             index.entry(id.clone()).or_insert_with(|| id.clone());
             if let Some(name) = record.name {
@@ -178,23 +178,22 @@ pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
 }
 
 async fn write_record(state: &AppState, id: &str, record: Option<&Record>) -> Result<()> {
-    let previous = read_record(state, id);
-    RECORDS.write(&state.data_root, id, record).await?;
-    RECORDS.with_index(state, |index| {
-        let previous_name = previous.as_ref().and_then(|record| record.name.clone());
-        for key in std::iter::once(id.to_owned()).chain(previous_name) {
-            if index.get(&key).is_some_and(|holder| holder == id) {
-                index.remove(&key);
-            }
+    RECORDS.write(state, id, record).await
+}
+
+fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: Option<&Record>) {
+    let previous_name = previous.and_then(|record| record.name);
+    for key in std::iter::once(id).chain(previous_name.as_deref()) {
+        if index.get(key).is_some_and(|holder| holder == id) {
+            index.remove(key);
         }
-        if let Some(record) = record.filter(|record| record.enabled) {
-            index.insert(id.to_owned(), id.to_owned());
-            if let Some(name) = &record.name {
-                index.insert(name.clone(), id.to_owned());
-            }
+    }
+    if let Some(record) = record.filter(|record| record.enabled) {
+        index.insert(id.to_owned(), id.to_owned());
+        if let Some(name) = &record.name {
+            index.insert(name.clone(), id.to_owned());
         }
-    });
-    Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -275,13 +274,7 @@ fn view(state: &AppState, id: &str, record: Option<Record>) -> Value {
 }
 
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
-    let id = &deployment.id;
-    records::with_recovery(
-        state, id, name,
-        || read_record(state, id),
-        admin_call_inner(state, deployment, name, a),
-        async |previous: Option<Record>| write_record(state, id, previous.as_ref()).await,
-    ).await
+    RECORDS.with_recovery(state, &deployment.id, name, admin_call_inner(state, deployment, name, a)).await
 }
 
 async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
