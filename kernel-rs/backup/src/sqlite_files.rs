@@ -5,6 +5,17 @@ use std::{
 
 use crate::SqliteSnapshot;
 
+pub(crate) fn decode_page_size(encoded: [u8; 2]) -> u32 {
+    match u16::from_be_bytes(encoded) {
+        1 => 65536,
+        size => u32::from(size),
+    }
+}
+
+pub(crate) fn page_size_valid(size: u32) -> bool {
+    (512..=65536).contains(&size) && size.is_power_of_two()
+}
+
 pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);

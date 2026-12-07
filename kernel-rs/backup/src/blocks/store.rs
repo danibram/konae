@@ -1,3 +1,4 @@
+use crate::TemporaryFile;
 use crate::Source;
 use anyhow::{ensure, Context, Result};
 use std::{
@@ -50,13 +51,6 @@ pub(super) async fn read(source: &Source, group: &str, id: &str, limit: usize) -
     }
 }
 
-struct Temporary(std::path::PathBuf);
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
 fn directory_put(root: &Path, group: &str, id: &str, bytes: &[u8]) -> Result<bool> {
     fs::create_dir_all(root)?;
     let dir = root.join(group);
@@ -73,7 +67,7 @@ fn directory_put(root: &Path, group: &str, id: &str, bytes: &[u8]) -> Result<boo
     if final_path.try_exists()? {
         return Ok(false);
     }
-    let temporary = Temporary(dir.join(format!(".write-{}", uuid::Uuid::new_v4())));
+    let temporary = TemporaryFile(dir.join(format!(".write-{}", uuid::Uuid::new_v4())));
     let file = fs::File::create_new(&temporary.0)?;
     #[cfg(test)]
     let file = super::tests::write_fault::File::wrap(file, group);
