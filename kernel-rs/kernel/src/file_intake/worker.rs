@@ -12,13 +12,7 @@ const LEASE_MS: i64 = 60_000;
 
 pub(crate) fn spawn_worker(state: AppState) {
     tokio::spawn(async move {
-        let apps: Vec<_> = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .map(|app| app.id.clone())
-            .collect();
+        let apps = crate::deployments::deployment_ids(&state).await;
         for id in apps {
             let operation = state.copies.operations.clone().read_owned().await;
             let lock = crate::database_lock(&state, &id).await;

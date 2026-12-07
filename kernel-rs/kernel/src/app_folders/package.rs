@@ -224,13 +224,7 @@ pub async fn export(
     let captured = {
         let _project = database_lock(state, &format!("project:{}", deployment.project_id)).await;
         let _release = crate::named_lock(state, &format!("publish:{id}"), false).await;
-        let deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .find(|d| d.id == id)
-            .cloned()
+        let deployment = crate::deployment_by_id(state, &id).await
             .unwrap_or(deployment);
         let Revisions {
             published: published_revision,

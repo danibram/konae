@@ -913,7 +913,7 @@ struct RecordedSyntheticResponse {
 pub async fn list_captured_requests(state: &AppState) -> Result<Vec<Value>> {
     anyhow::ensure!(state.execution_mode.is_test(), "Captured calls require test execution mode.");
     let data_root = state.data_root.clone();
-    let app_ids = state.deployments.read().await.values().map(|deployment| deployment.id.clone()).collect::<Vec<_>>();
+    let app_ids = crate::deployments::deployment_ids(state).await;
     tokio::task::spawn_blocking(move || {
         let mut results = Vec::new();
         for app_id in app_ids {
@@ -1083,7 +1083,7 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
     }).await??;
     let Some(RecordedSyntheticResponse { deployment: deployment_id, input, continuation, revision, progress }) = response else { return Ok(SyntheticSubmission::Unchanged) };
     let SyntheticProgress::Completed { attempt: attempt_number, leased_until } = progress else { return Ok(SyntheticSubmission::Accepted) };
-    let deployment = state.deployments.read().await.values().find(|row| row.id == deployment_id).cloned();
+    let deployment = crate::deployment_by_id(state, &deployment_id).await;
     if let Some(mut deployment) = deployment {
         deployment.artifact_version = revision.clone();
         if let Some(continuation) = continuation {
@@ -1379,7 +1379,7 @@ fn capture_test_requests(data_root: &Path, deployment_row: &Deployment) -> Resul
 pub fn spawn_worker(state: AppState) {
     tokio::spawn(async move {
         let resource = crate::execution::WorkResource::Calls;
-        let apps = state.deployments.read().await.values().map(|deployment| deployment.id.clone()).collect::<Vec<_>>();
+        let apps = crate::deployments::deployment_ids(&state).await;
         for app in apps {
             state.dispatcher.wake(resource, app);
         }
@@ -1450,7 +1450,7 @@ async fn schedule_next_call(state: &AppState, app: &str) -> Result<Option<std::t
 
 async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
     state.app_recovery.allow_store_change(app_id, "deliver app calls")?;
-    let Some(deployment) = state.deployments.read().await.values().find(|deployment| deployment.id == app_id).cloned() else { return Ok(0) };
+    let Some(deployment) = crate::deployment_by_id(state, app_id).await else { return Ok(0) };
     let claim_lock = crate::database_lock(state, app_id).await;
     if !crate::layout::database(&state.data_root, app_id).is_file()
         || crate::maintenance::pause(&state.data_root, app_id).is_some() {
@@ -1600,7 +1600,7 @@ fn caller_address(deployment_id: &str) -> IpAddr {
 
 async fn process(state: &AppState, mut job: Claimed) -> Result<()> {
     let data_root = state.data_root.clone();
-    let deployment = state.deployments.read().await.values().find(|deployment| deployment.id == job.deployment).cloned();
+    let deployment = crate::deployment_by_id(state, &job.deployment).await;
     let Some(mut deployment) = deployment else {
         let attempt = Attempt { error: Some("app-gone"), ..Default::default() };
         return finish(&data_root, &job, &attempt, None);

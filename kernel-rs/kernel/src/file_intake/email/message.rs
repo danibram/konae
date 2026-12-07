@@ -22,13 +22,7 @@ pub(super) async fn deployment_for_source(
     app_id: &str,
     source: &str,
 ) -> Result<(Deployment, bool)> {
-    let deployment = state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|app| app.id == app_id)
-        .cloned()
+    let deployment = crate::deployment_by_id(state, app_id).await
         .context("The email intake binding has no published app.")?;
     let (definition, _) = declared_source(&deployment, source)?;
     state.app_recovery.ensure_available(app_id)?;

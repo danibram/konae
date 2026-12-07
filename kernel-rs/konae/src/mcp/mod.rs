@@ -363,13 +363,7 @@ pub(super) async fn owned_deployment(
     id: &str,
     scope: &str,
 ) -> Result<Deployment> {
-    let deployment = state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|d| d.id == id)
-        .cloned()
+    let deployment = kernel::deployment_by_id(&state.kernel, id).await
         .ok_or_else(|| anyhow::anyhow!("Deployment not found or access denied."))?;
     owned_project(state, owner, &deployment.project_id, scope)?;
     Ok(deployment)

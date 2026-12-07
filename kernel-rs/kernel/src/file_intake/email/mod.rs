@@ -186,13 +186,7 @@ impl FailureKind {
 }
 
 async fn poll_account(state: &AppState, account: &Account, staging: &Path) -> Result<()> {
-    let deployment = state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|app| app.id == account.app_id)
-        .cloned()
+    let deployment = crate::deployment_by_id(state, &account.app_id).await
         .context("The email intake account has no published app.")?;
     let binding = Binding {
         deployment: &deployment,
