@@ -28,7 +28,7 @@ pub fn holds(path: &str) -> bool {
         && path.split('/').all(source_entry)
 }
 
-fn source_entry(name: &str) -> bool {
+pub(crate) fn source_entry(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name != "node_modules"
 }
 

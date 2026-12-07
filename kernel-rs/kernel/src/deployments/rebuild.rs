@@ -446,7 +446,6 @@ fn read_build_tree(
         std::fs::symlink_metadata(root)?.is_dir(),
         "The build tree must be a directory."
     );
-    let mut pending = vec![root.to_path_buf()];
     let mut files = HashMap::new();
     let mut encodings = HashMap::new();
     let mut total = 0u64;
@@ -455,48 +454,36 @@ fn read_build_tree(
     } else {
         crate::size::MAX_DECODED_ARTIFACT_BYTES
     } as u64;
-    while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            if source
-                && entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with('.') || name == "node_modules")
-            {
-                continue;
+    let include = |name: &std::ffi::OsStr| {
+        !source || name.to_str().is_none_or(sources::source_entry)
+    };
+    crate::app_folders::tree::visit_entries(root, include, |entry, kind| {
+        ensure!(!kind.is_symlink(), "Build trees must not contain symlinks.");
+        ensure!(kind.is_file(), "Build trees must contain regular files.");
+        let full_path = entry.path();
+        let path = full_path
+            .strip_prefix(root)?
+            .to_str()
+            .context("Build paths must be UTF-8.")?
+            .to_owned();
+        total = total
+            .checked_add(entry.metadata()?.len())
+            .context("Build size overflow.")?;
+        ensure!(
+            total <= limit && files.len() < 1000,
+            "The build tree exceeds its file or byte limit."
+        );
+        let bytes = std::fs::read(full_path)?;
+        let text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => {
+                encodings.insert(path.clone(), "base64".into());
+                base64::engine::general_purpose::STANDARD.encode(error.into_bytes())
             }
-            let kind = entry.file_type()?;
-            ensure!(!kind.is_symlink(), "Build trees must not contain symlinks.");
-            if kind.is_dir() {
-                pending.push(entry.path());
-                continue;
-            }
-            ensure!(kind.is_file(), "Build trees must contain regular files.");
-            let path = entry
-                .path()
-                .strip_prefix(root)?
-                .to_str()
-                .context("Build paths must be UTF-8.")?
-                .to_owned();
-            total = total
-                .checked_add(entry.metadata()?.len())
-                .context("Build size overflow.")?;
-            ensure!(
-                total <= limit && files.len() < 1000,
-                "The build tree exceeds its file or byte limit."
-            );
-            let bytes = std::fs::read(entry.path())?;
-            let text = match String::from_utf8(bytes) {
-                Ok(text) => text,
-                Err(error) => {
-                    encodings.insert(path.clone(), "base64".into());
-                    base64::engine::general_purpose::STANDARD.encode(error.into_bytes())
-                }
-            };
-            files.insert(path, text);
-        }
-    }
+        };
+        files.insert(path, text);
+        Ok(())
+    })?;
     Ok((files, encodings))
 }
 
