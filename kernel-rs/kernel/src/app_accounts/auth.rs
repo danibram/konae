@@ -12,7 +12,6 @@ use ring::{
 use ring::pbkdf2;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 mod password;
@@ -1135,7 +1134,7 @@ pub fn normalize_email(email: &str) -> Result<String, AuthError> {
 }
 
 pub fn hash_token(token: &str) -> String {
-    hex::encode(Sha256::digest(token.as_bytes()))
+    crate::digest(token.as_bytes())
 }
 
 pub fn now_seconds() -> i64 {

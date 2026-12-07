@@ -1,4 +1,9 @@
 use super::*;
+use sha2::{Digest, Sha256};
+
+fn hash(value: &str) -> String {
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
 
 #[tokio::test]
 async fn app_oauth_revocation_waits_for_the_installation_write() -> anyhow::Result<()> {

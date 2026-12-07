@@ -545,7 +545,7 @@ fn definition_digest(transition: &Transition) -> Result<String, Refusal> {
             transition.id
         ))
     })?;
-    Ok(hex::encode(Sha256::digest(bytes)))
+    Ok(crate::digest(&bytes))
 }
 
 pub fn initialize_fresh_baseline(
