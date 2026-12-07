@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, BarChart3, RefreshCw } from "lucide-react";
-import { WorkspaceNav } from "./WorkspaceNav";
+import { WorkspaceNav, useOwnerProjectCount } from "./WorkspaceNav";
 import { Alert, Badge, BarList, Breadcrumb, Button, Disclosure, EmptyState, LineChart, LoadingBlock, Segmented, Select } from "./ui";
 import { UsageLoadingShapes } from "./BootShell";
 import { useLoadingHold } from "./loading-hold";
 import type { OwnerSession } from "./owner-session";
-import { readOwnerProjectCount } from "../lib/project-sources";
 import { dailyActiveAccounts, dailyExecutions, dailyUsage, executionTotals, featureRows, formatBytes, kindTotal, noticeOutcomes, outcomeLabel, pageViews, readUsageOverview, readUsageSummary, storageParts, storageRows, usageRange, type UsageApp, type UsageSummary } from "../lib/usage";
 import { DailyChart } from "./UsageChart";
 import { FunctionLatency } from "./FunctionLatency";
@@ -35,20 +34,9 @@ export function UsagePage({ ownerSession }: { ownerSession: OwnerSession }) {
   const [pending, setPending] = useState(true);
   const [error, setError] = useState("");
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  const [projectCount, setProjectCount] = useState<number | undefined>();
+  const projectCount = useOwnerProjectCount(ownerSession);
   const controller = useRef<AbortController | null>(null);
   const selected = deploymentId();
-  useEffect(() => {
-    if (ownerSession.state !== "signed-in") {
-      setProjectCount(undefined);
-      return;
-    }
-    let active = true;
-    void readOwnerProjectCount(ownerSession.ownerId)
-      .then((count) => { if (active) setProjectCount(count); })
-      .catch(() => { if (active) setProjectCount(undefined); });
-    return () => { active = false; };
-  }, [ownerSession]);
   const load = useCallback(async (cursor?: string) => {
     controller.current?.abort();
     const request = new AbortController();
