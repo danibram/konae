@@ -308,12 +308,7 @@ async fn optional_text(path: &Path) -> Result<Option<String>> {
 
 fn plan(state: &AppState, database: &Path, target: schema_change::TargetSchema<'_>) -> Result<schema_change::Change> {
     let copy = state.data_root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
-    let result = (|| {
-        crate::copies::vacuum_into(database, &copy)?;
-        schema_change::apply_target(&copy, target, schema_change::Mode::Plan)
-    })();
-    let _ = std::fs::remove_file(&copy);
-    result
+    schema_change::plan_copy(&copy, target, |path| crate::copies::vacuum_into(database, path))
 }
 
 pub async fn free_hostname(state: &AppState, slug: &str, id: &str) -> (String, crate::hostname::Taking) {
