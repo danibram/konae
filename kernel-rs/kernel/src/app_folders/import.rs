@@ -22,7 +22,6 @@ use crate::*;
 pub const HOLDS_DATA: &str = "data";
 pub const HOLDS_SOURCES: &str = "sources";
 
-const SPACE_MARGIN: u64 = 64 * 1024 * 1024;
 const SOURCES_FILE: &str = "sources.json";
 const RELEASE_FILE: &str = "release.json";
 
@@ -469,11 +468,7 @@ pub async fn import_folder(
             files,
             usage: present(usage::USAGE_DATABASE),
         };
-        package::ensure_space(
-            package::free_bytes(&state.data_root)?,
-            incoming.size() * 2 + SPACE_MARGIN,
-            "import this folder",
-        )?;
+        package::require_volume_space(&state.data_root, incoming.size() * 2, "import this folder")?;
         let components = incoming.components()
             .map(|(name, path)| (name.to_owned(), path.to_owned()))
             .collect::<Vec<_>>();
@@ -591,8 +586,7 @@ async fn capture_backup(
     let written = async {
         if holds.contains(&HOLDS_DATA) {
             let data = layout::data(&state.data_root, &deployment.id);
-            let needed = package::folder_size(&data)? + SPACE_MARGIN;
-            package::ensure_space(package::free_bytes(&state.data_root)?, needed, "back up this app")?;
+            package::require_volume_space(&state.data_root, package::folder_size(&data)?, "back up this app")?;
             let _identity = local::identity_if_needed(state, &deployment.id, local_identity).await;
             let target = folder.clone();
             let modules = deployment.modules.clone();
@@ -741,11 +735,7 @@ async fn restore_backup_held(
         None
     };
     if let Some(incoming) = &incoming {
-        package::ensure_space(
-            package::free_bytes(&state.data_root)?,
-            incoming.size() * 2 + SPACE_MARGIN,
-            "restore this backup",
-        )?;
+        package::require_volume_space(&state.data_root, incoming.size() * 2, "restore this backup")?;
     }
     let before = if purpose == RestorePurpose::Requested {
         backup_held(state, deployment, "Before restore", &holds).await?

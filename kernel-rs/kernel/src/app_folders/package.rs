@@ -170,12 +170,12 @@ pub fn ensure_space(free: u64, needed: u64, operation: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn require_volume_space(root: &Path, payload: u64, operation: &str) -> Result<()> {
+    ensure_space(free_bytes(root)?, payload + SPACE_MARGIN, operation)
+}
+
 pub fn ensure_upload_space(state: &AppState, size: u64) -> Result<()> {
-    ensure_space(
-        free_bytes(&state.data_root)?,
-        size + SPACE_MARGIN,
-        "receive this component",
-    )
+    require_volume_space(&state.data_root, size, "receive this component")
 }
 
 #[cfg(unix)]
@@ -251,8 +251,7 @@ pub async fn export(
                 .map(|(_, size)| size)
                 .sum(),
         };
-        let needed = folder_size(&folder)? + elsewhere + SPACE_MARGIN;
-        ensure_space(free_bytes(&state.data_root)?, needed, "capture this app")?;
+        require_volume_space(&state.data_root, folder_size(&folder)? + elsewhere, "capture this app")?;
         let (source, target) = (folder.clone(), scratch.clone());
         let app_folder = crate::layout::folder(&state.data_root, &deployment.id);
         let export_settings =
@@ -1108,11 +1107,7 @@ pub async fn verify<'a>(
         .map(|(c, _)| c.size)
         .unwrap_or(0);
     let total: u64 = uploads.iter().map(|(c, _)| c.size).sum();
-    ensure_space(
-        free_bytes(&state.data_root)?,
-        total + database + SPACE_MARGIN,
-        "import this app",
-    )?;
+    require_volume_space(&state.data_root, total + database, "import this app")?;
     let file_limits = state.files.limits;
     let actions_on = package
         .manifest
