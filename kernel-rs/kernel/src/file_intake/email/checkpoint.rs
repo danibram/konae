@@ -30,12 +30,7 @@ pub(super) async fn read(state: &AppState, binding: &Binding<'_>) -> Result<Opti
             return Ok(None);
         }
         let db = crate::app_recovery::open_read_only(&path)?;
-        let exists = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='__konae_intake_email_checkpoints' AND type='table')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !exists {
+        if !crate::exact_table_exists(&db, "__konae_intake_email_checkpoints")? {
             return Ok(None);
         }
         get_cursor(&db, &source, &mailbox)
@@ -81,20 +76,7 @@ pub(super) async fn advance(
         )?;
         Ok(())
     };
-    if let Some(database) = state.app_recovery.database(&deployment.id) {
-        database.write(commit).await
-    } else {
-        let path = crate::layout::database(&state.data_root, &deployment.id);
-        tokio::task::spawn_blocking(move || {
-            let (_operation, _lock) = (operation, lock);
-            let mut connection = crate::app_recovery::open_read_write(&path)?;
-            let transaction = connection.transaction()?;
-            commit(&transaction)?;
-            transaction.commit()?;
-            Ok(())
-        })
-        .await?
-    }
+    super::super::worker::write_intake(state, &deployment.id, (operation, lock), commit).await
 }
 
 fn get_cursor(connection: &Connection, source: &str, mailbox: &str) -> Result<Option<Cursor>> {
