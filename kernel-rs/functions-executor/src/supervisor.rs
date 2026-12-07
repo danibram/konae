@@ -105,25 +105,7 @@ fn fail(code: &str) -> anyhow::Error {
     WorkerError::new(code).into()
 }
 fn validate_bundles(bundles: &BTreeMap<String, String>) -> Result<()> {
-    let mut total = 0usize;
-    for (name, source) in bundles {
-        if name.is_empty()
-            || name.len() > 64
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
-            return Err(fail("invalid_function_name"));
-        }
-        if source.len() > 1024 * 1024 {
-            return Err(fail("bundle_too_large"));
-        }
-        total = total.saturating_add(source.len());
-    }
-    if bundles.is_empty() || total > protocol::MAX_SOURCE_BYTES {
-        return Err(fail("bundle_too_large"));
-    }
-    Ok(())
+    protocol::validate_bundles(bundles).map_err(fail)
 }
 fn nonce() -> Result<String> {
     let mut bytes = [0u8; 32];

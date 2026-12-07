@@ -4,12 +4,11 @@ use deno_core::v8;
 use konae_functions_executor::{
     self as executor,
     protocol::{
-        self, Capability, ChildMessage, Output, ParentMessage, ResourceRequest, WorkerLimits,
+        self, Capability, ChildMessage, Output, ParentMessage, ResourceRequest,
     },
 };
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     io::{self, Read},
     sync::{
         Arc, Mutex,
@@ -245,19 +244,12 @@ impl ChildBridge {
             args,
         })
         .map_err(|_| self.reject("worker_protocol_error"))?;
-        match self.receive()? {
-            ParentMessage::OperationResult {
-                capability: returned,
-                sequence: received_sequence,
-                result,
-            } if returned == capability && received_sequence == sequence => {
-                if self.cancelled() {
-                    return Err(self.reject("cancelled"));
-                }
-                result.map_err(|code| self.reject(&code))
-            }
-            _ => Err(self.reject("worker_protocol_error")),
+        let result = self.receive()?.operation_result(&capability, sequence)
+            .ok_or_else(|| self.reject("worker_protocol_error"))?;
+        if self.cancelled() {
+            return Err(self.reject("cancelled"));
         }
+        result.map_err(|code| self.reject(&code))
     }
 
     pub fn read_body(
@@ -284,22 +276,10 @@ impl ChildBridge {
             maximum,
         })
         .map_err(|_| self.reject("worker_failed"))?;
-        match self.receive()? {
-            ParentMessage::BodyChunk {
-                capability: received,
-                sequence: received_sequence,
-                body_len,
-                bytes,
-                done,
-            } if received == capability
-                && received_sequence == sequence
-                && body_len == bytes.len()
-                && bytes.len() <= maximum =>
-            {
-                Ok(protocol::BodyChunk { bytes, done })
-            }
-            _ => Err(self.reject("worker_protocol_error")),
-        }
+        self.receive()?.body_reply(&capability, sequence, maximum)
+            .filter(|(length, chunk)| *length == chunk.bytes.len())
+            .map(|(_, chunk)| chunk)
+            .ok_or_else(|| self.reject("worker_protocol_error"))
     }
 
     pub fn resource(
@@ -327,23 +307,8 @@ impl ChildBridge {
             bytes,
         })
         .map_err(|_| self.reject("worker_failed"))?;
-        match self.receive()? {
-            ParentMessage::ResourceChunk {
-                capability: received,
-                sequence: received_sequence,
-                handle: received_handle,
-                bytes,
-                done,
-                ..
-            } if received == capability
-                && received_sequence == sequence
-                && received_handle == handle
-                && request.validates_reply(&bytes, done) =>
-            {
-                Ok(protocol::BodyChunk { bytes, done })
-            }
-            _ => Err(self.reject("worker_protocol_error")),
-        }
+        self.receive()?.resource_reply(&capability, sequence, handle, request)
+            .ok_or_else(|| self.reject("worker_protocol_error"))
     }
 }
 
@@ -418,7 +383,7 @@ pub fn worker_main() -> Result<()> {
     else {
         return Err(anyhow!("init_required"));
     };
-    if let Err(code) = validate_init(&abi, &limits, &bundles) {
+    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || protocol::validate_bundles(&bundles).is_ok()) {
         return worker_start_failure(code);
     }
 
@@ -438,43 +403,18 @@ pub fn worker_main() -> Result<()> {
     });
     let reader_bridge = bridge.clone();
     thread::spawn(move || {
-        loop {
-            let message = match protocol::read_parent(&mut input) {
-                Ok(message) => message,
-                Err(_) => std::process::exit(70),
-            };
-            match message {
-                ParentMessage::OperationResult { ref result, .. }
-                    if matches!(
-                        result,
-                        Err(code) if code == "cancelled" || code == "deadline_exceeded"
-                    ) =>
-                {
-                    reader_bridge
-                        .operation_cancelled
-                        .store(true, Ordering::SeqCst);
-                    if reply_tx.try_send(message).is_err() {
-                        std::process::exit(70);
-                    }
+        protocol::dispatch_worker_messages(
+            &mut input,
+            &reply_tx,
+            |message| command_tx.try_send(message).is_ok(),
+            |capability, reason| match reason {
+                protocol::WorkerInterrupt::Cancel => reader_bridge.cancel(capability),
+                protocol::WorkerInterrupt::OperationInterrupted => {
+                    reader_bridge.operation_cancelled.store(true, Ordering::SeqCst);
                 }
-                ParentMessage::OperationResult { .. }
-                | ParentMessage::BodyChunk { .. }
-                | ParentMessage::ResourceChunk { .. } => {
-                    if reply_tx.try_send(message).is_err() {
-                        std::process::exit(70);
-                    }
-                }
-                ParentMessage::Cancel { capability } => {
-                    reader_bridge.cancel(&capability);
-                }
-                ParentMessage::Invoke { .. } | ParentMessage::Spin { .. } => {
-                    if command_tx.try_send(message).is_err() {
-                        std::process::exit(70);
-                    }
-                }
-                _ => std::process::exit(70),
-            }
-        }
+            },
+        );
+        std::process::exit(70);
     });
 
     bridge.send(&ChildMessage::Ready {
@@ -577,32 +517,6 @@ fn worker_start_failure(code: &str) -> Result<()> {
         },
     );
     Err(executor::WorkerError::new(code).into())
-}
-
-fn validate_init(
-    abi: &str,
-    limits: &WorkerLimits,
-    bundles: &BTreeMap<String, String>,
-) -> Result<(), &'static str> {
-    if abi != protocol::ABI {
-        return Err("worker_protocol_mismatch");
-    }
-    let total = bundles.values().map(String::len).sum::<usize>();
-    if !limits.validate()
-        || bundles.is_empty()
-        || total > protocol::MAX_SOURCE_BYTES
-        || bundles.iter().any(|(name, source)| {
-            name.is_empty()
-                || name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                || source.len() > 1024 * 1024
-        })
-    {
-        return Err("invalid_init");
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]
