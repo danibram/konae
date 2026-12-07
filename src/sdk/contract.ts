@@ -118,6 +118,18 @@ export const internalKernelModules = {
   },
 } satisfies Record<string, Pick<SdkModule, "summary" | "switch" | "options" | "permission" | "agentRule" | "requires" | "uses" | "data">>;
 
+function moduleDefaults() {
+  return {
+    switch: true,
+    options: [],
+    permission: "publish",
+    agentRule: "after-owner-confirms" as const,
+    requires: [],
+    calls: [],
+    declarations: [],
+  };
+}
+
 export const sdkContract = {
   version: 1,
   global: "miniapp",
@@ -138,15 +150,15 @@ export const sdkContract = {
   ],
   modules: [
     {
+      ...moduleDefaults(),
       name: "auth",
       data: {"version": 1, "components": ["identity"]},
       title: "App accounts",
       summary: "Who is using the app. The Kernel owns accounts and sessions; the app only reads the current one.",
-      switch: true, options: [
+      options: [
         { key: "signupPolicy", type: "signup-policy", values: ["open", "allowlist", "invitation", "closed"], valueLabels: { open: "Open", allowlist: "Allowlist", invitation: "Invitation only", closed: "Closed" }, default: null, label: "Who can create an account", help: "Choose who may create an app account. Allowlist entries stay as separate email addresses or domains." },
         { key: "signInMethods", type: "sign-in-methods", values: ["password", "google"], valueLabels: { password: "Email and password", google: "Continue with Google" }, default: ["password"], label: "Sign-in methods", help: "Password stays on. Google needs this app's Google client set as signing secrets." },
-      ], permission: "manage_users", agentRule: "after-owner-confirms", requires: [], uses: ["private deployment", "app accounts or invitations", "authenticated actions", "actor bindings"],
-      declarations: [],
+      ], permission: "manage_users", uses: ["private deployment", "app accounts or invitations", "authenticated actions", "actor bindings"],
       notes: [
         "Visibility decides who may open the app shell. It never grants data access on its own.",
         "An app account has no role the Kernel keeps. An app that needs an administrator keeps roles in its own table, keyed by the account ID that actor.id binds, and its owner names the first one with SQL in the editor's Data panel.",
@@ -215,11 +227,12 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "actions",
       data: {"version": 2, "reserved": ["__konae_schema_state", "__konae_schema_history", "__konae_notify_intents"], "components": ["database"], "migrations": ["schema-transforms", "notify-intents"]},
       title: "Data and actions",
       summary: "The only door to the database. A call names a Server Action declared in actions.json and passes its input; the Kernel authorizes the caller, binds the input and runs the action's one SQL statement, or records its Signal.",
-      switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: [], uses: ["actions.json", "schema.sql", "miniapp.actions"],
+      uses: ["actions.json", "schema.sql", "miniapp.actions"],
       declarations: [
         {
           file: "actions.json",
@@ -391,11 +404,11 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "page",
       title: "Page address values",
       summary: "Values from the page address. The Kernel fills params when a declared page path answers.",
-      switch: false, options: [], permission: "publish", agentRule: "never", requires: ["actions"], uses: ["actions.json"],
-      declarations: [],
+      switch: false, agentRule: "never", requires: ["actions"], uses: ["actions.json"],
       calls: [
         { name: "params", signature: "miniapp.page.params", summary: "Read the values captured by the page path, or an empty object on a file page.", signedOut: true, tools: [], args: [], returns: "An object keyed by page path parameter, such as { slug: \"hello\" }", errors: [], limits: [], examples: [{ code: "const { slug } = miniapp.page.params;" }], preview: "Always returns an empty object because the editor preview has no page URL." },
         { name: "url", signature: "miniapp.page.url(path)", summary: "Build an app link that keeps the current hostname or path address.", signedOut: true, tools: [], args: [{ name: "path", type: "string", required: true, description: "An app path starting with one slash, such as /posts/hello." }], returns: "The path with the current /p/<name> prefix when the app uses a path address.", errors: [{ message: "An app page path must start with one slash.", when: "path does not start with one slash", source: "sdk" }], limits: [], examples: [{ code: "link.href = miniapp.page.url(`/posts/${encodeURIComponent(slug)}`);" }], preview: "Returns the app path unchanged." },
@@ -403,11 +416,12 @@ export const sdkContract = {
       notes: [],
     },
     {
+      ...moduleDefaults(),
       name: "files",
       data: {"version": 2, "components": ["database", "files"], "reserved": ["__konae_ftps_uploads"], "objects": "file-index"},
       title: "File storage",
       summary: "Small files stored by the Kernel for one Deployment. The app can share ordinary Files uploads among its users.",
-      switch: true, options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader", default: null, label: "Who can read Files uploads", help: "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader." }], permission: "publish", agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
+      options: [{ key: "fileAccess", type: "enum", values: ["app-users"], valueLabels: { "app-users": "All signed-in users" }, defaultLabel: "Only the uploader", default: null, label: "Who can read Files uploads", help: "Share ordinary uploads with signed-in users. Member FTPS uploads stay private to their uploader." }], agentRule: "never", requires: ["auth"], uses: ["miniapp.files"],
       declarations: [
         { key: "fileAccess", file: "module", summary: 'Set "fileAccess": "app-users" to let signed-in users read ordinary Files uploads, including earlier uploads. Member FTPS uploads stay private to their uploader. The Kernel checks the same policy in file listings and direct file URLs. The uploader keeps deletion rights.' },
         { key: "destinations", file: "files.json", summary: "Name an authenticated upload query and an authenticated read query for each destination. Both bind the actor ID and receive the same input." },
@@ -537,12 +551,12 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "calls",
       data: {"version": 1, "components": ["database"], "reserved": ["__konae_calls"], "migrations": ["calls-app-outbox"]},
       title: "Outgoing calls",
       summary: "Calls from this app to another app or an outside service, made by the Kernel from its own process, never from the browser. There is no browser call: the page invokes the call action with miniapp.actions.call, which answers { callId, queued: true }, and the Kernel sends the request, retries it and runs the then mutation with the answer.",
-      switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: ["actions"], uses: ["actions.json kind=call"],
-      calls: [],
+      requires: ["actions"], uses: ["actions.json kind=call"],
       declarations: [
         {
           file: "actions.json",
@@ -613,11 +627,11 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "http",
       title: "Incoming routes",
       summary: "Routes on the Deployment's own host for programs and other services: a JSON endpoint, a webhook, a file a program fetches. There is no browser call; the app's own pages keep using miniapp.actions.call, and may use a file's route as an img src.",
-      switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: ["actions"], uses: ["actions.json http"],
-      calls: [],
+      requires: ["actions"], uses: ["actions.json http"],
       declarations: [
         {
           file: "actions.json",
@@ -695,28 +709,23 @@ export const sdkContract = {
       ],
     },
     {
+      ...moduleDefaults(),
       name: "seo",
       title: "Search listing",
       summary: "Canonical addresses and page cards for HTML pages, robots.txt and a sitemap when the owner turns search listing on.",
-      switch: true,
       options: [
         { key: "canonical", type: "enum", values: ["domain", "hostname", "path"], valueLabels: { domain: "Custom domain", hostname: "Generated hostname", path: "Path address" }, defaultLabel: "Use the default address", default: null, label: "Canonical address", help: "Choose the address search engines and link previews should use." },
         { key: "image", type: "path", valuesFrom: "app-images", default: null, label: "Card image", help: "Choose an image path from the app's published files." },
       ],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
-      requires: [],
       uses: ["HTML pages with a title"],
-      calls: [],
-      declarations: [],
       notes: [],
     },
     {
+      ...moduleDefaults(),
       name: "functions",
       data: {"version": 1, "components": ["database"], "reserved": ["__konae_function_receipts"], "migrations": ["function-receipts"]},
       title: "Server functions",
       summary: "Run bundled JavaScript handlers on the Kernel with verified identity and named Server Actions.",
-      switch: true, options: [], permission: "publish", agentRule: "after-owner-confirms", requires: [],
       uses: ["functions.json", "crons.json"],
       calls: [{
         name: "call", signature: "miniapp.functions.call(name, input, options)",
@@ -749,27 +758,20 @@ export const sdkContract = {
       notes: ["A release with cron jobs enables Functions and, when a cron target names Server Actions, Actions. This applies to the first release and to updates. For HTTP Functions in an app without cron jobs, enable Functions in App settings or in the local konae.json. Authenticated functions require auth. A nonempty action allowlist requires actions. The Kernel authenticates each request, fixes its actor for that invocation, and checks every action call against it. The handler receives no session cookie, owner credential or SQL connection.", "For setup and examples, see the repository guide docs/functions.md. The editor preview does not run functions. Functions remain experimental. StarlingMonkey is the default runner. Operators can select deno_core. Workers start on demand and may stay warm until their idle timeout. Each request gets fresh JavaScript state.", "An HTTP POST handler with actions must consume the complete request body before its first awaited context.actions.call. GET may call queries only; POST actions need an Idempotency-Key of 1 to 128 visible ASCII bytes. Retry the same request with the same key; reusing it for another request is refused. An uncertain outcome can mean the action committed. An identical retry returns 409 idempotency_replay. Read current state through an authorized request that applies current row access.", "The action allowlist accepts only queries and mutations without external effects. It refuses notify, issue, signal, schedule, subscribe, HTTP routes, grants, granted access and actions targeted by an outgoing call. Responses are UTF-8 text or JSON, not binary; the runtime provides no outbound network fetch. A request body can be up to 100000000 bytes decimal, but that does not raise worker heap, action, query or response caps. Each serialized action operation is limited to 1 MiB and 64 operations per invocation. Await context.actions.call before returning. The HTTP-to-Hono stream is bounded and does not spool the whole request.", "The Kernel and runner speak konae-functions-ipc/6. Published bundles use konae-functions/1. Upgrade the Kernel, runner, and preparer together and restart the service. The app folder carries private bundles in server/. No JavaScript state outlives its request. Server Actions commit app rows together. A successful files.save persists even if a later Action fails. The runner never calls an export other than handle."],
     },
     {
+      ...moduleDefaults(),
       name: "mcp",
       title: "App MCP",
       summary: "Expose explicitly named authenticated read-only Server Actions as app-user MCP tools.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["actions", "auth"],
       uses: ["actions.json mcp"],
-      calls: [],
       declarations: [{ file: "actions.json", key: "mcp", summary: "Publish an authenticated query with a tool description. The app user grants the tool to an operator-registered OAuth client." }],
       notes: ["Use the app's /_konae/mcp endpoint to list and call granted tools. Read docs/mcp-app-tools.md to configure and verify an external client."],
     },
     {
+      ...moduleDefaults(),
       name: "documents",
       title: "Documents",
       summary: "Issue portable PDFs from mutation snapshots and serve them through an app-owned read rule.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["actions", "auth"],
       uses: ["actions.json issue and download declarations"],
       data: {
@@ -779,46 +781,34 @@ export const sdkContract = {
         migrations: ["documents-v1"],
         objects: "documents",
       },
-      calls: [],
       declarations: [{ file: "actions.json", key: "issue", summary: "Issue a PDF from one changed row. Declare a stable issue key, a snapshot, a Typst template and the query that decides who may read the PDF." }],
       notes: ["Use the app's /_konae/documents/<issue-key> download as the signed-in user. Read docs/documents.md for renderer setup and a verification procedure."],
     },
     {
+      ...moduleDefaults(),
       name: "ocr",
       title: "OCR",
       summary: "Read text from authorized Files and File intake versions through Functions.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["files"],
       uses: ["functions.json ocr.scan"],
-      calls: [],
       declarations: [{ file: "functions.json", key: "operations", summary: "Grant ocr.scan to an authenticated POST Function or to a Function called by File intake." }],
       notes: ["The installation supplies Poppler and Tesseract. An HTTP Function can scan the Files its actor may read. An Intake Function can scan the version that triggered it."],
     },
     {
+      ...moduleDefaults(),
       name: "search",
       title: "Search app data",
       summary: "Index selected columns for full-text search in Server Actions.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["actions"],
       uses: ["Server Actions that read a declared search index"],
-      calls: [],
       declarations: [{ file: "search.json", key: "indexes", summary: "Declare the app tables, integer primary keys and columns to index." }],
       notes: ["Ask the owner which columns to search. In app/search.json, set version 1 and map each index name to { table, key, columns } in indexes. The key must be an INTEGER PRIMARY KEY. Publish to change what is indexed.", "In actions.json, join __konae_fts_<index>.rowid to the original table's key. Use MATCH with a bound string, apply the app's row filter and add a LIMIT."],
     },
     {
+      ...moduleDefaults(),
       name: "file-intake",
       title: "File intake",
       summary: "Accepts immutable file versions from declared sources and queues app Actions and Functions.",
-      switch: true,
-      options: [],
-      permission: "publish",
-      agentRule: "after-owner-confirms",
       requires: ["actions"],
       uses: ["file-intake.json"],
       data: {
@@ -828,7 +818,6 @@ export const sdkContract = {
         migrations: ["file-intake-v1"],
         objects: "intake-versions",
       },
-      calls: [],
       declarations: [{ file: "file-intake.json", key: "sources", summary: "Declare the sources the app accepts and optional Action or Function consumers. Each consumer receives version metadata." }],
       notes: ["Read docs/file-intake.md for intake acceptance and docs/ftps.md for FTPS destinations and listener setup."],
     },
