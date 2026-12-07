@@ -144,20 +144,23 @@ fn hex_into(output: &mut [u8], bytes: &[u8]) {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct TraceRecord<'a> {
+pub(super) struct SpanRecord<Name> {
     pub parent: Option<u8>,
     pub name: &'static str,
     pub start_us: u64,
     pub duration_us: u64,
-    pub action_name: Option<&'a str>,
+    pub action_name: Name,
     pub origin: Option<&'static str>,
     pub sequence: Option<u16>,
     pub rows_read: Option<u32>,
     pub rows_written: Option<u32>,
     pub reply_bytes: Option<u32>,
     pub sqlite_us: Option<u64>,
-    pub error_code: Option<&'a str>,
+    pub error_code: Name,
 }
+
+pub(super) type TraceRecord<'a> = SpanRecord<Option<&'a str>>;
+type StoredRecord = SpanRecord<u8>;
 
 impl<'a> TraceRecord<'a> {
     pub fn action(name: &'a str, sequence: u16, start_us: u64) -> Self {
@@ -199,22 +202,6 @@ impl InternedName {
     fn as_str(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len as usize]).expect("interned UTF-8 name")
     }
-}
-
-#[derive(Clone, Copy)]
-struct StoredRecord {
-    parent: Option<u8>,
-    name: &'static str,
-    start_us: u64,
-    duration_us: u64,
-    action_name: u8,
-    origin: Option<&'static str>,
-    sequence: Option<u16>,
-    rows_read: Option<u32>,
-    rows_written: Option<u32>,
-    reply_bytes: Option<u32>,
-    sqlite_us: Option<u64>,
-    error_code: u8,
 }
 
 impl StoredRecord {
@@ -292,10 +279,8 @@ impl Recorder {
             self.truncated = true;
             return None;
         }
-        let action_name = self.intern(record.action_name);
-        let error_code = self.intern(record.error_code);
         let index = self.record_count as u8;
-        self.records[self.record_count] = StoredRecord::new(record, action_name, error_code);
+        self.records[self.record_count] = self.store(record);
         self.record_count += 1;
         Some(index)
     }
@@ -304,9 +289,15 @@ impl Recorder {
         if index as usize >= self.record_count {
             return;
         }
-        let action_name = self.intern(record.action_name);
-        let error_code = self.intern(record.error_code);
-        self.records[index as usize] = StoredRecord::new(record, action_name, error_code);
+        self.records[index as usize] = self.store(record);
+    }
+
+    fn store(&mut self, record: TraceRecord<'_>) -> StoredRecord {
+        StoredRecord::new(record, self.intern(record.action_name), self.intern(record.error_code))
+    }
+
+    fn rows(&self) -> &[StoredRecord] {
+        &self.records[..self.record_count]
     }
 
     fn name(&self, id: u8) -> Option<&str> {
@@ -512,6 +503,7 @@ impl TraceBuffer {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct CompletedTrace {
     inner: Arc<Inner>,
     pub(super) status: u16,
@@ -550,7 +542,7 @@ impl CompletedTrace {
                 hex(&id)
             })
             .collect::<Vec<_>>();
-        records.records[..records.record_count].iter().enumerate().map(|(index, row)| {
+        records.rows().iter().enumerate().map(|(index, row)| {
             let parent = row.parent.map(|parent| span_ids[parent as usize].clone()).or_else(|| {
                 self.inner.context.response_seed.is_none().then(|| hex(&self.inner.context.parent_id))
             });
@@ -573,18 +565,9 @@ impl CompletedTrace {
         }).collect()
     }
 
-    fn clone(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
-            status: self.status,
-            outcome: self.outcome,
-        }
-    }
-
     pub(crate) fn local_json(&self, at: u64) -> Value {
         let records = self.inner.records();
-        let spans = records.records[..records.record_count]
-            .iter()
+        let spans = records.rows().iter()
             .map(|row| json!({
                 "parent": row.parent, "name": row.name, "startUs": row.start_us, "durationUs": row.duration_us,
                 "action": records.name(row.action_name), "origin": row.origin, "sequence": row.sequence,
@@ -597,7 +580,7 @@ impl CompletedTrace {
 
     pub(crate) fn action_timings(&self, version: &str) -> Vec<crate::usage::FunctionActionTiming> {
         let storage = self.inner.records();
-        let records = &storage.records[..storage.record_count];
+        let records = storage.rows();
         let mut timings = Vec::new();
         for record in records
             .iter()
