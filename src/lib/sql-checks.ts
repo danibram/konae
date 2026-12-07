@@ -16,7 +16,7 @@ const decoder = new TextDecoder();
 const headerSize = Uint32Array.BYTES_PER_ELEMENT;
 const recordSize = 5;
 const statementEnd = 4;
-const scanMode = { tokens: 0, statements: 1, pageColumns: 2 } as const;
+const scanMode = { tokens: 0, statements: 1, pageColumns: 2, references: 3 } as const;
 
 export function readSql<T>(sql: string, operation: (input: number, length: number) => number, read: (pointer: number, length: number) => T): T {
   const bytes = encoder.encode(sql);
@@ -64,6 +64,10 @@ export function sqlTokens(sql: string): SqlToken[] {
 
 export function sqlStatementTokens(sql: string): SqlToken[][] {
   return readTokens(sql, scanMode.statements);
+}
+
+export function referencedSqlNames(sql: string) {
+  return readTokens(sql, scanMode.references)[0] ?? [];
 }
 
 export function selectedPageColumns(sql: string): Set<string> | null {

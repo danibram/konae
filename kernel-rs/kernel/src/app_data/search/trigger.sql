@@ -1,0 +1,1 @@
+CREATE TRIGGER {name} AFTER {event} ON {table} BEGIN {body} END

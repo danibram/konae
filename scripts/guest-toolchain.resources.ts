@@ -36,6 +36,7 @@ export async function bundleGuestRecipe(root: string, resources?: Awaited<Return
       resolveDir: root,
     },
     banner: { js: `globalThis.__KONAE_RESOURCES__ = ${JSON.stringify(resources ?? await readCliResources(root))};` },
+    loader: { ".sql": "text" },
     bundle: true, write: false, format: "esm", platform: "node", target: "node26",
     define: { "import.meta.main": "false" },
     external: ["typescript", "esbuild"],

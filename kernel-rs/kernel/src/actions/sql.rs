@@ -132,6 +132,44 @@ pub fn sql_tokens(sql: &str) -> Vec<SqlTok> {
     scan_tokens(WordRules::Action, chars.len(), |index| chars[index], SqlTok::new)
 }
 
+
+pub(crate) fn referenced_names(tokens: &[SqlTok]) -> impl Iterator<Item = &SqlTok> {
+    let mut from = Vec::new();
+    tokens.iter().enumerate().filter_map(move |(at, token)| {
+        let depth = token.depth as usize;
+        if token.is_any(&["FROM", "JOIN"]) {
+            if from.len() <= depth { from.resize(depth + 1, false); }
+            from[depth] = true;
+        } else if token.is_any(&[
+            "SELECT",
+            "WHERE",
+            "GROUP",
+            "HAVING",
+            "ORDER",
+            "LIMIT",
+            "RETURNING",
+            "UNION",
+            "INTERSECT",
+            "EXCEPT",
+        ]) && let Some(active) = from.get_mut(depth) {
+            *active = false;
+        }
+        let previous = at.checked_sub(1).and_then(|index| tokens.get(index));
+        let relation = previous.is_some_and(|previous| {
+            previous.is_any(&["FROM", "JOIN", "UPDATE", "INTO", "TABLE"])
+                || previous.is_symbol(".")
+                || previous.is_symbol(",") && from.get(depth) == Some(&true)
+                || previous.is_any(&["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"])
+                    && at
+                        .checked_sub(2)
+                        .and_then(|index| tokens.get(index))
+                        .is_some_and(|token| token.is_word("OR"))
+        });
+        (matches!(token.kind, SqlTokKind::Ident | SqlTokKind::Word)
+            || token.kind == SqlTokKind::String && relation).then_some(token)
+    })
+}
+
 fn is_schema_word(char: char) -> bool {
     char.is_alphanumeric() || matches!(char, '_' | '$')
 }
