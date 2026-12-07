@@ -32,7 +32,6 @@ const KEEP_PER_DEPLOYMENT: i64 = 1000;
 const MAX_PENDING_PER_APP: i64 = 1000;
 const OUTBOX_PAGE: i64 = 50;
 const EXCERPT_CHARS: usize = 1024;
-const RESERVED_SEGMENTS: [&str; 4] = ["_konae", "oauth", ".well-known", "mcp"];
 const ANSWER_ROOTS: [&str; 5] = ["ok", "status", "error", "body", "input"];
 const DEFAULT_SIGNATURE_HEADER: &str = "X-Konae-Signature";
 pub const RATE_LIMITED: &str = "This app reached its limit of calls in the last minute. Try again in a minute.";
@@ -270,8 +269,8 @@ fn static_url(name: &str, value: Option<&Value>) -> Result<url::Url, Refusal> {
     if matches!(bare, "localhost" | "metadata" | "instance-data") || bare.ends_with(".internal") {
         return Err(refuse("call.host-local", format!("Action {name} calls {host}, which names this machine or a cloud metadata service.")));
     }
-    let first = url.path().split('/').nth(1).unwrap_or("").to_ascii_lowercase();
-    if RESERVED_SEGMENTS.contains(&first.as_str()) {
+    let first = url.path().split('/').nth(1).unwrap_or("");
+    if crate::routing::is_reserved_action_segment(first) {
         return Err(refuse("call.path-reserved", format!(
             "Action {name} calls a path under /_konae, /oauth, /.well-known or /mcp, which belong to the Kernel."
         )));
