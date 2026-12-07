@@ -57,11 +57,10 @@ fn retire_work(tx: &Transaction<'_>) -> Result<()> {
     if crate::table_exists(tx, "package_imports")? {
         tx.execute("DELETE FROM package_imports WHERE plan NOT IN (SELECT id FROM plans)", [])?;
     }
-    for table in ["source_read_requests", "conversation_live_authority", "conversation_execution_leases", "conversation_stop_requests"] {
-        if crate::table_exists(tx, table)? {
-            tx.execute(&format!("DELETE FROM {table}"), [])?;
-        }
-    }
+    kernel::app_data::clear_existing_tables(tx, &[
+        "source_read_requests", "conversation_live_authority",
+        "conversation_execution_leases", "conversation_stop_requests",
+    ])?;
     Ok(())
 }
 

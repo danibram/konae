@@ -54,12 +54,7 @@ fn install(connection: &Connection) -> Result<()> {
 
 pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     super::local::delete_confirmation(db, app)?;
-    for table in ["installation_app_imports", "installation_app_import_backups"] {
-        if crate::table_exists(db, table)? {
-            db.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [app])?;
-        }
-    }
-    Ok(())
+    crate::app_data::clear_existing_app_rows(db, &["installation_app_imports", "installation_app_import_backups"], app)
 }
 
 pub fn has_pending(root: &Path, id: &str) -> Result<bool> {

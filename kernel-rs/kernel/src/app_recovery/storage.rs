@@ -356,13 +356,7 @@ impl AppCatalog {
 }
 
 pub(crate) fn delete_app(db: &rusqlite::Connection, app: &str) -> Result<()> {
-    for catalog in [AppCatalog::Confirmed, AppCatalog::Pending] {
-        let table = catalog.table();
-        if crate::table_exists(db, table)? {
-            db.execute(&format!("DELETE FROM {table} WHERE app_id=?1"), [app])?;
-        }
-    }
-    Ok(())
+    crate::app_data::clear_existing_app_rows(db, &[AppCatalog::Confirmed.table(), AppCatalog::Pending.table()], app)
 }
 
 fn list_catalog(connection: &rusqlite::Connection, catalog: AppCatalog) -> Result<Vec<String>> {
@@ -372,14 +366,11 @@ fn list_catalog(connection: &rusqlite::Connection, catalog: AppCatalog) -> Resul
         [table],
         |row| row.get(0),
     )?;
-    let apps = if exists {
-        connection
-            .prepare(&format!("SELECT app_id FROM {table} ORDER BY app_id"))?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?
-    } else {
-        Vec::new()
-    };
+    if !exists {
+        return Ok(Vec::new());
+    }
+    let sql = format!("SELECT app_id FROM {table} ORDER BY app_id");
+    let apps = crate::query_rows(connection, &sql, [], |row| row.get::<_, String>(0))?;
     for id in &apps {
         ensure!(
             crate::runtime::valid_app_id(id),
