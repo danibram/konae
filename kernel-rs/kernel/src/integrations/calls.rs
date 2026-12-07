@@ -724,6 +724,17 @@ fn legacy_connection(data_root: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+fn call_from_declaration(name: &str, declaration: &Value) -> Option<Call> {
+    let definition = serde_json::from_value::<ActionDefinition>(declaration.clone()).ok()?;
+    check_kind(name, &definition).ok().flatten()
+}
+
+fn frozen_continuation(source: &Value, call: &Call) -> Option<Value> {
+    let then = call.then.as_ref()?;
+    let definition = source["actions"].get(&then.action)?;
+    Some(json!({"action": then.action, "inputs": then.inputs, "definition": definition}))
+}
+
 fn migrate_legacy_calls(data_root: &Path, deployments: &[Deployment]) -> Result<usize> {
     let legacy_path = data_root.join(CALLS_DATABASE);
     if !legacy_path.exists() { return Ok(0); }
@@ -746,11 +757,8 @@ fn migrate_legacy_calls(data_root: &Path, deployments: &[Deployment]) -> Result<
             let (id, action, input, old_state, attempts, next_at, leased, method, url, status, error, answer, old_then_action, then_state,
                 then_message, mode, request_body, request_headers, response_body, created_at, updated_at, traceparent) = row;
             let raw_declaration = source["actions"].get(&action).cloned().unwrap_or_else(|| json!({}));
-            let definition = serde_json::from_value::<ActionDefinition>(raw_declaration.clone()).ok();
-            let call = definition.as_ref().and_then(|definition| check_kind(&action, definition).ok().flatten());
-            let continuation = call.as_ref().and_then(|call| call.then.as_ref()).and_then(|then| {
-                source["actions"].get(&then.action).map(|definition| json!({"action":then.action,"inputs":then.inputs,"definition":definition}))
-            });
+            let call = call_from_declaration(&action, &raw_declaration);
+            let continuation = call.as_ref().and_then(|call| frozen_continuation(&source, call));
             let valid_call = call.is_some();
             anyhow::ensure!(old_state != "pending" || valid_call, "Cannot migrate pending legacy Call {id}: its accepted action declaration is unavailable. Keep the source row and drain it with the previous release.");
             let db = app_connection(data_root, &deployment.id)?;
@@ -781,9 +789,7 @@ pub(crate) fn preflight_legacy_calls(data_root: &Path, deployment: &Deployment) 
         [&deployment.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
     let actions: Value = serde_json::from_str(&deployment.actions)?;
     for (id, name) in rows {
-        let raw = actions["actions"].get(&name).cloned();
-        let valid = raw.and_then(|raw| serde_json::from_value::<ActionDefinition>(raw).ok())
-            .and_then(|definition| check_kind(&name, &definition).ok().flatten()).is_some();
+        let valid = actions["actions"].get(&name).and_then(|raw| call_from_declaration(&name, raw)).is_some();
         anyhow::ensure!(valid, "Cannot convert pending legacy Call {id}: its accepted declaration is missing from the current release. Keep the source row and use the previous release to drain this job, then repeat queue migration.");
     }
     Ok(())
@@ -1048,13 +1054,12 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
         if let Some(continuation) = continuation {
             let action = continuation["action"].as_str().unwrap_or_default().to_owned();
             let definition: ActionDefinition = serde_json::from_value(continuation["definition"].clone())?;
-            let program = ActionProgram { version: 1, actions: [(action.clone(), definition)].into_iter().collect() };
             if let Ok(inputs) = serde_json::from_value::<Vec<(String, String)>>(continuation["inputs"].clone()) {
-                let then = Then { action: action.clone(), inputs };
+                let then = Then { action, inputs };
                 run_then(
                     state,
                     &deployment,
-                    &program,
+                    &definition,
                     &then,
                     &input,
                     &attempt,
@@ -1092,11 +1097,7 @@ pub(crate) async fn enqueue_with_traceparent(state: &AppState, deployment: &Depl
     let Some(definition) = program.actions.get(name) else { return Err(ActionFailure::Invalid("Call action is not declared.".into())) };
     let Some(call) = check_kind(name, definition).ok().flatten() else { return Err(ActionFailure::Invalid("Call action declaration is invalid.".into())) };
     let declaration = source["actions"][name].clone();
-    let continuation = call.then.as_ref().and_then(|then| source["actions"].get(&then.action).map(|definition| json!({
-        "action": then.action,
-        "inputs": then.inputs,
-        "definition": definition,
-    })));
+    let continuation = frozen_continuation(&source, &call);
     let data_root = state.data_root.clone();
     let deployment_id = deployment.id.clone();
     let revision = deployment.artifact_version.clone();
@@ -1595,9 +1596,8 @@ async fn process(state: &AppState, mut job: Claimed) -> Result<()> {
         )));
     };
     let definition = serde_json::from_value(continuation["definition"].clone())?;
-    let program = ActionProgram { version: 1, actions: [(then.action.clone(), definition)].into_iter().collect() };
     run_then(
-        state, &deployment, &program, then, &job.input, &attempt,
+        state, &deployment, &definition, then, &job.input, &attempt,
         ThenAttempt { call_id: &job.id, release: &job.release, number: job.attempts, leased_until: job.leased_until },
     ).await
 }
@@ -1749,7 +1749,7 @@ fn answer_document(input: &Value, attempt: &Attempt) -> Value {
 async fn run_then(
     state: &AppState,
     deployment: &Deployment,
-    program: &ActionProgram,
+    mutation: &ActionDefinition,
     then: &Then,
     input: &Value,
     attempt: &Attempt,
@@ -1758,10 +1758,6 @@ async fn run_then(
     if let Err(refused) = crate::modules::require_on(&deployment.modules, "calls") {
         return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(refused.message)).await;
     }
-    let Some(mutation) = program.actions.get(&then.action) else {
-        let message = format!("Action {} is not declared.", then.action);
-        return persist_then_outcome(state, deployment, identity, &then.action, ThenOutcome::Failed(message)).await;
-    };
     let execution = crate::execution::Context::new(
         deployment.id.clone(),
         identity.release.to_owned(),
@@ -2584,7 +2580,7 @@ mod tests {
         run_then(
             &state,
             &app,
-            &program,
+            &program.actions[&then.action],
             &then,
             &json!({}),
             &Attempt::default(),
