@@ -929,28 +929,12 @@ fn migrate(connection: &mut Connection, verification: Option<Verification>) -> R
         return Ok(());
     }
     let transaction = immediate(connection)?;
-    let has_entered_by: bool = transaction
-        .query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('app_sessions') WHERE name = 'entered_by')", [], |row| row.get(0))?;
-    if !has_entered_by {
-        transaction
-            .execute("ALTER TABLE app_sessions ADD COLUMN entered_by TEXT", [])?;
-    }
-    let columns: Vec<String> = transaction
-        .prepare("PRAGMA table_info(app_users)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<_>>()?;
-    if !columns.iter().any(|name| name == "state") {
-        transaction
-            .execute(
-                "ALTER TABLE app_users ADD COLUMN state TEXT NOT NULL DEFAULT 'active'
-                 CHECK (state IN ('pending', 'active', 'suspended'))",
-                [],
-            )?;
-    }
-    if !columns.iter().any(|name| name == "verified_at") {
-        transaction
-            .execute("ALTER TABLE app_users ADD COLUMN verified_at INTEGER", [])?;
-    }
+    crate::ensure_table_columns(&transaction, "app_sessions", &[("entered_by", "TEXT")])?;
+    crate::ensure_table_columns(&transaction, "app_users", &[
+        ("state", "TEXT NOT NULL DEFAULT 'active'
+                 CHECK (state IN ('pending', 'active', 'suspended'))"),
+        ("verified_at", "INTEGER"),
+    ])?;
     transaction
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS account_challenges (

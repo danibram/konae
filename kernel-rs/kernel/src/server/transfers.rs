@@ -65,12 +65,9 @@ pub fn owned_transfer(state: &AppState, principal: &str, a: &Value) -> Result<Op
 async fn cleanup_transfers(state: &AppState) -> Result<()> {
     let ids = {
         let db = store(state)?;
-        let mut query = db.prepare("SELECT id,principal,body FROM transfers WHERE expires<=?1")?;
-        query
-            .query_map([now_ms()], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+        crate::query_rows(&db, "SELECT id,principal,body FROM transfers WHERE expires<=?1", [now_ms()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })?
     };
     for (id, principal, body) in ids {
         if state.db_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner())

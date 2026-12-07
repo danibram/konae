@@ -5,6 +5,8 @@ use rusqlite::Connection;
 use rusqlite::{OptionalExtension, Transaction};
 use std::path::Path;
 
+use kernel::ensure_table_columns as ensure_columns;
+#[cfg(test)]
 use crate::database::table_columns;
 use crate::projects::catalog::{confirm_import, confirm_release};
 
@@ -190,25 +192,6 @@ pub fn initialize_store(root: &Path) -> Result<()> {
     super::owners::oauth::install(&db)?;
     if crate::builds::managed() { crate::builds::open(root)?; }
     db.verify_read()
-}
-
-fn ensure_columns(
-    db: &kernel::installation::database::ProtectedConnection,
-    table: &str,
-    additions: &[(&str, &str)],
-) -> Result<()> {
-    let mut existing = table_columns(db, table)?;
-    for (column, declaration) in additions {
-        if existing.contains(*column) {
-            continue;
-        }
-        db.execute(
-            &format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"),
-            [],
-        )?;
-        existing.insert((*column).to_owned());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -85,23 +85,7 @@ pub(super) fn initialize(db: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS function_latency_by_time ON function_latency(at);",
     )?;
-    let mut columns = db.prepare("PRAGMA table_info(function_latency)")?;
-    let names = columns
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
-    drop(columns);
-    if !names.contains("error_code") {
-        db.execute(
-            "ALTER TABLE function_latency ADD COLUMN error_code TEXT",
-            [],
-        )?;
-    }
-    if !names.contains("error_detail") {
-        db.execute(
-            "ALTER TABLE function_latency ADD COLUMN error_detail TEXT",
-            [],
-        )?;
-    }
+    crate::ensure_table_columns(db, "function_latency", &[("error_code", "TEXT"), ("error_detail", "TEXT")])?;
     db.execute(
         "UPDATE function_latency SET error_detail=NULL WHERE error_detail IS NOT NULL",
         [],
@@ -318,12 +302,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
         return Ok(empty);
     }
     let (pruned, retained_from) = Samples::Function.retention_bounds(db)?;
-    let columns = {
-        let mut query = db.prepare("PRAGMA table_info(function_latency)")?;
-        query
-            .query_map([], |row| row.get::<_, String>(1))?
-            .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?
-    };
+    let columns = crate::table_column_names(db, "function_latency")?;
     let error_fields = if columns.contains("error_code") {
         "substr(error_code,1,64),NULL"
     } else {

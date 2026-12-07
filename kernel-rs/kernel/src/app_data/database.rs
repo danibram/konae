@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use anyhow::Result;
 use rusqlite::{Connection, hooks::{AuthAction, AuthContext, Authorization}};
@@ -15,6 +15,23 @@ pub fn query_rows<T>(
     map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
 ) -> rusqlite::Result<Vec<T>> {
     db.prepare(sql)?.query_map(params, map)?.collect()
+}
+
+pub fn table_column_names(db: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
+    db.prepare("SELECT name FROM pragma_table_info(?1)")?
+        .query_map([table], |row| row.get(0))?.collect()
+}
+
+pub fn ensure_table_columns(
+    db: &Connection, table: &'static str, additions: &[(&'static str, &'static str)],
+) -> rusqlite::Result<()> {
+    let mut existing = table_column_names(db, table)?;
+    for (column, declaration) in additions {
+        if existing.insert((*column).to_owned()) {
+            db.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"), [])?;
+        }
+    }
+    Ok(())
 }
 
 pub fn exact_table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
