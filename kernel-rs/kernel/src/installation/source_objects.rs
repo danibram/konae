@@ -408,15 +408,8 @@ pub async fn restore_all(root: &Path) -> Result<()> {
     let entries = {
         let db = database::open(root)?;
         install(&db)?;
-        db.prepare("SELECT project,kind,reference FROM source_versions ORDER BY project,kind")?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+        crate::query_rows(&db, "SELECT project,kind,reference FROM source_versions ORDER BY project,kind",
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
     };
     for (id, kind, reference) in entries {
         let version = load(&config, &id, &reference).await?;

@@ -16,16 +16,16 @@ pub(super) async fn list_effects(
             );
         }
     };
-    match db.prepare("SELECT call_id,executor_id,generation,tool,effect_class,state,observation_call_id,created_at,updated_at,intent,refusal FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at DESC,call_id DESC LIMIT 50") {
-        Ok(mut q)=>match q.query_map(params![owner,project,conversation],|r| {
-            let call_id: String = r.get(0)?;
-            let intent: Option<String> = r.get(9)?;
-            let stored_state: String = r.get(5)?;
-            let visible_state = if stored_state == "running" && !active.contains(&EffectKey::new(&state, &owner, &project, &call_id)) { "unknown" } else { &stored_state };
-            Ok(json!({"callId":call_id,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)? ,"tool":r.get::<_,String>(3)? ,"effectClass":r.get::<_,String>(4)? ,"state":visible_state,"observationCallId":r.get::<_,Option<String>>(6)? ,"createdAt":r.get::<_,i64>(7)? ,"updatedAt":r.get::<_,i64>(8)? ,"intent":intent.and_then(|value|serde_json::from_str::<Value>(&value).ok()),"refusal":r.get::<_,Option<String>>(10)?}))
-        }) {
-            Ok(rows)=>match rows.collect::<rusqlite::Result<Vec<_>>>() {Ok(items)=>json_response(json!({"items":items,"limit":50})),Err(e)=>internal(e)},Err(e)=>internal(e)
-        },Err(e)=>internal(e)
+    let sql = "SELECT call_id,executor_id,generation,tool,effect_class,state,observation_call_id,created_at,updated_at,intent,refusal FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at DESC,call_id DESC LIMIT 50";
+    match query_rows(&db, sql, params![owner, project, conversation], |r| {
+        let call_id: String = r.get(0)?;
+        let intent: Option<String> = r.get(9)?;
+        let stored_state: String = r.get(5)?;
+        let visible_state = if stored_state == "running" && !active.contains(&EffectKey::new(&state, &owner, &project, &call_id)) { "unknown" } else { &stored_state };
+        Ok(json!({"callId":call_id,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)? ,"tool":r.get::<_,String>(3)? ,"effectClass":r.get::<_,String>(4)? ,"state":visible_state,"observationCallId":r.get::<_,Option<String>>(6)? ,"createdAt":r.get::<_,i64>(7)? ,"updatedAt":r.get::<_,i64>(8)? ,"intent":intent.and_then(|value|serde_json::from_str::<Value>(&value).ok()),"refusal":r.get::<_,Option<String>>(10)?}))
+    }) {
+        Ok(items) => json_response(json!({"items":items,"limit":50})),
+        Err(error) => internal(error),
     }
 }
 

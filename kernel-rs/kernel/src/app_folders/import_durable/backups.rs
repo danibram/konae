@@ -39,13 +39,11 @@ pub(crate) fn catalogue(root: &Path) -> Result<Vec<DurableBackup>> {
         db.verify_read()?;
         return Ok(Vec::new());
     }
-    let rows = db
-        .prepare("SELECT app_id, backup_id, record, package FROM installation_app_import_backups ORDER BY app_id, backup_id")?
-        .query_map([], |row| Ok((
-            row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?, row.get::<_, String>(3)?,
-        )))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sql = "SELECT app_id, backup_id, record, package FROM installation_app_import_backups ORDER BY app_id, backup_id";
+    let rows = crate::query_rows(&db, sql, [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+    })?;
     db.verify_read()?;
     rows.into_iter()
         .map(|row| decode(row.0, row.1, row.2, row.3))

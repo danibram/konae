@@ -8,6 +8,15 @@ pub const MAX_LIKE_PATTERN_BYTES: i32 = 500;
 pub const MAX_APP_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_SQLITE_VALUE_BYTES: i32 = 2 * 1024 * 1024;
 
+pub fn query_rows<T>(
+    db: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    db.prepare(sql)?.query_map(params, map)?.collect()
+}
+
 pub fn exact_table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",

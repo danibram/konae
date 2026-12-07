@@ -13,9 +13,9 @@ pub(crate) fn read(
     db: &Connection, sql: &str, before: i64, scope: impl ToSql, size: i64, field: &str,
     mut decode: impl FnMut(&Row<'_>) -> rusqlite::Result<Value>,
 ) -> rusqlite::Result<Value> {
-    let mut query = db.prepare(sql)?;
-    let mut rows = query.query_map(params![before, scope, size + 1], |row| Ok((row.get::<_, i64>(0)?, decode(row)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut rows = crate::query_rows(db, sql, params![before, scope, size + 1], |row| {
+        Ok((row.get::<_, i64>(0)?, decode(row)?))
+    })?;
     let size = size as usize;
     let next = if rows.len() > size {
         rows.truncate(size);
