@@ -1,8 +1,13 @@
 use anyhow::Result;
+use kernel::installation::database::ProtectedConnection;
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
 use crate::database::table_columns;
+
+pub(crate) fn sources_revision(db: &ProtectedConnection, project: &str) -> rusqlite::Result<u64> {
+    db.query_row("SELECT sources FROM projects WHERE id=?1", [project], |row| row.get(0))
+}
 
 pub(crate) fn confirm_release(
     tx: &Transaction<'_>,
