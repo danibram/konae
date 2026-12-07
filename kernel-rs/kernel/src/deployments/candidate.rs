@@ -121,24 +121,9 @@ pub(super) fn prepare_candidate(
         .unwrap_or_default();
     let mut manifest = input.project.manifest.clone();
     manifest["visibility"] = Value::String(input.visibility.clone());
-    let intake = input
-        .project
-        .files
-        .get(crate::file_intake::DECLARATION_FILE)
-        .map(String::as_str);
-    if let Err(error_value) = crate::file_intake::pin_declaration(&mut manifest, intake) {
-        return failed(FailureKind::Invalid, &error_value.to_string());
-    }
-    if let Err(error) = crate::app_data::search::pin(&mut manifest, input.project.files.get(crate::app_data::search::FILE).map(String::as_str)) {
-        return failed(FailureKind::Invalid, &error.to_string());
-    }
-    let ftps = input
-        .project
-        .files
-        .get(crate::ftps_declaration::DECLARATION_FILE)
-        .map(String::as_str);
-    if let Err(error_value) = crate::ftps_declaration::pin_declaration(&mut manifest, ftps) {
-        return failed(FailureKind::Invalid, &error_value.to_string());
+    for (path, pin) in [sources::FILE_INTAKE, sources::SEARCH, sources::FTPS_DESTINATIONS] {
+        pin(&mut manifest, input.project.files.get(path).map(String::as_str))
+            .map_err(|error| ReleaseFailure::Message(FailureKind::Invalid, error.to_string()))?;
     }
     let files = input.project.files.get(crate::files::DECLARATION_FILE).map(String::as_str);
     if let Err(error_value) = crate::files::pin_destinations(&mut manifest, files, &program) {

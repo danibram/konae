@@ -308,15 +308,6 @@ pub(crate) fn used(actions: &str) -> bool {
     })
 }
 
-pub(crate) fn pin(manifest: &mut Value, source: Option<&str>) -> Result<()> {
-    if let Some(source) = source {
-        manifest[MANIFEST] = serde_json::from_str(source)?;
-    } else if let Some(object) = manifest.as_object_mut() {
-        object.remove(MANIFEST);
-    }
-    Ok(())
-}
-
 fn matches_definitions(db: &Connection, objects: &[(String, String)]) -> Result<bool> {
     for (name, expected) in objects {
         let stored: Option<String> = db
