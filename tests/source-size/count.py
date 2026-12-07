@@ -5,7 +5,7 @@ import sys
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
-BASE = "8e9dbb79a11cc1c9e209a530c23e257cb4dc05ce"
+BASE = "108e0b5e0d1a2a90318322d5a371d15dc507caf6"
 COUNTER = Path(__file__).parent / "target/debug/konae-source-size"
 SOURCE_TYPES = {
     ".bash", ".c", ".cjs", ".conf", ".css", ".go", ".h", ".html", ".js", ".json", ".jsx", ".mjs",
