@@ -12,9 +12,9 @@ export function missingContactSentence(state: ContactEmailState | null) {
 export function AppContactEmail({ deploymentId, onSignedOut }: { deploymentId: string; onSignedOut: () => void }) {
   const [email, setEmail] = useState("");
   const [notice, setNotice] = useState("");
-  const updateEmail = useCallback((value: ContactEmailState) => { setEmail(value.contactEmail ?? ""); }, []);
+  const updateEmail = useCallback((value: ContactEmailState | null) => { if (value) setEmail(value.contactEmail ?? ""); }, []);
   const { state, busy, pending, error, errorRef, save: saveSetting, setError, retry } =
-    usePublishedSetting(deploymentId, readContactEmail, onSignedOut, updateEmail);
+    usePublishedSetting(deploymentId, readContactEmail, onSignedOut, { onRead: updateEmail });
 
   const save = (next: string | null) => {
     if (busy) return;
@@ -23,10 +23,11 @@ export function AppContactEmail({ deploymentId, onSignedOut }: { deploymentId: s
     return saveSetting(
       () => setContactEmail(deploymentId, next, state?.contactEmail ?? null),
       {
-        validate(observed, written) {
+        prepare(observed, written) {
           if (observed.deploymentId !== written.deploymentId || observed.deploymentId !== deploymentId) {
             throw new Error(notObserved);
           }
+          return observed;
         },
         confirm(observed, written) {
           if (observed.contactEmail !== written.contactEmail) throw new Error(notObserved);
