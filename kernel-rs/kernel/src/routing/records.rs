@@ -8,15 +8,20 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-pub(super) struct Store<I> {
+pub(super) struct Store<R, I> {
     filename: &'static str,
     indexes: OnceLock<Mutex<HashMap<PathBuf, I>>>,
     load: fn(&Path) -> I,
+    update: fn(&mut I, &str, Option<R>, Option<&R>),
 }
 
-impl<I> Store<I> {
-    pub(super) const fn new(filename: &'static str, load: fn(&Path) -> I) -> Self {
-        Self { filename, indexes: OnceLock::new(), load }
+impl<R: Serialize + DeserializeOwned, I> Store<R, I> {
+    pub(super) const fn new(
+        filename: &'static str,
+        load: fn(&Path) -> I,
+        update: fn(&mut I, &str, Option<R>, Option<&R>),
+    ) -> Self {
+        Self { filename, indexes: OnceLock::new(), load, update }
     }
 
     pub(super) fn with_index<T>(&self, state: &AppState, f: impl FnOnce(&mut I) -> T) -> T {
@@ -29,11 +34,11 @@ impl<I> Store<I> {
         layout::private(root, id).join(self.filename)
     }
 
-    pub(super) fn read<T: DeserializeOwned>(&self, root: &Path, id: &str) -> Option<T> {
+    pub(super) fn read(&self, root: &Path, id: &str) -> Option<R> {
         serde_json::from_slice(&std::fs::read(self.path(root, id)).ok()?).ok()
     }
 
-    pub(super) fn installed<'a, T: DeserializeOwned>(&'a self, root: &'a Path) -> impl Iterator<Item = (String, T)> + 'a {
+    pub(super) fn installed<'a>(&'a self, root: &'a Path) -> impl Iterator<Item = (String, R)> + 'a {
         std::fs::read_dir(layout::apps(root)).into_iter().flatten().filter_map(move |entry| {
             let id = entry.ok()?.file_name().into_string().ok()?;
             let record = self.read(root, &id)?;
@@ -41,37 +46,38 @@ impl<I> Store<I> {
         })
     }
 
-    pub(super) async fn write<T: Serialize>(&self, root: &Path, id: &str, record: Option<&T>) -> Result<()> {
-        let path = self.path(root, id);
+    pub(super) async fn write(&self, state: &AppState, id: &str, record: Option<&R>) -> Result<()> {
+        let previous = self.read(&state.data_root, id);
+        let path = self.path(&state.data_root, id);
         let bytes = record.map(serde_json::to_vec_pretty).transpose()?;
         write_optional(&path, bytes.as_deref()).await?;
+        self.with_index(state, |index| (self.update)(index, id, previous, record));
         Ok(())
     }
-}
 
-pub(super) async fn with_recovery<T, U>(
-    state: &AppState,
-    id: &str,
-    name: &str,
-    read: impl FnOnce() -> Option<T>,
-    change: impl Future<Output = Result<U>>,
-    restore: impl AsyncFnOnce(Option<T>) -> Result<()>,
-) -> Result<U> {
-    if name.ends_with("_read") || !state.app_recovery.protects(id) {
-        return change.await;
+    pub(super) async fn with_recovery<T>(
+        &self,
+        state: &AppState,
+        id: &str,
+        name: &str,
+        change: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        if name.ends_with("_read") || !state.app_recovery.protects(id) {
+            return change.await;
+        }
+        let _publication = AppLock::Publication.acquire(state, id, true).await;
+        let _switch = lock_release_switch(state, id).await;
+        state.app_recovery.ensure_available(id)?;
+        let previous = self.read(&state.data_root, id);
+        let result = async {
+            let answer = change.await?;
+            state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
+            Ok(answer)
+        }.await;
+        if result.is_err() {
+            state.app_recovery.mark_unavailable(id);
+            self.write(state, id, previous.as_ref()).await?;
+        }
+        result
     }
-    let _publication = AppLock::Publication.acquire(state, id, true).await;
-    let _switch = lock_release_switch(state, id).await;
-    state.app_recovery.ensure_available(id)?;
-    let previous = read();
-    let result = async {
-        let answer = change.await?;
-        state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
-        Ok(answer)
-    }.await;
-    if result.is_err() {
-        state.app_recovery.mark_unavailable(id);
-        restore(previous).await?;
-    }
-    result
 }

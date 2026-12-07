@@ -47,11 +47,11 @@ pub fn check_free(hostname: &str, installation_host: bool, taken: bool) -> std::
 
 
 type Index = HashMap<String, String>;
-static RECORDS: records::Store<Index> = records::Store::new(RECORD_FILE, load_index);
+static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    for (id, record) in RECORDS.installed::<Record>(root) {
+    for (id, record) in RECORDS.installed(root) {
         for name in record.previous {
             index.entry(name).or_insert_with(|| id.clone());
         }
@@ -64,23 +64,22 @@ pub fn read_record(state: &AppState, id: &str) -> Record {
 }
 
 async fn write_record(state: &AppState, id: &str, record: &Record) -> Result<()> {
-    let before = read_record(state, id);
     let record = Record {
         previous: record.previous.iter().filter(|name| !is_installation_host(state, name)).cloned().collect(),
     };
     let saved = (!record.previous.is_empty()).then_some(&record);
-    RECORDS.write(&state.data_root, id, saved).await?;
-    RECORDS.with_index(state, |index| {
-        for name in &before.previous {
-            if index.get(name).is_some_and(|holder| holder == id) {
-                index.remove(name);
-            }
+    RECORDS.write(state, id, saved).await
+}
+
+fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: Option<&Record>) {
+    for name in previous.into_iter().flat_map(|record| record.previous) {
+        if index.get(&name).is_some_and(|holder| holder == id) {
+            index.remove(&name);
         }
-        for name in &record.previous {
-            index.insert(name.clone(), id.to_owned());
-        }
-    });
-    Ok(())
+    }
+    for name in record.into_iter().flat_map(|record| &record.previous) {
+        index.insert(name.clone(), id.to_owned());
+    }
 }
 
 pub fn held_by(state: &AppState, host: &str) -> Option<String> {
