@@ -1203,9 +1203,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 return new Promise<PublishOutcome>((resolve) => {
                   settleAgentPublish({ status: "declined" });
                   agentPublishRequest.current = { callId: callId ?? crypto.randomUUID(), shared: stagingRecovery, resolve };
-                  resolvePlatformConfirmation.current?.(false);
-                  resolvePlatformConfirmation.current = null;
-                  setPlatformConfirmation(null);
+                  settlePlatformConfirmation(false);
                   showDeployDialog();
                 });
               },
@@ -1667,26 +1665,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   useEffect(() => {
     const proposal = agentThread.state.proposal;
-    if (staleRecoveryReview) {
+    const clearPreview = () => {
       void hostLifecycle.discardProposal(proposalPreview?.id);
       setProposalPreview(null);
       setProposalPreparation(null);
-      return;
-    }
-    if (agentThread.footer.kind !== "validated" || !proposal) {
-      void hostLifecycle.discardProposal(proposalPreview?.id);
-      setProposalPreview(null);
-      setProposalPreparation(null);
-      return;
-    }
+    };
+    if (staleRecoveryReview || agentThread.footer.kind !== "validated" || !proposal) return clearPreview();
     if (proposalPreview?.proposal === proposal && hostLifecycle.isProposalReady(proposalPreview.id)) return;
     const candidate = proposalPreviewProject(project, proposal);
-    if (!candidate) {
-      void hostLifecycle.discardProposal(proposalPreview?.id);
-      setProposalPreview(null);
-      setProposalPreparation(null);
-      return;
-    }
+    if (!candidate) return clearPreview();
     let current = true;
     setProposalPreview(null);
     setProposalPreparation({ proposal });
@@ -1771,6 +1758,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const suffix = databaseTarget === "deployed" ? ".deployed" : "";
     downloadBlob(new Blob([bytes as BlobPart], { type: "application/vnd.sqlite3" }), `${project.slug}${suffix}.sqlite`);
   };
+
+  function settlePlatformConfirmation(confirmed: boolean) {
+    resolvePlatformConfirmation.current?.(confirmed);
+    resolvePlatformConfirmation.current = null;
+    setPlatformConfirmation(null);
+  }
 
   function settleAgentPublish(outcome: PublishOutcome, request = agentPublishRequest.current) {
     if (!request || agentPublishRequest.current !== request) return;
@@ -2584,9 +2577,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         })),
       }} deploymentId={activeDeployment?.id} importTarget={activeDeployment ? { project: { id: project.id, name: project.name, slug: project.slug }, visibility: activeDeployment.manifest.visibility, onImported: () => window.location.reload() } : undefined} onClose={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); }} onSignedOut={refreshOwnerSession} onAddressMoved={(url) => setDeployments((current) => current[project.id] ? { ...current, [project.id]: { ...current[project.id]!, url } } : current)} signInHref={signInHref} onExport={() => { setAppSettingsSection("addresses"); setAppSettingsOpen(false); void exportProject(); }} />}
 
-      {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => { resolvePlatformConfirmation.current?.(false); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }} footer={<>
-        <Button onClick={() => { resolvePlatformConfirmation.current?.(false); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }}>Cancel</Button>
-        <Button variant="primary" onClick={() => { resolvePlatformConfirmation.current?.(true); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }}>Allow</Button>
+      {platformConfirmation && <Dialog title="Allow the agent to do this?" description={project.name} onClose={() => settlePlatformConfirmation(false)} footer={<>
+        <Button onClick={() => settlePlatformConfirmation(false)}>Cancel</Button>
+        <Button variant="primary" onClick={() => settlePlatformConfirmation(true)}>Allow</Button>
       </>}><div className="ui-dialog-body"><p style={{ overflowWrap: "anywhere" }}>{platformConfirmation.summary}</p><p>It runs as you, on this app only, through <code>{platformConfirmation.tool}</code>.</p></div></Dialog>}
 
       {managedBuild.open && <BuildConsole key={project.id} {...managedBuild.console} onClose={managedBuild.closeConsole}
