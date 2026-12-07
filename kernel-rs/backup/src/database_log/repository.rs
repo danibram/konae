@@ -105,6 +105,23 @@ impl AppCutReuse {
     }
 }
 
+impl AppCutRef {
+    fn valid_object_reference(&self) -> bool {
+        self.key.starts_with("app-cuts/")
+            && hex_lower(&self.sha256, 64)
+            && hex_lower(&self.permissions_sha256, 64)
+    }
+
+    fn matches_metadata(&self, metadata: &serde_json::Value) -> bool {
+        matches_cut_metadata(metadata, self.published_revision, &self.permissions_sha256)
+    }
+}
+
+fn matches_cut_metadata(metadata: &serde_json::Value, revision: u64, permissions_sha256: &str) -> bool {
+    metadata["publishedRevision"].as_u64() == Some(revision)
+        && metadata["permissionsSha256"].as_str() == Some(permissions_sha256)
+}
+
 impl PreparedAppCut {
     fn reference(&self, sequence: u64) -> AppCutRef {
         AppCutRef {
@@ -433,9 +450,7 @@ impl Repository {
         let package: AppCutPackage =
             serde_json::from_slice(&bytes).context("App-cut manifest has an unsupported shape.")?;
         ensure!(
-            package.version == 1
-                && package.metadata["publishedRevision"].as_u64() == Some(reference.published_revision)
-                && package.metadata["permissionsSha256"].as_str() == Some(reference.permissions_sha256.as_str()),
+            package.version == 1 && reference.matches_metadata(&package.metadata),
             "App-cut manifest differs from its head reference."
         );
         let mut files = BTreeMap::new();
@@ -480,8 +495,7 @@ impl Repository {
             "App-cut permissions need a lowercase SHA-256."
         );
         ensure!(
-            metadata["publishedRevision"].as_u64() == Some(published_revision)
-                && metadata["permissionsSha256"].as_str() == Some(permissions_sha256),
+            matches_cut_metadata(&metadata, published_revision, permissions_sha256),
             "App-cut metadata differs from its head reference."
         );
         let mut files = BTreeMap::new();
@@ -509,14 +523,7 @@ impl Repository {
             let mut content_hash = Sha256::new();
             let mut size = 0u64;
             let mut blocks = Vec::new();
-            loop {
-                let mut bytes = Vec::with_capacity(APP_BLOCK_BYTES);
-                Read::by_ref(&mut input)
-                    .take(APP_BLOCK_BYTES as u64)
-                    .read_to_end(&mut bytes)?;
-                if bytes.is_empty() {
-                    break;
-                }
+            while let Some(bytes) = read_block(&mut input, APP_BLOCK_BYTES)? {
                 size = size
                     .checked_add(bytes.len() as u64)
                     .context("App-cut file size overflow.")?;
@@ -606,9 +613,7 @@ impl Repository {
             "App-cut metadata must be a JSON object."
         );
         ensure!(
-            package.metadata["publishedRevision"].as_u64() == Some(reference.published_revision)
-                && package.metadata["permissionsSha256"].as_str()
-                    == Some(reference.permissions_sha256.as_str()),
+            reference.matches_metadata(&package.metadata),
             "App-cut metadata differs from its head reference."
         );
         ensure!(
@@ -775,11 +780,7 @@ impl Repository {
         let bytes = self.read_app_cut(&reference).await?;
         let package: AppCutPackage = serde_json::from_slice(&bytes)?;
         ensure!(
-            package.version == 1
-                && package.metadata["publishedRevision"].as_u64()
-                    == Some(prepared.published_revision)
-                && package.metadata["permissionsSha256"].as_str()
-                    == Some(prepared.permissions_sha256.as_str()),
+            package.version == 1 && reference.matches_metadata(&package.metadata),
             "Prepared app-cut metadata differs from its authenticated manifest."
         );
         Ok((reference, bytes))
@@ -926,9 +927,7 @@ impl Repository {
 
     pub async fn read_app_cut(&self, reference: &AppCutRef) -> Result<Vec<u8>> {
         ensure!(
-            reference.key.starts_with("app-cuts/")
-                && hex_lower(&reference.sha256, 64)
-                && hex_lower(&reference.permissions_sha256, 64),
+            reference.valid_object_reference(),
             "Invalid app-cut reference."
         );
         let object = Object {
@@ -1152,14 +1151,7 @@ impl Repository {
         let mut image = std::fs::File::open(path)?;
         let mut bytes = 0;
         let mut blocks = Vec::new();
-        loop {
-            let mut block = Vec::with_capacity(BLOCK_BYTES);
-            Read::by_ref(&mut image)
-                .take(BLOCK_BYTES as u64)
-                .read_to_end(&mut block)?;
-            if block.is_empty() {
-                break;
-            }
+        while let Some(block) = read_block(&mut image, BLOCK_BYTES)? {
             if let Some(lease) = lease.as_deref_mut() {
                 self.renew_if_due(lease).await?;
             }
@@ -1262,10 +1254,7 @@ impl Repository {
                 && (head.segments == 0) == head.tail.is_none()
                 && (head.snapshot.at == head.sequence) == head.tail.is_none()
                 && head.app_cut.as_ref().is_none_or(|cut| {
-                    cut.sequence <= head.sequence
-                        && cut.key.starts_with("app-cuts/")
-                        && hex_lower(&cut.sha256, 64)
-                        && hex_lower(&cut.permissions_sha256, 64)
+                    cut.sequence <= head.sequence && cut.valid_object_reference()
                 }),
             "Invalid durable database head."
         );
@@ -1365,6 +1354,12 @@ impl Repository {
             .context("Could not authenticate durable database object.")?;
         Ok(Some((etag, plain)))
     }
+}
+
+fn read_block(input: &mut impl Read, size: usize) -> Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::with_capacity(size);
+    input.take(size as u64).read_to_end(&mut bytes)?;
+    Ok((!bytes.is_empty()).then_some(bytes))
 }
 
 fn validate_image(path: &Path) -> Result<()> {
