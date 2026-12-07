@@ -563,9 +563,17 @@ pub(crate) async fn capture_conversion_draft(root: &Path, id: &str, config: &Sto
     let reference = capture_configured(root, id, config).await?;
     let mut db = database::open(root)?;
     let tx = db.transaction()?;
-    set_reference(&tx, id, "draft", &reference)?;
+    record_versions(&tx, id, Some(&reference), None)?;
     tx.commit()?;
     Ok(())
+}
+
+fn configured_app(entry: std::fs::DirEntry) -> Result<Option<String>> {
+    if !entry.file_type()?.is_dir() || !entry.path().join(layout::SETTINGS_FILE).is_file() {
+        return Ok(None);
+    }
+    entry.file_name().into_string().map(Some)
+        .map_err(|_| anyhow::anyhow!("Invalid app folder name."))
 }
 
 pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, recovered_app: Option<&str>) -> Result<()> {
@@ -575,14 +583,7 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
     }
     let mut prepared = Vec::new();
     for entry in std::fs::read_dir(apps)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || !entry.path().join(layout::SETTINGS_FILE).is_file() {
-            continue;
-        }
-        let id = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
+        let Some(id) = configured_app(entry?)? else { continue };
         let version = capture_version(root, &id).await?;
         let published = version.installed.is_some();
         if let Some(installed) = &version.installed {
@@ -619,10 +620,7 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
         };
         let mut db = database::open(root)?;
         let tx = db.transaction()?;
-        set_reference(&tx, &id, "draft", &draft)?;
-        if published {
-            set_reference(&tx, &id, "released", &released)?;
-        }
+        record_versions(&tx, &id, Some(&draft), published.then_some(released.as_str()))?;
         tx.commit()?;
     }
     Ok(())
@@ -638,14 +636,7 @@ pub async fn preserve_historical(root: &Path) -> Result<()> {
     }
     let repository = config.repository("installation")?;
     for entry in std::fs::read_dir(apps)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || !entry.path().join(layout::SETTINGS_FILE).is_file() {
-            continue;
-        }
-        let id = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
+        let Some(id) = configured_app(entry?)? else { continue };
         let (draft, released) = {
             let db = database::open(root)?;
             install(&db)?;
@@ -673,12 +664,10 @@ pub async fn preserve_historical(root: &Path) -> Result<()> {
             .await?;
         let mut db = database::open(root)?;
         let tx = db.transaction()?;
-        if draft.is_none() {
-            set_reference(&tx, &id, "draft", &reference)?;
-        }
-        if published && released.is_none() {
-            set_reference(&tx, &id, "released", &reference)?;
-        }
+        record_versions(
+            &tx, &id, draft.is_none().then_some(reference.as_str()),
+            (published && released.is_none()).then_some(reference.as_str()),
+        )?;
         tx.commit()?;
     }
     Ok(())
