@@ -167,7 +167,6 @@ fn store_counts(root: &Path) -> Result<(i64, i64)> {
         return Ok((0, 0));
     }
     let connection = kernel::installation::database::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let snapshot = connection.unchecked_transaction()?;
     let count = |table: &str| -> rusqlite::Result<i64> {
         let exists: bool = kernel::exact_table_exists(&snapshot, table)?;
@@ -278,7 +277,6 @@ fn open_store(root: &Path) -> Result<kernel::installation::database::ProtectedCo
     std::fs::create_dir_all(root)?;
     AuthService::open(owners_path(root))?;
     let connection = kernel::installation::database::open_path(owners_path(root))?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
     install(&connection)?;
     Ok(connection)
 }

@@ -370,9 +370,7 @@ impl MailQueue {
     }
 
     fn connection(&self) -> rusqlite::Result<crate::installation::database::ProtectedConnection> {
-        let connection = crate::installation::database::open_path(&self.path)?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        Ok(connection)
+        crate::installation::database::open_path(&self.path)
     }
 
     pub fn preflight(&self) -> Preflight {
@@ -652,7 +650,6 @@ impl MailQueue {
             return Ok(None);
         };
         let db = crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.busy_timeout(Duration::from_secs(5))?;
         Ok(Some(db))
     }
 
@@ -1018,7 +1015,6 @@ fn read_notices(path: &Path, scope: &str, before: i64) -> Result<Value> {
         return Ok(json!({"notices": [], "nextCursor": null}));
     }
     let db = crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(Duration::from_secs(5))?;
     Ok(crate::row_page::read(
         &db,
         "SELECT rowid, id, action, state, attempts, error_kind, created_at, updated_at, next_attempt_at

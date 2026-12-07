@@ -378,7 +378,6 @@ pub fn operator_command() -> Result<bool> {
         root.join("konae.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
     )?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
     let owner: String = db
         .query_row(
             "SELECT owner FROM creator_identities WHERE provider=?1 AND subject=?2",

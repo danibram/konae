@@ -176,7 +176,6 @@ fn pending_suspensions(root: &Path) -> Result<Vec<super::recovery::Entry>> {
     let path = root.join("konae.sqlite");
     if !path.try_exists()? { return Ok(vec![]); }
     let db = kernel::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
     if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='pending_owner_suspensions')", [], |r| r.get::<_, bool>(0))? {
         return Ok(vec![]);
     }
@@ -208,7 +207,6 @@ fn finish_suspension(root: &Path, entry: super::recovery::Entry) -> Result<()> {
     let mcp_path = root.join("konae.sqlite");
     if mcp_path.try_exists()? {
         let mut mcp = kernel::installation::database::open_with_flags(mcp_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        mcp.busy_timeout(std::time::Duration::from_secs(5))?;
         let transaction = mcp.transaction()?;
         if crate::table_exists(&transaction, "credentials")? {
             transaction.execute("DELETE FROM credentials WHERE owner = ?1", [&id])?;

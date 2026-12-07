@@ -819,17 +819,11 @@ impl AuthService {
     fn connection(&self) -> Result<crate::installation::database::ProtectedConnection, AuthError> {
         let connection = crate::installation::database::open_path(&self.path)?;
         connection
-            .busy_timeout(std::time::Duration::from_secs(5))?;
-        connection
             .execute_batch("PRAGMA foreign_keys = ON;")?;
         if self.path.file_name().is_some_and(|name| name == crate::installation::database::FILE) {
             return Ok(connection);
         }
-        let page_size: u64 = connection
-            .query_row("PRAGMA page_size", [], |row| row.get(0))?;
-        let pages = (MAX_IDENTITY_DATABASE_BYTES / page_size.max(1)).max(1);
-        connection
-            .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))?;
+        crate::limit_database_size(&connection, MAX_IDENTITY_DATABASE_BYTES)?;
         Ok(connection)
     }
 }
