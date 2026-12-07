@@ -1,4 +1,5 @@
-import { allocate, check, memory, release, release_tokens, scan } from "./sql-checks.generated.mjs";
+import type { RefusalCode } from "../kernel/refusal";
+import { allocate, check, check_text, memory, release, release_text, release_tokens, scan } from "./sql-checks.generated.mjs";
 
 export type SqlToken = (
   | { kind: "word"; text: string; depth: number }
@@ -26,6 +27,29 @@ export function readSql<T>(sql: string, operation: (input: number, length: numbe
     return read(new DataView(memory.buffer).getUint32(input, true), length);
   } finally {
     release(input, bytes.length);
+  }
+}
+
+const checkModes = { schema: 0, query: 1, mutation: 2, transform: 3, cron: 4, every: 5, daily: 6 } as const;
+
+export function readCheckedText(text: string, mode: keyof typeof checkModes): string | null {
+  return readSql(text, (input, length) => check_text(input, length, checkModes[mode]), readTextResult);
+}
+
+export function readActionDiagnostic(report: string | null, name: string) {
+  if (report === null) return null;
+  const separator = report.indexOf("\n");
+  const code = report.slice(0, separator) as RefusalCode;
+  const message = report.slice(separator + 1).replace(/^Action /, () => `Action ${name}`);
+  return { code, message };
+}
+
+function readTextResult(pointer: number, length: number): string | null {
+  if (length === 0) return null;
+  try {
+    return decoder.decode(new Uint8Array(memory.buffer, pointer, length));
+  } finally {
+    release_text(pointer, length);
   }
 }
 
