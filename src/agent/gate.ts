@@ -3,7 +3,7 @@ import { servedPath } from "../lib/static-artifact.js";
 import type { Database, SqlJsStatic } from "sql.js";
 import { checkSearchActions, installSearch, parseSearch, removeSearch, SEARCH_FILE } from "../kernel/search-index";
 import { notifyColumnRefusal, notifyReturning, notifyReturningStatement, parseServerActionSource, resolveServerAction, type ServerActionDefinition, type ServerActionProgram } from "../kernel/actions";
-import { sqlStatementTokens, sqlWordsOf, type SqlToken } from "../lib/sql-tokens";
+import { checkSchemaSql } from "../lib/sql-policy";
 import { contractFromProgram } from "../lib/action-contract";
 import { entryNeverRunsMessage, rootRelativeWarnings } from "../lib/static-artifact.js";
 import { releaseRefusal, type ReleaseFacts } from "./release-check";
@@ -165,13 +165,13 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
           });
         }
       }
-      const refused = refusedStatements(schemaSource);
-      if (refused.length > 0) {
+      const schemaRefusal = checkSchemaSql(schemaSource);
+      if (schemaRefusal) {
         return failure({
           stage: "schema",
           code: "schema.statement-refused",
           hint: hintOf("schema.statement-refused"),
-          message: `schema.sql may only create tables and indexes, but it contains ${refused.join(", ")}.`,
+          message: schemaRefusal,
           detail:
             "The Kernel applies schema.sql with an authorizer that allows CREATE TABLE and CREATE [UNIQUE] INDEX and nothing else, " +
             "and refuses the functions that load extensions or read and write host files, so any of these fails at deploy. " +
@@ -300,63 +300,6 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     warnings.push(...rootRelativeWarnings(files).map(({ message }) => ({ stage: "actions" as const, message })));
     return { ok: errors.length === 0, errors, checked, ...(warnings.length > 0 ? { warnings } : {}) };
   }
-}
-
-function refusedStatements(schema: string): string[] {
-  const found = new Set<string>();
-  for (const tokens of sqlStatementTokens(schema)) {
-    const words = sqlWordsOf(tokens);
-    if (words.length === 0) {
-      found.add("a statement that is not CREATE TABLE or CREATE INDEX");
-      continue;
-    }
-    const refused = words[0] === "CREATE" ? refusedCreate(tokens, words) : words[0];
-    if (refused) found.add(refused);
-    for (const name of refusedFunctions(tokens)) found.add(`${name}()`);
-  }
-  return [...found];
-}
-
-const refusedFunctionNames = new Set(["load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"]);
-
-function refusedFunctions(tokens: SqlToken[]): string[] {
-  const found: string[] = [];
-  tokens.forEach((token, index) => {
-    if (token.kind !== "word" && token.kind !== "identifier") return;
-    const next = tokens[index + 1];
-    const name = token.text.toLowerCase();
-    if (next?.kind === "symbol" && next.text === "(" && refusedFunctionNames.has(name)) found.push(name);
-  });
-  return found;
-}
-
-function refusedCreate(tokens: SqlToken[], words: string[]): string | null {
-  const object = words[1] === "UNIQUE" ? words[2] : words[1];
-  if (object !== "INDEX" && object !== "TABLE") return `CREATE ${words[1] ?? ""}`.trim();
-
-  const start = tokens.findIndex((token) => token.kind === "word" && token.text.toUpperCase() === object);
-  let index = start + 1;
-  if (isWord(tokens[index], "IF")) index += 3;
-  const schema = tokens[index + 1]?.kind === "symbol" && (tokens[index + 1] as { text: string }).text === "." ? nameOf(tokens[index]) : null;
-  if (schema && ["temp", "temporary"].includes(schema.toLowerCase())) return `CREATE ${object} ${schema}.*`;
-  if (object === "INDEX") return null;
-
-  const outer = tokens[start].depth;
-  for (let at = index; at < tokens.length; at += 1) {
-    const token = tokens[at];
-    if (token.depth !== outer) continue;
-    if (token.kind === "symbol" && token.text === "(") return null;
-    if (isWord(token, "AS")) return "CREATE TABLE ... AS";
-  }
-  return null;
-}
-
-function isWord(token: SqlToken | undefined, word: string): boolean {
-  return token?.kind === "word" && token.text.toUpperCase() === word;
-}
-
-function nameOf(token: SqlToken | undefined): string | null {
-  return token && (token.kind === "word" || token.kind === "identifier") ? token.text : null;
 }
 
 function checkActions(db: Database, program: ServerActionProgram, stage: "actions" | "preview-rows"): ValidationError[] {

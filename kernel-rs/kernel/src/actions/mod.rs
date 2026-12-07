@@ -17,6 +17,7 @@ pub(crate) mod search;
 pub mod shape;
 pub mod sql_rules;
 mod sql;
+pub(crate) mod sql_policy;
 mod validation;
 
 pub use binding::{json_sql, resolve_bindings};
