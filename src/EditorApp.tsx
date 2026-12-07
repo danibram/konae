@@ -446,6 +446,29 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return () => window.clearTimeout(timeout);
   }, [projects, publishing, sources, saveAttempt]);
 
+  const installReloadedSources = (loaded: MiniAppProject, compiled: Awaited<ReturnType<typeof compilePreviewSnapshot>>) => {
+    const snapshot = JSON.stringify(loaded);
+    serverSnapshots.current.set(loaded.id, snapshot);
+    synchronized.current.set(loaded.id, snapshot);
+    failedProjects.current.delete(loaded.id);
+    failedSave.current = failedProjects.current.size > 0;
+    setSaveError("");
+    setProject(loaded);
+    setProjects((current) => current.map((item) => item.id === loaded.id ? loaded : item));
+    if (compiled) {
+      setPreviewProject(compiled);
+      setPreviewEpoch((value) => value + 1);
+    }
+    setSourceConflict(false);
+    conflictedRevision.current = null;
+  };
+
+  const showReloadConflict = (revision: number, draftChanged = false) => {
+    conflictedRevision.current = revision;
+    setSourceConflict(true);
+    if (draftChanged) setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
+  };
+
   useEffect(() => {
     if (!activeDeployment || route.screen !== "editor" || !sources.isLoaded(project.id)) return;
     let active = true;
@@ -456,8 +479,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         if (!active || revision === sources.revision(project.id) || conflictedRevision.current === revision) return;
         const clean = JSON.stringify(projectRef.current) === serverSnapshots.current.get(project.id);
         if (!clean) {
-          conflictedRevision.current = revision;
-          setSourceConflict(true);
+          showReloadConflict(revision);
           return;
         }
         const baseline = JSON.stringify(projectRef.current);
@@ -466,8 +488,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         if (!active || !latest.project || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
           sources.cancelReload(project.id);
           if (active && projectRef.current.id === project.id) {
-            conflictedRevision.current = latest.revision;
-            setSourceConflict(true);
+            showReloadConflict(latest.revision);
           }
           return;
         }
@@ -475,8 +496,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         if (!active || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
           sources.cancelReload(project.id);
           if (active && projectRef.current.id === project.id) {
-            conflictedRevision.current = latest.revision;
-            setSourceConflict(true);
+            showReloadConflict(latest.revision);
           }
           return;
         }
@@ -484,9 +504,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         if (!active || projectRef.current.id !== project.id || JSON.stringify(projectRef.current) !== baseline) {
           sources.cancelReload(project.id);
           if (active && projectRef.current.id === project.id) {
-            conflictedRevision.current = latest.revision;
-            setSourceConflict(true);
-            setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
+            showReloadConflict(latest.revision, true);
           }
           return;
         }
@@ -497,19 +515,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         }
         sources.acceptReload(project.id, latest);
         reloadPending = false;
-        serverSnapshots.current.set(project.id, JSON.stringify(latest.project));
-        synchronized.current.set(project.id, JSON.stringify(latest.project));
-        failedProjects.current.delete(project.id);
-        failedSave.current = failedProjects.current.size > 0;
-        setSaveError("");
-        setProject(latest.project);
-        setProjects((current) => current.map((item) => item.id === project.id ? latest.project! : item));
-        if (compiled) {
-          setPreviewProject(compiled);
-          setPreviewEpoch((value) => value + 1);
-        }
-        setSourceConflict(false);
-        conflictedRevision.current = null;
+        installReloadedSources(latest.project, compiled);
       } catch (error) {
         if (reloadPending) sources.cancelReload(project.id);
         if (active && isSignedOutError(error)) refreshOwnerSession();
@@ -529,27 +535,21 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       if (!latest.project || projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
         sources.cancelReload(id);
         if (projectRef.current.id === id) {
-          conflictedRevision.current = latest.revision;
-          setSourceConflict(true);
-          setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
+          showReloadConflict(latest.revision, true);
         }
         return;
       }
       const compiled = await compilePreviewSnapshot(latest.project);
       if (projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
         sources.cancelReload(id);
-        conflictedRevision.current = latest.revision;
-        setSourceConflict(true);
-        setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
+        showReloadConflict(latest.revision, true);
         return;
       }
       const currentRevision = await sources.inspectRevision(id);
       if (generation !== workspaceGeneration.current || projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
         sources.cancelReload(id);
         if (generation === workspaceGeneration.current && projectRef.current.id === id) {
-          conflictedRevision.current = latest.revision;
-          setSourceConflict(true);
-          setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
+          showReloadConflict(latest.revision, true);
         }
         return;
       }
@@ -560,19 +560,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         return;
       }
       sources.acceptReload(id, latest);
-      serverSnapshots.current.set(id, JSON.stringify(latest.project));
-      synchronized.current.set(id, JSON.stringify(latest.project));
-      failedProjects.current.delete(id);
-      failedSave.current = failedProjects.current.size > 0;
-      setSaveError("");
-      setProject(latest.project);
-      setProjects((current) => current.map((item) => item.id === id ? latest.project! : item));
-      if (compiled) {
-        setPreviewProject(compiled);
-        setPreviewEpoch((value) => value + 1);
-      }
-      setSourceConflict(false);
-      conflictedRevision.current = null;
+      installReloadedSources(latest.project, compiled);
     } catch (error) {
       sources.cancelReload(id);
       setSaveError(`Could not reload saved sources: ${error instanceof Error ? error.message : String(error)}`);
