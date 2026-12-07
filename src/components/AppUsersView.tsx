@@ -16,7 +16,8 @@ import { googleRefusal, redirectUriLabel, type GoogleField } from "./app-access"
 import { Badge, Button, Card, EmptyState, Field, Input, LoadingBlock, Select, Switch, Textarea } from "./ui";
 import { useAccessList } from "./use-access-list";
 import { useLoadingHold } from "./loading-hold";
-import { message, signedOut, useConfirm } from "./useConfirm";
+import { message, signedOut, useAccessAction } from "./access-requests";
+import { useConfirm } from "./useConfirm";
 import "./app-access.css";
 
 type Props = {
@@ -105,8 +106,8 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
   const [mode, setMode] = useState<SignupMode>("invitation");
   const [entries, setEntries] = useState("");
   const [loadError, setLoadError] = useState("");
-  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const { busy: saving, run: savePolicy } = useAccessAction(onSignedOut, setError);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
@@ -131,22 +132,15 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
   const list = entries.split(/[\n,]/).map((entry) => entry.trim()).filter(Boolean);
   const unchanged = mode === policy.mode && (mode !== "allowlist" || list.join("\n") === policy.allowlist.join("\n"));
   const save = async () => {
-    setSaving(true);
-    setError("");
-    setSaved(false);
-    try {
+    return savePolicy(async () => {
+      setSaved(false);
       const next = await saveSignupPolicy(deploymentId, mode, mode === "allowlist" ? list : policy.allowlist);
       setPolicy(next);
       setMode(next.mode);
       setEntries(next.allowlist.join("\n"));
       setSaved(true);
       onSaved();
-    } catch (cause) {
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   return <>
@@ -301,8 +295,8 @@ function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOu
     return () => cancelAnimationFrame(frame);
   }, [focusRequest]);
   const [pending, setPending] = useState<PendingBatch | null>(null);
-  const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const { busy: sending, run: sendInvitation } = useAccessAction(onSignedOut, setError);
   const [results, setResults] = useState<InvitationResult[]>([]);
   const reasonId = useId();
   const batch = parseEmailBatch(text);
@@ -311,20 +305,13 @@ function InviteForm({ deploymentId, mailReady, mailReason, onInvited, onSignedOu
     if (!mailReady || sending || batch.emails.length === 0 || batch.tooMany) return;
     const next = batchKey(pending, batch.emails);
     setPending(next);
-    setSending(true);
-    setError("");
-    try {
+    return sendInvitation(async () => {
       const answer = await createAppInvitations(deploymentId, [...batch.emails].sort(), next.key);
       setResults(answer.results);
       setPending(null);
       setText("");
       onInvited();
-    } catch (cause) {
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    } finally {
-      setSending(false);
-    }
+    });
   };
 
   const help = batch.tooMany

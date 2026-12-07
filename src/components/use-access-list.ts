@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLoadingHold } from "./loading-hold";
-import { message, signedOut } from "./useConfirm";
+import { message, signedOut } from "./access-requests";
 
 export function useAccessList<List>(read: () => Promise<List>, onSignedOut: () => void, refresh = 0, onRead?: (list: List) => void) {
   const [list, setList] = useState<List | null>(null);

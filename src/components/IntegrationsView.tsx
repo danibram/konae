@@ -10,7 +10,8 @@ import { namedSecrets } from "./action-readiness";
 import { apiKeyProblem, fileCurl, revokedKeyNotes, routeActions, routeCurl, secretProblem, type RouteAction } from "./app-access";
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, LoadingBlock, Select } from "./ui";
 import { useAccessList } from "./use-access-list";
-import { message, signedOut, useConfirm } from "./useConfirm";
+import { useAccessAction } from "./access-requests";
+import { useConfirm } from "./useConfirm";
 import "./app-access.css";
 
 type Props = {
@@ -45,7 +46,6 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
   const [notice, setNotice] = useState("");
   const [destination, setDestination] = useState("");
   const [label, setLabel] = useState("");
-  const [saving, setSaving] = useState(false);
   const [revealed, setRevealed] = useState<FtpsConnection | null>(null);
   const confirm = useConfirm(onSignedOut);
 
@@ -55,21 +55,15 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
     setDestination((value) => value && destinations[value]?.kind === "device" ? value : firstDevice);
   }, []);
   const { list: listed, setList: setListed, error, setError } = useAccessList(read, onSignedOut, 0, selectDevice);
+  const { busy: saving, run: saveCredential } = useAccessAction(onSignedOut, setError);
 
   const issue = async (request: () => Promise<FtpsConnection>) => {
-    setSaving(true);
-    setError("");
-    setNotice("");
-    try {
+    return saveCredential(async () => {
+      setNotice("");
       const answer = await ftpsWriteThenReadBack(request, setRevealed, () => listFtpsCredentials(deploymentId));
       setListed(answer);
       setError("");
-    } catch (cause) {
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   const create = () => {
@@ -162,8 +156,8 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   const secrets = response?.secrets ?? null;
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
-  const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
+  const { busy: saving, run: saveCredential } = useAccessAction(onSignedOut, setFormError);
   const [notice, setNotice] = useState("");
   const confirm = useConfirm(onSignedOut);
   const usage = namedSecrets(actionsSource);
@@ -175,21 +169,14 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   const save = async () => {
     const refusal = secretProblem(name, value);
     if (refusal) { setFormError(refusal); return; }
-    setSaving(true);
-    setFormError("");
-    setNotice("");
-    try {
+    return saveCredential(async () => {
+      setNotice("");
       await setSecret(projectId, name, value);
       setNotice(`Saved ${name}. Its value cannot be read back.`);
       setName("");
       setValue("");
       reload();
-    } catch (cause) {
-      if (signedOut(cause)) onSignedOut();
-      setFormError(message(cause));
-    } finally {
-      setSaving(false);
-    }
+    });
   };
 
   let list: ReactNode;
@@ -261,8 +248,8 @@ function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { dep
   const [name, setName] = useState("");
   const [actions, setActions] = useState<string[]>([]);
   const [files, setFiles] = useState<FileVisibility[]>([]);
-  const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState("");
+  const { busy: creating, run: saveCredential } = useAccessAction(onSignedOut, setFormError);
   const [created, setCreated] = useState<(ApiKey & { key: string }) | null>(null);
   const confirm = useConfirm(onSignedOut);
 
@@ -271,21 +258,14 @@ function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { dep
   const create = async () => {
     const refusal = apiKeyProblem(name, actions, files);
     if (refusal) { setFormError(refusal); return; }
-    setCreating(true);
-    setFormError("");
-    try {
+    return saveCredential(async () => {
       const key = await createApiKey(deploymentId, name.trim(), actions, files);
       setCreated(key);
       setName("");
       setActions([]);
       setFiles([]);
       reload();
-    } catch (cause) {
-      if (signedOut(cause)) onSignedOut();
-      setFormError(message(cause));
-    } finally {
-      setCreating(false);
-    }
+    });
   };
 
   const live = (keys ?? []).filter((key) => !key.revokedAt);
