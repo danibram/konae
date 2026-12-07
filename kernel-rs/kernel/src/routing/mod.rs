@@ -17,3 +17,4 @@ pub use deployment_host::{deployment_for, deployment_for_host, deployment_for_re
 pub use address::{deployment_url, safe_slug, content_type, is_dns_label};
 pub(crate) use serving::serve_key_with_routes;
 pub(crate) use serving::not_found_response;
+pub(crate) use address::{is_reserved_action_segment, valid_action_path};

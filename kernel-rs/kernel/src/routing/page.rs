@@ -18,30 +18,14 @@ pub fn validate_action(name: &str, action: &ActionDefinition) -> Result<(), crat
     if record.keys().any(|key| !["path", "file", "list"].contains(&key.as_str())) { return Err(invalid()) }
     let Some(path) = record.get("path").and_then(Value::as_str) else { return Err(invalid()) };
     let Some(file) = record.get("file").and_then(Value::as_str) else { return Err(invalid()) };
-    if path.len() > 200 || !path.starts_with('/') || path[1..].split('/').any(|part| {
-        part.is_empty() || part == "." || part == ".." || if let Some(key) = part.strip_prefix(':') {
-            key.is_empty() || !key.as_bytes()[0].is_ascii_alphabetic() || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        } else {
-            !part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte))
-        }
-    }) {
+    if !super::valid_action_path(path, true) {
         return Err(crate::refusal::refuse("page.path-invalid", format!("Action {name} has an invalid page path. Use a leading \"/\" and segments of letters, digits, \".\", \"_\", \"~\" or \"-\", with parameters such as \":slug\" after the first segment.")));
     }
-    let parts = path[1..].split('/').collect::<Vec<_>>();
-    let first = parts.first().copied().unwrap_or("").to_ascii_lowercase();
-    if ["_konae", "oauth", ".well-known", "mcp"].contains(&first.as_str()) {
+    let parts = path[1..].split('/');
+    if super::is_reserved_action_segment(parts.clone().next().unwrap_or("")) {
         return Err(crate::refusal::refuse("page.path-reserved", format!("Action {name} binds the reserved path {path}. Paths under /_konae, /oauth, /.well-known and /mcp belong to the Kernel.")));
     }
-    let mut params = Vec::new();
-    for (index, part) in parts.iter().enumerate() {
-        if part.starts_with(':') {
-            let key = &part[1..];
-            if index == 0 || key.is_empty() || !key.as_bytes()[0].is_ascii_alphabetic() || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
-                return Err(crate::refusal::refuse("page.path-invalid", format!("Action {name} has an invalid page path. Use a leading \"/\" and segments of letters, digits, \".\", \"_\", \"~\" or \"-\", with parameters such as \":slug\" after the first segment.")));
-            }
-            params.push(key);
-        }
-    }
+    let params = parts.filter_map(|part| part.strip_prefix(':')).collect::<Vec<_>>();
     let inputs = action.bindings.iter().filter(|binding| binding.source == "input").filter_map(|binding| binding.key.as_deref()).collect::<Vec<_>>();
     if params.iter().collect::<HashSet<_>>().len() != params.len() || params.len() != inputs.len() || params.iter().any(|param| !inputs.contains(param)) {
         return Err(crate::refusal::refuse("page.bindings", format!("Action {name} declares page parameters that do not match its input bindings.")));

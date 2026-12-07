@@ -2,7 +2,7 @@ import { isRelativePath } from "../lib/relative-path";
 import type { RuntimeActionAccess, RuntimeActionDeclaration } from "../deployments/manifest";
 import { unboundedQueryReason } from "../lib/query-bound";
 import { assertRuntimeSql, validateRuntimeParams } from "../runtime/security";
-import { parseRouteFields, parseRouteSignature, type RouteSignature } from "./route-declaration";
+import { actionPathSegments, isReservedActionSegment, parseRouteFields, parseRouteSignature, type RouteSignature } from "./route-declaration";
 import { refusal } from "./refusal";
 import { assertActionStatement } from "./sql-rules";
 import { checkSearchStatement } from "./search-index";
@@ -269,12 +269,11 @@ function parsePageBinding(name: string, kind: string, access: string, value: unk
   const record = value as Record<string, unknown>;
   if (Object.keys(record).some((key) => !["path", "file", "list"].includes(key)) || typeof record.path !== "string" || typeof record.file !== "string") throw refusal("page.invalid", invalid);
   const path = record.path;
-  const segments = path.split("/").slice(1);
-  if (path.length > 200 || !path.startsWith("/") || segments.some((segment) => !segment || segment === "." || segment === ".." || !/^:[A-Za-z][A-Za-z0-9_]*$/.test(segment) && !/^[A-Za-z0-9._~-]+$/.test(segment)) || segments[0]?.startsWith(":")) {
+  const segments = actionPathSegments(path, true);
+  if (!segments) {
     throw refusal("page.path-invalid", `Action ${name} has an invalid page path. Use a leading "/" and segments of letters, digits, ".", "_", "~" or "-", with parameters such as ":slug" after the first segment.`);
   }
-  const first = segments[0]?.toLowerCase();
-  if (["_konae", "oauth", ".well-known", "mcp"].includes(first ?? "")) throw refusal("page.path-reserved", `Action ${name} binds the reserved path ${path}. Paths under /_konae, /oauth, /.well-known and /mcp belong to the Kernel.`);
+  if (isReservedActionSegment(segments[0])) throw refusal("page.path-reserved", `Action ${name} binds the reserved path ${path}. Paths under /_konae, /oauth, /.well-known and /mcp belong to the Kernel.`);
   const params = segments.filter((segment) => segment.startsWith(":")).map((segment) => segment.slice(1));
   const inputs = bindings.filter((binding): binding is Extract<ActionBinding, { source: "input" }> => binding.source === "input").map((binding) => binding.key);
   if (new Set(params).size !== params.length || [...params].sort().join("\0") !== [...inputs].sort().join("\0")) {
@@ -530,9 +529,6 @@ function parseSignal(name: string, kind: "query" | "mutation" | "signal", bindin
   return { name: record.name, properties: properties as string[] };
 }
 
-const HTTP_PATH = /^(\/[A-Za-z0-9._~-]+)+$/;
-const RESERVED_SEGMENTS = new Set(["_konae", "oauth", ".well-known", "mcp"]);
-
 function parseHttpBinding(name: string, kind: "query" | "mutation" | "signal", access: RuntimeActionAccess, value: unknown, bindings: ActionBinding[]): HttpBinding {
   if (kind === "signal") {
     throw refusal("signal.route", `Action ${name} is a signal action, so it takes no route. To record a signal from an HTTP route, declare the signal on a mutation with a POST route.`);
@@ -549,11 +545,11 @@ function parseHttpBinding(name: string, kind: "query" | "mutation" | "signal", a
     throw refusal("route.authenticated", `Action ${name} is authenticated, so it cannot declare http. Only anonymous actions answer on an HTTP route.`);
   }
   const path = record.path;
-  const segments = path.split("/").slice(1);
-  if (path.length > 200 || !HTTP_PATH.test(path) || segments.some((segment) => segment === "." || segment === "..")) {
+  const segments = actionPathSegments(path, false);
+  if (!segments) {
     throw refusal("route.path-invalid", `Action ${name} has an invalid http path. Use a leading "/" and segments of letters, digits, ".", "_", "~" or "-", up to 200 characters.`);
   }
-  if (RESERVED_SEGMENTS.has(segments[0].toLowerCase())) {
+  if (isReservedActionSegment(segments[0])) {
     throw refusal("route.path-reserved", `Action ${name} binds the reserved path ${path}. Paths under /_konae, /oauth, /.well-known and /mcp belong to the Kernel.`);
   }
   const binding: HttpBinding = { method: record.method, path };

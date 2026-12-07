@@ -2,6 +2,20 @@ import signaturePresets from "../../kernel-rs/kernel/src/signature-presets.json"
 import { isSecretName, isSignatureHeader } from "./signature-fields";
 import { joinRefusals, refusal, type RefusalError } from "./refusal";
 
+const reservedActionSegments = new Set(["_konae", "oauth", ".well-known", "mcp"]);
+
+export function isReservedActionSegment(segment: string): boolean {
+  return reservedActionSegments.has(segment.toLowerCase());
+}
+
+export function actionPathSegments(path: string, parameters: boolean): string[] | null {
+  if (path.length > 200 || !path.startsWith("/")) return null;
+  const segments = path.slice(1).split("/");
+  return segments.every((segment, index) =>
+    segment !== "." && segment !== ".." && (/^[A-Za-z0-9._~-]+$/.test(segment)
+      || parameters && index > 0 && /^:[A-Za-z][A-Za-z0-9_]*$/.test(segment))) ? segments : null;
+}
+
 export type SignatureScheme = "konae" | "hmac-body" | "timestamped" | "svix";
 
 export type RouteSignature = {

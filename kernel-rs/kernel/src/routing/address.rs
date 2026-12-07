@@ -68,3 +68,21 @@ pub fn is_dns_label(label: &str) -> bool {
         && !label.starts_with('-')
         && !label.ends_with('-')
 }
+
+pub(crate) fn valid_action_path(path: &str, parameters: bool) -> bool {
+    path.len() <= 200 && path.strip_prefix('/').is_some_and(|path| {
+        path.split('/').enumerate().all(|(index, segment)| {
+            if let Some(key) = segment.strip_prefix(':') {
+                return parameters && index > 0
+                    && key.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                    && key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            }
+            !segment.is_empty() && segment != "." && segment != ".."
+                && segment.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte))
+        })
+    })
+}
+
+pub(crate) fn is_reserved_action_segment(segment: &str) -> bool {
+    ["_konae", "oauth", ".well-known", "mcp"].iter().any(|name| segment.eq_ignore_ascii_case(name))
+}
