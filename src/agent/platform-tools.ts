@@ -259,22 +259,21 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
           }
           throw explain(error);
         }
-        const writeResponse = result;
-        if (tool.name === "module_set") {
-          try { result = await (binding.callAgent ? binding.callAgent("modules_read", { projectId }, `${_id}-readback`, signal, _id) : binding.call("modules_read", { projectId }, signal)); }
-          catch (error) { result = { outcome: "unknown", writeResponse, message: "The write response arrived, but its documented modules_read read-back failed. The write has not been verified; do not repeat it until its outcome is reconciled.", error: (error as { status?: number } | null)?.status === 401 ? "The owner session expired during read-back." : explain(error).message }; }
-          if (result && typeof result === "object" && (result as { outcome?: string }).outcome !== "unknown") result = { outcome: "observed", writeResponse, readBackTool: "modules_read", observation: result };
-        } else if (binding.callAgent && needsConfirmation(tool.name, given)) {
-          const readTool = readBackMap[tool.name];
-          if (readTool && readTool !== "database_execute") {
-            try {
-              const readArgs: Record<string,unknown> = {};
-              if (readTool !== "auth_session" && readTool !== "mail_status") readArgs.projectId = projectId;
-              const observation = await binding.callAgent(readTool, readArgs, `${_id}-readback`, signal, _id);
-              result = { outcome: "observed", writeResponse, readBackTool: readTool, observation };
-            } catch (error) {
-              result = { outcome: "unknown", writeResponse, message: `The write response arrived, but the documented ${readTool} read-back failed. The write has not been verified; do not repeat it until its outcome is reconciled.`, error: (error as { status?: number } | null)?.status === 401 ? "The owner session expired during read-back." : explain(error).message };
-            }
+        const moduleWrite = tool.name === "module_set";
+        const readTool = moduleWrite ? "modules_read" : readBackMap[tool.name];
+        if (readTool && readTool !== "database_execute" && (moduleWrite || (binding.callAgent && needsConfirmation(tool.name, given)))) {
+          const writeResponse = result;
+          const readArgs = readTool === "auth_session" || readTool === "mail_status" ? {} : { projectId };
+          try {
+            const observation = await (binding.callAgent
+              ? binding.callAgent(readTool, readArgs, `${_id}-readback`, signal, _id)
+              : binding.call(readTool, readArgs, signal));
+            const unverifiedModuleState = moduleWrite
+              && (!observation || typeof observation !== "object" || (observation as { outcome?: string }).outcome === "unknown");
+            result = unverifiedModuleState ? observation : { outcome: "observed", writeResponse, readBackTool: readTool, observation };
+          } catch (error) {
+            const documented = moduleWrite ? "its documented" : "the documented";
+            result = { outcome: "unknown", writeResponse, message: `The write response arrived, but ${documented} ${readTool} read-back failed. The write has not been verified; do not repeat it until its outcome is reconciled.`, error: (error as { status?: number } | null)?.status === 401 ? "The owner session expired during read-back." : explain(error).message };
           }
         }
         check(signal);
