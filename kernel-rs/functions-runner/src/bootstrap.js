@@ -46,17 +46,8 @@
   const stringify = JSON.stringify;
   const streamClass = ReadableStream;
   let requestActive = false;
-  const NativeDate = Date;
   const nativeNow = Date.now;
-  const currentTime = () => requestActive ? nativeNow() : 0;
-  function KonaeDate(...args) {
-    if (!new.target) return new NativeDate(currentTime()).toString();
-    return args.length ? new NativeDate(...args) : new NativeDate(currentTime());
-  }
-  KonaeDate.prototype = NativeDate.prototype;
-  Object.setPrototypeOf(KonaeDate, NativeDate);
-  KonaeDate.now = currentTime;
-  globalThis.Date = KonaeDate;
+  installDate(() => requestActive ? nativeNow() : 0);
   globalThis.fetch = () => reject('unsupported_runtime_api');
   const nativeRandom = Math.random;
   Math.random = () => {
@@ -109,14 +100,7 @@
   function algorithmName(value) {
     return typeof value === 'string' ? value.toUpperCase() : value?.name?.toUpperCase();
   }
-  const cryptoHashes = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'];
   const rsaSignatures = ['RSASSA-PKCS1-V1_5', 'RSA-PSS'];
-  const keyFormats = ['jwk', 'spki', 'pkcs8', 'raw'];
-  function keyFormat(value) {
-    const format = String(value);
-    if (!keyFormats.includes(format)) throw new TypeError('Invalid key format.');
-    return format;
-  }
   function signatureParameters(algorithm) {
     const name = algorithmName(algorithm);
     if (name === 'HMAC' || name === rsaSignatures[0]) return name;
@@ -125,11 +109,7 @@
       if (cryptoHashes.includes(hash)) return { name, hash };
     }
     if (name === 'RSA-PSS') {
-      const saltLength = Math.trunc(+algorithm.saltLength);
-      if (!Number.isFinite(saltLength) || saltLength < 0 || saltLength > 0xffffffff) {
-        throw new TypeError('Expected an unsigned 32-bit integer.');
-      }
-      return { name, saltLength };
+      return { name, saltLength: uint32(algorithm.saltLength) };
     }
     throw new DOMException('Unsupported signature algorithm', 'NotSupportedError');
   }
