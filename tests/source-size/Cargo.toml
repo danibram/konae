@@ -1,0 +1,8 @@
+[package]
+name = "konae-source-size"
+edition = "2024"
+version = "0.1.0"
+
+[dependencies]
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
+syn = { version = "=2.0.119", features = ["full", "visit"] }
