@@ -442,6 +442,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return () => window.clearTimeout(timeout);
   }, [projects, publishing, sources, saveAttempt]);
 
+  const installPreviewFrame = (compiled: MiniAppProject) => {
+    setPreviewProject(compiled);
+    setPreviewEpoch((value) => value + 1);
+  };
+  const draftStillMatches = (snapshot: MiniAppProject) => JSON.stringify(projectRef.current) === JSON.stringify(snapshot);
+
   const installReloadedSources = (loaded: MiniAppProject, compiled: Awaited<ReturnType<typeof compilePreviewSnapshot>>) => {
     recordSavedSnapshot(loaded);
     failedProjects.current.delete(loaded.id);
@@ -449,10 +455,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setSaveError("");
     setProject(loaded);
     setProjects((current) => current.map((item) => item.id === loaded.id ? loaded : item));
-    if (compiled) {
-      setPreviewProject(compiled);
-      setPreviewEpoch((value) => value + 1);
-    }
+    if (compiled) installPreviewFrame(compiled);
     setSourceConflict(false);
     conflictedRevision.current = null;
   };
@@ -728,10 +731,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       if (compiled && activeProjectSelection.current === loadedProject.id
         && isCurrentProjectSelection(loadedProject.id, selectionVersion)
         && projectRef.current.id === loadedProject.id
-        && JSON.stringify(projectRef.current) === JSON.stringify(loadedProject)) {
-        setPreviewProject(compiled);
-        setPreviewEpoch((value) => value + 1);
-      }
+        && draftStillMatches(loadedProject)) installPreviewFrame(compiled);
     });
     resetProjectControls("app.js");
     setLoadingProjectId("");
@@ -751,13 +751,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   };
 
   const runPreview = ({ show: reveal = false }: { show?: boolean } = {}) => {
-    setOperationError("");
     const snapshot = project;
     void compilePreviewSnapshot(snapshot)
       .then((compiled) => {
-        if (!compiled || JSON.stringify(projectRef.current) !== JSON.stringify(snapshot)) return;
-        setPreviewProject(compiled);
-        setPreviewEpoch((value) => value + 1);
+        if (!compiled || !draftStillMatches(snapshot)) return;
+        installPreviewFrame(compiled);
         if (reveal && shownSection !== "code") show("preview");
       })
       .catch((error) => setOperationError(`Build failed: ${error instanceof Error ? error.message : String(error)}`));
@@ -766,10 +764,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   useEffect(() => {
     if (sources.hasSources(project.id)) return;
     let cancelled = false;
-    setOperationError("");
     const snapshot = project;
     void compilePreviewSnapshot(snapshot).then((compiled) => {
-      if (!cancelled && compiled && projectRef.current.id === snapshot.id && JSON.stringify(projectRef.current) === JSON.stringify(snapshot)) setPreviewProject(compiled);
+      if (!cancelled && compiled && projectRef.current.id === snapshot.id && draftStillMatches(snapshot)) setPreviewProject(compiled);
     });
     return () => { cancelled = true; previewBuildVersion.current++; };
   }, [project.id, sources]);
