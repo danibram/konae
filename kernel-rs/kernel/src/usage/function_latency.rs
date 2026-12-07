@@ -155,17 +155,7 @@ pub(super) fn read_actions(snapshot: Option<&Connection>, from: i64, to: i64) ->
     if !Samples::Action.exists(db)? {
         return Ok(empty);
     }
-    let pruned: Option<i64> = db
-        .query_row(
-            "SELECT value FROM metric_meta WHERE key='function_action_latency_pruned_through'",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
-    let retained_from: Option<i64> =
-        db.query_row("SELECT MIN(at) FROM function_action_latency", [], |row| {
-            row.get(0)
-        })?;
+    let (pruned, retained_from) = Samples::Action.retention_bounds(db)?;
     let mut query = db.prepare("SELECT action,version,origin,duration_us,sqlite_us,rows_read,rows_written,reply_bytes,error_code,at FROM function_action_latency WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3")?;
     let mut rows = query.query(params![from, to, MAX_SAMPLES])?;
     let mut groups: BTreeMap<
@@ -239,6 +229,17 @@ enum Samples {
 }
 
 impl Samples {
+    fn retention_bounds(self, db: &Connection) -> Result<(Option<i64>, Option<i64>)> {
+        let table = self.table();
+        let pruned = db.query_row(
+            "SELECT value FROM metric_meta WHERE key=?1",
+            [format!("{table}_pruned_through")],
+            |row| row.get(0),
+        ).ok();
+        let retained_from = db.query_row(&format!("SELECT MIN(at) FROM {table}"), [], |row| row.get(0))?;
+        Ok((pruned, retained_from))
+    }
+
     fn table(self) -> &'static str {
         match self {
             Self::Function => "function_latency",
@@ -316,15 +317,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
     if !Samples::Function.exists(db)? {
         return Ok(empty);
     }
-    let pruned: Option<i64> = db
-        .query_row(
-            "SELECT value FROM metric_meta WHERE key='function_latency_pruned_through'",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
-    let retained_from: Option<i64> =
-        db.query_row("SELECT MIN(at) FROM function_latency", [], |row| row.get(0))?;
+    let (pruned, retained_from) = Samples::Function.retention_bounds(db)?;
     let columns = {
         let mut query = db.prepare("PRAGMA table_info(function_latency)")?;
         query
