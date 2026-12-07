@@ -529,6 +529,13 @@ mod tests {
             transaction.commit()?;
             connection.verify_read()?;
         }
+        {
+            let mut connection = super::super::open_read_write(&path)?;
+            connection.attach_protected(&app_path, "app")?;
+            connection.execute("INSERT INTO main.fixture VALUES ('both-main')", [])?;
+            connection.execute("INSERT INTO app.fixture VALUES ('both-attached')", [])?;
+            connection.verify_read()?;
+        }
         begin_app_enrollment(&original, "app_test")?;
         assert_eq!(pending_app_enrollments(&original)?, vec!["app_test"]);
         assert_eq!(list_apps(&original)?, vec!["app_test"]);
@@ -562,9 +569,20 @@ mod tests {
         let connection = super::super::open_read_only(&empty.join("konae.sqlite"))?;
         let rows: i64 =
             connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;
-        assert_eq!(rows, 3);
+        assert_eq!(rows, 4);
+        let value: String = connection.query_row(
+            "SELECT value FROM fixture WHERE value = 'both-main'", [], |row| row.get(0),
+        )?;
+        assert_eq!(value, "both-main");
         connection.verify_read()?;
         drop(connection);
+        let restored_app = empty.join("app-restored.sqlite");
+        let _app = Database::recover(config.repository("app_test")?, restored_app.clone()).await?;
+        let connection = rusqlite::Connection::open_with_flags(&restored_app, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let value: String = connection.query_row(
+            "SELECT value FROM fixture WHERE value = 'both-attached'", [], |row| row.get(0),
+        )?;
+        assert_eq!(value, "both-attached");
         drop(recovered);
         Ok(())
     }

@@ -46,7 +46,7 @@ fn protected_databases() -> MutexGuard<'static, HashMap<PathBuf, Weak<ProtectedA
 }
 
 pub(crate) struct ConnectionGuard {
-    external: Option<ExternalCommitGuard>,
+    external: ExternalCommitGuard,
     app: Arc<ProtectedApp>,
     wal_hook: Option<Box<WalHookContext>>,
     attached: Vec<ConnectionGuard>,
@@ -97,6 +97,20 @@ unsafe extern "C" fn confirm_wal_commit(
 }
 
 impl ConnectionGuard {
+    fn install_wal_hook(&mut self, connection: &Connection, name: &str, app: Arc<ProtectedApp>) {
+        let context = self.wal_hook.get_or_insert_with(|| Box::new(WalHookContext {
+            databases: HashMap::new(),
+        }));
+        context.databases.insert(name.into(), app);
+        unsafe {
+            ffi::sqlite3_wal_hook(
+                connection.handle(),
+                Some(confirm_wal_commit),
+                (&mut **context as *mut WalHookContext).cast(),
+            );
+        }
+    }
+
     pub(crate) fn uninstall_wal_hook(&self, connection: &Connection) {
         if self.wal_hook.is_some() {
             unsafe {
@@ -111,9 +125,7 @@ impl ConnectionGuard {
         }
         let verified = self.app.verify_connection();
         if verified.is_ok() && self.app.is_ready() {
-            if let Some(external) = self.external.take() {
-                external.finish();
-            }
+            self.external.finish();
         } else {
             self.app.unavailable.store(true, Ordering::Release);
         }
@@ -170,13 +182,7 @@ impl ProtectedConnection {
                 app.is_ready(),
                 "Attached database has no valid S3 writer lease."
             );
-            let external = app.begin_external_commit()?;
-            Some(ConnectionGuard {
-                external: Some(external),
-                app,
-                wal_hook: None,
-                attached: Vec::new(),
-            })
+            Some(app.hold_writer()?)
         } else {
             None
         };
@@ -199,23 +205,8 @@ impl ProtectedConnection {
             } else {
                 self.guard.insert(attached)
             };
-            let mut context = Box::new(WalHookContext {
-                databases: guard
-                    .wal_hook
-                    .as_ref()
-                    .map(|hook| hook.databases.clone())
-                    .unwrap_or_default(),
-            });
-            context.databases.insert(name.into(), app);
             let connection = self.connection.as_ref().expect("connection is open");
-            unsafe {
-                ffi::sqlite3_wal_hook(
-                    connection.handle(),
-                    Some(confirm_wal_commit),
-                    (&mut *context as *mut WalHookContext).cast(),
-                );
-            }
-            guard.wal_hook = Some(context);
+            guard.install_wal_hook(connection, name, app);
         }
         Ok(())
     }
@@ -320,9 +311,15 @@ impl ProtectedApp {
         blocking_runtime(self.runtime.clone(), async move { database.verify_reader().await })
     }
 
-    fn begin_external_commit(&self) -> Result<ExternalCommitGuard> {
+    fn hold_writer(self: &Arc<Self>) -> Result<ConnectionGuard> {
         let database = self.database.clone();
-        blocking_runtime(self.runtime.clone(), async move { database.begin_external_commit().await })
+        let external = blocking_runtime(self.runtime.clone(), async move { database.begin_external_commit().await })?;
+        Ok(ConnectionGuard {
+            external,
+            app: self.clone(),
+            wal_hook: None,
+            attached: Vec::new(),
+        })
     }
 
     fn is_ready(&self) -> bool {
@@ -730,14 +727,8 @@ fn open_database_with_fence(
             app.id
         );
         if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
-            let external = app.begin_external_commit()
-                .with_context(|| format!("Could not hold the durable writer for app {}.", app.id))?;
-            Some(ConnectionGuard {
-                external: Some(external),
-                app: app.clone(),
-                wal_hook: None,
-                attached: Vec::new(),
-            })
+            Some(app.hold_writer()
+                .with_context(|| format!("Could not hold the durable writer for app {}.", app.id))?)
         } else {
             let database = app.database.clone();
             local_read = Some(match database.try_local_read() {
@@ -768,22 +759,9 @@ fn open_database_with_fence(
         }
     };
     let protected_reader = local_read.as_ref().and(app.as_ref()).cloned();
-    if let (Some(app), Some(guard)) = (
-        app.filter(|_| flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE)),
-        guard.as_mut(),
-    ) {
+    if let Some(guard) = guard.as_mut() {
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-        let mut context = Box::new(WalHookContext {
-            databases: HashMap::from([("main".into(), app)]),
-        });
-        unsafe {
-            ffi::sqlite3_wal_hook(
-                connection.handle(),
-                Some(confirm_wal_commit),
-                (&mut *context as *mut WalHookContext).cast(),
-            );
-        }
-        guard.wal_hook = Some(context);
+        guard.install_wal_hook(&connection, "main", guard.app.clone());
     }
     Ok(ProtectedConnection {
         connection: Some(connection),
