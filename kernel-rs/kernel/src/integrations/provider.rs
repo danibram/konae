@@ -266,7 +266,7 @@ pub fn fields(name: &str, method: &str, action: &ActionDefinition, value: &Value
     keys.sort();
     let mut parsed = Vec::new();
     for key in keys {
-        let declared = action.bindings.iter().any(|binding| binding.source == "input" && binding.key.as_deref() == Some(key.as_str()));
+        let declared = action.input_keys().any(|input| input == key);
         if !declared {
             return Err(refuse("route.field-unbound", format!("Action {name} maps {key}, which is not one of its input bindings.")));
         }
@@ -288,13 +288,13 @@ fn at<'a>(body: &'a Value, steps: &[Step]) -> Option<&'a Value> {
 pub fn project(fields: &[(String, Vec<Step>)], action: &ActionDefinition, body: &Value) -> Value {
     let Some(object) = body.as_object() else { return body.clone() };
     let mut input = serde_json::Map::new();
-    for key in action.bindings.iter().filter(|binding| binding.source == "input").filter_map(|binding| binding.key.as_ref()) {
+    for key in action.input_keys() {
         let value = match fields.iter().find(|(field, _)| field == key) {
             Some((_, steps)) => at(body, steps),
             None => object.get(key),
         };
         if let Some(value) = value {
-            input.insert(key.clone(), value.clone());
+            input.insert(key.to_owned(), value.clone());
         }
     }
     Value::Object(input)

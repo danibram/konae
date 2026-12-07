@@ -11,18 +11,8 @@ pub fn resolve_bindings(
     let object = input
         .as_object()
         .ok_or_else(|| "Action input must be an object.".to_string())?;
-    let accepted = action
-        .bindings
-        .iter()
-        .filter_map(|binding| {
-            if binding.source == "input" {
-                binding.key.as_ref()
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    if let Some(key) = object.keys().find(|key| !accepted.contains(key)) {
+    let accepted = action.input_keys().collect::<Vec<_>>();
+    if let Some(key) = object.keys().find(|key| !accepted.contains(&key.as_str())) {
         return Err(format!("Unexpected action input: {key}"));
     }
     action
