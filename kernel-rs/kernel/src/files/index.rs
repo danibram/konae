@@ -294,11 +294,10 @@ pub(super) async fn check_file_room(
 ) -> Result<(), FileRoomError> {
     let root = state.data_root.clone();
     let app = app.to_owned();
-    let references = tokio::task::spawn_blocking(move || crate::modules::blob_references(&root, &app))
+    let used = tokio::task::spawn_blocking(move || crate::modules::blob_bytes(&root, &app))
         .await
         .map_err(|failure| FileRoomError::Inventory(failure.to_string()))?
         .map_err(|failure| FileRoomError::Inventory(failure.to_string()))?;
-    let used = references.iter().fold(0u64, |total, reference| total.saturating_add(reference.size));
     if used.saturating_add(size) > state.files.limits.quota_bytes {
         return Err(FileRoomError::Quota(state.files.limits.quota_reached()));
     }

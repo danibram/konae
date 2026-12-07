@@ -114,6 +114,10 @@ pub struct BlobReference {
     pub size: u64,
 }
 
+pub(crate) fn blob_bytes(root: &Path, app: &str) -> Result<u64> {
+    Ok(blob_references(root, app)?.iter().fold(0, |total, reference| total.saturating_add(reference.size)))
+}
+
 pub fn blob_references(root: &Path, app: &str) -> Result<Vec<BlobReference>> {
     blob_references_in_data_dir(&crate::layout::data(root, app))
 }
