@@ -10,18 +10,6 @@ pub use accept::{
     validate_function_consumers,
 };
 
-pub(crate) fn pin_declaration(
-    manifest: &mut serde_json::Value,
-    source: Option<&str>,
-) -> anyhow::Result<()> {
-    if let Some(source) = source {
-        manifest["fileIntake"] = serde_json::from_str(source)?;
-    } else if let Some(object) = manifest.as_object_mut() {
-        object.remove("fileIntake");
-    }
-    Ok(())
-}
-
 pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String, u64)>> {
     use anyhow::Context;
     if !crate::app_db::database_entry_present(database)? {

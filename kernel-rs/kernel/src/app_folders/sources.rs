@@ -16,6 +16,22 @@ mod tests;
 pub use encodings::{Files, SourceEncoding, SourceEncodings, decode, decode_document};
 pub(crate) use encodings::{EncodingError, decode_files, document_encodings, encode_file};
 
+type ManifestPin = (&'static str, fn(&mut Value, Option<&str>) -> Result<()>);
+pub(crate) const SEARCH: ManifestPin = (crate::app_data::search::FILE, |manifest, source|
+    pin_json(manifest, crate::app_data::search::MANIFEST, source));
+pub(crate) const FILE_INTAKE: ManifestPin = (crate::file_intake::DECLARATION_FILE, |manifest, source|
+    pin_json(manifest, "fileIntake", source));
+pub(crate) const FTPS_DESTINATIONS: ManifestPin = (crate::ftps_declaration::DECLARATION_FILE, crate::ftps_declaration::pin_declaration);
+
+fn pin_json(manifest: &mut Value, key: &str, source: Option<&str>) -> Result<()> {
+    if let Some(source) = source {
+        manifest[key] = serde_json::from_str(source)?;
+    } else if let Some(object) = manifest.as_object_mut() {
+        object.remove(key);
+    }
+    Ok(())
+}
+
 pub const MAX_FILES: usize = 1_000;
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 pub const MAX_PATH_BYTES: usize = 240;
