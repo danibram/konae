@@ -81,60 +81,58 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     {
         eprintln!("konae: app {id} publishes server functions, but KONAE_FUNCTIONS_RUNNER is unset. Set it to the functions runner executable to serve function requests.");
     }
-    crate::functions::enable_cron_modules(&mut settings.modules, server.as_ref().map(|server| &server.manifest));
     let server_changed = released.as_ref().is_some_and(|r| r.server != server);
     let rebuilt = server_changed || released.as_ref().and_then(|snapshot| snapshot.artifact_digest.as_deref()).is_some_and(|digest| digest != dist_digest);
-    let candidate_sources = state.execution_mode.is_test();
+    let use_candidate_settings = state.execution_mode.is_test() || rebuilt;
+    let published_settings = released.as_ref().filter(|_| !use_candidate_settings);
+    let read_candidate_sources = use_candidate_settings || (released.is_none() && stored.is_none());
     let actions_enabled = crate::modules::is_on(&settings.modules, "actions");
     let auth_enabled = crate::modules::is_on(&settings.modules, "auth");
-    let source_actions = || async { tokio::fs::read_to_string(sources.join("actions.json")).await.unwrap_or_else(|_| r#"{"version":1,"actions":{}}"#.to_owned()) };
-    let source_schema = || async { tokio::fs::read_to_string(sources.join("schema.sql")).await.unwrap_or_default() };
-    let source_transforms = || async { optional_text(&sources.join("schema-transforms.json")).await };
-    let actions = if candidate_sources || rebuilt || (released.is_none() && stored.is_none()) {
-        source_actions().await
-    } else if let Some(snapshot) = released.as_ref() {
-        snapshot.actions.clone()
-    } else if let Some(record) = stored.as_ref() {
-        record.actions.clone()
-    } else { source_actions().await };
+    let published_actions = if read_candidate_sources { None } else {
+        released.as_ref().map(|snapshot| &snapshot.actions).or_else(|| stored.as_ref().map(|record| &record.actions))
+    };
+    let actions = match published_actions {
+        Some(actions) => actions.clone(),
+        None => tokio::fs::read_to_string(sources.join("actions.json")).await.unwrap_or_else(|_| r#"{"version":1,"actions":{}}"#.to_owned()),
+    };
     let program = crate::action_shape::read(&actions)?;
     crate::artifact::check_page_files(&program, &dist).map_err(|refusal| anyhow::Error::msg(refusal.message))?;
     let schema = if !actions_enabled {
         String::new()
-    } else if candidate_sources || rebuilt || (released.is_none() && stored.is_none()) {
-        source_schema().await
+    } else if read_candidate_sources {
+        tokio::fs::read_to_string(sources.join("schema.sql")).await.unwrap_or_default()
     } else if let Some(snapshot) = released.as_ref() {
         snapshot.schema_sql.clone()
     } else {
         crate::sources::database_schema(root, id)?
     };
-    let fresh_sources = released.is_none() && stored.is_none();
-    let schema_transforms = if candidate_sources || rebuilt || fresh_sources {
-        source_transforms().await?
+    let schema_transforms = if read_candidate_sources {
+        optional_text(&sources.join("schema-transforms.json")).await?
     } else {
         released.as_ref().and_then(|snapshot| snapshot.schema_transforms.clone())
     };
-    let mut manifest = if candidate_sources || rebuilt { settings.manifest.clone() } else { released.as_ref().map(|snapshot| snapshot.manifest.clone()).unwrap_or_else(|| settings.manifest.clone()) };
-    manifest = crate::sources::manifest_without_runtime(&manifest);
-    if candidate_sources || rebuilt || fresh_sources {
+    let mut manifest = crate::sources::manifest_without_runtime(
+        published_settings.map_or(&settings.manifest, |snapshot| &snapshot.manifest),
+    );
+    if read_candidate_sources {
         let source = optional_text(&sources.join(crate::app_data::search::FILE)).await?;
         crate::app_data::search::pin(&mut manifest, source.as_deref())?;
     }
-    let intake_source = if candidate_sources || rebuilt || fresh_sources {
+    let intake_source = if read_candidate_sources {
         let source = optional_text(&sources.join(crate::file_intake::DECLARATION_FILE)).await?;
         crate::file_intake::pin_declaration(&mut manifest, source.as_deref())?;
         source
     } else {
         None
     };
-    let ftps_source = if candidate_sources || rebuilt || fresh_sources {
+    let ftps_source = if read_candidate_sources {
         let source = optional_text(&sources.join(crate::ftps_declaration::DECLARATION_FILE)).await?;
         crate::ftps_declaration::pin_declaration(&mut manifest, source.as_deref())?;
         source
     } else {
         None
     };
-    let destinations_source = if candidate_sources || rebuilt || fresh_sources {
+    let destinations_source = if read_candidate_sources {
         let source = optional_text(&sources.join(crate::files::DECLARATION_FILE)).await?;
         if source.is_some() {
             crate::files::require_destination_modules(&settings.modules)?;
@@ -144,19 +142,17 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     } else {
         None
     };
-    let visibility = if candidate_sources || rebuilt { settings.visibility.as_str() } else { released.as_ref().map(|snapshot| snapshot.visibility.as_str()).unwrap_or(&settings.visibility) };
+    let visibility = published_settings.map_or(&settings.visibility, |snapshot| &snapshot.visibility);
     if let Some(object) = manifest.as_object_mut() {
         object.insert("visibility".into(), Value::String(visibility.to_owned()));
     }
-    let applied_name = released.as_ref().map(|snapshot| snapshot.name.as_str()).or_else(|| stored.as_ref().map(|_| settings.name.as_str())).unwrap_or(&settings.name);
-    let applied_slug = released.as_ref().map(|snapshot| snapshot.slug.as_str()).or_else(|| stored.as_ref().map(|_| settings.slug.as_str())).unwrap_or(&settings.slug);
     let input = DeployInput {
         project: ProjectInput {
             id: id.to_owned(),
-        name: if candidate_sources || rebuilt { settings.name.clone() } else { applied_name.to_owned() },
-        slug: if candidate_sources || rebuilt { settings.slug.clone() } else { applied_slug.to_owned() },
+            name: published_settings.map_or(&settings.name, |snapshot| &snapshot.name).clone(),
+            slug: published_settings.map_or(&settings.slug, |snapshot| &snapshot.slug).clone(),
             files: {
-            let mut files = HashMap::new();
+                let mut files = HashMap::new();
                 files.insert("actions.json".to_owned(), actions.clone());
                 files.insert("schema.sql".to_owned(), schema.clone());
                 if let Some(document) = &schema_transforms { files.insert("schema-transforms.json".to_owned(), document.clone()); }
@@ -164,7 +160,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
                 if let Some(source) = intake_source { files.insert(crate::file_intake::DECLARATION_FILE.to_owned(), source); }
                 if let Some(source) = ftps_source { files.insert(crate::ftps_declaration::DECLARATION_FILE.to_owned(), source); }
                 if let Some(source) = destinations_source { files.insert(crate::files::DECLARATION_FILE.to_owned(), source); }
-                if candidate_sources || rebuilt || fresh_sources {
+                if read_candidate_sources {
                     let function_source = optional_text(&sources.join("functions.json")).await?;
                     let cron_source = optional_text(&sources.join("crons.json")).await?;
                     if let Some(declared) = crate::functions::read_sources(function_source.as_deref(), cron_source.as_deref())? {
@@ -194,7 +190,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         contact_email: settings.contact_email.clone().or_else(|| released.as_ref().and_then(|snapshot| snapshot.contact_email.clone())),
         schema_confirmation: None,
     };
-    if candidate_sources || rebuilt || fresh_sources { runtime::validate_release(state, &input, None).await?; }
+    if read_candidate_sources { runtime::validate_release(state, &input, None).await?; }
     else { crate::deployments::validate_published_release(state, &input, None).await?; }
     let search = crate::app_data::search::Search::from_manifest(&input.project.manifest, crate::modules::is_on(&settings.modules, "search"))?;
     let target_schema = || schema_change::TargetSchema {
@@ -234,9 +230,9 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
             (hostname, now_ms(), Some(taking))
         }
     };
-    let unchanged = !rebuilt && !candidate_sources;
+    let unchanged = !use_candidate_settings;
     let released_at = if unchanged { released.as_ref().and_then(|snapshot| snapshot.released_at).or_else(|| stored.as_ref().and_then(|record| record.released_at)).or_else(|| existing.as_ref().map(|current| current.released_at)).unwrap_or_else(now_ms) } else { now_ms() };
-    let source_digest = if candidate_sources || rebuilt || fresh_sources { Some(crate::sources::digest_folder(&sources).await?) } else { released.as_ref().and_then(|snapshot| snapshot.source_digest.clone()).or_else(|| stored.as_ref().and_then(|record| record.source_digest.clone())).or_else(|| existing.as_ref().and_then(|current| current.source_digest.clone())) };
+    let source_digest = if read_candidate_sources { Some(crate::sources::digest_folder(&sources).await?) } else { released.as_ref().and_then(|snapshot| snapshot.source_digest.clone()).or_else(|| stored.as_ref().and_then(|record| record.source_digest.clone())).or_else(|| existing.as_ref().and_then(|current| current.source_digest.clone())) };
     let revision_digest = crate::functions::revision_digest(&dist_digest, server.as_ref());
     let artifact_version = if unchanged { stored.as_ref().map(|record| record.artifact_version.clone()).or_else(|| existing.as_ref().map(|current| current.artifact_version.clone())).unwrap_or_else(|| format!("v{}", &revision_digest[..32])) } else { format!("v{}", &revision_digest[..32]) };
     let policy = settings.signup_policy.clone();
@@ -249,7 +245,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     };
     if auth_enabled { open_auth(state, &deployment)?; }
     if rebuilt { persist_release(state, &deployment, &dist_digest, &settings.directories, &settings.source_encodings, schema_transforms.as_deref(), None).await?; }
-    else if candidate_sources || fresh_sources { crate::persist_folder_snapshot_with_transforms(state, &deployment, &dist_digest, schema_transforms.as_deref()).await?; }
+    else if read_candidate_sources { crate::persist_folder_snapshot_with_transforms(state, &deployment, &dist_digest, schema_transforms.as_deref()).await?; }
     else { crate::persist_folder_snapshot(state, &deployment, &dist_digest).await?; }
     let mut deployments = state.deployments.write().await;
     deployments.retain(|_, served| served.id != id);
