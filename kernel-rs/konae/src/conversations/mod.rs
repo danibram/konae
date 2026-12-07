@@ -324,6 +324,21 @@ fn decode_stored_json(payload: String, column: usize) -> rusqlite::Result<Box<Ra
     })
 }
 
+const CONVERSATION_FIELDS: &str = "id,format_version,pi_version,registry_version,title,created_at,updated_at,last_seq,current_generation";
+
+fn current_conversation_row<T>(
+    db: &Connection, owner: &str, project: &str, id: &str, fields: &str,
+    read: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    db.query_row(&format!("SELECT {fields} FROM conversations WHERE id=?1 AND owner=?2 AND project=?3
+        AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0"),
+        params![id, owner, project], read)
+}
+
+fn unavailable_conversation(_: rusqlite::Error) -> Response {
+    fail(StatusCode::NOT_FOUND, "Conversation is not available.")
+}
+
 fn conversation_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({"id":r.get::<_,String>(0)?,"formatVersion":r.get::<_,i64>(1)?,"piVersion":r.get::<_,String>(2)?,"registryVersion":r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"createdAt":r.get::<_,i64>(5)?,"updatedAt":r.get::<_,i64>(6)?,"lastSeq":r.get::<_,i64>(7)?,"generation":r.get::<_,i64>(8)?}))
 }
@@ -356,7 +371,7 @@ async fn list(
     }
     let before = page.before.unwrap_or(MAX_SAFE_INTEGER);
     let items = query_rows(&db,
-        "SELECT id,format_version,pi_version,registry_version,title,created_at,updated_at,last_seq,current_generation FROM conversations WHERE owner=?1 AND project=?2 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?1 AND project=?2) AND deleted=0 AND (updated_at<?3 OR (updated_at=?3 AND id<?4)) ORDER BY updated_at DESC,id DESC LIMIT ?5",
+        &format!("SELECT {CONVERSATION_FIELDS} FROM conversations WHERE owner=?1 AND project=?2 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?1 AND project=?2) AND deleted=0 AND (updated_at<?3 OR (updated_at=?3 AND id<?4)) ORDER BY updated_at DESC,id DESC LIMIT ?5"),
         params![owner, project, before, page.before_id.unwrap_or_default(), limit as i64],
         conversation_json,
     ).map_err(internal)?;
@@ -424,11 +439,9 @@ async fn create(
 async fn read(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, db }: OwnerProject,
-) -> Response {
-    match db.query_row("SELECT id,format_version,pi_version,registry_version,title,created_at,updated_at,last_seq,current_generation FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],conversation_json) {
-        Ok(value) => json_response(value),
-        Err(_) => fail(StatusCode::NOT_FOUND, "Conversation is not available."),
-    }
+) -> Result<Response, Response> {
+    current_conversation_row(&db, &owner, &project, &conversation, CONVERSATION_FIELDS, conversation_json)
+        .map(json_response).map_err(unavailable_conversation)
 }
 
 #[derive(Deserialize)]
@@ -447,10 +460,8 @@ async fn claim(
         request, 4096, "Claim request exceeds 4 KiB.", "Invalid generation claim.",
     ).await?;
     let tx = begin_write(&mut db)?;
-    let current:Option<(i64,i64,String,String)>=tx.query_row("SELECT current_generation,format_version,pi_version,registry_version FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().unwrap_or(None);
-    let Some((_current, format, pi, registry)) = current else {
-        return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
-    };
+    let (_current, format, pi, registry): (i64,i64,String,String) =
+        current_conversation_row(&tx, &owner, &project, &conversation, "current_generation,format_version,pi_version,registry_version", |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(unavailable_conversation)?;
     if format != SUPPORTED_FORMAT
         || pi != SUPPORTED_PI_VERSION
         || registry != RESUMABLE_REGISTRY_VERSION
@@ -742,10 +753,8 @@ async fn commit(
     }
     let wire_hash = hex::encode(Sha256::digest(&bytes));
     let tx = begin_write(&mut db)?;
-    let current:Option<(i64,i64)>=tx.query_row("SELECT last_seq,current_generation FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
-    let Some((last_seq, generation)) = current else {
-        return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
-    };
+    let (last_seq, generation): (i64,i64) =
+        current_conversation_row(&tx, &owner, &project, &conversation, "last_seq,current_generation", |r|Ok((r.get(0)?,r.get(1)?))).map_err(unavailable_conversation)?;
     let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases WHERE conversation=?1 AND owner=?2 AND project=?3 AND generation=?4 AND expires_at>?5)",params![conversation,owner,project,input.generation,now_ms()],|r|r.get(0)).unwrap_or(false);
     if !live || generation != input.generation {
         return Err(fail(
@@ -1052,25 +1061,11 @@ async fn records(
     Ok(json_response(json!({"items":rows,"nextCursor":next})))
 }
 
-fn conversation_available(db: &Connection, owner: &str, project: &str, conversation: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0)",
-        params![conversation, owner, project],
-        |r| r.get::<_, bool>(0),
-    )
-}
-
-fn require_conversation(
-    db: &Connection,
-    owner: &str,
-    project: &str,
-    conversation: &str,
-) -> Result<(), Response> {
-    match conversation_available(db, owner, project, conversation) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(fail(StatusCode::NOT_FOUND, "Conversation is not available.")),
-        Err(error) => Err(internal(error)),
-    }
+fn require_conversation(db: &Connection, owner: &str, project: &str, conversation: &str) -> Result<(), Response> {
+    current_conversation_row(db, owner, project, conversation, "1", |_| Ok(())).map_err(|error| match error {
+        rusqlite::Error::QueryReturnedNoRows => unavailable_conversation(error),
+        _ => internal(error),
+    })
 }
 
 async fn details(
@@ -1370,7 +1365,7 @@ async fn put_blob(
         ));
     }
     let tx = begin_write(&mut db)?;
-    let current = conversation_available(&tx, &owner, &project, &conversation).unwrap_or(false);
+    let current = current_conversation_row(&tx, &owner, &project, &conversation, "1", |_| Ok(())).is_ok();
     if !current {
         return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
     }
@@ -1435,10 +1430,8 @@ async fn download(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, db }: OwnerProject,
 ) -> Result<Response, Response> {
-    let record:Option<(i64,String,String,String,String)>=db.query_row("SELECT format_version,pi_version,registry_version,title,project FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().unwrap_or(None);
-    let Some((format, pi, registry, title, project_id)) = record else {
-        return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
-    };
+    let (format, pi, registry, title, project_id): (i64,String,String,String,String) =
+        current_conversation_row(&db, &owner, &project, &conversation, "format_version,pi_version,registry_version,title,project", |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).map_err(unavailable_conversation)?;
     let records = query_rows(&db, "SELECT payload FROM conversation_records WHERE conversation=?1 ORDER BY seq,ordinal", [&conversation], |row| decode_stored_json(row.get(0)?, 0)).map_err(internal)?;
     let checkpoints = query_rows(&db, "SELECT checkpoint_id,seq,payload,created_at FROM conversation_checkpoints WHERE conversation=?1 ORDER BY seq,checkpoint_id", [&conversation], |r| {
         let payload = decode_stored_json(r.get(2)?, 0)?;
