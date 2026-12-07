@@ -44,7 +44,7 @@ struct CachedIndex {
     files: HashMap<String, Value>,
     bytes: usize,
     #[cfg(test)]
-    hits: usize,
+    hits: std::cell::Cell<usize>,
 }
 
 #[derive(Default)]
@@ -73,10 +73,10 @@ fn cache() -> std::sync::MutexGuard<'static, IndexCache> {
 fn cached_file(path: &Path, version: IndexVersion, id: &str) -> Option<Option<Value>> {
     let mut cache = cache();
     let position = cache.entries.iter().position(|(key, entry)| key == path && entry.version == version)?;
-    let (key, mut entry) = cache.entries.remove(position)?;
+    let (key, entry) = cache.entries.remove(position)?;
     let result = entry.files.get(id).cloned();
     #[cfg(test)]
-    { entry.hits += 1; }
+    entry.hits.set(entry.hits.get() + 1);
     cache.entries.push_back((key, entry));
     Some(result)
 }
@@ -85,7 +85,7 @@ fn cache_index(path: &Path, version: IndexVersion, files: HashMap<String, Value>
     let mut cache = cache();
     cache.retain(|entry| entry != path);
     cache.bytes = cache.bytes.saturating_add(bytes);
-    cache.entries.push_back((path.to_owned(), CachedIndex { version, files, bytes, #[cfg(test)] hits: 0 }));
+    cache.entries.push_back((path.to_owned(), CachedIndex { version, files, bytes, #[cfg(test)] hits: Default::default() }));
     while cache.entries.len() > INDEX_CACHE_ENTRIES || cache.bytes > INDEX_CACHE_BYTES {
         let Some((_, entry)) = cache.entries.pop_front() else { break };
         cache.bytes = cache.bytes.saturating_sub(entry.bytes);
@@ -178,7 +178,7 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
 
 #[cfg(test)]
 fn cached_hits(path: &Path) -> usize {
-    cache().entries.iter().find(|(key, _)| key == path).map_or(0, |(_, entry)| entry.hits)
+    cache().entries.iter().find(|(key, _)| key == path).map_or(0, |(_, entry)| entry.hits.get())
 }
 
 pub(super) async fn read_file_index(directory: &Path) -> Result<Vec<Value>, Response> {
