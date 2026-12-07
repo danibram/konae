@@ -706,39 +706,19 @@ async fn capture_files(
 }
 
 fn source_digest_sync(source: &Path) -> Result<String> {
-    let mut entries = Vec::<(String, Vec<u8>)>::new();
-    if !source.is_dir() {
-        anyhow::bail!("Restored app sources are missing.");
-    }
-    let mut pending = vec![source.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') || name == "node_modules" {
-                continue;
-            }
-            let kind = entry.file_type()?;
-            ensure!(
-                !kind.is_symlink(),
-                "Restored app sources contain a symbolic link."
-            );
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if kind.is_file() {
-                let relative = entry
-                    .path()
-                    .strip_prefix(source)?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                entries.push((relative, fs::read(entry.path())?));
-            }
-        }
-    }
+    ensure!(source.is_dir(), "Restored app sources are missing.");
+    let mut entries = Vec::new();
+    visit_restored_files(
+        source,
+        |name| crate::sources::source_entry(&name.to_string_lossy()),
+        "Restored app sources contain a symbolic link.",
+        |relative, path| {
+            entries.push((relative, fs::read(path)?));
+            Ok(())
+        },
+    )?;
     Ok(crate::sources::digest(
-        entries
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+        entries.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
     ))
 }
 
@@ -780,25 +760,29 @@ fn validate_package_files(root: &Path, app_id: &str, package: &AppCutPackage) ->
 
 fn app_files(root: &Path) -> Result<Vec<String>> {
     let mut output = Vec::new();
-    let mut pending = vec![(root.to_path_buf(), PathBuf::new())];
-    while let Some((directory, relative)) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            ensure!(
-                !kind.is_symlink(),
-                "Restored app folder contains a symbolic link."
-            );
-            let path = relative.join(entry.file_name());
-            if kind.is_dir() {
-                pending.push((entry.path(), path));
-            } else if kind.is_file() {
-                output.push(path.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
+    visit_restored_files(root, |_| true, "Restored app folder contains a symbolic link.", |relative, _| {
+        output.push(relative);
+        Ok(())
+    })?;
     output.sort();
     Ok(output)
+}
+
+fn visit_restored_files(
+    root: &Path,
+    include: impl Fn(&std::ffi::OsStr) -> bool,
+    symlink_message: &str,
+    mut visit: impl FnMut(String, PathBuf) -> Result<()>,
+) -> Result<()> {
+    crate::app_folders::tree::visit_entries(root, include, |entry, kind| {
+        ensure!(!kind.is_symlink(), "{symlink_message}");
+        if kind.is_file() {
+            let path = entry.path();
+            let relative = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            visit(relative, path)?;
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn verify_file_owners_against_identity(root: &Path, app_id: &str) -> Result<()> {
@@ -1014,6 +998,33 @@ mod tests {
     use super::*;
     use konae_backup::database_log::AppCutFile;
     use std::collections::HashMap;
+
+    #[cfg(unix)]
+    #[test]
+    fn restored_sources_filter_excluded_entries_before_checking_links() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let scratch = TemporaryDirectory::create(&std::env::temp_dir(), "konae-restored-sources-")?;
+        let root = &scratch.0;
+        fs::write(root.join("index.html"), b"home")?;
+        symlink("index.html", root.join(".ignored"))?;
+
+        assert_eq!(
+            source_digest_sync(root)?,
+            crate::sources::digest([("index.html", b"home".as_slice())])
+        );
+        assert_eq!(
+            app_files(root).unwrap_err().to_string(),
+            "Restored app folder contains a symbolic link."
+        );
+
+        symlink("index.html", root.join("visible-link"))?;
+        assert_eq!(
+            source_digest_sync(root).unwrap_err().to_string(),
+            "Restored app sources contain a symbolic link."
+        );
+        Ok(())
+    }
 
     #[test]
     fn validates_and_installs_a_synthetic_restored_cut() -> Result<()> {
