@@ -556,16 +556,20 @@ async fn app_recover(State(state): State<AppState>, request: Request) -> Respons
     recover_app(&state, &deployment, &input.email, client).await.map(|()| link_sent()).map_err(auth_error).into_response()
 }
 
-pub fn html_page(body: impl Into<Body>) -> Response {
-    let mut response = (
+pub(super) fn account_link_page(body: impl Into<Body>) -> Response {
+    (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
-        Into::<Body>::into(body),
+        body.into(),
     )
-        .into_response();
+        .into_response()
+}
+
+pub fn html_page(body: impl Into<Body>) -> Response {
+    let mut response = account_link_page(body);
     response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     response
 }
