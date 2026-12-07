@@ -97,9 +97,14 @@ fn default_max_upload_bytes() -> u64 {
 
 #[derive(Clone)]
 struct BoundUser {
-    legacy: Option<Arc<Credential>>,
-    managed: Option<credentials::Credential>,
+    binding: UserBinding,
     deployment: Arc<Deployment>,
+}
+
+#[derive(Clone)]
+enum UserBinding {
+    Legacy(Arc<Credential>),
+    Managed(credentials::Credential),
 }
 
 pub(crate) struct LegacyIntakeBinding<'a> {
@@ -114,37 +119,24 @@ impl<'a> LegacyIntakeBinding<'a> {
 }
 
 impl BoundUser {
-    fn legacy_intake_binding(&self) -> Option<LegacyIntakeBinding<'_>> {
-        self.legacy.as_ref().map(|credential| LegacyIntakeBinding {
-            deployment: &self.deployment,
-            source_id: &credential.source_id,
-        })
+    fn managed(&self) -> Option<&credentials::Credential> {
+        match &self.binding {
+            UserBinding::Managed(credential) => Some(credential),
+            UserBinding::Legacy(_) => None,
+        }
     }
 }
 
 impl fmt::Debug for BoundUser {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let username = match &self.binding {
+            UserBinding::Legacy(credential) => &credential.username,
+            UserBinding::Managed(credential) => &credential.username,
+        };
         f.debug_struct("BoundUser")
-            .field(
-                "username",
-                &self
-                    .legacy
-                    .as_ref()
-                    .map(|credential| credential.username.as_str())
-                    .or_else(|| {
-                        self.managed
-                            .as_ref()
-                            .map(|credential| credential.username.as_str())
-                    }),
-            )
+            .field("username", &Some(username))
             .field("app_id", &self.deployment.id)
-            .field(
-                "destination",
-                &self
-                    .managed
-                    .as_ref()
-                    .map(|credential| credential.destination.as_str()),
-            )
+            .field("destination", &self.managed().map(|credential| &credential.destination))
             .finish()
     }
 }
@@ -267,8 +259,7 @@ impl Backend for BackendState {
     }
 
     fn user_requires_tls(&self, user: &Self::User) -> bool {
-        user.managed
-            .as_ref()
+        user.managed()
             .and_then(|credential| {
                 crate::ftps_declaration::published_destination(
                     &user.deployment,
@@ -302,8 +293,7 @@ impl Backend for BackendState {
             ensure_declared_source(&deployment, &credential.source_id)
                 .map_err(|_| LoginError::Unavailable)?;
             return Ok(BoundUser {
-                legacy: Some(credential.clone()),
-                managed: None,
+                binding: UserBinding::Legacy(credential.clone()),
                 deployment: Arc::new(deployment),
             });
         }
@@ -341,8 +331,7 @@ impl Backend for BackendState {
             }
         }
         Ok(BoundUser {
-            legacy: None,
-            managed: Some(managed),
+            binding: UserBinding::Managed(managed),
             deployment: Arc::new(deployment),
         })
     }
@@ -387,10 +376,7 @@ impl Backend for BackendState {
             .app_recovery
             .ensure_available(&user.deployment.id)
             .map_err(|error| FsError::Local(format!("FTPS app is unavailable: {error:#}")))?;
-        if let Some(credential) = user
-            .managed
-            .as_ref()
-            .filter(|credential| credential.kind == "member")
+        if let Some(credential) = user.managed().filter(|credential| credential.kind == "member")
         {
             let upload_id = credential
                 .upload_id
@@ -415,132 +401,130 @@ impl Backend for BackendState {
             }
         }
         let (staged, bytes) = stage(data, &self.staging, self.max_upload_bytes).await?;
-        if let Some(binding) = user.legacy_intake_binding() {
-            crate::file_intake::accept_legacy_ftps_staged(
+        let credential = match &user.binding {
+            UserBinding::Managed(credential) => credential,
+            UserBinding::Legacy(credential) => {
+                crate::file_intake::accept_legacy_ftps_staged(
+                    &self.state,
+                    LegacyIntakeBinding { deployment: &user.deployment, source_id: &credential.source_id },
+                    staged.path(),
+                    &relative_path,
+                )
+                .await
+                .map_err(|error| {
+                    FsError::Local(format!("Intake did not accept the upload: {error:#}"))
+                })?;
+                return Ok(bytes);
+            }
+        };
+        let declaration = crate::ftps_declaration::published_destination(
+            &user.deployment,
+            &credential.destination,
+        )
+        .ok_or_else(|| FsError::PermissionDenied)?;
+        if credential.kind != declaration.kind.as_str() {
+            return Err(FsError::PermissionDenied);
+        }
+        let relative_path = destination_path(declaration.folder.as_deref(), &relative_path)?;
+        let upload_id = credential
+            .upload_id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let root = self.state.data_root.clone();
+        let app_id = user.deployment.id.clone();
+        let owner_id = credential.user_id.clone();
+        let Some(reservation) = credentials::reserve_upload(&root, credential, &upload_id)
+            .map_err(|error| FsError::Local(format!("Could not reserve FTPS upload: {error:#}")))?
+        else {
+            return Err(FsError::PermissionDenied);
+        };
+        let auth_credential = credential.clone();
+        let auth_upload = upload_id.clone();
+        let auth_state = self.state.clone();
+        let auth_deployment = user.deployment.clone();
+        let kind = declaration.kind;
+        let authorize = move || -> Result<()> {
+            ensure!(
+                credentials::authorized(&root, &app_id, &auth_credential, &auth_upload)?,
+                "FTPS credential was revoked or rotated."
+            );
+            ensure!(
+                crate::maintenance::pause(&auth_state.data_root, &app_id).is_none(),
+                "FTPS uploads are paused while the app is in maintenance."
+            );
+            let current = auth_state
+                .deployments
+                .try_read()
+                .ok()
+                .and_then(|deployments| {
+                    deployments
+                        .values()
+                        .find(|current| {
+                            current.id == app_id
+                                && current.project_id == auth_deployment.project_id
+                        })
+                        .cloned()
+                })
+                .context("FTPS upload Deployment is no longer active.")?;
+            ensure!(
+                current.artifact_version == auth_deployment.artifact_version,
+                "FTPS upload Deployment changed during the transfer."
+            );
+            let current_destination =
+                crate::ftps_declaration::published_destination(&current, &auth_credential.destination)
+                    .context("FTPS destination is no longer published.")?;
+            ensure!(
+                current_destination.folder == declaration.folder,
+                "FTPS destination folder changed during the transfer."
+            );
+            ensure!(
+                current_destination.transport == declaration.transport,
+                "FTPS destination transport changed during the transfer."
+            );
+            ensure!(
+                current_destination.kind == kind,
+                "FTPS destination kind changed during the transfer."
+            );
+            if let Some(owner_id) = auth_credential.user_id.as_deref() {
+                ensure!(
+                    crate::modules::is_on(&current.modules, "files"),
+                    "The Files module is off."
+                );
+                ensure!(
+                    crate::accounts::app_store(&auth_state, &current)?.is_active(owner_id)?,
+                    "Only an active app account can upload FTPS files."
+                );
+            }
+            Ok(())
+        };
+        let accepted = match kind {
+            DestinationKind::Member => crate::files::accept_ftps_staged(
                 &self.state,
-                binding,
-                staged.path(),
+                &user.deployment,
+                &upload_id,
+                owner_id.as_deref().unwrap_or_default(),
                 &relative_path,
+                staged.path(),
+                authorize,
             )
             .await
-            .map_err(|error| {
-                FsError::Local(format!("Intake did not accept the upload: {error:#}"))
-            })?;
-        } else if let Some(credential) = &user.managed {
-            let declaration = crate::ftps_declaration::published_destination(
+            .map(|_| ()),
+            DestinationKind::Device => crate::file_intake::accept_ftps_staged(
+                &self.state,
                 &user.deployment,
                 &credential.destination,
+                staged.path(),
+                &relative_path,
+                &upload_id,
+                authorize,
             )
-            .ok_or_else(|| FsError::PermissionDenied)?;
-            if credential.kind != declaration.kind.as_str() {
-                return Err(FsError::PermissionDenied);
-            }
-            let relative_path = destination_path(declaration.folder.as_deref(), &relative_path)?;
-            let upload_id = credential
-                .upload_id
-                .clone()
-                .unwrap_or_else(|| Uuid::new_v4().to_string());
-            let root = self.state.data_root.clone();
-            let app_id = user.deployment.id.clone();
-            let owner_id = credential.user_id.clone();
-            let Some(reservation) = credentials::reserve_upload(&root, credential, &upload_id)
-                .map_err(|error| FsError::Local(format!("Could not reserve FTPS upload: {error:#}")))?
-            else {
-                return Err(FsError::PermissionDenied);
-            };
-            let auth_root = root;
-            let auth_app = app_id;
-            let auth_credential = credential.clone();
-            let auth_upload = upload_id.clone();
-            let auth_state = self.state.clone();
-            let auth_deployment = user.deployment.clone();
-            let auth_destination = credential.destination.clone();
-            let auth_kind = declaration.kind;
-            let auth_folder = declaration.folder.clone();
-            let auth_transport = declaration.transport;
-            let authorize = move || -> Result<()> {
-                ensure!(
-                    credentials::authorized(&auth_root, &auth_app, &auth_credential, &auth_upload)?,
-                    "FTPS credential was revoked or rotated."
-                );
-                ensure!(
-                    crate::maintenance::pause(&auth_state.data_root, &auth_app).is_none(),
-                    "FTPS uploads are paused while the app is in maintenance."
-                );
-                let current = auth_state
-                    .deployments
-                    .try_read()
-                    .ok()
-                    .and_then(|deployments| {
-                        deployments
-                            .values()
-                            .find(|current| {
-                                current.id == auth_app
-                                    && current.project_id == auth_deployment.project_id
-                            })
-                            .cloned()
-                    })
-                    .context("FTPS upload Deployment is no longer active.")?;
-                ensure!(
-                    current.artifact_version == auth_deployment.artifact_version,
-                    "FTPS upload Deployment changed during the transfer."
-                );
-                let current_destination =
-                    crate::ftps_declaration::published_destination(&current, &auth_destination)
-                        .context("FTPS destination is no longer published.")?;
-                ensure!(
-                    current_destination.folder == auth_folder,
-                    "FTPS destination folder changed during the transfer."
-                );
-                ensure!(
-                    current_destination.transport == auth_transport,
-                    "FTPS destination transport changed during the transfer."
-                );
-                ensure!(
-                    current_destination.kind == auth_kind,
-                    "FTPS destination kind changed during the transfer."
-                );
-                if let Some(owner_id) = auth_credential.user_id.as_deref() {
-                    ensure!(
-                        crate::modules::is_on(&current.modules, "files"),
-                        "The Files module is off."
-                    );
-                    ensure!(
-                        crate::accounts::app_store(&auth_state, &current)?.is_active(owner_id)?,
-                        "Only an active app account can upload FTPS files."
-                    );
-                }
-                Ok(())
-            };
-            let accepted = match declaration.kind {
-                DestinationKind::Member => crate::files::accept_ftps_staged(
-                    &self.state,
-                    &user.deployment,
-                    &upload_id,
-                    owner_id.as_deref().unwrap_or_default(),
-                    &relative_path,
-                    staged.path(),
-                    authorize,
-                )
-                .await
-                .map(|_| ()),
-                DestinationKind::Device => crate::file_intake::accept_ftps_staged(
-                    &self.state,
-                    &user.deployment,
-                    &credential.destination,
-                    staged.path(),
-                    &relative_path,
-                    &upload_id,
-                    authorize,
-                )
-                .await
-                .map(|_| ()),
-            };
-            reservation.finish(accepted.is_ok());
-            accepted.map_err(|error| {
-                FsError::Local(format!("FTPS destination refused the upload: {error:#}"))
-            })?;
-        }
+            .await
+            .map(|_| ()),
+        };
+        reservation.finish(accepted.is_ok());
+        accepted.map_err(|error| {
+            FsError::Local(format!("FTPS destination refused the upload: {error:#}"))
+        })?;
         Ok(bytes)
     }
 
@@ -912,10 +896,7 @@ pub fn configured_status(data_root: &Path) -> Result<serde_json::Value> {
     if !path.exists() {
         return Ok(serde_json::json!({"enabled": false}));
     }
-    ensure_settings_private(&path)?;
-    let bytes = std::fs::read(&path)?;
-    let settings: Settings = serde_json::from_slice(&bytes)?;
-    validate(&settings)?;
+    let settings = read_settings(&path)?;
     Ok(serde_json::json!({
         "enabled": true,
         "tlsAvailable": load_tls(data_root, &settings)?.is_some(),
@@ -936,12 +917,17 @@ struct CredentialEndpoint {
     plain_ftp_available: bool,
 }
 
+fn read_settings(path: &Path) -> Result<Settings> {
+    ensure_settings_private(path)?;
+    let settings = serde_json::from_slice(&std::fs::read(path)?)?;
+    validate(&settings)?;
+    Ok(settings)
+}
+
 fn endpoint_for_credentials(data_root: &Path) -> Result<CredentialEndpoint> {
     let path = data_root.join(SETTINGS_FILE);
     ensure!(path.is_file(), "FTPS listener is not configured.");
-    ensure_settings_private(&path)?;
-    let settings: Settings = serde_json::from_slice(&std::fs::read(path)?)?;
-    validate(&settings)?;
+    let settings = read_settings(&path)?;
     let bound = settings
         .bind
         .parse::<std::net::SocketAddr>()
