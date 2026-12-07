@@ -557,31 +557,29 @@ impl AuthService {
         }
         let token_hash = hash_token(token);
         let now = now_seconds();
-        let mut connection = self.connection()?;
-        let transaction = immediate(&mut connection)?;
-        let PendingChallenge { user_id, email, state } =
-            self.pending_challenge(&transaction, purpose, &token_hash, now)?;
-        match (purpose, state.as_str()) {
-            (_, "suspended") => return Err(AuthError::AccountSuspended),
-            (Purpose::Invitation, "active") => return Err(AuthError::AccountExists),
-            (Purpose::Verification | Purpose::Invitation, "pending") | (Purpose::Recovery, "active") => {}
-            _ => return Err(AuthError::InvalidChallenge),
-        }
-        if purpose != Purpose::Recovery && !admits(&email) {
-            return Err(AuthError::SignupClosed);
-        }
-        consume_challenge(&transaction, &token_hash, now)?;
-        on_consumed(&transaction, &user_id, &token_hash)?;
-        transaction
-            .execute(
-                "UPDATE app_users SET password_hash = ?1, state = 'active',
-                   verified_at = COALESCE(verified_at, ?2)
-                 WHERE id = ?3",
-                params![password.hash, now, user_id],
-            )?;
-        let session = issue_session_after_challenge(&transaction, user_id, email)?;
-        transaction.commit()?;
-        Ok(session)
+        self.transaction(|transaction| {
+            let PendingChallenge { user_id, email, state } =
+                self.pending_challenge(transaction, purpose, &token_hash, now)?;
+            match (purpose, state.as_str()) {
+                (_, "suspended") => return Err(AuthError::AccountSuspended),
+                (Purpose::Invitation, "active") => return Err(AuthError::AccountExists),
+                (Purpose::Verification | Purpose::Invitation, "pending") | (Purpose::Recovery, "active") => {}
+                _ => return Err(AuthError::InvalidChallenge),
+            }
+            if purpose != Purpose::Recovery && !admits(&email) {
+                return Err(AuthError::SignupClosed);
+            }
+            consume_challenge(transaction, &token_hash, now)?;
+            on_consumed(transaction, &user_id, &token_hash)?;
+            transaction
+                .execute(
+                    "UPDATE app_users SET password_hash = ?1, state = 'active',
+                       verified_at = COALESCE(verified_at, ?2)
+                     WHERE id = ?3",
+                    params![password.hash, now, user_id],
+                )?;
+            issue_session_after_challenge(transaction, user_id, email)
+        })
     }
 
     fn pending_challenge(
@@ -623,48 +621,46 @@ impl AuthService {
 
     pub fn suspend_with(&self, email: &str, record: impl FnOnce(&rusqlite::Transaction<'_>, &str) -> rusqlite::Result<()>) -> Result<String, AuthError> {
         let email = normalize_email(email)?;
-        let mut connection = self.connection()?;
-        let transaction = immediate(&mut connection)?;
-        let user_id: String = transaction
-            .query_row(
-                "SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE",
-                [&email],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(AuthError::InvalidCredentials)?;
-        transaction
-            .execute("UPDATE app_users SET state = 'suspended' WHERE id = ?1", [&user_id])?;
-        delete_user_sessions(&transaction, &user_id)?;
-        delete_pending_challenges(&transaction, &user_id)?;
-        record(&transaction, &user_id)?;
-        transaction.commit()?;
-        Ok(user_id)
+        self.transaction(|transaction| {
+            let user_id: String = transaction
+                .query_row(
+                    "SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE",
+                    [&email],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or(AuthError::InvalidCredentials)?;
+            transaction
+                .execute("UPDATE app_users SET state = 'suspended' WHERE id = ?1", [&user_id])?;
+            delete_user_sessions(transaction, &user_id)?;
+            delete_pending_challenges(transaction, &user_id)?;
+            record(transaction, &user_id)?;
+            Ok(user_id)
+        })
     }
 
     pub fn resume(&self, email: &str) -> Result<(String, String), AuthError> {
         let email = normalize_email(email)?;
-        let mut connection = self.connection()?;
-        let transaction = immediate(&mut connection)?;
-        let user_id: String = transaction
-            .query_row(
-                "SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE AND state = 'suspended'",
-                [&email],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(AuthError::InvalidCredentials)?;
-        transaction
-            .execute(
-                "UPDATE app_users SET state = CASE
-                   WHEN verified_at IS NOT NULL OR ?2 THEN 'active' ELSE 'pending' END
-                 WHERE id = ?1",
-                params![user_id, self.verification == Verification::Local],
-            )?;
-        let state: String = transaction
-            .query_row("SELECT state FROM app_users WHERE id = ?1", [&user_id], |row| row.get(0))?;
-        transaction.commit()?;
-        Ok((user_id, state))
+        self.transaction(|transaction| {
+            let user_id: String = transaction
+                .query_row(
+                    "SELECT id FROM app_users WHERE email = ?1 COLLATE NOCASE AND state = 'suspended'",
+                    [&email],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or(AuthError::InvalidCredentials)?;
+            transaction
+                .execute(
+                    "UPDATE app_users SET state = CASE
+                       WHEN verified_at IS NOT NULL OR ?2 THEN 'active' ELSE 'pending' END
+                     WHERE id = ?1",
+                    params![user_id, self.verification == Verification::Local],
+                )?;
+            let state: String = transaction
+                .query_row("SELECT state FROM app_users WHERE id = ?1", [&user_id], |row| row.get(0))?;
+            Ok((user_id, state))
+        })
     }
 
     pub fn sign_in_with_identity(
@@ -677,82 +673,81 @@ impl AuthService {
     ) -> Result<IdentitySignIn, AuthError> {
         let email = normalize_email(&identity.email)?;
         let now = now_seconds();
-        let mut connection = self.connection()?;
-        let transaction = immediate(&mut connection)?;
-        let outcome = match intent {
-            IdentityIntent::Invitation { token_hash } => {
-                let PendingChallenge { user_id, email: invited, state } =
-                    self.pending_challenge(&transaction, Purpose::Invitation, token_hash, now)?;
-                match state.as_str() {
-                    "suspended" => return Err(AuthError::AccountSuspended),
-                    "active" => return Err(AuthError::AccountExists),
-                    _ => {}
+        self.transaction(|transaction| {
+            let outcome = match intent {
+                IdentityIntent::Invitation { token_hash } => {
+                    let PendingChallenge { user_id, email: invited, state } =
+                        self.pending_challenge(transaction, Purpose::Invitation, token_hash, now)?;
+                    match state.as_str() {
+                        "suspended" => return Err(AuthError::AccountSuspended),
+                        "active" => return Err(AuthError::AccountExists),
+                        _ => {}
+                    }
+                    if !invited.eq_ignore_ascii_case(&email) {
+                        return Err(AuthError::InvitedEmailDiffers);
+                    }
+                    if !admits_invited(&invited) {
+                        return Err(AuthError::SignupClosed);
+                    }
+                    consume_challenge(transaction, token_hash, now)?;
+                    on_invitation(transaction, &user_id, token_hash)?;
+                    transaction
+                        .execute(
+                            "UPDATE app_users SET password_hash = CASE
+                               WHEN verified_at IS NULL OR password_hash = ?1 THEN ?2 ELSE password_hash END,
+                               state = 'active', verified_at = COALESCE(verified_at, ?3)
+                             WHERE id = ?4",
+                            params![NO_PASSWORD, unusable_password_hash()?, now, user_id],
+                        )?;
+                    let session = issue_session_after_challenge(transaction, user_id, invited)?;
+                    IdentitySignIn { session, outcome: IdentityOutcome::Created }
                 }
-                if !invited.eq_ignore_ascii_case(&email) {
-                    return Err(AuthError::InvitedEmailDiffers);
-                }
-                if !admits_invited(&invited) {
-                    return Err(AuthError::SignupClosed);
-                }
-                consume_challenge(&transaction, token_hash, now)?;
-                on_invitation(&transaction, &user_id, token_hash)?;
-                transaction
-                    .execute(
-                        "UPDATE app_users SET password_hash = CASE
-                           WHEN verified_at IS NULL OR password_hash = ?1 THEN ?2 ELSE password_hash END,
-                           state = 'active', verified_at = COALESCE(verified_at, ?3)
-                         WHERE id = ?4",
-                        params![NO_PASSWORD, unusable_password_hash()?, now, user_id],
-                    )?;
-                let session = issue_session_after_challenge(&transaction, user_id, invited)?;
-                IdentitySignIn { session, outcome: IdentityOutcome::Created }
-            }
-            IdentityIntent::SignIn => {
-                let existing: Option<(String, String, String, Option<i64>)> = transaction
-                    .query_row(
-                        "SELECT id, email, state, verified_at FROM app_users WHERE email = ?1 COLLATE NOCASE",
-                        [&email],
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-                    )
-                    .optional()?;
-                match existing {
-                    Some((user_id, account_email, state, verified_at)) => {
-                        match state.as_str() {
-                            "active" => {}
-                            "suspended" => return Err(AuthError::AccountSuspended),
-                            _ => return Err(AuthError::AccountPending),
+                IdentityIntent::SignIn => {
+                    let existing: Option<(String, String, String, Option<i64>)> = transaction
+                        .query_row(
+                            "SELECT id, email, state, verified_at FROM app_users WHERE email = ?1 COLLATE NOCASE",
+                            [&email],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                        )
+                        .optional()?;
+                    match existing {
+                        Some((user_id, account_email, state, verified_at)) => {
+                            match state.as_str() {
+                                "active" => {}
+                                "suspended" => return Err(AuthError::AccountSuspended),
+                                _ => return Err(AuthError::AccountPending),
+                            }
+                            if verified_at.is_none() {
+                                transaction
+                                    .execute(
+                                        "UPDATE app_users SET password_hash = ?1, verified_at = ?2 WHERE id = ?3",
+                                        params![unusable_password_hash()?, now, user_id],
+                                    )?;
+                                delete_user_sessions(transaction, &user_id)?;
+                                delete_pending_challenges(transaction, &user_id)?;
+                            }
+                            let session = issue_session(transaction, AuthUser { user_id, name: account_email, entered_by: None })?;
+                            IdentitySignIn { session, outcome: IdentityOutcome::SignedIn }
                         }
-                        if verified_at.is_none() {
+                        None => {
+                            if !admits_new(&email) {
+                                return Err(AuthError::SignupClosed);
+                            }
+                            let user_id = Uuid::new_v4().to_string();
                             transaction
                                 .execute(
-                                    "UPDATE app_users SET password_hash = ?1, verified_at = ?2 WHERE id = ?3",
-                                    params![unusable_password_hash()?, now, user_id],
+                                    "INSERT INTO app_users (id, email, password_hash, created_at, state, verified_at)
+                                     VALUES (?1, ?2, ?3, ?4, 'active', ?4)",
+                                    params![user_id, email, unusable_password_hash()?, now],
                                 )?;
-                            delete_user_sessions(&transaction, &user_id)?;
-                            delete_pending_challenges(&transaction, &user_id)?;
+                            let session = issue_session(transaction, AuthUser { user_id, name: email.clone(), entered_by: None })?;
+                            IdentitySignIn { session, outcome: IdentityOutcome::Created }
                         }
-                        let session = issue_session(&transaction, AuthUser { user_id, name: account_email, entered_by: None })?;
-                        IdentitySignIn { session, outcome: IdentityOutcome::SignedIn }
-                    }
-                    None => {
-                        if !admits_new(&email) {
-                            return Err(AuthError::SignupClosed);
-                        }
-                        let user_id = Uuid::new_v4().to_string();
-                        transaction
-                            .execute(
-                                "INSERT INTO app_users (id, email, password_hash, created_at, state, verified_at)
-                                 VALUES (?1, ?2, ?3, ?4, 'active', ?4)",
-                                params![user_id, email, unusable_password_hash()?, now],
-                            )?;
-                        let session = issue_session(&transaction, AuthUser { user_id, name: email.clone(), entered_by: None })?;
-                        IdentitySignIn { session, outcome: IdentityOutcome::Created }
                     }
                 }
-            }
-        };
-        transaction.commit()?;
-        Ok(outcome)
+            };
+            Ok(outcome)
+        })
     }
 
     pub fn transaction<T>(
