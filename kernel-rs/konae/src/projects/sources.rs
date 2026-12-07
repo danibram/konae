@@ -195,15 +195,13 @@ pub(crate) async fn read(
     let _guard = database_lock(state, &format!("project:{id}")).await;
     let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
     materialize(state, id).await?;
-    let revision: u64 = {
+    let revision = {
         let db = store(state)?;
         db.execute(
             "DELETE FROM source_read_requests WHERE expires<=?1",
             [now_ms()],
         )?;
-        db.query_row("SELECT sources FROM projects WHERE id=?1", [id], |r| {
-            r.get(0)
-        })?
+        super::catalog::sources_revision(&db, id)?
     };
     if a["metadataOnly"] == true {
         return match crate::sources::read_metadata(&state.data_root, id).await? {
@@ -285,10 +283,7 @@ pub(crate) async fn save(
     let _guard = database_lock(state, &format!("project:{id}")).await;
     let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
     mcp::owned_project(state, owner, id, "write")?;
-    let current: u64 =
-        store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [id], |r| {
-            r.get(0)
-        })?;
+    let current = super::catalog::sources_revision(&store(state)?, id)?;
     anyhow::ensure!(
         current == a["expectedRevision"].as_u64().unwrap(),
         "Source revision conflict. Reload the saved project before writing."

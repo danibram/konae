@@ -1124,7 +1124,7 @@ async fn admin_call(
                 anyhow::ensure!(existing == owner.id, "Project not found or access denied.");
                 let mut project = owned_project(state, owner, &id, "read")?.0;
                 if let Some(source) = initial_sources {
-                    let revision: u64 = store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [&id], |r| r.get(0))?;
+                    let revision = crate::projects::catalog::sources_revision(&store(state)?, &id)?;
                     let revision = if revision > 0 {
                         let saved = super::sources::read(&state.data_root, &id).await?;
                         anyhow::ensure!(saved.as_ref() == Some(&source), "This project already has saved sources. Reload before saving.");
@@ -1206,7 +1206,7 @@ async fn admin_call(
             let id = a["projectId"].as_str().unwrap();
             let (project, revision) = owned_project(state, owner, id, "read")?;
             let deployment = find_project_deployment(&*state.deployments.read().await, id);
-            let sources_revision: u64 = store(state)?.query_row("SELECT sources FROM projects WHERE id=?1", [id], |r| r.get(0))?;
+            let sources_revision = crate::projects::catalog::sources_revision(&store(state)?, id)?;
             Ok(json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"deployment":deployment}))
         }
         "project_sources_read" => crate::projects::sources::read(state, owner, principal, &a).await,
