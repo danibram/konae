@@ -65,15 +65,22 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
 {
   "result": {
     "browserSession": false,
+    "buildWorkerAvailable": false,
     "can": {
       "createTokens": false,
       "export_data": true,
       "manage_users": true,
+      "projectBuild": true,
+      "projectBuildCancel": true,
+      "projectBuildRead": true,
+      "projectBuildReview": true,
+      "projectDependenciesEdit": true,
       "publish": true,
       "read": true,
       "write": true
     },
     "displayName": null,
+    "managedBuilds": false,
     "ownerId": "<owner id>",
     "projectIds": [],
     "scopes": [
@@ -197,6 +204,7 @@ Saved a 24-hour MCP credential in .konae/credentials.json. Keep .konae out of Gi
     "login": "bun run konae -- login --dir <folder> --url <installation URL> reads KONAE_EMAIL and KONAE_PASSWORD, and asks for either one that is unset when it runs in a terminal. Add KONAE_INVITATION_CODE, the code the operator issued with konae owner-code-create, to create the account, or KONAE_SETUP_KEY for an installation's first owner. It saves a 24-hour token with read, write and publish, and the installation's address, in <folder>/.konae/credentials.json, which publish, pull, push, secret, domain, hostname, tool, export --with-data, and sql and events with --prod read. KONAE_MCP_TOKEN overrides that file. On a Kernel that verifies email, creating the account sends a link; on a Kernel on the same machine, --verify-from <data folder>/mailbox.jsonl answers it with KONAE_PASSWORD in the same run.",
     "oauth": "An MCP client with OAuth reads /.well-known/oauth-authorization-server, registers at /oauth/register, and sends the owner to /oauth/authorize with PKCE S256, resource <origin>/mcp and a scope of read, write, publish and manage_users. A client that redirects to http://127.0.0.1, localhost or [::1] gets a 24-hour token and may also ask for export_data; any other client gets a one-hour token without export_data. Under Clerk every token lasts one hour. There is no refresh token.",
     "permissions": {
+      "builds": "Starting or cancelling a build needs write or publish. Reading a build needs read, write or publish. Editing dependencies needs write. Each operation checks projectIds.",
       "export_data": "project_export and reading its downloads",
       "manage_users": "module_set for auth, app_users_list, app_user_suspend, app_user_resume, app_user_enter from the owner's browser session, app_invitations tools, ftps_credentials_list, ftps_device_create, ftps_device_rotate and ftps_credential_revoke",
       "module_set": "Changes a module whose registry permission is held by the credential",
@@ -295,15 +303,22 @@ content-type: application/json
 {
   "result": {
     "browserSession": false,
+    "buildWorkerAvailable": false,
     "can": {
       "createTokens": false,
       "export_data": false,
       "manage_users": true,
+      "projectBuild": true,
+      "projectBuildCancel": true,
+      "projectBuildRead": true,
+      "projectBuildReview": true,
+      "projectDependenciesEdit": true,
       "publish": true,
       "read": true,
       "write": true
     },
     "displayName": null,
+    "managedBuilds": false,
     "ownerId": "<owner id>",
     "projectIds": [],
     "scopes": [
@@ -625,7 +640,7 @@ bun run konae -- build --dir /tmp/orders
 ```
 
 ```text
-Built /tmp/orders/dist
+Built dist/ with artifact digest <sha256>
 ```
 
 ```sh
@@ -1787,7 +1802,7 @@ bun run konae -- build --dir /tmp/orders
 ```
 
 ```text
-Built /tmp/orders/dist
+Built dist/ with artifact digest <sha256>
 ```
 
 ```json
