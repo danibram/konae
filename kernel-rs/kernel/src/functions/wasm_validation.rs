@@ -1,3 +1,6 @@
+use konae_functions_executor::protocol::{
+    ALLOWED_COMPONENT_IMPORTS, COMPONENT_CRYPTO_INTERFACE as CRYPTO_INTERFACE,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use wasmparser::{
@@ -9,25 +12,6 @@ use wasmparser::{
 use crate::refusal::{Refusal, refuse};
 
 const ABI: &str = "konae-functions-wasm/1";
-const CRYPTO_INTERFACE: &str = "konae:worker/crypto";
-const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
-    "konae:worker/host",
-    CRYPTO_INTERFACE,
-    "wasi:cli/stderr@0.2.10",
-    "wasi:cli/stderr@0.2.12",
-    "wasi:clocks/monotonic-clock@0.2.10",
-    "wasi:clocks/monotonic-clock@0.2.12",
-    "wasi:clocks/wall-clock@0.2.10",
-    "wasi:clocks/wall-clock@0.2.12",
-    "wasi:io/error@0.2.10",
-    "wasi:io/error@0.2.12",
-    "wasi:io/poll@0.2.10",
-    "wasi:io/poll@0.2.12",
-    "wasi:io/streams@0.2.10",
-    "wasi:io/streams@0.2.12",
-    "wasi:random/random@0.2.10",
-    "wasi:random/random@0.2.12",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]

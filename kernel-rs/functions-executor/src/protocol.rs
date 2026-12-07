@@ -4,6 +4,26 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::sync::mpsc::SyncSender;
 
+pub const COMPONENT_CRYPTO_INTERFACE: &str = "konae:worker/crypto";
+pub const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
+    "konae:worker/host",
+    COMPONENT_CRYPTO_INTERFACE,
+    "wasi:cli/stderr@0.2.10",
+    "wasi:cli/stderr@0.2.12",
+    "wasi:clocks/monotonic-clock@0.2.10",
+    "wasi:clocks/monotonic-clock@0.2.12",
+    "wasi:clocks/wall-clock@0.2.10",
+    "wasi:clocks/wall-clock@0.2.12",
+    "wasi:io/error@0.2.10",
+    "wasi:io/error@0.2.12",
+    "wasi:io/poll@0.2.10",
+    "wasi:io/poll@0.2.12",
+    "wasi:io/streams@0.2.10",
+    "wasi:io/streams@0.2.12",
+    "wasi:random/random@0.2.10",
+    "wasi:random/random@0.2.12",
+];
+
 pub const ABI: &str = "konae-functions-ipc/6";
 pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
