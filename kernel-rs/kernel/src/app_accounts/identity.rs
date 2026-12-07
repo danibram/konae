@@ -20,9 +20,7 @@ pub(super) async fn write_identity<T: Send + 'static>(
 }
 
 pub(super) fn session_token(state: &AppState, deployment: &str, headers: &HeaderMap) -> Option<String> {
-    headers.get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+    crate::runtime::bearer(headers)
         .map(str::to_owned)
         .or_else(|| cookie_value(headers, &app_cookie_name(state, deployment, headers)))
 }
