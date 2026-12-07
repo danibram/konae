@@ -86,7 +86,7 @@ import { parseRoute, pushRoute } from "./lib/routing";
 import { defaultTemplate, type TemplateId } from "./lib/templates";
 import { cloneStarter } from "./lib/starter";
 import type { MiniAppProject, ProjectFile } from "./lib/types";
-import { isEncoded, sourceBytes, textFiles } from "./lib/source-files";
+import { isEncoded, sourceBytes, textFiles, type SourceFiles } from "./lib/source-files";
 import { formatBytes } from "./lib/usage";
 import { createDirectory, createFile, normalizeProjectPath, protectedProjectPaths, removePath } from "./lib/project-files";
 import { actionReadout, emptyActionProgram, refusedSpot } from "./components/action-readiness";
@@ -872,11 +872,24 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             setProject(observedAtOpen.project);
             projectRef.current = observedAtOpen.project;
             selectedProject = observedAtOpen.project;
-            let base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-            let committedScratch = { ...base.files };
-            let committedEncodings = base.encodings ?? {};
-            let pendingScratch = { ...committedScratch };
-            let pendingEncodings = committedEncodings;
+            const snapshot = ({ files, encodings }: SourceFiles): SourceFiles => ({ files: { ...files }, encodings });
+            let base = snapshot(observedAtOpen.project);
+            let committedScratch = base;
+            let pendingScratch = committedScratch;
+            const resetScratch = (files: SourceFiles) => {
+              committedScratch = snapshot(files);
+              pendingScratch = committedScratch;
+            };
+            const restoreScratch = (candidate: SourceFiles) => {
+              recoveredEncodings = candidate.encodings ?? {};
+              recoveredFiles = textFiles({ files: candidate.files, encodings: recoveredEncodings });
+              recoveredBinaryFiles = Object.fromEntries(Object.entries(candidate.files).filter(([path]) => isEncoded(candidate, path)));
+              resetScratch(candidate);
+            };
+            const resetBase = (source: SourceFiles) => {
+              base = snapshot(source);
+              resetScratch(base);
+            };
             let inspectedNativeSnapshot: import("./agent/durable-storage").NativeBatchSnapshot | undefined;
             const readNativePrefix = async (id: string, throughSequence: number) => {
               const history = await openDurableHistory(projectId, id, ownerSession.ownerId);
@@ -923,11 +936,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                       lateApplyCandidate = recovered;
                       acceptedSavedApply = true;
                       durableSourceRevisionRef.current = observedAtOpen.revision;
-                      base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-                      committedScratch = { ...base.files };
-                      committedEncodings = base.encodings ?? {};
-                      pendingScratch = { ...committedScratch };
-                      pendingEncodings = committedEncodings;
+                      resetBase(observedAtOpen.project);
                     } else {
                       staleReason = interruptedConflict;
                     }
@@ -936,13 +945,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                   }
                   if (staleReason === undefined && !acceptedSavedApply) {
                     if (["working", "proposal", "applied-unsaved", "apply-unknown"].includes(recovered.status)) {
-                      recoveredEncodings = recovered.scratch.encodings ?? {};
-                      recoveredBinaryFiles = Object.fromEntries(Object.entries(recovered.scratch.files).filter(([path]) => recovered.scratch.encodings?.[path as never] === "base64"));
-                      recoveredFiles = Object.fromEntries(Object.entries(recovered.scratch.files).filter(([path]) => recovered.scratch.encodings?.[path as never] !== "base64"));
-                      committedScratch = { ...recovered.scratch.files };
-                      pendingScratch = { ...committedScratch };
-                      committedEncodings = recovered.scratch.encodings ?? {};
-                      pendingEncodings = committedEncodings;
+                      restoreScratch(recovered.scratch);
                       checkpointStatus = recovered.status;
                       durableSourceRevisionRef.current = recovered.sourcesRevision;
                     }
@@ -975,15 +978,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               } else if (info.lastSeq === 0) {
                 parentCheckpointId = stagedParentCheckpointRef.current ?? undefined;
                 parentConversationId = stagedParentConversationRef.current ?? undefined;
-                if (restoreSeed) {
-                  recoveredFiles = Object.fromEntries(Object.entries(restoreSeed.candidate).filter(([path]) => restoreSeed.encodings?.[path] !== "base64"));
-                  recoveredBinaryFiles = Object.fromEntries(Object.entries(restoreSeed.candidate).filter(([path]) => restoreSeed.encodings?.[path] === "base64"));
-                  recoveredEncodings = restoreSeed.encodings ?? {};
-                  committedScratch = { ...restoreSeed.candidate };
-                  committedEncodings = restoreSeed.encodings ?? {};
-                  pendingScratch = { ...restoreSeed.candidate };
-                  pendingEncodings = committedEncodings;
-                }
+                if (restoreSeed) restoreScratch({ files: restoreSeed.candidate, encodings: restoreSeed.encodings });
                 durableSourceRevisionRef.current = savedRevision;
                 checkpointStatus = "working";
               } else {
@@ -1013,11 +1008,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               setStaleRecoveryReview(null);
               setDurableApplyBlocked(false);
               durableSourceRevisionRef.current = savedRevision;
-              base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-              committedScratch = { ...base.files };
-              committedEncodings = base.encodings ?? {};
-              pendingScratch = { ...committedScratch };
-              pendingEncodings = committedEncodings;
+              resetBase(observedAtOpen.project);
               checkpointStatus = "working";
               if (parentCheckpointId) showRecoveryConversation(conversationId);
             }
@@ -1056,11 +1047,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 dispositionAfterInitialize = checkpointStatus;
                 durableSourceRevisionRef.current = observed.revision;
                 recoveredSavedReadback = { revision: observed.revision, project: observed.project };
-                base = { files: { ...observed.project.files }, encodings: observed.project.encodings };
-                committedScratch = { ...base.files };
-                committedEncodings = base.encodings ?? {};
-                pendingScratch = { ...committedScratch };
-                pendingEncodings = committedEncodings;
+                resetBase(observed.project);
                 lease = await durableStorage.readDurableLease(projectId, conversationId, ownerSession.ownerId);
               }
               if (lease.unresolvedEffects) throw new Error("An admitted or ambiguous write needs read-back and reconciliation before this project can continue.");
@@ -1077,14 +1064,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                   const currentRevision = await sources.inspectRevision(projectId);
                   if (currentRevision !== (durableSourceRevisionRef.current ?? savedRevision)) throw new Error("Saved sources changed during this conversation. Start a linked attempt from the current revision before continuing.");
                   if (writes.some((write: any) => write.type === "entry" && write.value?.kind === ToolResultEntry.kind)) {
-                    committedScratch = { ...pendingScratch };
-                    committedEncodings = pendingEncodings;
+                    committedScratch = pendingScratch;
                   }
-                  const committedFiles = { files: committedScratch, encodings: committedEncodings };
                   const input = await createCheckpointDraft({
                     projectId, sourcesRevision: durableSourceRevisionRef.current ?? savedRevision,
-                    base, scratch: committedFiles,
-                    modelView: committedFiles, modelContext: { sequence }, nativeSequence: sequence,
+                    base, scratch: committedScratch,
+                    modelView: committedScratch, modelContext: { sequence }, nativeSequence: sequence,
                     validationSettings: { modules: selectedProject.modules ?? {} },
                     historicalGate, ...(candidateId ? { candidateId } : {}),
                     status: checkpointStatus, ...(parentCheckpointId ? { parentCheckpointId } : {}),
@@ -1113,8 +1098,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 ? { projectId, conversationId: activeConversationId, executorId: activeExecutorId, generation: activeGeneration }
                 : null,
               onMutation(files: Record<string, string>, encodings?: MiniAppProject["encodings"]) {
-                pendingScratch = { ...files };
-                pendingEncodings = encodings ?? {};
+                pendingScratch = snapshot({ files, encodings });
               },
               onValidation(result: import("./agent/contracts").ValidationResult) {
                 historicalGate = result;
@@ -1125,21 +1109,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 checkpointStatus = status;
                 if (status === "saved" && saved) {
                   durableSourceRevisionRef.current = saved.revision;
-                  base = { files: { ...saved.project.files }, encodings: saved.project.encodings };
-                  committedScratch = { ...base.files };
-                  committedEncodings = base.encodings ?? {};
+                  resetBase(saved.project);
                 } else {
-                  committedScratch = { ...files };
-                  committedEncodings = encodings ?? {};
+                  resetScratch({ files, encodings });
                 }
-                pendingScratch = { ...committedScratch };
-                pendingEncodings = committedEncodings;
               },
               onSavedSourceReadback(revision: number, saved: MiniAppProject) {
                 durableSourceRevisionRef.current = revision;
-                base = { files: { ...saved.files }, encodings: saved.encodings };
-                committedScratch = { ...pendingScratch };
-                committedEncodings = pendingEncodings;
+                base = snapshot(saved);
+                committedScratch = pendingScratch;
               },
             };
           }
