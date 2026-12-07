@@ -33,6 +33,10 @@ function requestConversation(fetcher: typeof fetch, url: string, ownerId?: strin
   return fetcher(url, { credentials: "same-origin", cache: "no-store", ...init, headers });
 }
 
+function postJson(value: unknown): RequestInit {
+  return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) };
+}
+
 async function conversationJson<T>(fetcher: typeof fetch, url: string, ownerId: string | undefined, failure: string, init?: RequestInit): Promise<T> {
   const response = await requestConversation(fetcher, url, ownerId, init);
   if (!response.ok) throw new Error(`${failure} (${response.status}).`);
@@ -82,17 +86,12 @@ export async function readDurableLease(projectId: string, conversationId: string
 }
 
 export async function requestDurableStop(projectId: string, conversationId: string, generation: number, requestId = crypto.randomUUID(), ownerId?: string, fetcher: typeof fetch = fetch): Promise<{ requested: boolean; requestId: string; executorId: string; generation: number }> {
-  const response = await requestConversation(fetcher, `${conversationPath(projectId, conversationId)}/stop`, ownerId, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ requestId, generation }),
-  });
-  if (!response.ok) throw new Error(`Could not request project execution stop (${response.status}).`);
-  return await response.json() as { requested: boolean; requestId: string; executorId: string; generation: number };
+  return conversationJson(fetcher, `${conversationPath(projectId, conversationId)}/stop`, ownerId, "Could not request project execution stop", postJson({ requestId, generation }));
 }
 
 export async function readDurableEffects(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch): Promise<DurableEffectReceipt[]> {
-  const response = await requestConversation(fetcher, `${conversationPath(projectId, conversationId)}/effects`, ownerId);
-  if (!response.ok) throw new Error(`Could not inspect project effect receipts (${response.status}).`);
-  return (await response.json() as { items: DurableEffectReceipt[] }).items;
+  const page = await conversationJson<{ items: DurableEffectReceipt[] }>(fetcher, `${conversationPath(projectId, conversationId)}/effects`, ownerId, "Could not inspect project effect receipts");
+  return page.items;
 }
 
 export async function readDurableEffect(projectId: string, conversationId: string, callId: string, ownerId?: string, fetcher: typeof fetch = fetch): Promise<Pick<DurableEffectReceipt, "callId" | "tool" | "state"> | null> {
@@ -356,20 +355,22 @@ async function prepareAtomicCheckpoint(options: DurableStorageOptions, draft: Du
   return { id: draft.id ?? crypto.randomUUID(), payload: { ...draft.payload, blobFiles: { ...(draft.payload.blobFiles as Record<string, string> | undefined), ...blobs }, blobs: [...new Set([...(Array.isArray(draft.payload.blobs) ? draft.payload.blobs as string[] : []), ...Object.values(blobs)])] } };
 }
 
-export async function uploadDurableBlob(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, bytes: Uint8Array, fetcher: typeof fetch = fetch, knownDigest?: string) {
+type ConversationScope = Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">;
+
+export async function uploadDurableBlob(options: ConversationScope, bytes: Uint8Array, fetcher: typeof fetch = fetch, knownDigest?: string) {
   const digest = knownDigest ?? await sha256Hex(bytes);
   await putDurableBlob(options, digest, bytes.slice().buffer, "Could not store immutable conversation file", fetcher);
   return digest;
 }
 
-async function putDurableBlob(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, digest: string, body: BodyInit, failure: string, fetcher: typeof fetch) {
+async function putDurableBlob(options: ConversationScope, digest: string, body: BodyInit, failure: string, fetcher: typeof fetch) {
   const response = await requestConversation(fetcher, `${conversationPath(options.projectId, options.conversationId)}/blobs/${digest}`, options.ownerId, {
     method: "PUT", headers: { "content-type": "application/octet-stream" }, body,
   });
   if (!response.ok) throw new Error(`${failure} (${response.status}).`);
 }
 
-export async function readDurableBlob(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, digest: string, fetcher: typeof fetch = fetch) {
+export async function readDurableBlob(options: ConversationScope, digest: string, fetcher: typeof fetch = fetch) {
   if (!/^[a-f0-9]{64}$/i.test(digest)) throw new Error("Invalid immutable file digest.");
   const response = await requestConversation(fetcher, `${conversationPath(options.projectId, options.conversationId)}/blobs/${digest}`, options.ownerId);
   if (!response.ok) throw new Error(`Could not read immutable conversation file (${response.status}).`);
@@ -378,24 +379,21 @@ export async function readDurableBlob(options: Pick<DurableStorageOptions, "proj
   return bytes;
 }
 
-export async function readDurableCheckpoints(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, fetcher: typeof fetch = fetch): Promise<DurableCheckpoint[]> {
-  const response = await requestConversation(fetcher, `${conversationPath(options.projectId, options.conversationId)}/checkpoints`, options.ownerId);
-  if (!response.ok) throw new Error(`Could not read conversation checkpoints (${response.status}).`);
-  const page = await response.json() as { items: Array<{ checkpointId: string; sequence: number; payload: Record<string, unknown>; createdAt: number }> };
+export async function readDurableCheckpoints(options: ConversationScope, fetcher: typeof fetch = fetch): Promise<DurableCheckpoint[]> {
+  const page = await conversationJson<{ items: DurableCheckpoint[] }>(fetcher, `${conversationPath(options.projectId, options.conversationId)}/checkpoints`, options.ownerId, "Could not read conversation checkpoints");
   return page.items;
 }
 
-async function readCheckpointSelection(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, query: URLSearchParams, fetcher: typeof fetch) {
-  const response = await requestConversation(fetcher, `${conversationPath(options.projectId, options.conversationId)}/checkpoints?${query}`, options.ownerId);
-  if (!response.ok) throw new Error(`Could not read the selected proposal checkpoint (${response.status}).`);
-  return (await response.json() as { items: DurableCheckpoint[] }).items[0] ?? null;
+async function readCheckpointSelection(options: ConversationScope, query: URLSearchParams, fetcher: typeof fetch) {
+  const page = await conversationJson<{ items: DurableCheckpoint[] }>(fetcher, `${conversationPath(options.projectId, options.conversationId)}/checkpoints?${query}`, options.ownerId, "Could not read the selected proposal checkpoint");
+  return page.items[0] ?? null;
 }
 
-export function readLatestDurableCheckpoint(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, fetcher: typeof fetch = fetch) {
+export function readLatestDurableCheckpoint(options: ConversationScope, fetcher: typeof fetch = fetch) {
   return readCheckpointSelection(options, new URLSearchParams({ latest: "true" }), fetcher);
 }
 
-export function readDurableCheckpoint(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, checkpointId: string, fetcher: typeof fetch = fetch) {
+export function readDurableCheckpoint(options: ConversationScope, checkpointId: string, fetcher: typeof fetch = fetch) {
   return readCheckpointSelection(options, new URLSearchParams({ checkpoint_id: checkpointId }), fetcher);
 }
 
@@ -415,12 +413,9 @@ function refusalMessage(failure: HttpFailure) {
 }
 
 export async function createDurableConversation(projectId: string, ownerId?: string, fetcher: typeof fetch = fetch, title = "New conversation", id: string = crypto.randomUUID()): Promise<DurableConversationInfo> {
-  const response = await requestConversation(fetcher, conversationPath(projectId), ownerId, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id, formatVersion: 1, piVersion: "1.5.2", registryVersion: "1", title }),
-  });
-  if (!response.ok) throw new Error(`Could not create conversation (${response.status}).`);
-  return await response.json() as DurableConversationInfo;
+  return conversationJson(fetcher, conversationPath(projectId), ownerId, "Could not create conversation",
+    postJson({ id, formatVersion: 1, piVersion: "1.5.2", registryVersion: "1", title }),
+  );
 }
 
 export type LocalHistoryAttachment = {
