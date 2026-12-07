@@ -23,7 +23,7 @@ import type {
   ValidationResult,
 } from "./contracts";
 import type { ReleaseFacts } from "./release-check";
-import type { SourceFiles } from "../lib/source-files";
+import { changedSourcePaths, type SourceFiles } from "../lib/source-files";
 import { materializeScratch } from "./apply";
 import { hintForCode, refusalOf } from "../kernel/refusal";
 import { McpError, readMcpRefusal } from "../mcp/client";
@@ -129,10 +129,7 @@ function buildCandidateRequest(
     if (buildId !== undefined || after !== undefined || waitMs !== undefined) throw new Error("Start takes only kind.");
     const candidate = capsuleToolCandidate(workspace, hooks);
     const base = hooks.sourceFiles?.();
-    const changedFiles = base
-      ? [...new Set([...Object.keys(base.files), ...Object.keys(candidate.files)])].filter((path) =>
-        base.files[path] !== candidate.files[path] || base.encodings?.[path] !== candidate.encodings[path])
-      : workspace.changedFiles();
+    const changedFiles = base ? changedSourcePaths(base, candidate) : workspace.changedFiles();
     return {
       kind, files: { ...candidate.files }, encodings: { ...candidate.encodings },
       changedFiles, requestId: crypto.randomUUID(),

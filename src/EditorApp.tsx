@@ -85,7 +85,7 @@ import { parseRoute, pushRoute } from "./lib/routing";
 import { defaultTemplate, type TemplateId } from "./lib/templates";
 import { cloneStarter } from "./lib/starter";
 import type { MiniAppProject } from "./lib/types";
-import { isEncoded, sourceBytes, textFiles, type SourceFiles } from "./lib/source-files";
+import { changedSourcePaths, isEncoded, sourceBytes, textFiles, type SourceFiles } from "./lib/source-files";
 import { formatBytes } from "./lib/usage";
 import { createDirectory, createFile, normalizeProjectPath, protectedProjectPaths, removePath } from "./lib/project-files";
 import { actionReadout, emptyActionProgram, refusedSpot } from "./components/action-readiness";
@@ -105,9 +105,8 @@ const LocalHistoryAttachmentDialog = lazy(() => import("./components/LocalHistor
 type EditorFile = string;
 type StagedRecoveryReview = { checkpointId: string; reason: string; files: Array<{ path: string; base?: string; candidate?: string }> };
 
-function stagedCheckpointDiff(base: { files: Record<string, string>; encodings?: Record<string, "base64"> }, scratch: { files: Record<string, string>; encodings?: Record<string, "base64"> }) {
-  const paths = new Set([...Object.keys(base.files), ...Object.keys(scratch.files)]);
-  return [...paths].sort().filter((path) => base.files[path] !== scratch.files[path] || base.encodings?.[path as never] !== scratch.encodings?.[path as never]).map((path) => ({
+function stagedCheckpointDiff(base: SourceFiles, scratch: SourceFiles) {
+  return changedSourcePaths(base, scratch).sort().map((path) => ({
     path,
     ...(Object.hasOwn(base.files, path) ? { base: base.files[path] } : {}),
     ...(Object.hasOwn(scratch.files, path) ? { candidate: scratch.files[path] } : {}),
@@ -1506,7 +1505,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const handle = await ensureAgent();
       if (!handle) throw new Error("The restored proposal branch could not be initialized.");
       if (!selectionIsCurrent()) throw new Error("The owner or project changed while opening the restored branch.");
-      setRestoredProposalReview({ sourceRevision: rechecked.revision, files: stagedCheckpointDiff({ files: rechecked.project.files, encodings: rechecked.project.encodings }, recovered.scratch), provenance: { parentConversationId, parentCheckpointId: checkpointId, parentSequence: sequence } });
+      setRestoredProposalReview({ sourceRevision: rechecked.revision, files: stagedCheckpointDiff(rechecked.project, recovered.scratch), provenance: { parentConversationId, parentCheckpointId: checkpointId, parentSequence: sequence } });
       setOperationError(`Restored as a new proposal from checkpoint ${checkpointId}. Its files are compared with current saved revision ${rechecked.revision}; only candidate files changed. External outcomes and records remain in the parent conversation.`);
     } catch (error) {
       if (createdConversationId) {
@@ -1590,7 +1589,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             }
           } catch {}
           const reason = "Saved sources changed while Apply was in flight. The old candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
-          setStaleRecoveryReview({ checkpointId, reason, files: stagedCheckpointDiff({ files: project.files, encodings: project.encodings }, { files: next.files, encodings: next.encodings }) });
+          setStaleRecoveryReview({ checkpointId, reason, files: stagedCheckpointDiff(project, next) });
           setDurableApplyBlocked(true);
           installRecoverySources(project.id, observed.revision, observed.project);
           setPreviewProject(observed.project);
