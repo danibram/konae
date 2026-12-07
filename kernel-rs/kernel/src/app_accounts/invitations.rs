@@ -62,10 +62,6 @@ pub fn store(state: &AppState, deployment: &Deployment) -> Result<AuthService, A
     Ok(auth)
 }
 
-fn storage(error_value: rusqlite::Error) -> AuthError {
-    AuthError::Storage(error_value)
-}
-
 
 pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> Result<Value, AuthError> {
     state.app_recovery.allow_store_change(&deployment.id, "read app invitation challenges")
@@ -86,7 +82,7 @@ pub async fn inspect(state: &AppState, deployment: &Deployment, token: &str) -> 
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
-                .map_err(storage)
+                .map_err(Into::into)
         })
     })
     .await?;
@@ -144,8 +140,7 @@ pub fn mark_accepted(transaction: &Connection, user_id: &str, token_hash: &str) 
             "UPDATE app_invitations SET state = 'accepted', accepted_at = ?1, user_id = ?2, token_hash = NULL
              WHERE token_hash = ?3 AND state = 'pending'",
             params![auth::now_seconds(), user_id, token_hash],
-        )
-        .map_err(storage)?;
+        )?;
     if marked == 1 { Ok(()) } else { Err(AuthError::InvalidChallenge) }
 }
 
@@ -383,10 +378,9 @@ pub async fn run(state: &AppState, deployment: &Deployment, sender: &Inviter, na
                         tx.execute(
                             "UPDATE app_invitations SET delivery = ?1, sends = sends + 1 WHERE id = ?2",
                             params![delivery, invitation],
-                        )
-                        .map_err(storage)?;
+                        )?;
                     }
-                    remember(tx, &inviter, &key, &request, &stored).map_err(storage)
+                    remember(tx, &inviter, &key, &request, &stored).map_err(Into::into)
                 })?;
                 Ok(response)
             })
@@ -431,25 +425,11 @@ fn remember(tx: &Connection, inviter: &str, key: &str, request: &str, response: 
 }
 
 fn pending_account(tx: &Connection, email: &str) -> Result<Result<(String, bool), &'static str>, Refusal> {
-    let account: Option<(String, String)> = tx
-        .query_row(
-            "SELECT id, state FROM app_users WHERE email = ?1 COLLATE NOCASE",
-            [email],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    Ok(match account {
+    Ok(match auth::account_state(tx, email)? {
         Some((_, state)) if state == "active" => Err("already-member"),
         Some((_, state)) if state == "suspended" => Err("suspended"),
         Some((id, _)) => Ok((id, false)),
-        None => {
-            let id = Uuid::new_v4().to_string();
-            tx.execute(
-                "INSERT INTO app_users (id, email, password_hash, created_at, state) VALUES (?1, ?2, ?3, ?4, 'pending')",
-                params![id, email, auth::NO_PASSWORD, auth::now_seconds()],
-            )?;
-            Ok((id, true))
-        }
+        None => Ok((auth::insert_pending_account(tx, email)?, true)),
     })
 }
 
@@ -590,7 +570,7 @@ fn set_suspended(auth: &AuthService, user_id: &str, suspend: bool, root: &std::p
     let email: Option<String> = auth.read(|db| {
         db.query_row("SELECT email FROM app_users WHERE id = ?1", [user_id], |row| row.get(0))
             .optional()
-            .map_err(storage)
+            .map_err(Into::into)
     })?;
     let Some(email) = email else {
         anyhow::bail!("No account with that ID on this deployment.");
@@ -617,8 +597,7 @@ fn list_users(db: &Connection, state: Option<&str>, cursor: Option<&str>, limit:
             "SELECT id, email, state, verified_at, created_at FROM app_users
              WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR email > ?2)
              ORDER BY email LIMIT ?3",
-        )
-        .map_err(storage)?;
+        )?;
     let mut users = query
         .query_map(params![state, cursor, limit as i64 + 1], |row| {
             let verified_at: Option<i64> = row.get(3)?;
@@ -630,10 +609,8 @@ fn list_users(db: &Connection, state: Option<&str>, cursor: Option<&str>, limit:
                 "verifiedAt": verified_at,
                 "createdAt": row.get::<_, i64>(4)?,
             }))
-        })
-        .map_err(storage)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(storage)?;
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let next = (users.len() > limit).then(|| {
         users.truncate(limit);
         users.last().map(|user| user["email"].clone())
@@ -656,8 +633,7 @@ fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Resu
              LEFT JOIN app_users u ON u.email = i.email
              WHERE i.created_at < ?1 OR (i.created_at = ?1 AND i.id < ?2) OR ?2 = ''
              ORDER BY i.created_at DESC, i.id DESC LIMIT ?3",
-        )
-        .map_err(storage)?;
+        )?;
     let mut rows = query
         .query_map(params![before_at, before_id, limit as i64 + 1], |row| {
             let state: String = row.get(2)?;
@@ -689,10 +665,8 @@ fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Resu
                     "sends": row.get::<_, i64>(9)?,
                 }),
             ))
-        })
-        .map_err(storage)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(storage)?;
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
     let next = (rows.len() > limit).then(|| {
         rows.truncate(limit);
         rows.last().map(|(cursor, _)| cursor.clone())

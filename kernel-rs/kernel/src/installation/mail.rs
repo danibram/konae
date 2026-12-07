@@ -317,10 +317,6 @@ fn hashed(kind: &str, value: &str) -> String {
     hex::encode(sha2::Sha256::digest(format!("{kind}:{value}").as_bytes()))
 }
 
-fn storage(error_value: rusqlite::Error) -> AuthError {
-    AuthError::Storage(error_value)
-}
-
 impl MailQueue {
     pub fn from_env(data_root: &Path, key: &str, installation: &crate::installation::Installation, force_local: bool) -> Result<Option<Arc<Self>>> {
         let Some((transport, from)) = transport_from_env(data_root, force_local)? else {
@@ -541,12 +537,11 @@ impl MailQueue {
                 "This installation cannot send email right now, so it cannot send account links. Try again later.".into(),
             ));
         }
-        let mut connection = self.connection().map_err(storage)?;
+        let mut connection = self.connection()?;
         let transaction = connection
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(storage)?;
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let at = now();
-        transaction.execute("DELETE FROM requests WHERE at <= ?1", [at - DAY_MS]).map_err(storage)?;
+        transaction.execute("DELETE FROM requests WHERE at <= ?1", [at - DAY_MS])?;
         let recipient = hashed("recipient", admission.recipient);
         let recipient_in_scope = hashed("recipient", &format!("{}|{}", admission.scope, admission.recipient));
         let client = admission.client.map(|client| hashed("client", &crate::limits::client_key(client)));
@@ -557,7 +552,7 @@ impl MailQueue {
                     params![dimension, key, since],
                     |row| row.get(0),
                 )
-                .map_err(storage)
+                .map_err(Into::into)
         };
         let limits = &self.limits;
         if requests("recipient", &recipient, at - 60_000)? >= limits.recipient_per_minute {
@@ -577,10 +572,9 @@ impl MailQueue {
         let counted = [("recipient", &recipient), ("recipient-scope", &recipient_in_scope)];
         for (dimension, key) in counted.into_iter().chain(client.as_ref().map(|client| ("client", client))) {
             transaction
-                .execute("INSERT INTO requests(dimension, key, at) VALUES (?1, ?2, ?3)", params![dimension, key, at])
-                .map_err(storage)?;
+                .execute("INSERT INTO requests(dimension, key, at) VALUES (?1, ?2, ?3)", params![dimension, key, at])?;
         }
-        transaction.commit().map_err(storage)
+        transaction.commit().map_err(Into::into)
     }
 
     pub fn outbox<'a>(
@@ -1111,7 +1105,7 @@ fn check_job_budget(
             Some(value) => connection.query_row(&sql, params![since, value], |row| row.get(0)),
             None => connection.query_row(&sql, params![since], |row| row.get(0)),
         }
-        .map_err(storage)
+        .map_err(Into::into)
     };
     if count("", None)? >= limits.installation_per_day {
         return Err(AuthError::MailLimit(
@@ -1339,8 +1333,7 @@ impl ChallengeOutbox for JobOutbox<'_> {
                    link_sealed = NULL, leased_until = NULL, updated_at = ?1
                  WHERE scope = ?2 AND recipient = ?3 AND purpose = ?4 AND state = 'pending'"),
                 params![at, self.scope, challenge.email, challenge.purpose.as_str()],
-            )
-            .map_err(storage)?;
+            )?;
         let id = Uuid::new_v4().to_string();
         let link = format!("{}#{}={}", self.page, challenge.purpose.as_str(), challenge.token);
         let (nonce, sealed) = self.queue.key.seal(&id, &link)?;
@@ -1363,8 +1356,7 @@ impl ChallengeOutbox for JobOutbox<'_> {
                     at,
                     self.inviter,
                 ],
-            )
-            .map_err(storage)?;
+            )?;
         Ok(())
     }
 }
