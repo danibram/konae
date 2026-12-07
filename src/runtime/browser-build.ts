@@ -6,7 +6,7 @@ import type { MiniAppProject } from "../lib/types";
 import { normalizeProjectPath } from "../lib/project-files";
 import { sourceBytes, sourceContents, textFiles } from "../lib/source-files";
 import { hostedRuntime, type BuildArtifact } from "./artifact";
-import { appEntry, assembleStaticArtifact, isDocument, resolveReference, rewriteScriptSources, runtimeFile, servedPath } from "../lib/static-artifact.js";
+import { appEntry, assembleStaticArtifact, compileAppEntry, isDocument, resolveReference, rewriteScriptSources, runtimeFile, servedPath } from "../lib/static-artifact.js";
 import { renderFunctionClientRuntime } from "../lib/function-client";
 import { requireStandardRecipe } from "../lib/build-project";
 import { sdkRequired } from "../lib/module-use";
@@ -30,7 +30,7 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
   const artifact = await assembleStaticArtifact({
     paths: Object.keys(project.files),
     read: async (path) => sourceContents(project, path),
-    compile: () => compileAppEntry(project, files, true),
+    compile: () => compileBrowserEntry(project, files, true),
     bundle: (path) => bundleInBrowser(project, files, path, true),
     runtime,
     sdk: runtime !== hostedRuntime || sdkRequired(context.modules, project.files, project.manifest.visibility as string | undefined),
@@ -48,21 +48,16 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
   return { ...artifact, serverArtifact };
 }
 
-async function compileAppEntry(project: MiniAppProject, files: Record<string, string>, release: boolean) {
-  const entrypoint = appEntry(Object.keys(project.files));
-  const bundled = entrypoint ? await bundleInBrowser(project, files, entrypoint, release) : { styles: "", script: "" };
-  return {
-    styles: [project.files["styles.css"] ?? "", bundled.styles].filter(Boolean).join("\n"),
-    script: bundled.script,
-  };
+function compileBrowserEntry(project: MiniAppProject, files: Record<string, string>, release: boolean) {
+  return compileAppEntry(appEntry(Object.keys(project.files)), (entrypoint) => bundleInBrowser(project, files, entrypoint, release), () => project.files["styles.css"] ?? "");
 }
 
 export async function compileProjectInBrowser(project: MiniAppProject): Promise<{ body: string; styles: string; script: string }> {
   requireStandardRecipe(project);
   const body = project.files["index.html"] ?? project.files["public/index.html"] ?? "<main id=app></main>";
   const files = textFiles(project);
-  let compiled: ReturnType<typeof compileAppEntry> | undefined;
-  const compile = () => compiled ??= compileAppEntry(project, files, false);
+  let compiled: ReturnType<typeof compileBrowserEntry> | undefined;
+  const compile = () => compiled ??= compileBrowserEntry(project, files, false);
   const artifact = await assembleStaticArtifact({
     paths: Object.keys(project.files),
     read: async (path) => sourceContents(project, path),
