@@ -717,6 +717,9 @@ pub(super) async fn invoke(
     let preparation_timeout = || {
         interrupted(&budget, "deadline_exceeded", started, &RunProgress::default())
     };
+    let record_invocation = |deployment: &Deployment, name, timed| {
+        record(state, deployment, name, &budget, started, timed, &trace)
+    };
     let early_admission = if matches!(trigger, Trigger::Http)
         && !crate::is_private(observed)
         && declaration(observed, request.uri().path())
@@ -726,7 +729,7 @@ pub(super) async fn invoke(
             Ok(admission) => Some(admission),
             Err(code) if code == "queue_full" => {
                 let timed = Timed::refusal(executor_failure(&code), started.elapsed());
-                return Ok(record(state, observed, observed_name, &budget, started, timed, &trace));
+                return Ok(record_invocation(observed, observed_name, timed));
             }
             Err(_) => None,
         }
@@ -757,15 +760,7 @@ pub(super) async fn invoke(
         Err(_) if matches!(trigger, Trigger::Cron { manual: false, .. }) => return Ok(skip_cron()),
         Err(_) => {
             let timed = preparation_timeout();
-            return Ok(record(
-                state,
-                observed,
-                observed_name,
-                &budget,
-                started,
-                timed,
-                &trace,
-            ));
+            return Ok(record_invocation(observed, observed_name, timed));
         }
     };
     let Some(deployment) = deployment else {
@@ -1048,8 +1043,7 @@ pub(super) async fn invoke(
                 let began = Instant::now();
                 let queue = began.duration_since(started);
                 let mut native_failure = None;
-                let mut invocation = None;
-                let mut replayed = None;
+                let mut admitted_actions = None;
                 let granted = |operation| config.function.operations.iter().any(|grant| grant == operation);
                 let files_open = granted(FILES_OPEN);
                 let files_save = granted(FILES_SAVE);
@@ -1123,21 +1117,16 @@ pub(super) async fn invoke(
                             message: "Consume the complete request body before calling a Server Action.".into(),
                             status: 400,
                         };
-                        let code = error.code.to_owned();
-                        native_failure = Some(error);
-                        return Err(code);
+                        return Err(native_failure.insert(error).code.to_owned());
                     }
-                    if invocation.is_none() {
+                    let admission = if matches!(admitted_actions, Some(Admission::Run(_))) {
+                        admitted_actions.as_mut().unwrap()
+                    } else {
                         let summary = action_body.request_fingerprint_input(&request_method, intake.as_ref())
                             .ok_or("worker_protocol_error")?;
                         let config = config.take().ok_or("worker_protocol_error")?;
                         match admit_actions(config, summary) {
-                            Ok(Admission::Replay(error)) => {
-                                let code = error.code.to_owned();
-                                replayed = Some(error);
-                                return Err(code);
-                            }
-                            Ok(Admission::Run(value)) => invocation = Some(value),
+                            Ok(admission) => admitted_actions.insert(admission),
                             Err(failure) => {
                                 let error = match failure {
                                     ActionAdmissionFailure::Data(error) => error,
@@ -1150,12 +1139,14 @@ pub(super) async fn invoke(
                                         function_data::Failure { code, status, message: message.into() }
                                     }
                                 };
-                                let code = error.code.to_owned();
-                                native_failure = Some(error);
-                                return Err(code);
+                                return Err(native_failure.insert(error).code.to_owned());
                             }
                         }
-                    }
+                    };
+                    let invocation = match admission {
+                        Admission::Run(invocation) => invocation,
+                        Admission::Replay(error) => return Err(error.code.to_owned()),
+                    };
                     let Some(action) = args["name"].as_str() else {
                         let _ = action_trace.push(TraceRecord {
                             error_code: Some("function.input-invalid"),
@@ -1163,12 +1154,10 @@ pub(super) async fn invoke(
                         });
                         return Err("function.input-invalid".into());
                     };
-                    match invocation.as_mut().unwrap().action_traced(action, args.get("input").unwrap_or(&Value::Null), &action_trace, ipc_sequence) {
+                    match invocation.action_traced(action, args.get("input").unwrap_or(&Value::Null), &action_trace, ipc_sequence) {
                         Ok(answer) => Ok(answer),
                         Err(error) => {
-                            let code = error.code.to_owned();
-                            native_failure = Some(error);
-                            Err(code)
+                            Err(native_failure.insert(error).code.to_owned())
                         }
                     }
                 });
@@ -1229,23 +1218,22 @@ pub(super) async fn invoke(
                     }
                 });
                 if let Err(code) = ingress {
-                    if let Some(mut invocation) = invocation.take() {
+                    if let Some(Admission::Run(mut invocation)) = admitted_actions.take() {
                         let _ = invocation.abort();
                     }
                     return timed(Completion::failure(request_body_failure(&code), &code, None));
                 }
-                if let Err(error) = &run.output {
-                    if invocation.is_none() && replayed.is_none() {
-                        return timed(Completion::worker(error, native_failure, &budget));
-                    }
+                if let Err(error) = &run.output && admitted_actions.is_none() {
+                    return timed(Completion::worker(error, native_failure, &budget));
                 }
-                if replayed.is_none() && invocation.is_none() {
+                let admission = if let Some(admission) = admitted_actions {
+                    admission
+                } else {
                     let Some(summary) = body.request_fingerprint_input(&request_method, None) else {
                         return Timed::refusal(executor_failure("worker_protocol_error"), started.elapsed());
                     };
                     match admit_actions(config.take().unwrap(), summary) {
-                        Ok(Admission::Replay(error)) => replayed = Some(error),
-                        Ok(Admission::Run(value)) => invocation = Some(value),
+                        Ok(admission) => admission,
                         Err(error) => {
                             let response = match error {
                                 ActionAdmissionFailure::Data(error) => failure(error.status, error.code, &error.message),
@@ -1254,11 +1242,11 @@ pub(super) async fn invoke(
                             return Timed::refusal(response, started.elapsed());
                         }
                     }
-                }
-                if let Some(error) = replayed {
-                    return timed(Completion::new(failure(error.status, error.code, &error.message), FunctionOutcome::Replayed));
-                }
-                let mut invocation = invocation.unwrap();
+                };
+                let mut invocation = match admission {
+                    Admission::Run(invocation) => invocation,
+                    Admission::Replay(error) => return timed(Completion::new(failure(error.status, error.code, &error.message), FunctionOutcome::Replayed)),
+                };
                 let result = match run.output {
                     Ok(output) => match invocation.finish(output) {
                         Ok(output) => {
@@ -1293,15 +1281,7 @@ pub(super) async fn invoke(
             }
         }
     };
-    Ok(record(
-        state,
-        &deployment,
-        name,
-        &budget,
-        started,
-        timed,
-        &trace,
-    ))
+    Ok(record_invocation(&deployment, name, timed))
 }
 
 static BUNDLE_CACHE: OnceLock<
