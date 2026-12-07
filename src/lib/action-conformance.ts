@@ -59,22 +59,18 @@ export async function runConformance(contract: ActionContract, target: Conforman
     results.push({ action, check, outcome, detail });
   };
 
-  const invoke = async (name: string, input: unknown, as: "session" | "visitor"): Promise<RuntimeAnswer> => {
+  const retryAfterLimit = async <Answer>(send: () => Promise<Answer>, limited: (answer: Answer) => boolean): Promise<Answer> => {
     for (let attempt = 0; ; attempt += 1) {
-      const answer = await target.invoke(name, input, as);
-      if (answer.ok || answer.message !== "rate-limited" || attempt === 3) return answer;
+      const answer = await send();
+      if (!limited(answer) || attempt === 3) return answer;
       rateLimitWaits += 1;
       await wait(10_000);
     }
   };
-  const route = async (request: RouteRequest): Promise<RouteAnswer> => {
-    for (let attempt = 0; ; attempt += 1) {
-      const answer = await target.route!(request);
-      if (answer.status !== 429 || attempt === 3) return answer;
-      rateLimitWaits += 1;
-      await wait(10_000);
-    }
-  };
+  const invoke = (name: string, input: unknown, as: "session" | "visitor") =>
+    retryAfterLimit(() => target.invoke(name, input, as), (answer) => !answer.ok && answer.message === "rate-limited");
+  const route = (request: RouteRequest) => retryAfterLimit(() => target.route!(request), (answer) => answer.status === 429);
+  const invokeWithAvailableSession = (name: string, input: unknown) => invoke(name, input, target.hasSession ? "session" : "visitor");
 
   const unique = (maxLength: number) => `c${nonce}`.slice(0, maxLength);
   const minimal = (action: ContractAction): Record<string, unknown> => ({
@@ -128,29 +124,19 @@ export async function runConformance(contract: ActionContract, target: Conforman
   }
 
   await expectRefusal(null, "refuses an undeclared action", ["Server action not declared.", "Sign in to use Konae MCP."],
-    () => invoke(UNDECLARED_ACTION, {}, target.hasSession ? "session" : "visitor"));
+    () => invokeWithAvailableSession(UNDECLARED_ACTION, {}));
 
   for (const action of contract.actions) {
     const name = action.name;
     const valid = minimal(action);
-    if (action.access === "scheduled") {
-      await expectRefusal(action, "runs only inside a scheduled Function", [`Action ${name} runs only inside a scheduled Function.`, "Sign in to use Konae MCP."],
-        () => invoke(name, valid, target.hasSession ? "session" : "visitor"));
-      continue;
-    }
-    if (action.thenOf) {
-      await expectRefusal(action, "runs only after its call", [`Action ${name} runs only after the call ${action.thenOf} answers.`, "Sign in to use Konae MCP."],
-        () => invoke(name, valid, target.hasSession ? "session" : "visitor"));
-      continue;
-    }
-    if (action.schedule && !action.http) {
-      await expectRefusal(action, "runs only on its schedule", [`Action ${name} runs only on its schedule.`, "Sign in to use Konae MCP."],
-        () => invoke(name, valid, target.hasSession ? "session" : "visitor"));
+    const deferred = deferredActionRefusal(action);
+    if (deferred) {
+      await expectRefusal(action, deferred.check, [deferred.message, "Sign in to use Konae MCP."], () => invokeWithAvailableSession(name, valid));
       continue;
     }
     const routeOnly = action.http ? `Action ${name} answers only on its HTTP route, ${action.http.method} ${action.http.path}.` : null;
     if (action.http?.onlyDoor === "always") {
-      await expectRefusal(action, "answers only on its route", [routeOnly!, "Sign in to use Konae MCP."], () => invoke(name, valid, target.hasSession ? "session" : "visitor"));
+      await expectRefusal(action, "answers only on its route", [routeOnly!, "Sign in to use Konae MCP."], () => invokeWithAvailableSession(name, valid));
       await checkRoute(action, valid);
       continue;
     }
@@ -341,6 +327,14 @@ export async function runConformance(contract: ActionContract, target: Conforman
     skipped: results.filter((result) => result.outcome === "skip").length,
     rateLimitWaits,
   };
+}
+
+function deferredActionRefusal(action: ContractAction) {
+  const name = action.name;
+  if (action.access === "scheduled") return { check: "runs only inside a scheduled Function", message: `Action ${name} runs only inside a scheduled Function.` };
+  if (action.thenOf) return { check: "runs only after its call", message: `Action ${name} runs only after the call ${action.thenOf} answers.` };
+  if (action.schedule && !action.http) return { check: "runs only on its schedule", message: `Action ${name} runs only on its schedule.` };
+  return null;
 }
 
 export function checkOutput(action: ContractAction, result: unknown): string | null {
