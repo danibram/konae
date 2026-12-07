@@ -145,6 +145,22 @@ pub(crate) fn merge_source_delta(current: &Value, delta: &Value, id: &str) -> Re
     Ok(merged)
 }
 
+pub(crate) async fn read_project_upload(
+    state: &Konae,
+    principal: &str,
+    transfer_id: &str,
+    project: &str,
+    refusal: &str,
+) -> Result<Vec<u8>> {
+    let upload = transfers::transfer(state, principal, &json!({"transferId": transfer_id}))?;
+    anyhow::ensure!(
+        upload["complete"] == true && upload["direction"] == "upload" && upload["projectId"] == project,
+        "{refusal}"
+    );
+    ensure_no_component(&upload)?;
+    Ok(tokio::fs::read(transfers::transfer_path(state, transfer_id)?).await?)
+}
+
 pub(crate) fn ensure_no_component(upload: &Value) -> Result<()> {
     match upload["component"].as_str() {
         Some(component) => anyhow::bail!(
@@ -295,13 +311,7 @@ pub(crate) async fn save(
 ) -> Result<Value> {
     let id = a["projectId"].as_str().unwrap();
     let transfer_id = a["transferId"].as_str().unwrap();
-    let upload = transfers::transfer(state, principal, &json!({"transferId":transfer_id}))?;
-    anyhow::ensure!(
-        upload["complete"] == true && upload["direction"] == "upload" && upload["projectId"] == id,
-        "Completed upload for this project required."
-    );
-    ensure_no_component(&upload)?;
-    let bytes = tokio::fs::read(transfers::transfer_path(state, transfer_id)?).await?;
+    let bytes = read_project_upload(state, principal, transfer_id, id, "Completed upload for this project required.").await?;
     let update: Value = serde_json::from_slice(&bytes)?;
     let _guard = database_lock(state, &format!("project:{id}")).await;
     let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
@@ -342,16 +352,14 @@ pub(crate) async fn save(
         } else {
             None
         };
-        let mut db = store(state)?;
-        let tx = db.transaction()?;
-        let changed = tx.execute(
-            "UPDATE projects SET sources=?2, candidate_revision=?2, saved_candidate=?4 WHERE id=?1 AND sources=?3",
-            params![id, revision, current, candidate],
-        )?;
-        anyhow::ensure!(changed == 1, "Source revision conflict. Reload the saved project before writing.");
-        source_objects::record_draft(&tx, reference.as_ref())?;
-        tx.commit()?;
-        Ok::<_, anyhow::Error>(())
+        super::catalog::confirm_draft(state, reference.as_ref(), |tx| {
+            let changed = tx.execute(
+                "UPDATE projects SET sources=?2, candidate_revision=?2, saved_candidate=?4 WHERE id=?1 AND sources=?3",
+                params![id, revision, current, candidate],
+            )?;
+            anyhow::ensure!(changed == 1, "Source revision conflict. Reload the saved project before writing.");
+            Ok(())
+        })
     }).await?;
     Ok(json!({"revision":revision}))
 }

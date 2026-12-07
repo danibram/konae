@@ -1,12 +1,22 @@
 use anyhow::Result;
-use kernel::installation::database::ProtectedConnection;
+use kernel::installation::{database::ProtectedConnection, source_objects::{self, CapturedSource}};
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
-use crate::database::table_columns;
+use crate::{database::{store, table_columns}, state::Konae};
 
 pub(crate) fn sources_revision(db: &ProtectedConnection, project: &str) -> rusqlite::Result<u64> {
     db.query_row("SELECT sources FROM projects WHERE id=?1", [project], |row| row.get(0))
+}
+
+pub(crate) fn confirm_draft(
+    state: &Konae, reference: Option<&CapturedSource>, update: impl FnOnce(&Transaction<'_>) -> Result<()>,
+) -> Result<()> {
+    let mut db = store(state)?;
+    let tx = db.transaction()?;
+    update(&tx)?;
+    source_objects::record_draft(&tx, reference)?;
+    Ok(tx.commit()?)
 }
 
 pub(crate) fn confirm_release(
