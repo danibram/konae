@@ -2,7 +2,7 @@ import { platformAccessHref } from "./owner-session";
 import { Activity, Bell, CalendarClock, Mail, RefreshCw, Send, Webhook } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { actorWords, clock, dayOf, needsAction, readWhatHappened, whatHappened, type Entry, type Kind, type Place, type Read } from "../lib/what-happened";
-import { message, signedOut } from "./useConfirm";
+import { message, signedOut } from "./access-requests";
 import { Badge, Button, EmptyState, LoadingBlock, Select } from "./ui";
 import "./what-happened.css";
 
