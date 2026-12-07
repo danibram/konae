@@ -92,8 +92,7 @@ fn catalog_state(root: &Path, app_id: &str, kind: Kind) -> Result<Option<String>
             |row| row.get(0),
         )
         .optional()?;
-    connection.verify_read()?;
-    Ok(state)
+    connection.verified_read(state)
 }
 
 fn record(root: &Path, app_id: &str, kind: Kind, state: &str) -> Result<()> {
@@ -116,8 +115,7 @@ pub fn has_enrollment(root: &Path, app_id: &str) -> Result<bool> {
         [app_id],
         |row| row.get(0),
     )?;
-    connection.verify_read()?;
-    Ok(has_enrollment)
+    connection.verified_read(has_enrollment)
 }
 
 fn begin_enrollment(root: &Path, app_id: &str) -> Result<()> {

@@ -43,8 +43,7 @@ pub async fn read<T: Send + 'static>(
     tokio::task::spawn_blocking(move || {
         let connection = open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let result = work(&connection)?;
-        connection.verify_read()?;
-        Ok(result)
+        connection.verified_read(result)
     }).await?
 }
 

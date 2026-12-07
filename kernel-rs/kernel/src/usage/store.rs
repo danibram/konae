@@ -78,8 +78,7 @@ pub(super) fn read_snapshot<T>(
     let snapshot = database.transaction()?;
     let result = read(Some(&snapshot))?;
     snapshot.commit()?;
-    database.connection.verify_read()?;
-    Ok(result)
+    database.connection.verified_read(result)
 }
 
 pub(crate) fn replace(path: &Path, staged: Option<&Path>) -> Result<()> {

@@ -136,8 +136,7 @@ fn saved_reference(root: &Path) -> Result<Option<String>> {
     } else {
         None
     };
-    connection.verify_read()?;
-    Ok(reference)
+    connection.verified_read(reference)
 }
 
 async fn load(config: &StorageConfig, reference: &str) -> Result<Snapshot> {

@@ -68,8 +68,7 @@ pub fn has_pending(root: &Path, id: &str) -> Result<bool> {
     } else {
         false
     };
-    connection.verify_read()?;
-    Ok(exists)
+    connection.verified_read(exists)
 }
 
 struct ConfirmedImport(Pending);
@@ -99,8 +98,7 @@ impl ConfirmedImport {
             .prepare("SELECT pending FROM installation_app_imports ORDER BY app_id")?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        connection.verify_read()?;
-        Ok(entries
+        Ok(connection.verified_read(entries)?
             .into_iter()
             .map(|entry| Ok(Self(serde_json::from_str(&entry)?))))
     }

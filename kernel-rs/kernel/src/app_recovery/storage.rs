@@ -286,8 +286,7 @@ pub fn begin_app_enrollment(root: &Path, app_id: &str) -> Result<()> {
 pub fn pending_app_enrollments(root: &Path) -> Result<Vec<String>> {
     let connection = super::open_read_only(&crate::installation::database::path(root))?;
     let apps = list_catalog(&connection, AppCatalog::Pending)?;
-    connection.verify_read()?;
-    Ok(apps)
+    connection.verified_read(apps)
 }
 
 pub fn register_app(root: &Path, app_id: &str) -> Result<()> {

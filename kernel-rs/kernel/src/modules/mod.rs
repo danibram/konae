@@ -311,12 +311,10 @@ fn identity_has_accounts(root: &std::path::Path, id: &str) -> Result<bool> {
         ("app_invitations", "SELECT EXISTS(SELECT 1 FROM app_invitations)"),
     ] {
         if crate::table_exists(&connection, table)? && connection.query_row(sql, [], |row| row.get(0))? {
-            connection.verify_read()?;
-            return Ok(true);
+            return connection.verified_read(true);
         }
     }
-    connection.verify_read()?;
-    Ok(false)
+    connection.verified_read(false)
 }
 
 fn file_index_has_files(root: &std::path::Path, id: &str) -> bool {
