@@ -461,9 +461,10 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
         state.files.store.as_ref(),
         None,
     ).await?;
-    let staging = state.data_root.join(format!(".s3-app-bootstrap-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&staging)?;
-    let _cleanup = RemoveStaging(staging.clone());
+    let staging = crate::temporary::TemporaryDirectory::create(
+        &state.data_root, ".s3-app-bootstrap-",
+    )?;
+    let staging = &staging.0;
     let replayed_database = staging.join("database.sqlite");
     let seed_image = staging.join("seed.sqlite");
     let snapshot = konae_backup::SqliteSnapshot::pin(&database_path)?;
@@ -472,7 +473,7 @@ async fn bootstrap_app(state: &AppState, config: &crate::app_recovery::config::C
     if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
         crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
     }
-    finish_recovery(state, config, repository, recovery, &staging, &replayed_database, false).await
+    finish_recovery(state, config, repository, recovery, staging, &replayed_database, false).await
 }
 
 async fn recover_app(
@@ -480,9 +481,10 @@ async fn recover_app(
     config: &crate::app_recovery::config::Config,
     repository: konae_backup::database_log::Repository,
 ) -> Result<()> {
-    let staging = state.data_root.join(format!(".s3-app-recovery-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&staging)?;
-    let _cleanup = RemoveStaging(staging.clone());
+    let staging = crate::temporary::TemporaryDirectory::create(
+        &state.data_root, ".s3-app-recovery-",
+    )?;
+    let staging = &staging.0;
     let replayed_database = staging.join("database.sqlite");
     let recovery = repository.begin_recovery(&replayed_database).await?;
     let reference = recovery.app_cut_ref().context("Durable head has no app cut.")?;
@@ -495,7 +497,7 @@ async fn recover_app(
     if crate::app_recovery::StorageConfig::from_env()?.is_none() && !state.data_root.join(crate::app_recovery::storage::CONVERSION).exists() {
         crate::app_recovery::enroll(&state.data_root, &config.app_id)?;
     }
-    finish_recovery(state, config, repository, recovery, &staging, &replayed_database, true).await
+    finish_recovery(state, config, repository, recovery, staging, &replayed_database, true).await
 }
 
 async fn finish_recovery(
@@ -614,14 +616,6 @@ async fn publish_restore_blobs(
     }
     recovery.verify_lease().await?;
     Ok(())
-}
-
-struct RemoveStaging(PathBuf);
-
-impl Drop for RemoveStaging {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 async fn startup_deployments(
