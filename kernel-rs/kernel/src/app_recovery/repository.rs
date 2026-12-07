@@ -87,7 +87,7 @@ pub(crate) async fn prepare_with_blob_change(
 
     let scratch = app_cut_scratch(root)?;
     let captured_app = layout::folder(&scratch.0, app_id);
-    copy_app_tree(&app_folder, &captured_app)?;
+    copy_app_tree(&app_folder, &captured_app, Path::new(""))?;
     snapshot_app_databases(
         &layout::data(root, app_id),
         &layout::data(&scratch.0, app_id),
@@ -443,12 +443,8 @@ fn verify_permissions(
     anyhow::bail!("{mismatch}")
 }
 
-fn copy_app_tree(source: &Path, target: &Path) -> Result<()> {
+fn copy_app_tree(source: &Path, target: &Path, relative: &Path) -> Result<()> {
     fs::create_dir_all(target)?;
-    copy_directory(source, target, Path::new(""))
-}
-
-fn copy_directory(source: &Path, target: &Path, relative: &Path) -> Result<()> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let kind = entry.file_type()?;
@@ -457,16 +453,19 @@ fn copy_directory(source: &Path, target: &Path, relative: &Path) -> Result<()> {
             .to_str()
             .context("App folder contains a non-UTF-8 path.")?;
         let child_relative = relative.join(name);
-        if excluded_app_path(&child_relative) {
+        let parts: Vec<_> = child_relative.components().filter_map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        }).collect();
+        if excluded_app_path(&parts) {
             continue;
         }
         ensure!(!kind.is_symlink(), "App folder contains a symbolic link.");
         let child_target = target.join(name);
         if kind.is_dir() {
-            fs::create_dir_all(&child_target)?;
-            copy_directory(&entry.path(), &child_target, &child_relative)?;
+            copy_app_tree(&entry.path(), &child_target, &child_relative)?;
         } else if kind.is_file() {
-            if !excluded_database_file(&child_relative) {
+            if !excluded_database_file(&parts) {
                 fs::copy(entry.path(), &child_target)?;
             }
         } else {
@@ -476,19 +475,12 @@ fn copy_directory(source: &Path, target: &Path, relative: &Path) -> Result<()> {
     Ok(())
 }
 
-fn excluded_app_path(path: &Path) -> bool {
-    let parts = path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => name.to_str(),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+fn excluded_app_path(parts: &[&str]) -> bool {
     let source_generated = parts.first() == Some(&"app")
         && parts
             .iter()
             .skip(1)
-            .any(|part| part.starts_with('.') || *part == "node_modules");
+            .any(|part| !crate::sources::source_entry(part));
     let staged_artifact = parts.first() == Some(&".konae")
         && parts
             .get(1)
@@ -502,14 +494,7 @@ fn excluded_app_path(path: &Path) -> bool {
         || parts.starts_with(&["data", "files"])
 }
 
-fn excluded_database_file(path: &Path) -> bool {
-    let parts = path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => name.to_str(),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+fn excluded_database_file(parts: &[&str]) -> bool {
     let in_data = parts.first() == Some(&"data");
     let old_release_image = parts.first() == Some(&".konae")
         && parts
@@ -536,13 +521,7 @@ fn snapshot_app_databases(source: &Path, target: &Path) -> Result<()> {
         let name = name.to_string_lossy();
         if name.ends_with(".sqlite") {
             ensure!(
-                [
-                    "database.sqlite",
-                    "identity.sqlite",
-                    crate::layout::SECRETS_DATABASE,
-                    crate::usage::USAGE_DATABASE
-                ]
-                .contains(&name.as_ref()),
+                copies::DEPLOYMENT_DATABASES.contains(&name.as_ref()),
                 "App data contains an unsupported SQLite database."
             );
         }
