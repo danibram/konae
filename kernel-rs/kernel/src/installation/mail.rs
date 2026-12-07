@@ -1413,11 +1413,7 @@ pub(super) fn retire_inflight_after_recovery(tx: &rusqlite::Transaction<'_>) -> 
 
 pub fn end_pending_after_restore(path: &Path) -> Result<usize> {
     let connection = crate::installation::database::open_path(path)?;
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs')",
-        [],
-        |row| row.get(0),
-    )?;
+    let exists: bool = crate::exact_table_exists(&connection, "jobs")?;
     if !exists {
         return Ok(0);
     }
@@ -1434,11 +1430,7 @@ pub fn end_pending_for_local_reset(path: &Path, app_id: &str) -> Result<usize> {
         return Ok(0);
     }
     let connection = crate::installation::database::open_path(path)?;
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'jobs')",
-        [],
-        |row| row.get(0),
-    )?;
+    let exists: bool = crate::exact_table_exists(&connection, "jobs")?;
     if !exists {
         return Ok(0);
     }

@@ -108,10 +108,7 @@ fn check_pending_continuations(database: &std::path::Path) -> Result<()> {
 }
 
 pub(crate) fn check_pending_continuations_on_connection(connection: &rusqlite::Connection) -> Result<()> {
-    let exists: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_calls')",
-        [], |row| row.get(0),
-    )?;
+    let exists: bool = crate::exact_table_exists(connection, "__konae_calls")?;
     if !exists { return Ok(()); }
     let mut query = connection.prepare(
         "SELECT id, continuation FROM __konae_calls WHERE continuation IS NOT NULL AND (state='pending' OR then_state IN ('pending','processing')) ORDER BY created_at, id",
@@ -809,7 +806,7 @@ pub(crate) fn preflight_legacy_calls(data_root: &Path, deployment: &Deployment) 
     let path = data_root.join(CALLS_DATABASE);
     if !path.is_file() { return Ok(()); }
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let exists: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='calls')", [], |row| row.get(0))?;
+    let exists: bool = crate::exact_table_exists(&db, "calls")?;
     if !exists { return Ok(()); }
     let mut stmt = db.prepare("SELECT id, action FROM calls WHERE deployment=?1 AND state='pending' ORDER BY created_at, rowid")?;
     let rows = stmt.query_map([&deployment.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?

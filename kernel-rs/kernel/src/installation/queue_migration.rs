@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::exact_table_exists as table_exists;
 use crate::Deployment;
 
 const BACKUP_ROOT: &str = ".konae-queue-migration";
@@ -294,14 +295,6 @@ fn record_backup_file(
 
 fn checksum(path: &Path) -> Result<String> {
     crate::copies::checksum_file(path).map(|(_, sha256)| sha256)
-}
-
-fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-        [name],
-        |row| row.get(0),
-    )
 }
 
 fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
