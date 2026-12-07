@@ -405,7 +405,7 @@ pub async fn import_publication(
             return Ok(ImportPublication::RestoredAfterRefusal(failure));
         }
     } else {
-        durable::replace_with_release(state, deployment, incoming, release).await?;
+        durable::replace(state, deployment, incoming, durable::Replacement::Publication(release)).await?;
     }
     let published = crate::deployment_by_id(state, &deployment.id).await.context("Imported deployment is missing.")?;
     crate::modules::wake_durable_work(state, &deployment.id);
@@ -900,7 +900,7 @@ async fn replace_held_with_access(
     local_identity: Option<&local::Identity>,
 ) -> Result<Change> {
     if state.app_recovery.protects(&deployment.id) {
-        return durable::replace(state, deployment, incoming, schema).await;
+        return durable::replace(state, deployment, incoming, durable::Replacement::Data(schema)).await;
     }
     let _generation = state.copies.generations.read().await;
     let stage = state
