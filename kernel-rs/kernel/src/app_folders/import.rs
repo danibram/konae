@@ -298,18 +298,12 @@ pub struct ImportRelease {
 pub struct ProjectImport<'a> {
     state: &'a AppState,
     deployment: Deployment,
-    _publication: crate::NamedLockGuard,
-    _project: crate::NamedLockGuard,
+    _publication: crate::ProjectPublication,
 }
 
 impl<'a> ProjectImport<'a> {
     pub async fn lock(state: &'a AppState, observed: &Deployment) -> Result<Self> {
-        let project = crate::AppLock::Project
-            .acquire(state, &observed.project_id, true)
-            .await;
-        let publication = crate::AppLock::Publication
-            .acquire(state, &observed.id, true)
-            .await;
+        let publication = crate::AppLock::lock_project_publication(state, &observed.project_id, &observed.id, true).await;
         let deployment = state.deployments.read().await
             .values()
             .find(|app| app.id == observed.id && app.project_id == observed.project_id)
@@ -319,7 +313,6 @@ impl<'a> ProjectImport<'a> {
             state,
             deployment,
             _publication: publication,
-            _project: project,
         })
     }
 

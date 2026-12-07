@@ -49,7 +49,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         return crate::deployment_by_id(state, id).await
             .context("This app has no confirmed, rebuilt publication. Publish or rebuild it before serving.");
     }
-    let _release_guard = crate::named_lock(state, &format!("publish:{id}"), true).await;
+    let _release_guard = crate::AppLock::Publication.acquire(state, id, true).await;
     let root = &state.data_root;
     ensure!(runtime::valid_app_id(id), "apps/{id} is not named after an app ID. An app ID uses lowercase letters, digits, \"_\" and \"-\".");
     let mut settings = Settings::read(root, id).with_context(|| format!("apps/{id}/konae.json is missing or not readable"))?;

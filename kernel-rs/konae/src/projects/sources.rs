@@ -18,8 +18,7 @@ pub(crate) fn saved_candidate(state: &Konae, owner: &Owner, project: &str) -> Re
 }
 
 pub(crate) async fn inspect_draft_candidate(state: &Konae, owner: &Owner, project: &str) -> Result<(u64, Option<String>)> {
-    let _guard = database_lock(state, &format!("project:{project}")).await;
-    let _publication = kernel::named_lock(state, &format!("publish:{project}"), true).await;
+    let _publication = kernel::AppLock::lock_project_publication(state, project, project, true).await;
     let (revision, saved) = saved_candidate(state, owner, project)?;
     if saved.is_some() || revision == 0 {
         return Ok((revision, saved));
@@ -204,7 +203,7 @@ pub(crate) async fn read(
     }
     let owner_principal = format!("owner:{}", owner.id);
     if let Some(request_id) = cancel_request_id {
-        let _guard = database_lock(state, &format!("project:{id}")).await;
+        let _guard = kernel::AppLock::Project.acquire(state, id, true).await;
         let existing: Option<(String, Option<String>)> = {
             let db = prune_source_reads(state)?;
             db
@@ -238,8 +237,7 @@ pub(crate) async fn read(
         return Ok(json!({"cancelled":true}));
     }
 
-    let _guard = database_lock(state, &format!("project:{id}")).await;
-    let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
+    let _publication = kernel::AppLock::lock_project_publication(state, id, id, true).await;
     materialize(state, id).await?;
     let revision = super::catalog::sources_revision(&prune_source_reads(state)?, id)?;
     if a["metadataOnly"] == true {
@@ -313,8 +311,7 @@ pub(crate) async fn save(
     let transfer_id = a["transferId"].as_str().unwrap();
     let bytes = read_project_upload(state, principal, transfer_id, id, "Completed upload for this project required.").await?;
     let update: Value = serde_json::from_slice(&bytes)?;
-    let _guard = database_lock(state, &format!("project:{id}")).await;
-    let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
+    let _publication = kernel::AppLock::lock_project_publication(state, id, id, true).await;
     mcp::owned_project(state, owner, id, "write")?;
     let current = super::catalog::sources_revision(&store(state)?, id)?;
     anyhow::ensure!(

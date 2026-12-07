@@ -475,8 +475,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 "off" => false,
                 _ => bail!("Say maintenance on or maintenance off."),
             };
-            let _project = crate::database_lock(state, &format!("project:{}", deployment.project_id)).await;
-            let _publication = crate::named_lock(state, &format!("publish:{id}"), true).await;
+            let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, &id, true).await;
             let result = crate::maintenance::set_for_app(state, id, on).await?;
             if !on {
                 crate::modules::wake_durable_work(state, id);
@@ -568,7 +567,7 @@ async fn import(state: &AppState, id: &str, words: &mut Arguments) -> Result<Val
         Some(deployment) => deployment,
         None => crate::folder::open(state, id, confirmation.as_deref()).await?,
     };
-    let _guard = crate::database_lock(state, &format!("project:{}", deployment.project_id)).await;
+    let _guard = crate::AppLock::Project.acquire(state, &deployment.project_id, true).await;
     let target = Target::sources(state, id)?;
     match import_folder(
         state,

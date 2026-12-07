@@ -88,6 +88,17 @@ impl AppLock {
         };
         named_lock(state, &format!("{scope}:{app}"), alone).await
     }
+
+    pub async fn lock_project_publication(state: &AppState, project: &str, app: &str, alone: bool) -> ProjectPublication {
+        let project = Self::Project.acquire(state, project, true).await;
+        let publication = Self::Publication.acquire(state, app, alone).await;
+        ProjectPublication { _publication: publication, _project: project }
+    }
+}
+
+pub struct ProjectPublication {
+    _publication: NamedLockGuard,
+    _project: NamedLockGuard,
 }
 
 pub(crate) struct ReleaseSwitch {
@@ -112,9 +123,7 @@ pub(super) async fn lock_admin_database(
     state: &AppState,
     id: &str,
     project_id: &str,
-) -> (NamedLockGuard, NamedLockGuard, NamedLockGuard) {
-    let project = AppLock::Project.acquire(state, project_id, true).await;
-    let publication = AppLock::Publication.acquire(state, id, false).await;
-    let database = database_lock(state, id).await;
-    (database, publication, project)
+) -> (NamedLockGuard, ProjectPublication) {
+    let publication = AppLock::lock_project_publication(state, project_id, id, false).await;
+    (database_lock(state, id).await, publication)
 }
