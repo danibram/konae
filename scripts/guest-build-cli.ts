@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { inputDigest, type BuildProfile } from "../src/deployments/source-digest-identity";
-import { sourceContents } from "../src/lib/source-files";
+import { folderFileEntries } from "../src/lib/source-files";
 import { createTar, readTar } from "../src/lib/tar";
 import { buildProfile } from "./guest-toolchain";
 import { KERNEL_VERSION, type AppSettings } from "../src/lib/app-folder";
@@ -39,8 +39,7 @@ async function stage(root: string, scratch: string, standard: boolean, output: B
   output.inputDigest = await inputDigest(frozen, profile);
   const recipe = await resolveBuildRecipe(root, source, { standard, allowLegacy: !!edit });
   if (!edit) await requirePortableTypeConfig(root, source);
-  const sources = Object.keys(source.files).map(file => ({ path: `app/${file}`, contents: sourceContents(source, file) }));
-  const files = [...sources, ...recipe.projection, { path: "konae.json", contents: JSON.stringify(settings) }];
+  const files = [...folderFileEntries(source), ...recipe.projection, { path: "konae.json", contents: JSON.stringify(settings) }];
   const roots = buildDependencyRoots(source, recipe.projection);
   if (!edit) await writeFile(path.join(scratch, "source.tar"), createTar(files));
   return { roots, source, settings, candidateDigest: candidate.candidateDigest, released: localSettings.released };

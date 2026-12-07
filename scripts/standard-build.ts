@@ -8,14 +8,14 @@ import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientRuntime, renderFunction
 import type { AppSettings, FolderEntry } from "../src/lib/app-folder";
 import type { buildStandardPages, bundleFunctions } from "../src/lib/local-builder.js";
 import { sdkRequired } from "../src/lib/module-use";
-import { sourceContents, textFiles } from "../src/lib/source-files";
+import { sourceContents, folderFileEntries, textFiles } from "../src/lib/source-files";
 import { checkSourceFiles } from "../src/lib/source-rules";
 import type { appEntry, assembleStaticArtifact } from "../src/lib/static-artifact.js";
 import type { checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck } from "../src/lib/typecheck-app.mjs";
 import { commitBuildGeneration } from "./build-generation";
 import { folderBuildCandidate } from "./folder-build-candidate";
 import { settingsDigest } from "./settings-digest";
-import { readSourceTree, type SourceTree } from "./source-tree";
+import { createSourceDirectories, readSourceTree, type SourceTree } from "./source-tree";
 import { effectiveBundleConfig, readNativeTypeConfig } from "./standard-type-config.mjs";
 import { appTypeConfigPath, checkPortableTypeConfig } from "./portable-type-config";
 
@@ -40,9 +40,9 @@ export async function buildDirectoryExists(directory: string) {
 }
 
 export async function stageBuildSources(root: string, work: string, source: SourceTree, settings: AppSettings | undefined) {
-  for (const directory of source.directories) await mkdir(path.join(work, "app", directory), { recursive: true });
+  await createSourceDirectories(work, source.directories);
   await writeBuildEntries(work, [
-    ...Object.keys(source.files).map(file => ({ path: "app/" + file, contents: sourceContents(source, file) })),
+    ...folderFileEntries(source),
     ...(settings ? [{ path: "konae.json", contents: JSON.stringify(settings) }] : []),
   ]);
   for (const relative of ["node_modules", "app/node_modules"]) {
@@ -130,10 +130,7 @@ export async function buildPageEntries(options: {
     development, runtime, sdk, routing, warn: (message: string) => console.warn(`Warning: ${message}`),
     assembleStaticArtifact: tools.assembleStaticArtifact, appEntry: tools.appEntry, onExternalInput, tsconfig,
   });
-  return Object.entries(artifact.files).map(([file, contents]) => ({
-    path: "dist/" + file,
-    contents: artifact.encodings?.[file] === "base64" ? Buffer.from(contents, "base64") : contents,
-  }));
+  return folderFileEntries(artifact, "dist", contents => Buffer.from(contents, "base64"));
 }
 
 export async function buildServerEntries(options: {

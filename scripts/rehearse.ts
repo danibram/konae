@@ -1,14 +1,14 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { checkPackageManifest } from "../src/lib/portable-package";
 import { SETTINGS_FILE, type AppSettings, type FolderEntry } from "../src/lib/app-folder";
-import { sourceContents } from "../src/lib/source-files";
+import { folderFileEntries } from "../src/lib/source-files";
 import { sourceDigest } from "../src/deployments/source-digest";
 import { extractVerifiedPulledData, readPulled } from "./pull";
-import { readSourceTree, type SourceTree } from "./source-tree";
+import { createSourceDirectories, readSourceTree, type SourceTree } from "./source-tree";
 import { writeBuildEntries } from "./standard-build";
 
 export type RehearsalEvidence = { snapshotId: string; candidateSourceDigest: string; sourceBaselineDigest: string | null; sourceBaselineRevision: number | null; snapshotDigest: string; packageId: string };
@@ -64,11 +64,8 @@ export async function rehearsePulledSnapshot(
   const scratch = await mkdtemp(path.join(tmpdir(), "konae-rehearsal-"));
   try {
     if (candidate) {
-      for (const directory of candidate.source.directories) await mkdir(path.join(scratch, "app", directory), { recursive: true });
-      await writeBuildEntries(scratch, [
-        ...Object.keys(candidate.source.files).map(file => ({ path: `app/${file}`, contents: sourceContents(candidate.source, file) })),
-        ...candidate.entries,
-      ]);
+      await createSourceDirectories(scratch, candidate.source.directories);
+      await writeBuildEntries(scratch, [...folderFileEntries(candidate.source), ...candidate.entries]);
     } else {
       await cp(path.join(root, "app"), path.join(scratch, "app"), { recursive: true });
       await cp(path.join(root, "dist"), path.join(scratch, "dist"), { recursive: true });
