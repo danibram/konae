@@ -502,11 +502,7 @@ pub fn sitemap(root: &Path, deployment: &Deployment, base: &str, lists: std::col
     if crate::artifact::routing(&deployment.manifest) == crate::artifact::Routing::Spa {
         files.push("index.html".to_owned());
     } else {
-        collect_html(
-            &crate::layout::dist(root, &deployment.id),
-            &crate::layout::dist(root, &deployment.id),
-            &mut files,
-        );
+        visit_html(&crate::layout::dist(root, &deployment.id), |_, relative| files.push(relative));
     }
     files.sort();
     let mut xml = String::from(
@@ -571,26 +567,23 @@ pub(crate) fn encode_path_value(value: &str) -> String {
     encoded
 }
 
-fn collect_html(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_html(root, &path, out);
-        } else if path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
+pub(crate) fn visit_html(root: &Path, mut visit: impl FnMut(&Path, String)) {
+    fn walk(root: &Path, dir: &Path, visit: &mut impl FnMut(&Path, String)) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, visit);
+            } else if path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| {
                 extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
-            })
-        {
-            if let Ok(relative) = path.strip_prefix(root) {
-                out.push(relative.to_string_lossy().replace('\\', "/"));
+            }) {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    visit(&path, relative.to_string_lossy().replace('\\', "/"));
+                }
             }
         }
     }
+    walk(root, root, &mut visit);
 }
 
 fn escape(value: &str) -> String {

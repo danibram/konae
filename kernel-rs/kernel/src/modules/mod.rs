@@ -516,7 +516,12 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
             let address = crate::seo::address(state, deployment);
             let root = crate::layout::dist(&state.data_root, &deployment.id);
             let mut excluded = Vec::new();
-            collect_pages(&root, &root, &mut excluded);
+            crate::seo::visit_html(&root, |path, relative| {
+                let has_title = std::fs::read(path).ok().is_some_and(|html| crate::seo::title(&html).is_some());
+                if !has_title {
+                    excluded.push(json!({"page":relative,"reason":"The page has no title."}));
+                }
+            });
             module["current"] = json!({"canonical":{"url":address.url,"reason":address.reason},"excluded":excluded});
         }
         if name == "search" {
@@ -531,18 +536,6 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
         (name.clone(), module)
     }).collect::<Map<String, Value>>();
     json!({"projectId":deployment.id,"modules":modules})
-}
-
-fn collect_pages(root: &std::path::Path, dir: &std::path::Path, excluded: &mut Vec<Value>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() { collect_pages(root, &path, excluded); continue; }
-        if !path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")) { continue; }
-        let Some(relative) = path.strip_prefix(root).ok().map(|path| path.to_string_lossy().replace('\\', "/")) else { continue };
-        let has_title = std::fs::read(&path).ok().is_some_and(|html| crate::seo::title(&html).is_some());
-        if !has_title { excluded.push(json!({"page":relative,"reason":"The page has no title."})); }
-    }
 }
 
 #[cfg(test)]
