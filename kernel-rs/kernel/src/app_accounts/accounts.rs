@@ -1,5 +1,6 @@
 
 use crate::*;
+use super::identity::writable_identity_deployment;
 use auth::{
     AuthSession, IssuedChallenge, NewPassword, Purpose, Verification,
     deployment_scope,
@@ -519,14 +520,14 @@ async fn app_account_page(State(state): State<AppState>, headers: HeaderMap) -> 
 }
 
 async fn app_verify(State(state): State<AppState>, request: Request) -> Response {
-    app_complete(state, request, Purpose::Verification).await
+    app_complete(state, request, Purpose::Verification).await.into_response()
 }
 
 async fn app_reset(State(state): State<AppState>, request: Request) -> Response {
-    app_complete(state, request, Purpose::Recovery).await
+    app_complete(state, request, Purpose::Recovery).await.into_response()
 }
 
-async fn app_complete(state: AppState, request: Request, purpose: Purpose) -> Response {
+async fn app_complete(state: AppState, request: Request, purpose: Purpose) -> Result<Response, Response> {
     password_challenge(&state, request, "change app identity or challenges", async |state, deployment, answer| {
         complete_app(state, deployment, purpose, &answer.token, &answer.password).await
     }).await
@@ -537,40 +538,26 @@ pub(super) async fn password_challenge(
     request: Request,
     operation: &str,
     apply: impl AsyncFnOnce(&AppState, &Deployment, &ChallengeAnswer) -> Result<AuthSession, AuthError>,
-) -> Response {
-    let Some(deployment) = deployment_for(state, request.headers()).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, operation) {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
+) -> Result<Response, Response> {
+    let deployment = writable_identity_deployment(state, request.headers(), "Deployment not found.", operation).await?;
     let cookie_name = app_cookie_name(state, &deployment.id, request.headers());
-    let answer = match read_body(state, request, &deployment.id, |_| "account-link".into()).await {
-        Ok((answer, _)) => answer,
-        Err(response) => return response,
-    };
-    match apply(state, &deployment, &answer).await {
-        Ok(session) => app_session_response(&cookie_name, session),
-        Err(error_value) => auth_error(error_value),
-    }
+    let (answer, _) = read_body(state, request, &deployment.id, |_| "account-link".into()).await?;
+    apply(state, &deployment, &answer).await
+        .map(|session| app_session_response(&cookie_name, session)).map_err(auth_error)
 }
 
 async fn app_recover(State(state): State<AppState>, request: Request) -> Response {
-    let Some(deployment) = deployment_for(&state, request.headers()).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
+    let deployment = match writable_identity_deployment(
+        &state, request.headers(), "Deployment not found.", "change app identity or challenges",
+    ).await {
+        Ok(deployment) => deployment,
+        Err(response) => return response,
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app identity or challenges") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let (input, client): (RecoveryRequest, _) =
-        match read_body(&state, request, &deployment.id, |input: &RecoveryRequest| input.email.clone()).await {
-            Ok(input) => input,
-            Err(response) => return response,
-        };
-    match recover_app(&state, &deployment, &input.email, client).await {
-        Ok(()) => link_sent(),
-        Err(error_value) => auth_error(error_value),
-    }
+    let (input, client) = match read_body(&state, request, &deployment.id, |input: &RecoveryRequest| input.email.clone()).await {
+        Ok(input) => input,
+        Err(response) => return response,
+    };
+    recover_app(&state, &deployment, &input.email, client).await.map(|()| link_sent()).map_err(auth_error).into_response()
 }
 
 pub fn html_page(body: impl Into<Body>) -> Response {

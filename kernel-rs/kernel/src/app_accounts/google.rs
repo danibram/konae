@@ -9,6 +9,7 @@ use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 use crate::*;
+use super::identity::writable_identity_deployment;
 use auth::{IdentityIntent, IdentityOutcome, VerifiedIdentity};
 
 mod provider;
@@ -209,13 +210,11 @@ async fn start(State(state): State<AppState>, request: Request) -> Response {
         return error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected.");
     }
     let peer = crate::request_peer(&request);
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        let message = if accepting_invite { "Deployment not found." } else { "Konae deployment not found." };
-        return error(StatusCode::NOT_FOUND, message);
+    let not_found = if accepting_invite { "Deployment not found." } else { "Konae deployment not found." };
+    let deployment = match writable_identity_deployment(&state, &headers, not_found, "start Google sign-in").await {
+        Ok(deployment) => deployment,
+        Err(response) => return response,
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
     let intent = if accepting_invite {
         let input: InvitationStart = match crate::accounts::read_account_json(
             request, "Authentication request is too large.", "Send the invitation token.",
@@ -347,12 +346,12 @@ fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &st
 
 async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<CallbackQuery>) -> Response {
     if state.execution_mode.is_test() { return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."); }
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
+    let deployment = match writable_identity_deployment(
+        &state, &headers, "Konae deployment not found.", "change app identity through Google sign-in",
+    ).await {
+        Ok(deployment) => deployment,
+        Err(response) => return response,
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app identity through Google sign-in") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
     let mut response = callback_in(&state, &deployment, &headers, query).await;
     response.headers_mut().append(header::SET_COOKIE, browser_cookie(&state, &deployment, &headers, "", 0));
     response = crate::security::no_store(response);

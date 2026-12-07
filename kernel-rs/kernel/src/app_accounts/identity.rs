@@ -4,6 +4,16 @@ use axum::response::Response;
 use crate::auth::{AuthError, AuthService, AuthUser};
 use crate::{AppLock, AppState, Deployment, accounts, auth, error, http, layout, path};
 
+pub(super) async fn writable_identity_deployment(
+    state: &AppState, headers: &HeaderMap, not_found: &str, operation: &str,
+) -> Result<Deployment, Response> {
+    let deployment = crate::deployment_for(state, headers).await
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, not_found))?;
+    state.app_recovery.allow_store_change(&deployment.id, operation)
+        .map_err(|failure| error(StatusCode::CONFLICT, &failure.to_string()))?;
+    Ok(deployment)
+}
+
 pub(super) async fn write_identity<T: Send + 'static>(
     state: &AppState,
     deployment: &str,
