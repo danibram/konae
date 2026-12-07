@@ -412,7 +412,7 @@ fn auth(name: &str, value: Option<&Value>) -> Result<Option<Auth>, Refusal> {
         return Err(invalid());
     }
     let secret = record.get(if signs { "secret" } else { "key" }).and_then(Value::as_str).unwrap_or("");
-    if !valid_secret_name(secret) {
+    if !super::valid_secret_name(secret) {
         return Err(refuse("call.secret-invalid", format!(
             r#"Action {name} names an invalid auth secret. Use lowercase letters, digits and "_", starting with a letter."#
         )));
@@ -424,23 +424,13 @@ fn auth(name: &str, value: Option<&Value>) -> Result<Option<Auth>, Refusal> {
         None => DEFAULT_SIGNATURE_HEADER.to_owned(),
         Some(header) => {
             let header = header.as_str().unwrap_or("");
-            if header.is_empty()
-                || header.len() > 64
-                || !header.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                || ["authorization", "cookie", "host", "content-type", "content-length"].contains(&header.to_ascii_lowercase().as_str())
-            {
+            if !super::valid_signature_header(header) {
                 return Err(refuse("call.signature-header-invalid", format!("Action {name} has an invalid signature header.")));
             }
             header.to_owned()
         }
     };
     Ok(Some(Auth::Sign { secret: secret.to_owned(), header }))
-}
-
-fn valid_secret_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_lowercase()
-        && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn then(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Option<Then>, Refusal> {

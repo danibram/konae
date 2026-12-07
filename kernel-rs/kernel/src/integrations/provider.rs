@@ -1,4 +1,5 @@
 
+use super::{valid_secret_name, valid_signature_header};
 use crate::refusal::{refuse, Refusal};
 use crate::*;
 use base64::Engine;
@@ -57,21 +58,6 @@ fn quoted_list(keys: &[&str]) -> String {
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => String::new(),
     }
-}
-
-const UNSIGNABLE_HEADERS: [&str; 5] = ["authorization", "cookie", "host", "content-type", "content-length"];
-
-fn valid_header(header: &str) -> bool {
-    !header.is_empty()
-        && header.len() <= 64
-        && header.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && !UNSIGNABLE_HEADERS.contains(&header.to_ascii_lowercase().as_str())
-}
-
-fn valid_secret_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_lowercase()
-        && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn valid_field_prefix(prefix: &str) -> bool {
@@ -150,7 +136,7 @@ fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) 
     let header = if scheme == "svix" {
         Some("svix-signature")
     } else {
-        record.get("header").and_then(Value::as_str).filter(|header| valid_header(header))
+        record.get("header").and_then(Value::as_str).filter(|header| valid_signature_header(header))
     };
     if header.is_none() {
         problems.push(refuse("signature.header-invalid", format!("Action {name} has an invalid signature header.")));

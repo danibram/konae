@@ -197,14 +197,6 @@ fn valid_path(path: &str) -> bool {
         })
 }
 
-fn valid_secret_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_lowercase()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
 pub fn validate_routes(program: &ActionProgram) -> Result<(), Refusal> {
     let mut names = program.actions.keys().collect::<Vec<_>>();
     names.sort();
