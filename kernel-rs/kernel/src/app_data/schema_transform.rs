@@ -847,19 +847,12 @@ fn transform_authorizer(context: AuthContext<'_>) -> Authorization {
             Authorization::Allow
         }
         AuthAction::Pragma { .. } => Authorization::Deny,
-        AuthAction::Read { table_name, .. } if is_internal_name(table_name) => Authorization::Deny,
-        AuthAction::Insert { table_name } if is_internal_name(table_name) => Authorization::Deny,
-        AuthAction::Update { table_name, .. } if is_internal_name(table_name) => {
-            Authorization::Deny
-        }
-        AuthAction::CreateTable { table_name, .. } | AuthAction::CreateIndex { table_name, .. }
-            if is_internal_name(table_name) =>
-        {
-            Authorization::Deny
-        }
-        AuthAction::AlterTable { table_name, .. } if is_internal_name(table_name) => {
-            Authorization::Deny
-        }
+        AuthAction::Read { table_name, .. }
+        | AuthAction::Insert { table_name }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::CreateTable { table_name, .. }
+        | AuthAction::CreateIndex { table_name, .. }
+        | AuthAction::AlterTable { table_name, .. } if is_internal_name(table_name) => Authorization::Deny,
         AuthAction::CreateTable { .. }
         | AuthAction::CreateIndex { .. }
         | AuthAction::AlterTable { .. }

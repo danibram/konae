@@ -23,7 +23,6 @@ pub const TRANSFERS_DATABASE: &str = crate::installation::database::FILE;
 
 pub fn store(state: &AppState) -> Result<crate::installation::database::ProtectedConnection> {
     let db = crate::installation::database::open_path(state.data_root.join(TRANSFERS_DATABASE))?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, principal TEXT NOT NULL, body TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS file_receipts(transfer_id TEXT PRIMARY KEY, principal TEXT NOT NULL, request_hash TEXT NOT NULL, body TEXT NOT NULL);")?;

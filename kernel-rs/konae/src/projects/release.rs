@@ -737,7 +737,6 @@ fn owner_email(state: &Konae, owner: &str) -> Option<String> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .ok()?;
-    db.busy_timeout(std::time::Duration::from_secs(5)).ok()?;
     db.query_row(
         "SELECT email FROM app_users WHERE id = ?1 AND state = 'active'",
         [owner],

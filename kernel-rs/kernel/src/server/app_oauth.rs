@@ -191,7 +191,6 @@ fn open_store(path: &Path) -> anyhow::Result<crate::installation::database::Prot
         std::fs::create_dir_all(parent)?;
     }
     let db = crate::installation::database::open_path(path)?;
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS app_oauth_codes (
           code_hash TEXT PRIMARY KEY, app_id TEXT NOT NULL, client_id TEXT NOT NULL,
