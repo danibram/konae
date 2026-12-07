@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{AppCutPackage, AppCutReuse, PreparedAppCut, Repository};
+use konae_backup::database_log::{AppCutPackage, AppCutReuse, PreparedAppCut, Recovery, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -125,6 +125,14 @@ pub(crate) async fn prepare_with_blob_change(
             previous.as_ref().map(|cut| (cut, reused_files)),
         )
         .await
+}
+
+pub(crate) async fn materialize_validated_cut(
+    recovery: &mut Recovery, target: &Path, app: &str,
+) -> Result<AppCutPackage> {
+    let package = recovery.materialize_app_cut(target).await?;
+    validate_restored(target, app, &package, recovery.destination())?;
+    Ok(package)
 }
 
 pub fn validate_restored(
@@ -298,29 +306,39 @@ pub async fn publish_verified_file_blobs(
     package: &AppCutPackage,
     files: &dyn FileStore,
 ) -> Result<()> {
+    publish_file_blobs(root, app_id, replayed_database, package, files, None).await
+}
+
+pub(crate) async fn publish_file_blobs(
+    root: &Path,
+    app_id: &str,
+    replayed_database: &Path,
+    package: &AppCutPackage,
+    files: &dyn FileStore,
+    mut recovery: Option<&mut Recovery>,
+) -> Result<()> {
     for blob in verified_file_blobs(root, app_id, replayed_database, package)? {
+        if let Some(recovery) = recovery.as_deref_mut() {
+            recovery.renew().await?;
+        }
         files.put(app_id, &blob.id, &blob.path).await?;
-        let stored = files
-            .get_for_copy(app_id, &blob.id)
-            .await?
-            .with_context(|| {
-                format!(
-                    "Restored Files blob {} is absent from its FileStore.",
-                    blob.id
-                )
-            })?;
-        let (stored_blob, _) = stored;
+        let stored = if recovery.is_some() {
+            files.get(app_id, &blob.id, None).await?
+        } else {
+            files.get_for_copy(app_id, &blob.id).await?.map(|(stored, _)| stored)
+        }.with_context(|| format!("Restored Files blob {} is absent from its FileStore.", blob.id))?;
+        ensure!(stored.length == blob.size, "Restored Files blob {} changed size in its FileStore.", blob.id);
+        let (size, digest) = crate::file_store::blob_digest(stored).await?;
         ensure!(
-            stored_blob.length == blob.size,
-            "Restored Files blob {} changed size in its FileStore.",
-            blob.id
+            digest == blob.sha256 && (recovery.is_none() || size == blob.size),
+            "Restored Files blob {} changed in its FileStore.", blob.id
         );
-        let (_, digest) = crate::file_store::blob_digest(stored_blob).await?;
-        ensure!(
-            digest == blob.sha256,
-            "Restored Files blob {} changed in its FileStore.",
-            blob.id
-        );
+        if let Some(recovery) = recovery.as_deref_mut() {
+            recovery.renew().await?;
+        }
+    }
+    if let Some(recovery) = recovery {
+        recovery.verify_lease().await?;
     }
     Ok(())
 }

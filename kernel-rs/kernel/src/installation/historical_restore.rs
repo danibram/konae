@@ -518,13 +518,9 @@ async fn replace_store(
         );
         if recovery.app_cut_ref().is_some() {
             let current = directory.join("current-cut");
-            let package = recovery.materialize_app_cut(&current).await?;
-            crate::app_recovery::repository::validate_restored(
-                &current,
-                &target.app,
-                &package,
-                recovery.destination(),
-            )?;
+            crate::app_recovery::repository::materialize_validated_cut(
+                &mut recovery, &current, &target.app,
+            ).await?;
             recovery.mark_app_cut_ready().await?;
         }
         Database::open_recovered(recovery).await?
