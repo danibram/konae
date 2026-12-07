@@ -3,12 +3,11 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { deflateSync } from "node:zlib";
 import { chromium } from "playwright";
 import { McpClient, type Transfer } from "../../../src/mcp/client";
 import { appDir, buildLocal, publishLocal } from "../../../scripts/konae";
+import { buildKernel, clientWithHeaders, ownerSession, png, readMailbox, repo, spawnKernel, waitForKernel } from "../replay-support";
 
-const repo = path.resolve(import.meta.dir, "../../..");
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-club-"));
 const portA = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
 const portB = portA + 1;
@@ -35,30 +34,8 @@ async function message(promise: Promise<unknown>) {
   assert.fail("Expected a refusal.");
 }
 
-function crc32(bytes: Uint8Array) {
-  let crc = 0xffffffff;
-  for (const byte of bytes) {
-    let c = (crc ^ byte) & 0xff;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    crc = (crc >>> 8) ^ c;
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-function png(width: number, height: number, paint: (x: number, y: number) => [number, number, number]) {
-  const raw = Buffer.alloc((width * 3 + 1) * height);
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) raw.set(paint(x, y), y * (width * 3 + 1) + 1 + x * 3);
-  const chunk = (type: string, data: Buffer) => {
-    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
-    const out = Buffer.alloc(body.length + 8);
-    out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4);
-    return out;
-  };
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header.set([8, 2, 0, 0, 0], 8);
-  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]));
-}
-const cover = (base: [number, number, number], band: [number, number, number]) => png(120, 180, (x, y) =>
-  x < 10 ? [base[0] * 0.6, base[1] * 0.6, base[2] * 0.6] as [number, number, number] : y > 60 && y < 96 ? band : base);
+const cover = (base: [number, number, number], band: [number, number, number]) => new Uint8Array(png(120, 180, (x, y) =>
+  x < 10 ? [base[0] * 0.6, base[1] * 0.6, base[2] * 0.6] as [number, number, number] : y > 60 && y < 96 ? band : base));
 const coverOne = cover([88, 135, 235], [200, 243, 74]);
 const coverTwo = cover([244, 93, 53], [241, 239, 231]);
 
@@ -66,34 +43,11 @@ async function startKernel(port: number, name: string) {
   const url = `http://127.0.0.1:${port}`;
   const dataDir = path.join(scratch, name);
   const setupKey = crypto.randomUUID();
-  const kernel = Bun.spawn([path.join(repo, "kernel-rs/target/debug/konae")], {
-    cwd: repo,
-    env: {
-      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
-      KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
-      KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: dataDir,
-      KONAE_SETUP_KEY: setupKey, KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
+  const kernel = spawnKernel(url, dataDir, setupKey);
   kernels.push(kernel);
-  let ready = false;
-  for (let attempt = 0; attempt < 100 && !ready; attempt++) {
-    assert.equal(kernel.exitCode, null, `Kernel ${name} stopped before startup. Is port ${port} free?`);
-    try { ready = (await fetch(`${url}/_konae/health`)).ok; } catch {}
-    if (!ready) await Bun.sleep(100);
-  }
-  assert(ready, `Kernel ${name} did not start on port ${port}.`);
-  const signup = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: `owner@${name}.example.test`, password, setupKey }),
-  });
-  assert.equal(signup.status, 200, await signup.clone().text());
-  const cookie = signup.headers.get("set-cookie")!.split(";")[0];
-  const owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
-    const headers = new Headers(init?.headers); headers.set("cookie", cookie);
-    return fetch(input, { ...init, headers });
-  } });
+  await waitForKernel(kernel, url, 100, name);
+  const cookie = await ownerSession(url, `owner@${name}.example.test`, password, setupKey);
+  const owner = clientWithHeaders(`${url}/mcp`, { cookie });
   return { url, owner, mailbox: path.join(dataDir, "mailbox.jsonl") };
 }
 type Kernel = Awaited<ReturnType<typeof startKernel>>;
@@ -125,8 +79,7 @@ function app(kernel: Kernel, receipt: Receipt) {
 
 async function mail(kernel: Kernel, to: string, purpose: string, after = 0) {
   for (const deadline = Date.now() + 10_000; Date.now() < deadline; await Bun.sleep(100)) {
-    const lines = (await readFile(kernel.mailbox, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
-    const matches = lines.filter((item) => item.to === to && item.purpose === purpose);
+    const matches = (await readMailbox(kernel.mailbox)).filter((item) => item.to === to && item.purpose === purpose);
     if (matches.length > after) {
       const hash = new URL(matches.at(-1).link).hash;
       return { token: hash.slice(hash.indexOf("=") + 1), link: matches.at(-1).link as string, count: matches.length };
@@ -147,8 +100,7 @@ function cli(args: string[]) {
 }
 
 try {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { cwd: repo, stdout: "ignore", stderr: "inherit" });
-  assert.equal(await build.exited, 0, "The Kernel must compile.");
+  await buildKernel();
   const origin = await startKernel(portA, "origin");
   const destination = await startKernel(portB, "destination");
 

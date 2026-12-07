@@ -10,8 +10,8 @@ import { appDir, buildLocal } from "../../../scripts/konae";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { starterProject } from "../../../src/lib/starter";
 import type { CapsuleFiles } from "../../../src/agent/contracts";
+import { buildKernel, clientWithHeaders, ownerSession, repo, spawnKernel, waitForKernel } from "../replay-support";
 
-const repo = path.resolve(import.meta.dir, "../../..");
 const source = import.meta.dir;
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-inbox-"));
 const dataDir = path.join(scratch, "data");
@@ -58,36 +58,11 @@ async function rejects(promise: Promise<unknown>, pattern: RegExp | string): Pro
 }
 
 try {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { cwd: repo, stdout: "ignore", stderr: "inherit" });
-  assert.equal(await build.exited, 0, "The Kernel must compile.");
-  kernel = Bun.spawn([path.join(repo, "kernel-rs/target/debug/konae")], {
-    cwd: repo,
-    env: {
-      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
-      KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
-      KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: dataDir,
-      KONAE_SETUP_KEY: setupKey, KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
-  let ready = false;
-  for (let attempt = 0; attempt < 150 && !ready; attempt++) {
-    assert.equal(kernel.exitCode, null, "The Kernel stopped before startup. Is the port taken?");
-    try { ready = (await fetch(`${url}/_konae/health`)).ok; } catch {}
-    if (!ready) await Bun.sleep(100);
-  }
-  assert(ready, "The Kernel did not start.");
-
-  const ownerSignup = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@inbox.example", password, setupKey }),
-  });
-  assert.equal(ownerSignup.status, 200, await ownerSignup.clone().text());
-  const ownerCookie = ownerSignup.headers.get("set-cookie")!.split(";")[0];
-  const owner = new McpClient(`${url}/mcp`, { fetch: (input, init) => {
-    const headers = new Headers(init?.headers); headers.set("cookie", ownerCookie);
-    return fetch(input, { ...init, headers });
-  } });
+  await buildKernel();
+  kernel = spawnKernel(url, dataDir, setupKey);
+  await waitForKernel(kernel, url, 150);
+  const ownerCookie = await ownerSession(url, "owner@inbox.example", password, setupKey);
+  const owner = clientWithHeaders(`${url}/mcp`, { cookie: ownerCookie });
 
   const root = path.join(scratch, "inbox");
   await cp(source, appDir(root), { recursive: true, filter: (from) => !from.endsWith("replay.ts") && !from.endsWith("README.md") });
