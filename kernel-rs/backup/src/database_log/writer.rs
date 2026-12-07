@@ -1,3 +1,4 @@
+use crate::TemporaryFile;
 use super::{AppCutRef, Lease, PreparedAppCut, Recovery, Repository, WalCursor};
 use crate::SqliteSnapshot;
 use anyhow::{Context, Result, ensure};
@@ -423,7 +424,7 @@ impl Writer {
         let path = self
             .path
             .with_extension(format!("snapshot-{}", uuid::Uuid::new_v4()));
-        let image = RemoveSnapshot(path);
+        let image = TemporaryFile(path);
         SqliteSnapshot::pin(&self.path)?.materialize(&image.0, || Ok(()))?;
         self.repository
             .checkpoint_with_app_cut(&mut self.lease, &image.0, app_cut)
@@ -472,7 +473,7 @@ impl Writer {
         let replacement = self
             .path
             .with_extension(format!("replace-{}", uuid::Uuid::new_v4()));
-        let staged = RemoveSnapshot(replacement);
+        let staged = TemporaryFile(replacement);
         std::fs::copy(image, &staged.0)?;
         File::open(&staged.0)?.sync_all()?;
         validate_closed_image(&staged.0)?;
@@ -557,11 +558,4 @@ fn validate_closed_image(path: &Path) -> Result<()> {
         "Replacement SQLite image failed its integrity check."
     );
     Ok(())
-}
-
-struct RemoveSnapshot(PathBuf);
-impl Drop for RemoveSnapshot {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }

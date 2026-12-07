@@ -5,8 +5,9 @@ use reservation::{Access, Reservation};
 mod store;
 
 use crate::{
-    copy_id, safe_relative_path, CopyKey, Manifest, ManifestFile, PathScope, Source,
+    copy_id, hex_lower, safe_relative_path, CopyKey, Manifest, ManifestFile, PathScope, Source,
     MAX_MANIFEST_BYTES,
+    sqlite_files::{decode_page_size, page_size_valid},
 };
 use anyhow::{ensure, Context, Result};
 use keys::Keys;
@@ -43,13 +44,6 @@ struct Entry {
     objects: Vec<String>,
 }
 
-fn hex_lower(text: &str, length: usize) -> bool {
-    text.len() == length
-        && text
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
 pub fn valid_repository(id: &str) -> bool {
     hex_lower(id, 32)
 }
@@ -59,14 +53,9 @@ fn page_size(header: &[u8]) -> Result<u32> {
         header.len() >= 100 && header.starts_with(b"SQLite format 3\0"),
         "Invalid SQLite header."
     );
-    let encoded = u16::from_be_bytes([header[16], header[17]]);
-    let size = if encoded == 1 {
-        65536
-    } else {
-        u32::from(encoded)
-    };
+    let size = decode_page_size([header[16], header[17]]);
     ensure!(
-        size.is_power_of_two() && (512..=65536).contains(&size),
+        page_size_valid(size),
         "Invalid SQLite page size."
     );
     Ok(size)
@@ -168,8 +157,7 @@ impl Point {
             );
             if let Some(size) = file.page_size {
                 ensure!(
-                    size.is_power_of_two()
-                        && (512..=65536).contains(&size)
+                    page_size_valid(size)
                         && file.size > 0
                         && file.size % u64::from(size) == 0,
                     "Invalid SQLite image length or page size."

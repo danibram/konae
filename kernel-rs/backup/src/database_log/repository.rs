@@ -1,3 +1,4 @@
+use crate::hex_lower;
 use super::wal::{MAX_SEGMENT_BYTES, Segment};
 use crate::CopyKey;
 use anyhow::{Context, Result, bail, ensure};
@@ -1402,13 +1403,6 @@ fn id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-fn hex_lower(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
 fn now_ms() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
@@ -1421,9 +1415,7 @@ impl Drop for Temporary {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
         for suffix in ["-wal", "-shm"] {
-            let mut sidecar = self.0.as_os_str().to_os_string();
-            sidecar.push(suffix);
-            let _ = std::fs::remove_file(PathBuf::from(sidecar));
+            let _ = std::fs::remove_file(crate::sqlite_files::with_suffix(&self.0, suffix));
         }
     }
 }
