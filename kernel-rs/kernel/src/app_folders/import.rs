@@ -121,18 +121,22 @@ impl Incoming {
         })
     }
 
-    fn size(&self) -> u64 {
+    fn components(&self) -> impl Iterator<Item = (&'static str, &Path)> {
         [
-            self.database.as_ref(),
-            self.identity.as_ref(),
-            self.files.as_ref(),
-            self.usage.as_ref(),
+            ("database", &self.database),
+            ("identity", &self.identity),
+            ("files", &self.files),
+            ("usage", &self.usage),
         ]
         .into_iter()
-        .flatten()
-        .filter_map(|path| std::fs::metadata(path).ok())
-        .map(|metadata| metadata.len())
-        .sum()
+        .filter_map(|(name, path)| path.as_deref().map(|path| (name, path)))
+    }
+
+    fn size(&self) -> u64 {
+        self.components()
+            .filter_map(|(_, path)| std::fs::metadata(path).ok())
+            .map(|metadata| metadata.len())
+            .sum()
     }
 }
 
@@ -470,15 +474,9 @@ pub async fn import_folder(
             incoming.size() * 2 + SPACE_MARGIN,
             "import this folder",
         )?;
-        let components = [
-            ("database", incoming.database.as_ref()),
-            ("identity", incoming.identity.as_ref()),
-            ("files", incoming.files.as_ref()),
-            ("usage", incoming.usage.as_ref()),
-        ]
-        .into_iter()
-        .filter_map(|(name, path)| path.map(|path| (name.to_owned(), path.clone())))
-        .collect::<Vec<_>>();
+        let components = incoming.components()
+            .map(|(name, path)| (name.to_owned(), path.to_owned()))
+            .collect::<Vec<_>>();
         let limits = state.files.limits;
         let actions_on = crate::modules::is_on(&deployment.modules, "actions");
         tokio::task::spawn_blocking(move || {
