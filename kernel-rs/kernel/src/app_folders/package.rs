@@ -21,7 +21,6 @@ const MIB: u64 = 1024 * 1024;
 pub const MAX_COMPONENT_BYTES: u64 = MAX_APP_DATABASE_BYTES;
 const MAX_FILE_INDEX_BYTES: u64 = 32 * MIB;
 const SPACE_MARGIN: u64 = 64 * MIB;
-const ACCESS_TABLES: [&str; 3] = ["app_sessions", "account_challenges", "entry_links"];
 const EXCLUDED: [&str; 5] = [
     "app sessions",
     "verification, recovery and invitation links",
@@ -468,20 +467,7 @@ fn snapshot_data(
 pub fn revoke_access(path: &Path) -> Result<usize> {
     let connection = Connection::open(path)?;
     connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
-    let mut removed = 0;
-    for table in ACCESS_TABLES {
-        let exists = connection
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE lower(type)='table' AND lower(name)=?1",
-                [table],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some();
-        if exists {
-            removed += connection.execute(&format!("DELETE FROM \"{table}\""), [])?;
-        }
-    }
+    let mut removed = crate::app_data::clear_existing_tables(&connection, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
     removed += crate::http::revoke_imported_keys(&connection)?;
     crate::invitations::forget_tokens(&connection)?;
     Ok(removed)

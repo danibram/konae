@@ -125,6 +125,16 @@ pub fn table_exists(db: &Connection, table: &str) -> Result<bool> {
         .is_some())
 }
 
+pub(crate) fn clear_existing_tables(db: &Connection, tables: &[&str]) -> Result<usize> {
+    let mut removed = 0;
+    for table in tables {
+        if table_exists(db, table)? {
+            removed += db.execute(&format!("DELETE FROM {}", quote_identifier(table)), [])?;
+        }
+    }
+    Ok(removed)
+}
+
 pub fn quote_identifier(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }

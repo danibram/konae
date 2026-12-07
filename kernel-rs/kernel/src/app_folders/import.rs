@@ -1003,7 +1003,7 @@ async fn replace_held_with_access(
 fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
     let connection = Connection::open(incoming)?;
     connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
-    for table in ["app_sessions", "account_challenges", "entry_links"] {
+    for table in crate::app_accounts::SESSION_AND_LINK_TABLES {
         connection.execute(&format!("DELETE FROM \"{table}\""), [])?;
     }
     crate::invitations::forget_tokens(&connection)?;
