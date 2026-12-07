@@ -272,13 +272,11 @@ export class MiniAppRuntimeHost {
       case "auth.session":
         return this.getRuntimeSession();
       case "auth.signIn":
-        this.setPreviewActor("alice");
+      case "auth.signOut":
+        this.setPreviewActor(method === "auth.signIn" ? "alice" : "guest");
         return this.getRuntimeSession();
       case "auth.signInWithGoogle":
         throw new Error("The editor preview has no Google sign-in.");
-      case "auth.signOut":
-        this.setPreviewActor("guest");
-        return this.getRuntimeSession();
       case "files.upload":
         return this.upload(payload);
       case "files.list":

@@ -270,8 +270,7 @@ function rewriteSrcset(value: string, asset: (raw: string) => string | null): st
 }
 
 function previewAsset(raw: string, from: string, assets: Map<string, string>): string | null {
-  let target: string | null;
-  try { target = resolveReference(raw, from); } catch { return null; }
+  const target = resolveReferenceOrNull(raw, from);
   if (target === null) return null;
   const asset = assets.get(target);
   if (!asset) return null;
