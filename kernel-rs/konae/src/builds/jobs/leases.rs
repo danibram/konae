@@ -178,8 +178,7 @@ pub(crate) fn finish(
     cause: &str,
     details: &Value,
 ) -> Result<()> {
-    let tx = write(db)?;
-    complete(&tx, lease, status, cause, || {
+    complete(db, lease, status, cause, |_| {
         let mut result = result_fields(details)?;
         let diff = if status == "succeeded" {
             ensure!(
@@ -205,9 +204,7 @@ pub(crate) fn finish(
             None
         };
         Ok((result, diff))
-    })?;
-    tx.commit()?;
-    Ok(())
+    })
 }
 
 pub(crate) fn finish_verified(
@@ -215,24 +212,21 @@ pub(crate) fn finish_verified(
     lease: &Lease,
     register: impl FnOnce(&Transaction<'_>) -> Result<Value>,
 ) -> Result<()> {
-    let tx = write(db)?;
-    complete(&tx, lease, "succeeded", "completed", || {
+    complete(db, lease, "succeeded", "completed", |tx| {
         ensure!(
             lease.operation["kind"] == "build",
             "Expected a production build."
         );
-        let result = register(&tx)?;
+        let result = register(tx)?;
         ensure!(
             ["buildRef", "artifactDigest"]
                 .iter()
                 .all(|field| { result[*field].as_str().is_some_and(|text| !text.is_empty()) }),
             "Missing verified build result."
         );
-        current(&tx, lease)?;
+        current(tx, lease)?;
         Ok((result, None))
-    })?;
-    tx.commit()?;
-    Ok(())
+    })
 }
 
 fn result_fields(details: &Value) -> Result<Value> {
@@ -250,16 +244,17 @@ fn result_fields(details: &Value) -> Result<Value> {
 }
 
 fn complete(
-    tx: &Transaction<'_>,
+    db: &Connection,
     lease: &Lease,
     status: &str,
     cause: &str,
-    prepare: impl FnOnce() -> Result<(Value, Option<Vec<u8>>)>,
+    prepare: impl FnOnce(&Transaction<'_>) -> Result<(Value, Option<Vec<u8>>)>,
 ) -> Result<()> {
-    let (job, forgotten, recovery) = current(tx, lease)?;
+    let tx = write(db)?;
+    let (job, forgotten, recovery) = current(&tx, lease)?;
     if forgotten {
         tx.execute("DELETE FROM build_jobs WHERE id=?1", [&job.id])?;
-        return Ok(());
+        return tx.commit().map_err(Into::into);
     }
     let (status, cause, mut details, diff) = if job.cancel_requested {
         ("cancelled", "cancelled", json!({}), None)
@@ -270,7 +265,7 @@ fn complete(
             matches!(status, "succeeded" | "failed" | "cancelled"),
             "Invalid terminal build status."
         );
-        let (details, diff) = prepare()?;
+        let (details, diff) = prepare(&tx)?;
         (status, cause, details, diff)
     };
     if details.get("diagnostics").is_none() {
@@ -281,5 +276,6 @@ fn complete(
         )?;
         details["diagnostics"] = serde_json::from_str(&stored)?;
     }
-    terminal(tx, &job, status, cause, details, diff)
+    terminal(&tx, &job, status, cause, details, diff)?;
+    tx.commit().map_err(Into::into)
 }

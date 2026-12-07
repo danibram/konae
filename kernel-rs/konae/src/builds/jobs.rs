@@ -84,6 +84,14 @@ impl Job {
         Ok(summary)
     }
 
+    fn summary_with_result(&self) -> Result<Value> {
+        let mut response = self.summary()?;
+        if let Some(result) = &self.result {
+            response["result"] = serde_json::from_str(result)?;
+        }
+        Ok(response)
+    }
+
     fn admission(&self) -> Result<Value> {
         let mut response = self.summary()?;
         response["cursor"] = json!(0);
@@ -393,10 +401,7 @@ pub(crate) fn read(
 ) -> Result<Value> {
     let tx = db.unchecked_transaction()?;
     let job = lookup(&tx, owner, project, id)?;
-    let mut response = job.summary()?;
-    if let Some(result) = job.result {
-        response["result"] = serde_json::from_str(&result)?;
-    }
+    let mut response = job.summary_with_result()?;
     let budget =
         events::PAGE_BYTES - events::PAGE_FIELDS_BYTES - serde_json::to_vec(&response)?.len();
     let page = events::page(&tx, id, after, job.last_seq, budget)?;
@@ -422,10 +427,7 @@ pub(crate) fn cancel(db: &Connection, owner: &str, project: &str, id: &str) -> R
         _ => {}
     }
     let job = lookup(&tx, owner, project, id)?;
-    let mut response = job.summary()?;
-    if let Some(result) = job.result {
-        response["result"] = serde_json::from_str(&result)?;
-    }
+    let response = job.summary_with_result()?;
     tx.commit()?;
     Ok(response)
 }
