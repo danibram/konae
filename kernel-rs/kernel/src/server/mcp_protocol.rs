@@ -65,6 +65,16 @@ pub fn without_id(method: &str) -> Response {
     }
 }
 
+pub fn initialize(server_version: &str, instructions: &str) -> Value {
+    json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"konae","version":server_version},"instructions":instructions})
+}
+
+pub fn tool_arguments(call: &Value, definition: &Value) -> Result<Value> {
+    let arguments = call["params"].get("arguments").cloned().unwrap_or(json!({}));
+    validate_arguments(&arguments, &definition["inputSchema"])?;
+    Ok(arguments)
+}
+
 pub fn tool_result(result: Result<Value>) -> Value {
     match result {
         Ok(value) => {
