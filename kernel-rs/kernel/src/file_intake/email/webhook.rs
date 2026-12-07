@@ -21,8 +21,8 @@ use super::{
     message::{StagedMessage, deployment_for_source},
 };
 use crate::{
-    AppState, Deployment, error,
-    file_intake::accept::{AcceptOutcome, IntakeSource},
+    AppState, error,
+    file_intake::accept::IntakeSource,
     limits::RateLimiter,
     server::Operation,
 };
@@ -155,6 +155,7 @@ async fn receive(
         );
     };
 
+    let (parts, body) = request.into_parts();
     let envelope = if is_email {
         let Some(address) = endpoint.address.as_deref() else {
             return error(
@@ -162,12 +163,12 @@ async fn receive(
                 "The email event webhook has no configured recipient address.",
             );
         };
-        let from = request
-            .headers()
+        let from = parts
+            .headers
             .get("x-konae-mail-from")
             .and_then(|value| value.to_str().ok());
-        let to = request
-            .headers()
+        let to = parts
+            .headers
             .get("x-konae-mail-to")
             .and_then(|value| value.to_str().ok());
         let Some((from, to)) = from
@@ -185,14 +186,14 @@ async fn receive(
                 "The recipient differs from the email webhook address.",
             );
         }
-        Some((from.to_owned(), address.to_owned()))
+        Some(Envelope { from, to: address })
     } else {
         None
     };
 
     let raw = match timeout(
         BODY_TIMEOUT,
-        read_message(request.into_body(), endpoint.max_message_bytes),
+        read_message(body, endpoint.max_message_bytes),
     )
     .await
     {
@@ -202,41 +203,32 @@ async fn receive(
         Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "The email upload timed out."),
     };
 
-    if let Some((from, to)) = envelope {
-        let result = async {
-            let Some(message) =
-                StagedMessage::parse(&state, &raw, endpoint.max_message_bytes, true).await?
-            else {
-                return Ok::<_, anyhow::Error>(None);
-            };
-            let envelope = Envelope {
-                from: &from,
-                to: &to,
-            };
-            message
+    let result = async {
+        let Some(message) =
+            StagedMessage::parse(&state, &raw, endpoint.max_message_bytes, is_email).await?
+        else {
+            return Ok(None);
+        };
+        let delivery = if let Some(envelope) = envelope {
+            let event = message
                 .prepare_email(&envelope, &state.files.limits)?
                 .accept(&state, &deployment, &endpoint.source_id, Some(&operation))
-                .await
-                .map(Some)
-        }
-        .await;
-        return response_for(&id, result, |event| json!({"event": event}));
+                .await?;
+            json!({"event": event})
+        } else {
+            let source = IntakeSource::DeclaredDuringRequest(&endpoint.source_id, &operation);
+            let attachments = message.accept_attachments(&state, &deployment, source).await?;
+            json!({"attachments": attachments})
+        };
+        Ok(Some(delivery))
     }
-    let result = deliver(&state, &deployment, endpoint, &operation, &raw).await;
-    response_for(
-        &id,
-        result,
-        |attachments| json!({"attachments": attachments}),
-    )
+    .await;
+    response_for(&id, result)
 }
 
-fn response_for<T>(
-    id: &str,
-    result: Result<Option<T>>,
-    serialize: impl FnOnce(T) -> serde_json::Value,
-) -> Response {
+fn response_for(id: &str, result: Result<Option<serde_json::Value>>) -> Response {
     match result {
-        Ok(Some(value)) => Json(serialize(value)).into_response(),
+        Ok(Some(value)) => Json(value).into_response(),
         Ok(None) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Invalid MIME or an attachment exceeds the email limits.",
@@ -286,27 +278,6 @@ fn busy(wait: Duration) -> Response {
         .headers_mut()
         .insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));
     response
-}
-
-async fn deliver(
-    state: &AppState,
-    deployment: &Deployment,
-    endpoint: &Endpoint,
-    operation: &Operation,
-    raw: &[u8],
-) -> Result<Option<Vec<AcceptOutcome>>> {
-    let Some(message) = StagedMessage::parse(state, raw, endpoint.max_message_bytes, false).await?
-    else {
-        return Ok(None);
-    };
-    message
-        .accept_attachments(
-            state,
-            deployment,
-            IntakeSource::DeclaredDuringRequest(&endpoint.source_id, operation),
-        )
-        .await
-        .map(Some)
 }
 
 #[cfg(test)]
