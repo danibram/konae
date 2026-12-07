@@ -14,7 +14,7 @@ mod encodings;
 mod tests;
 
 pub use encodings::{Files, SourceEncoding, SourceEncodings, decode, decode_document};
-pub(crate) use encodings::{document_encodings, encode_file};
+pub(crate) use encodings::{EncodingError, decode_files, document_encodings, encode_file};
 
 pub const MAX_FILES: usize = 1_000;
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;

@@ -6,7 +6,6 @@ use axum::{
     http::{header, HeaderValue, StatusCode},
     response::Response,
 };
-use base64::Engine;
 use serde_json::Value;
 
 use crate::{ActionProgram, BuildArtifact, refusal::{Refusal, refuse}};
@@ -76,28 +75,12 @@ pub(crate) fn check_page_files<T>(program: &ActionProgram, files: &HashMap<Strin
 }
 
 pub fn decode(artifact: &BuildArtifact) -> Result<HashMap<String, Vec<u8>>, String> {
-    for (path, encoding) in &artifact.encodings {
-        if !artifact.files.contains_key(path) {
-            return Err(format!("The artifact names an encoding for {path}, which it does not hold."));
-        }
-        if encoding != "base64" {
-            return Err(format!("The artifact encodes {path} as {encoding}. The only encoding is base64."));
-        }
-    }
-    artifact
-        .files
-        .iter()
-        .map(|(path, contents)| {
-            let bytes = if artifact.encodings.contains_key(path) {
-                base64::engine::general_purpose::STANDARD
-                    .decode(contents)
-                    .map_err(|_| format!("Artifact file {path} is marked base64 but is not valid base64."))?
-            } else {
-                contents.clone().into_bytes()
-            };
-            Ok((path.clone(), bytes))
-        })
-        .collect()
+    use crate::sources::{EncodingError, decode_files};
+    decode_files(&artifact.files, &artifact.encodings).map_err(|error| match error {
+        EncodingError::Missing(path) => format!("The artifact names an encoding for {path}, which it does not hold."),
+        EncodingError::Unsupported(path, encoding) => format!("The artifact encodes {path} as {encoding}. The only encoding is base64."),
+        EncodingError::Base64(path) => format!("Artifact file {path} is marked base64 but is not valid base64."),
+    })
 }
 
 pub fn kernel_path(path: &str) -> bool {
