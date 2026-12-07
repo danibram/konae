@@ -484,22 +484,11 @@ async fn claim(
             "Another executor still holds this project's live lease.",
         ));
     }
-    let project_generation: i64 = tx
-        .query_row(
-            "SELECT generation FROM conversation_project_generations WHERE owner=?1 AND project=?2",
-            params![owner, project],
-            |r| r.get(0),
-        )
-        .optional()
-        .unwrap_or(None)
-        .unwrap_or(0);
+    let project_generation = project_generation(&tx, &owner, &project).unwrap_or(0);
     if project_generation != input.expected_generation {
         return Err(fail(StatusCode::CONFLICT, "Project execution generation changed; reload the latest receipts and checkpoint before continuing."));
     }
-    let unresolved: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state IN ('admitted','running','unknown'))",
-        params![owner, project], |r| r.get(0),
-    ).unwrap_or(true);
+    let unresolved = project_has_unresolved_effects(&tx, &owner, &project).unwrap_or(true);
     if unresolved {
         return Err(fail(
             StatusCode::CONFLICT,
@@ -547,33 +536,34 @@ async fn renew(
 ) -> Result<Response, Response> {
     lease_change(authorized, project, conversation, request, false).await
 }
+fn project_generation(db: &Connection, owner: &str, project: &str) -> rusqlite::Result<i64> {
+    Ok(db.query_row(
+        "SELECT generation FROM conversation_project_generations WHERE owner=?1 AND project=?2",
+        params![owner, project], |row| row.get(0),
+    ).optional()?.unwrap_or(0))
+}
+
+fn project_has_unresolved_effects(db: &Connection, owner: &str, project: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state IN ('admitted','running','unknown'))",
+        params![owner, project], |row| row.get(0),
+    )
+}
+
 async fn lease_status(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, db }: OwnerProject,
-) -> Response {
-    if let Err(r) = require_conversation(&db, &owner, &project, &conversation) {
-        return r;
-    }
+) -> Result<Response, Response> {
+    require_conversation(&db, &owner, &project, &conversation)?;
     let now = now_ms();
-    let lease:Option<(String,String,i64,i64)>=match db.query_row("SELECT conversation,executor_id,generation,expires_at FROM conversation_execution_leases WHERE owner=?1 AND project=?2",params![owner,project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional(){Ok(v)=>v,Err(e)=>return internal(e)};
-    let unresolved:bool=match db.query_row("SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state IN ('admitted','running','unknown'))",params![owner,project],|r|r.get(0)){Ok(v)=>v,Err(e)=>return internal(e)};
-    let generation: i64 = match db
-        .query_row(
-            "SELECT generation FROM conversation_project_generations WHERE owner=?1 AND project=?2",
-            params![owner, project],
-            |r| r.get(0),
-        )
-        .optional()
-    {
-        Ok(Some(v)) => v,
-        Ok(None) => 0,
-        Err(e) => return internal(e),
-    };
+    let lease:Option<(String,String,i64,i64)> = db.query_row("SELECT conversation,executor_id,generation,expires_at FROM conversation_execution_leases WHERE owner=?1 AND project=?2",params![owner,project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(internal)?;
+    let unresolved = project_has_unresolved_effects(&db, &owner, &project).map_err(internal)?;
+    let generation = project_generation(&db, &owner, &project).map_err(internal)?;
     let live = lease.as_ref().is_some_and(|v| v.3 > now);
-    let stop_requested:bool=match db.query_row("SELECT EXISTS(SELECT 1 FROM conversation_stop_requests WHERE owner=?1 AND project=?2 AND conversation=?3)",params![owner,project,conversation],|r|r.get(0)){Ok(v)=>v,Err(e)=>return internal(e)};
-    json_response(
+    let stop_requested:bool = db.query_row("SELECT EXISTS(SELECT 1 FROM conversation_stop_requests WHERE owner=?1 AND project=?2 AND conversation=?3)",params![owner,project,conversation],|r|r.get(0)).map_err(internal)?;
+    Ok(json_response(
         json!({"generation":generation,"conversationId":lease.as_ref().map(|v|v.0.as_str()),"executorId":lease.as_ref().map(|v|v.1.as_str()),"expiresAt":lease.map(|v|v.3),"live":live,"unresolvedEffects":unresolved,"stopRequested":stop_requested,"serverNow":now}),
-    )
+    ))
 }
 async fn release(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
@@ -1056,17 +1046,21 @@ async fn records(
     Ok(json_response(json!({"items":rows,"nextCursor":next})))
 }
 
+fn conversation_available(db: &Connection, owner: &str, project: &str, conversation: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0)",
+        params![conversation, owner, project],
+        |r| r.get::<_, bool>(0),
+    )
+}
+
 fn require_conversation(
     db: &Connection,
     owner: &str,
     project: &str,
     conversation: &str,
 ) -> Result<(), Response> {
-    match db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0)",
-        params![conversation, owner, project],
-        |r| r.get::<_, bool>(0),
-    ) {
+    match conversation_available(db, owner, project, conversation) {
         Ok(true) => Ok(()),
         Ok(false) => Err(fail(StatusCode::NOT_FOUND, "Conversation is not available.")),
         Err(error) => Err(internal(error)),
@@ -1370,7 +1364,7 @@ async fn put_blob(
         ));
     }
     let tx = begin_write(&mut db)?;
-    let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=?1 AND c.owner=?2 AND c.project=?3 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3))",params![conversation,owner,project],|r|r.get(0)).unwrap_or(false);
+    let current = conversation_available(&tx, &owner, &project, &conversation).unwrap_or(false);
     if !current {
         return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
     }
