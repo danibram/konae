@@ -212,7 +212,7 @@ pub fn decode_base64(value: &str) -> Result<Vec<u8>> {
         .map_err(|_| anyhow::anyhow!("Initial database must be base64."))
 }
 
-pub use konae_backup::safe_relative_path;
+pub use konae_backup::{is_lower_sha256, safe_relative_path};
 
 pub use konae_backup::read_s3_bytes;
 

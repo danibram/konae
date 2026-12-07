@@ -270,10 +270,7 @@ pub async fn transfer_call(
             None => crate::size::check_owner_upload_bytes(size).map_err(anyhow::Error::msg)?,
         }
         anyhow::ensure!(
-            hash.len() == 64
-                && hash
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            crate::is_lower_sha256(hash),
             "Invalid SHA-256 checksum."
         );
         let direct = runtime && a["name"].is_string();

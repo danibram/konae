@@ -2,7 +2,6 @@ use konae_functions_executor::protocol::{
     ALLOWED_COMPONENT_IMPORTS, COMPONENT_CRYPTO_INTERFACE as CRYPTO_INTERFACE,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use wasmparser::{
     Encoding, Parser, Payload, PrimitiveValType, Validator,
     component_types::{ComponentDefinedType, ComponentEntityType, ComponentValType},
@@ -79,17 +78,11 @@ pub(crate) fn verify_component(
             "The function component requires ABI konae-functions-wasm/1.",
         ));
     }
-    let valid_digest = |value: &str| {
-        value.len() == 64
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-    };
-    if !valid_digest(input_sha256)
-        || !valid_digest(&manifest.input_sha256)
+    if !crate::is_lower_sha256(input_sha256)
+        || !crate::is_lower_sha256(&manifest.input_sha256)
         || input_sha256 != manifest.input_sha256
-        || !valid_digest(&manifest.component_sha256)
-        || format!("{:x}", Sha256::digest(component)) != manifest.component_sha256
+        || !crate::is_lower_sha256(&manifest.component_sha256)
+        || crate::digest(component) != manifest.component_sha256
     {
         return Err(refuse_error(
             "function.wasm-digest",
@@ -398,6 +391,7 @@ fn value_matches(types: TypesRef<'_>, actual: ComponentValType, expected: &str) 
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
     use super::*;
     use serde_json::Value;
     use wasm_encoder::{
