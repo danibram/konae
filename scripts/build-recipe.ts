@@ -1,3 +1,4 @@
+import { ignoreMissingFile } from "./optional-file";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -34,6 +35,7 @@ const previousGeneratedWrappers = new Set([
 ]);
 
 const previousManagedWrappers = new Set([
+  "1ec39b8ffc89e064de79a3573c65d5269235f4f81f999bbc1236f8738aa6273e",
   "9e16a0dab0a53f31373a820e2d0356893ad11403bb4b74edfaf56965000d3bf0",
   "9a347bf722426dd369c20a91e3ba8df640f895083c4f2d18fea5ef776694e787",
   "591a63927772dad9474b04a570e95a019aef1648a5dffd656f00465f465fea03",
@@ -62,9 +64,7 @@ function isGeneratedWrapper(source: FolderEntry["contents"] | undefined, include
 }
 
 export async function readJson<T>(file: string): Promise<T | undefined> {
-  const contents = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  const contents = await readFile(file, "utf8").catch(ignoreMissingFile);
   return contents === undefined ? undefined : JSON.parse(contents);
 }
 
@@ -73,9 +73,7 @@ async function rootRecipe(root: string): Promise<{ kind: RootRecipe; wrapper?: b
   if (!scripts?.build) return { kind: "standard" };
   if (scripts.build !== generatedBuildCommand) return { kind: "legacy" };
   const hasHooks = Boolean(scripts.prebuild || scripts.postbuild);
-  const script = await readFile(path.join(root, "scripts/build.mjs"), "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  const script = await readFile(path.join(root, "scripts/build.mjs"), "utf8").catch(ignoreMissingFile);
   const wrapper = isGeneratedWrapper(script, true);
   return wrapper && !hasHooks ? { kind: "generated" } : { kind: "legacy", wrapper };
 }

@@ -1,3 +1,4 @@
+import { ignoreMissingFile } from "./optional-file";
 import { mkdir, mkdtemp, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { DATA_FOLDER, SETTINGS_FILE, SOURCES_FOLDER, type AppSettings, type FolderEntry } from "../src/lib/app-folder";
@@ -27,15 +28,10 @@ export async function devSnapshots(root: string, appId: string) {
 
   const current = path.resolve(path.dirname(link), await readlink(link));
   const physicalRoot = await realpath(root);
-  const physicalTarget = await realpath(current).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-    return current;
-  });
+  const physicalTarget = await realpath(current).catch(ignoreMissingFile) ?? current;
   if (physicalTarget !== physicalRoot) {
-    const snapshotRoot = await realpath(snapshots).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-      return path.join(physicalRoot, ".konae", "dev-snapshots");
-    });
+    const snapshotRoot = await realpath(snapshots).catch(ignoreMissingFile)
+      ?? path.join(physicalRoot, ".konae", "dev-snapshots");
     const managed = path.dirname(physicalTarget) === snapshotRoot || path.dirname(current) === snapshots;
     if (!managed || !path.basename(current).startsWith("app-")) {
       throw Error(`The local Kernel for ${appId} already points to another app folder.`);
