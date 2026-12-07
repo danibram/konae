@@ -80,11 +80,7 @@ pub async fn set_for_app(state: &AppState, id: &str, on: bool) -> Result<Value> 
     let _switch = crate::app_data::lock_release_switch(state, id).await;
     state.app_recovery.ensure_available(id)?;
     let path = marker_path(&state.data_root, id);
-    let previous = match std::fs::read(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let previous = crate::optional_file(std::fs::read(&path))?;
     let answer = set(&state.data_root, id, on)?;
     if let Err(error) = state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await {
         state.app_recovery.mark_unavailable(id);

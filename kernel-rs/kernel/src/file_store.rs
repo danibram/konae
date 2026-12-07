@@ -412,19 +412,16 @@ pub(crate) fn spoken(recorded: &serde_json::Value) -> String {
 }
 
 pub(crate) async fn read_marker(data_root: &Path) -> Result<Option<serde_json::Value>> {
-    match tokio::fs::read(data_root.join(MARKER_FILE)).await {
-        Ok(bytes) => {
-            let marker: serde_json::Value = serde_json::from_slice(&bytes)
-                .with_context(|| format!("{MARKER_FILE} is not valid JSON."))?;
-            ensure!(
-                marker.get("prefix").is_none_or(|prefix| prefix == ""),
-                "{MARKER_FILE} records an unsupported S3 key layout. Upgrade the file store with version 0.14.4 before starting this version."
-            );
-            Ok(Some(marker))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    let Some(bytes) = crate::optional_file(tokio::fs::read(data_root.join(MARKER_FILE)).await)? else {
+        return Ok(None);
+    };
+    let marker: serde_json::Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("{MARKER_FILE} is not valid JSON."))?;
+    ensure!(
+        marker.get("prefix").is_none_or(|prefix| prefix == ""),
+        "{MARKER_FILE} records an unsupported S3 key layout. Upgrade the file store with version 0.14.4 before starting this version."
+    );
+    Ok(Some(marker))
 }
 
 pub(crate) async fn write_marker(data_root: &Path, value: &serde_json::Value) -> Result<()> {
@@ -530,21 +527,18 @@ fn root_marker_matches(recorded: &serde_json::Value, wanted: &serde_json::Value)
 pub async fn indexed_files(data_root: &Path, deployment: &str) -> Result<Option<Vec<(String, u64)>>> {
     let path = crate::layout::files(&data_root, &deployment).join("index.json");
     let references = crate::modules::blob_references(data_root, deployment)?;
-    match tokio::fs::metadata(&path).await {
-        Ok(_) => Ok(Some(references.into_iter().map(|reference| (reference.id, reference.size)).collect())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && references.is_empty() => Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(references.into_iter().map(|reference| (reference.id, reference.size)).collect())),
-        Err(error) => Err(error.into()),
-    }
+    let exists = tokio::fs::try_exists(path).await?;
+    Ok((exists || !references.is_empty()).then(|| {
+        references.into_iter().map(|reference| (reference.id, reference.size)).collect()
+    }))
 }
 
 pub(crate) fn file_index_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
     let path = directory.join("index.json");
-    match std::fs::read(&path) {
-        Ok(bytes) => parse_indexed_files(&bytes, &path),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error.into()),
-    }
+    let Some(bytes) = crate::optional_file(std::fs::read(&path))? else {
+        return Ok(Vec::new());
+    };
+    parse_indexed_files(&bytes, &path)
 }
 
 pub(crate) fn file_references_with_pending_uploads(directory: &Path, database: &Path) -> Result<Vec<(String, u64)>> {
