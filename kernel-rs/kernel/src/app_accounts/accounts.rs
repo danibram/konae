@@ -157,12 +157,7 @@ fn signup_hint_value(deployment: &Deployment, email: &str) -> Option<String> {
 pub fn signup_hint_cookie(state: &AppState, deployment: &Deployment, email: &str) -> Option<HeaderValue> {
     let value = signup_hint_value(deployment, email)?;
     let name = signup_hint_name(state);
-    let secure = if name.starts_with("__Host-") { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!(
-        "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
-        auth::VERIFICATION_TTL_SECONDS
-    ))
-    .ok()
+    crate::http_only_cookie(name, &value, auth::VERIFICATION_TTL_SECONDS, crate::CookieSameSite::Lax).ok()
 }
 
 pub fn signup_hint_applies(state: &AppState, deployment: &Deployment, headers: &HeaderMap, email: &str) -> bool {
@@ -430,19 +425,20 @@ pub fn link_sent() -> Response {
 }
 
 pub fn app_session_cookie(cookie_name: &str, session: &AuthSession) -> HeaderValue {
-    HeaderValue::from_str(&format!(
-        "{cookie_name}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
-        session.token,
-        auth::SESSION_TTL_SECONDS,
-        crate::cookie_secure(cookie_name)
-    ))
-    .unwrap()
+    crate::http_only_cookie(cookie_name, &session.token, auth::SESSION_TTL_SECONDS, crate::CookieSameSite::Lax).unwrap()
 }
 
 pub fn app_session_response(cookie_name: &str, session: AuthSession) -> Response {
     let cookie = app_session_cookie(cookie_name, &session);
-    let mut response =
-        Json(json!({"result": {"user": session.user, "expiresAt": session.expires_at}})).into_response();
+    session_response(session, cookie)
+}
+
+fn session_result(session: AuthSession) -> Value {
+    json!({"user": session.user, "expiresAt": session.expires_at})
+}
+
+pub fn session_response(session: AuthSession, cookie: HeaderValue) -> Response {
+    let mut response = Json(json!({"result": session_result(session)})).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
     crate::security::no_store(response)
 }
@@ -465,7 +461,7 @@ pub async fn runtime_tool(
     }
     let signed_in = |session: AuthSession| {
         let cookie = app_session_cookie(&app_cookie_name(state, &deployment.id, headers), &session);
-        (json!({"user": session.user, "expiresAt": session.expires_at}), Some(cookie))
+        (session_result(session), Some(cookie))
     };
     let sent = || (json!({"status": "link-sent", "message": LINK_SENT}), None);
     let outcome = match name {

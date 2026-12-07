@@ -188,8 +188,7 @@ fn cookie_name(state: &AppState, deployment: &Deployment, headers: &HeaderMap) -
 
 fn browser_cookie(state: &AppState, deployment: &Deployment, headers: &HeaderMap, value: &str, max_age: i64) -> HeaderValue {
     let name = cookie_name(state, deployment, headers);
-    let secure = if name.starts_with("__Host-") { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")).unwrap()
+    crate::http_only_cookie(&name, value, max_age, crate::CookieSameSite::Lax).unwrap()
 }
 
 
