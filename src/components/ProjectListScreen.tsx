@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ProjectDashboard } from "./ProjectDashboard";
+import type { ProjectEntry } from "./project-list";
 import type { OwnerSession } from "./owner-session";
 import type { ProjectSources, ProjectMetadata } from "../lib/project-sources";
 import { defaultTemplate, type TemplateId } from "../lib/templates/catalog";
@@ -61,7 +62,7 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
       onNotice(cause instanceof Error ? cause.message : String(cause));
     }
   };
-  const deleteProject = async (item: ProjectMetadata, name: string) => {
+  const deleteProject = async (item: ProjectEntry, name: string) => {
     await sources.deleteProject(item.id, name);
     projectsRef.current = projectsRef.current.filter((project) => project.id !== item.id);
     forgetCreatedDigest(workspaceStorage, item.id);
@@ -76,7 +77,7 @@ export function ProjectListScreen({ ownerSession, sources, loaded, onProjectCrea
   };
 
   return <>
-    <ProjectDashboard projects={loaded.projects} deployments={loaded.deployments} ownerSession={ownerSession} missing={loaded.missing} notice={attachmentError || notice} onDeleteMissing={deleteProject} onDeleteProject={deleteProject} onOpenProject={openProject} onCreateProject={createProject} modelConnected={modelConnected} />
+    <ProjectDashboard projects={loaded.projects} deployments={loaded.deployments} ownerSession={ownerSession} missing={loaded.missing} notice={attachmentError || notice} onDeleteProject={deleteProject} onOpenProject={openProject} onCreateProject={createProject} modelConnected={modelConnected} />
     {attachment !== null && <Suspense fallback={null}><LocalHistoryAttachmentDialog attachment={attachment} projects={loaded.projects} sources={sources} ownerId={ownerSession.ownerId} onClose={() => { (window as { konaeLocalAttachmentDismissed?: boolean }).konaeLocalAttachmentDismissed = true; setAttachment(null); }} onAttached={(conversationId) => {
       sessionStorage.removeItem("konae:local-history-attachment:v1"); setAttachment(null); toast(`Local history attached as conversation ${conversationId}. Its files remain a proposal checkpoint; saved sources were not changed.`);
     }} /></Suspense>}

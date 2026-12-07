@@ -50,7 +50,7 @@ import type { CandidateProject } from "./deployments/source-digest-identity";
 import { freezeEditorCandidate, useProjectBuilds } from "./components/useProjectBuilds";
 import { buildAgentClient, observeBuildEffect } from "./mcp/build-agent-client";
 import { ProjectCrumb } from "./components/ProjectCrumb";
-import { switcherProjects } from "./components/project-list";
+import { switcherProjects, type ProjectEntry } from "./components/project-list";
 import { suggestedChanges } from "./components/agent-suggestions";
 import "./components/workbench.css";
 import { AgentPanel } from "./components/AgentPanel";
@@ -616,6 +616,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     document.querySelector(".compact-file-list [aria-current='page']")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [compact, shownSection, activeFile]);
 
+  const selectFile = (file: string) => {
+    setActiveFile(file);
+    setSelectedPath(file);
+  };
+
   const updateFile = (value: string) => {
     if (contractOpen) return;
     setProject((current) => isEncoded(current, activeFile) ? current : {
@@ -740,8 +745,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       }
     });
     setThreadResetToken((token) => token + 1);
-    setActiveFile("app.js");
-    setSelectedPath("app.js");
+    selectFile("app.js");
     setDatabaseTarget(null);
     setLoadingProjectId("");
     setProjectLoadError("");
@@ -1766,8 +1770,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setProject(fresh);
     setPreviewProject(fresh);
     setThreadResetToken((token) => token + 1);
-    setActiveFile("app.js");
-    setSelectedPath("app.js");
+    selectFile("app.js");
   };
 
   const exportProject = async () => {
@@ -2058,8 +2061,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     if (!sources.hasSources(projectId) || sources.isLoaded(projectId)) {
       setProject(next);
       setThreadResetToken((token) => token + 1);
-      setActiveFile(entry === "code" ? "app.js" : "index.html");
-      setSelectedPath(entry === "code" ? "app.js" : "index.html");
+      selectFile(entry === "code" ? "app.js" : "index.html");
       setDatabaseTarget(null);
     }
     openEditorRoute(next.id);
@@ -2077,8 +2079,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setProject(next);
       setPreviewProject(next);
       setThreadResetToken((token) => token + 1);
-      setActiveFile("app.js");
-      setSelectedPath("app.js");
+      selectFile("app.js");
       setDatabaseTarget(null);
       openEditorRoute(next.id);
     } catch (cause) {
@@ -2086,19 +2087,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     }
   };
 
-  const deleteMissingProject = async (item: ProjectMetadata, name: string) => {
+  const deleteProject = async (item: ProjectEntry, name: string) => {
     await sources.deleteProject(item.id, name);
-    setMissing((current) => current.filter((entry) => entry.id !== item.id));
-    setDeployments((current) => {
-      const { [item.id]: _removed, ...rest } = current;
-      return rest;
-    });
-  };
-
-  const deleteEditableProject = async (item: ProjectMetadata, name: string) => {
-    await sources.deleteProject(item.id, name);
-    synchronized.current.delete(item.id);
-    setProjects((current) => current.filter((entry) => entry.id !== item.id));
+    if (item.sourceError) {
+      setMissing((current) => current.filter((entry) => entry.id !== item.id));
+    } else {
+      synchronized.current.delete(item.id);
+      setProjects((current) => current.filter((entry) => entry.id !== item.id));
+    }
     setDeployments((current) => {
       const { [item.id]: _removed, ...rest } = current;
       return rest;
@@ -2141,7 +2137,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   if (route.screen === "not-found") return <NotFound what={route.what} path={route.path} />;
 
   if (screen === "projects") {
-    return <><ProjectDashboard projects={projects} deployments={deployments} ownerSession={ownerSession} missing={missing} notice={workspaceNotice} onDeleteMissing={deleteMissingProject} onDeleteProject={deleteEditableProject} onOpenProject={openProject} onCreateProject={createProject} modelConnected={agentThread.live} returnFocusTo={leftProject.current} />
+    return <><ProjectDashboard projects={projects} deployments={deployments} ownerSession={ownerSession} missing={missing} notice={workspaceNotice} onDeleteProject={deleteProject} onOpenProject={openProject} onCreateProject={createProject} modelConnected={agentThread.live} returnFocusTo={leftProject.current} />
       {localAttachment !== null && <Suspense fallback={null}><LocalHistoryAttachmentDialog attachment={localAttachment} projects={projects} sources={sources} ownerId={ownerSession.ownerId} onClose={() => { (window as { konaeLocalAttachmentDismissed?: boolean }).konaeLocalAttachmentDismissed = true; setLocalAttachment(null); }} onAttached={(conversationId) => {
         sessionStorage.removeItem("konae:local-history-attachment:v1"); setLocalAttachment(null); toast(`Local history attached as conversation ${conversationId}. Its files remain a proposal checkpoint; saved sources were not changed.`);
       }} /></Suspense>}
@@ -2186,8 +2182,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const openRefusal = () => {
     const source = projectRef.current.files["actions.json"] ?? emptyActionProgram;
     const spot = refusedSpot(source, actionReadout(source, projectRef.current.manifest.visibility).refusal);
-    setActiveFile("actions.json");
-    setSelectedPath("actions.json");
+    selectFile("actions.json");
     reveal("code");
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const editor = editorRef.current;
@@ -2293,7 +2288,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         iconFor={(path) => fileMetaFor(path).icon}
         noteFor={(path) => path === "actions.json" ? "who may read and write" : path === "schema.sql" ? "the tables" : path === ACTION_CONTRACT_MARKDOWN ? "generated" : ""}
         onSelect={setSelectedPath}
-        onOpenFile={(file) => { setActiveFile(file); setSelectedPath(file); }}
+        onOpenFile={selectFile}
       />
     </nav>
   );
@@ -2304,7 +2299,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     icon: <Code2 size={11} />,
     actions: (
       <>
-        <select className={`file-switch ${compact && explorerFiles.length > 4 ? "is-overflow" : ""}`} aria-label="Open file" value={activeFile} onChange={(event) => { setActiveFile(event.target.value); setSelectedPath(event.target.value); }}>
+        <select className={`file-switch ${compact && explorerFiles.length > 4 ? "is-overflow" : ""}`} aria-label="Open file" value={activeFile} onChange={(event) => selectFile(event.target.value)}>
           {explorerFiles.map((file) => <option key={file} value={file}>{file}</option>)}
         </select>
         <span className="panel-meta">{activeFile === "actions.json" ? `${listedActions(activeSource)} action${listedActions(activeSource) === 1 ? "" : "s"}` : activeEncoded ? formatBytes(sourceBytes(project, activeFile).length) : `${activeMeta.language} · ${lines} lines`}</span>
@@ -2332,7 +2327,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                     type="button"
                     className={file === activeFile ? "active" : undefined}
                     aria-current={file === activeFile ? "page" : undefined}
-                    onClick={() => { setActiveFile(file); setSelectedPath(file); }}
+                    onClick={() => selectFile(file)}
                   >
                     {file}
                   </button>
