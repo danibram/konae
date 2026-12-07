@@ -6,7 +6,64 @@ export function appStyles(extra = "", variant: AppUiVariant = templateVariant): 
   return extra ? `${appUiStyles[variant]}\n${extra}\n` : appUiStyles[variant];
 }
 
-export const templateStyles = appStyles();
+const templateStyles = appStyles();
+
+export function templateFiles(html: string, script: string, schema: string, actions: object) {
+  return {
+    "index.html": html,
+    "styles.css": templateStyles,
+    "app.js": script,
+    "schema.sql": schema,
+    "actions.json": `${JSON.stringify(actions, null, 2)}\n`,
+  };
+}
+
+type TemplatePage = {
+  title: string;
+  purpose: string;
+  eyebrow: string;
+  signInLabel?: string;
+  showSignIn?: boolean;
+  canSignOut?: boolean;
+};
+
+export function templatePage({ title, purpose, eyebrow, signInLabel = "Sign in", showSignIn, canSignOut }: TemplatePage, body: string): string {
+  const signOut = canSignOut ? '<button id="sign-out" class="ui-button ui-button-sm" hidden>Sign out</button>' : "";
+  return `
+<title>${title}</title>
+<main class="ui-page" data-purpose="${purpose}">
+  <header class="ui-page-header">
+    <div>
+      <p class="ui-eyebrow">${eyebrow}</p>
+      <h1 class="ui-title">${title}</h1>
+    </div>
+    <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm"${showSignIn ? "" : " hidden"}>${signInLabel}</button>${signOut}</div>
+  </header>
+
+${body}
+</main>`;
+}
+
+export const templateStatus = '<p id="status" class="ui-status" role="status" aria-live="polite"></p>';
+export const templateSignIn = `$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });`;
+export const templateStart = `try { await start(); } catch (error) { showError(error); }`;
+
+export const staffSchema = `CREATE TABLE IF NOT EXISTS admins (
+  user_id TEXT PRIMARY KEY
+);
+`;
+
+export const staffAction = {
+  kind: "query",
+  access: "authenticated",
+  statement: "SELECT count(*) AS admin FROM admins WHERE user_id = ?1",
+  bindings: [{ source: "actor", field: "id" }],
+};
+
+export const staffSession = `  const session = await miniapp.auth.session();
+  $('#identity').textContent = session.role === 'anonymous' ? '' : session.name;
+  $('#sign-in').hidden = session.role !== 'anonymous';
+  const admin = session.role !== 'anonymous' && (await miniapp.actions.call('admins.me'))[0].admin > 0;`;
 
 export const escapeHtmlSource = `function escapeHtml(value) {
   const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

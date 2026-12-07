@@ -1,4 +1,7 @@
-import { templateHelpers, templateStyles } from "./shared";
+import {
+  staffAction, staffSchema, staffSession,
+  templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus,
+} from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS events (
@@ -10,10 +13,7 @@ const schema = `CREATE TABLE IF NOT EXISTS events (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS events_external_id_unique ON events(external_id);
 
-CREATE TABLE IF NOT EXISTS admins (
-  user_id TEXT PRIMARY KEY
-);
-`;
+${staffSchema}`;
 
 const actions = {
   version: 1,
@@ -41,41 +41,27 @@ const actions = {
       statement: "SELECT id, external_id, title, repo, received_at FROM events WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100",
       bindings: [{ source: "actor", field: "id" }],
     },
-    "admins.me": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT count(*) AS admin FROM admins WHERE user_id = ?1",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "admins.me": staffAction,
   },
 };
 
-const html = `
-<title>Issue feed</title>
-<main class="ui-page" data-purpose="A webhook receiver. GitHub sends signed issue events to /hooks/github; the owner reads them here.">
-  <header class="ui-page-header">
-    <div>
-      <p class="ui-eyebrow">Webhook</p>
-      <h1 class="ui-title">Issue feed</h1>
-    </div>
-    <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm">Staff sign in</button></div>
-  </header>
-
-  <p class="ui-lede">Point a GitHub webhook for issue events at <code>/hooks/github</code> on this app, with the secret you save as <code>github_webhook</code> under Integrations. The Kernel checks every signature and drops a redelivery.</p>
-  <p id="status" class="ui-status" role="status" aria-live="polite"></p>
+const html = templatePage({
+  title: "Issue feed",
+  purpose: "A webhook receiver. GitHub sends signed issue events to /hooks/github; the owner reads them here.",
+  eyebrow: "Webhook",
+  signInLabel: "Staff sign in",
+  showSignIn: true,
+}, `  <p class="ui-lede">Point a GitHub webhook for issue events at <code>/hooks/github</code> on this app, with the secret you save as <code>github_webhook</code> under Integrations. The Kernel checks every signature and drops a redelivery.</p>
+  ${templateStatus}
 
   <section id="feed" hidden>
     <div class="ui-section-head"><span>Events</span><span>Only the accounts in admins see these</span></div>
     <div id="events" class="ui-list"></div>
-  </section>
-</main>`;
+  </section>`);
 
 const script = `${templateHelpers}
 async function start() {
-  const session = await miniapp.auth.session();
-  $('#identity').textContent = session.role === 'anonymous' ? '' : session.name;
-  $('#sign-in').hidden = session.role !== 'anonymous';
-  const admin = session.role !== 'anonymous' && (await miniapp.actions.call('admins.me'))[0].admin > 0;
+${staffSession}
   $('#feed').hidden = !admin;
   if (!admin) return;
   const events = await miniapp.actions.call('events.list');
@@ -84,9 +70,9 @@ async function start() {
   ).join('') : '<p class="ui-list-empty">No events yet. They arrive once the webhook is set up.</p>';
 }
 
-$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });
+${templateSignIn}
 
-try { await start(); } catch (error) { showError(error); }
+${templateStart}
 `;
 
 export const webhookTemplate: TemplateSource = {
@@ -94,11 +80,5 @@ export const webhookTemplate: TemplateSource = {
   name: "Webhook receiver",
   sentence: "Another service sends signed events to the app; the owner reads them here.",
   visibility: "private",
-  files: {
-    "index.html": html,
-    "styles.css": templateStyles,
-    "app.js": script,
-    "schema.sql": schema,
-    "actions.json": `${JSON.stringify(actions, null, 2)}\n`,
-  },
+  files: templateFiles(html, script, schema, actions),
 };

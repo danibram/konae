@@ -1,4 +1,4 @@
-import { templateHelpers, templateStyles } from "./shared";
+import { templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 export const adminCheck = "(SELECT role FROM profiles WHERE user_id = ?1) IN ('admin', 'owner')";
@@ -79,19 +79,13 @@ const actions = {
   },
 };
 
-const html = `
-<title>The clubhouse</title>
-<main class="ui-page" data-purpose="A members area. Members post, admins moderate, the owner names the admins.">
-  <header class="ui-page-header">
-    <div>
-      <p class="ui-eyebrow">Members</p>
-      <h1 class="ui-title">The clubhouse</h1>
-    </div>
-    <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm" hidden>Sign in</button><button id="sign-out" class="ui-button ui-button-sm" hidden>Sign out</button></div>
-  </header>
-
-  <p id="landing" class="ui-lede" hidden>Sign in to read and write posts. The owner decides who is an admin.</p>
-  <p id="status" class="ui-status" role="status" aria-live="polite"></p>
+const html = templatePage({
+  title: "The clubhouse",
+  purpose: "A members area. Members post, admins moderate, the owner names the admins.",
+  eyebrow: "Members",
+  canSignOut: true,
+}, `  <p id="landing" class="ui-lede" hidden>Sign in to read and write posts. The owner decides who is an admin.</p>
+  ${templateStatus}
 
   <section id="member-area" hidden>
     <form id="post-form" class="ui-card ui-form">
@@ -105,8 +99,7 @@ const html = `
   <section id="staff-area" hidden>
     <div class="ui-section-head"><span>Members</span><span>Only the owner changes roles</span></div>
     <div id="members" class="ui-list"></div>
-  </section>
-</main>`;
+  </section>`);
 
 const script = `${templateHelpers}
 let me = null;
@@ -149,7 +142,7 @@ async function start() {
   if (me.role !== 'member') await loadMembers();
 }
 
-$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });
+${templateSignIn}
 $('#sign-out').addEventListener('click', async () => { await miniapp.auth.signOut(); await start(); });
 
 $('#post-form').addEventListener('submit', async (event) => {
@@ -176,7 +169,7 @@ document.addEventListener('click', async (event) => {
   } catch (error) { showError(error); }
 });
 
-try { await start(); } catch (error) { showError(error); }
+${templateStart}
 `;
 
 export const membersTemplate: TemplateSource = {
@@ -184,11 +177,5 @@ export const membersTemplate: TemplateSource = {
   name: "Members with roles",
   sentence: "People sign in and post; the owner makes some of them admins who can moderate.",
   visibility: "private",
-  files: {
-    "index.html": html,
-    "styles.css": templateStyles,
-    "app.js": script,
-    "schema.sql": schema,
-    "actions.json": `${JSON.stringify(actions, null, 2)}\n`,
-  },
+  files: templateFiles(html, script, schema, actions),
 };
