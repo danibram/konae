@@ -113,31 +113,22 @@ pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Re
 }
 
 pub(crate) async fn list_files_in(state: &AppState, headers: &HeaderMap, folder: Option<&str>) -> Response {
-    let Some(deployment) = deployment_for(state, headers).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
-    };
-    if let Err(refused) = modules::require_on(&deployment.modules, "files") { return refusal_error(&refused); }
-    let actor = match authenticate_deployment(state, &deployment, headers).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    list_visible_files(state, headers, folder).await.into_response()
+}
+
+async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Option<&str>) -> Result<Json<Value>, Response> {
+    let deployment = files_deployment(state, headers).await?;
+    let actor = authenticate_deployment(state, &deployment, headers).await?;
     let reader = FileReader::session(actor.as_ref());
-    if let Err(response) = reader.admit(&deployment) {
-        return response.into_response();
-    }
+    reader.admit(&deployment).map_err(|refused| refused.into_response())?;
     if folder.is_some_and(|value| !valid_folder(value)) {
-        return error(StatusCode::BAD_REQUEST, INVALID_FOLDER);
+        return Err(error(StatusCode::BAD_REQUEST, INVALID_FOLDER));
     }
-    let _index = match lock_published_index(state, &deployment.id).await {
-        Ok(guard) => guard,
-        Err(failure) => return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()),
-    };
+    let _index = lock_published_index(state, &deployment.id).await
+        .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))?;
     let actor_id = actor.as_ref().map(|user| user.user_id.as_str());
     let directory = crate::layout::files(&state.data_root, &deployment.id);
-    let files = match read_file_index(&directory).await {
-        Ok(files) => files,
-        Err(response) => return response,
-    };
+    let files = read_file_index(&directory).await?;
     let candidates = files
         .into_iter()
         .filter(|file| folder.is_none_or(|value| file["folder"].as_str().unwrap_or("") == value))
@@ -147,7 +138,7 @@ pub(crate) async fn list_files_in(state: &AppState, headers: &HeaderMap, folder:
     let visible = files.iter()
         .map(|file| file_view(&deployment, file, actor_id))
         .collect::<Vec<_>>();
-    Json(json!({"result": visible})).into_response()
+    Ok(Json(json!({"result": visible})))
 }
 
 pub(super) async fn lock_published_index(
