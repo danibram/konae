@@ -1,3 +1,4 @@
+import { sha256Hex } from "../lib/bytes";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
@@ -341,7 +342,7 @@ export async function openDurableStorage(options: DurableStorageOptions): Promis
 async function prepareAtomicCheckpoint(options: DurableStorageOptions, draft: DurableCheckpointDraft, cache: Map<string, Promise<string>>) {
   const blobs: Record<string, string> = Object.create(null);
   for (const blob of draft.blobs ?? []) {
-    const digest = await sha256(blob.bytes);
+    const digest = await sha256Hex(blob.bytes);
     let uploaded = cache.get(digest);
     if (!uploaded) {
       uploaded = uploadDurableBlob(options, blob.bytes, options.fetch ?? fetch, digest).catch((error) => {
@@ -356,7 +357,7 @@ async function prepareAtomicCheckpoint(options: DurableStorageOptions, draft: Du
 }
 
 export async function uploadDurableBlob(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, bytes: Uint8Array, fetcher: typeof fetch = fetch, knownDigest?: string) {
-  const digest = knownDigest ?? await sha256(bytes);
+  const digest = knownDigest ?? await sha256Hex(bytes);
   await putDurableBlob(options, digest, bytes.slice().buffer, "Could not store immutable conversation file", fetcher);
   return digest;
 }
@@ -373,7 +374,7 @@ export async function readDurableBlob(options: Pick<DurableStorageOptions, "proj
   const response = await requestConversation(fetcher, `${conversationPath(options.projectId, options.conversationId)}/blobs/${digest}`, options.ownerId);
   if (!response.ok) throw new Error(`Could not read immutable conversation file (${response.status}).`);
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (await sha256(bytes) !== digest.toLowerCase()) throw new Error("Immutable conversation file digest does not match its content.");
+  if (await sha256Hex(bytes) !== digest.toLowerCase()) throw new Error("Immutable conversation file digest does not match its content.");
   return bytes;
 }
 
@@ -396,11 +397,6 @@ export function readLatestDurableCheckpoint(options: Pick<DurableStorageOptions,
 
 export function readDurableCheckpoint(options: Pick<DurableStorageOptions, "projectId" | "conversationId" | "ownerId">, checkpointId: string, fetcher: typeof fetch = fetch) {
   return readCheckpointSelection(options, new URLSearchParams({ checkpoint_id: checkpointId }), fetcher);
-}
-
-async function sha256(bytes: Uint8Array) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice().buffer as ArrayBuffer));
-  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 class MissingReceipt extends Error {}
@@ -552,7 +548,7 @@ export async function readDurableConversation(projectId: string, conversationId:
 export async function uploadDurableDetail(options: DurableStorageOptions, value: unknown, fetcher: typeof fetch = fetch) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   if (bytes.byteLength > 1024 * 1024) throw new Error("Structured tool detail exceeds the 1 MiB conversation detail limit.");
-  const digest = await sha256(bytes);
+  const digest = await sha256Hex(bytes);
   await putDurableBlob(options, digest, bytes, "Could not store structured tool detail", fetcher);
   return { kind: "immutable-detail", digest, byteLength: bytes.byteLength } as const;
 }

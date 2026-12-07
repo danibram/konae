@@ -1,3 +1,4 @@
+import { encodeBase64, sha256Hex } from "../lib/bytes";
 import { sourceBytes } from "../lib/source-files";
 import type { SourceFiles } from "../lib/source-files";
 import type { DurableCheckpoint, DurableCheckpointDraft } from "./durable-storage";
@@ -95,7 +96,7 @@ async function encodeFiles(prefix: string, files: CheckpointFiles, blobs: Array<
     const bytes = sourceBytes(files, path as never);
     const key = `${prefix}:${path}`;
     blobs.push({ key, bytes });
-    manifest[path] = { encoding: files.encodings?.[path as never] === "base64" ? "base64" : "utf8", digest: await digest(bytes), byteLength: bytes.byteLength, blobKey: key };
+    manifest[path] = { encoding: files.encodings?.[path as never] === "base64" ? "base64" : "utf8", digest: await sha256Hex(bytes), byteLength: bytes.byteLength, blobKey: key };
   }
   return { manifest, encodings: files.encodings ?? {} };
 }
@@ -169,7 +170,7 @@ async function sameFiles(left: CheckpointFiles, right: CheckpointFiles) {
   if (JSON.stringify(leftPaths) !== JSON.stringify(rightPaths)) return false;
   for (const path of leftPaths) {
     if ((left.encodings?.[path as never] === "base64") !== (right.encodings?.[path as never] === "base64")) return false;
-    if (await digest(sourceBytes(left, path as never)) !== await digest(sourceBytes(right, path as never))) return false;
+    if (await sha256Hex(sourceBytes(left, path as never)) !== await sha256Hex(sourceBytes(right, path as never))) return false;
   }
   return true;
 }
@@ -181,22 +182,11 @@ async function decodeFiles(value: any, refs: Record<string, string>, readBlob: (
     const digestValue = refs[file.blobKey];
     if (!digestValue) throw new Error(`The checkpoint file reference for ${path} is missing.`);
     const bytes = await readBlob(digestValue);
-    if (bytes.byteLength !== file.byteLength || await digest(bytes) !== file.digest) throw new Error(`The checkpoint file ${path} failed its digest check.`);
+    if (bytes.byteLength !== file.byteLength || await sha256Hex(bytes) !== file.digest) throw new Error(`The checkpoint file ${path} failed its digest check.`);
     if (file.encoding === "base64") {
-      files[path] = toBase64(bytes);
+      files[path] = encodeBase64(bytes);
       encodings[path] = "base64";
     } else files[path] = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   }
   return { files, ...(Object.keys(encodings).length ? { encodings } : {}) };
-}
-
-function toBase64(bytes: Uint8Array) {
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  return btoa(binary);
-}
-
-async function digest(bytes: Uint8Array) {
-  const value = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice().buffer as ArrayBuffer));
-  return [...value].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

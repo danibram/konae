@@ -1,3 +1,4 @@
+import { assetDataUrl } from "./asset-data-url";
 import type { MiniAppProject } from "../lib/types";
 import { sourceBytes } from "../lib/source-files";
 import { resolveReference, servedPath } from "../lib/static-artifact.js";
@@ -150,7 +151,7 @@ export function createPreviewDocument(project: MiniAppProject, runtimeSuffix = "
     if (!source.startsWith("public/") && !source.endsWith(".css")) continue;
     const served = servedPath(source);
     const bytes = sourceBytes(project, source);
-    if (served && source.startsWith("public/")) assets.set(served, `data:${mediaType(served)};base64,${bytesToBase64(bytes)}`);
+    if (served && source.startsWith("public/")) assets.set(served, assetDataUrl(served, bytes));
     if (source.endsWith(".css")) {
       try { stylesheets.set(served ?? source, stylesheetDecoder.decode(bytes)); } catch {}
     }
@@ -276,15 +277,4 @@ function previewAsset(raw: string, from: string, assets: Map<string, string>): s
   if (!asset) return null;
   const fragmentAt = raw.indexOf("#");
   return fragmentAt === -1 ? asset : `${asset}${raw.slice(fragmentAt)}`;
-}
-
-function mediaType(path: string): string {
-  const extension = path.split(".").pop()?.toLowerCase();
-  return ({ png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", ico: "image/x-icon", avif: "image/avif", woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf" } as Record<string, string>)[extension ?? ""] ?? "application/octet-stream";
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-  return btoa(binary);
 }

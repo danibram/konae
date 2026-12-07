@@ -1,5 +1,9 @@
+import { decodeBase64, encodeBase64, sha256Hex as checksum } from "../lib/bytes";
+
 import { UPLOAD_BYTES, uploadRefused } from "../lib/size";
 import type { RefusalHint } from "../kernel/refusal";
+
+export { checksum, decodeBase64, encodeBase64 };
 
 export type Transfer = { transferId: string; size: number; sha256: string; chunkBytes: number };
 export type AgentExecution = { projectId: string; conversationId: string; executorId: string; generation: number; callId: string; observesCallId?: string };
@@ -165,25 +169,7 @@ export class McpClient {
 
 export const platformMcp = new McpClient();
 
-export async function checksum(bytes: Uint8Array): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes).buffer);
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export function blockLimit(transfer: Pick<Transfer, "chunkBytes">): number {
   if (!Number.isSafeInteger(transfer.chunkBytes) || transfer.chunkBytes <= 0) throw new McpError("Invalid MCP transfer block size.");
   return transfer.chunkBytes;
-}
-
-export function encodeBase64(bytes: Uint8Array): string {
-  let text = "";
-  for (const byte of bytes) text += String.fromCharCode(byte);
-  return btoa(text);
-}
-
-export function decodeBase64(value: string): Uint8Array {
-  const text = atob(value);
-  const bytes = new Uint8Array(text.length);
-  for (let index = 0; index < text.length; index++) bytes[index] = text.charCodeAt(index);
-  return bytes;
 }
