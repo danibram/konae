@@ -1,19 +1,19 @@
-import { parseServerActionSource, type HttpBinding, type RouteCaller, type ScheduleDeclaration, type ServerActionDefinition, type ServerActionProgram } from "../kernel/actions";
+import { parseServerActionSource, type HttpBinding, type RouteCaller, type ServerActionDefinition, type ServerActionProgram } from "../kernel/actions";
 import type { RouteSignature } from "../kernel/route-declaration";
 import { thenOf, type CallDeclaration } from "../kernel/calls";
-import type { SearchDeclaration } from "../kernel/search";
 import { actionCallErrors, routeErrors, runtimeErrors } from "../sdk/contract";
 import { limitIndex } from "./query-bound";
 import { splitTopLevelCommas, sqlStatementTokens, sqlTokens, type SqlToken } from "./sql-tokens";
 import {
-  actionContractSchema, type JsonSchema,
+  actionContractSchema, type ActionContract, type ContractAction, type ContractOutput, type JsonSchema,
   type ContractBinding, type ContractCall, type ContractCaller, type ContractColumn, type ContractError,
   type ContractHttp, type ContractInput, type ContractLimits,
 } from "./action-contract-schema";
 
 export { actionContractSchema };
 export type {
-  ContractBinding, ContractCall, ContractCaller, ContractColumn, ContractError, ContractHttp, ContractInput, ContractLimits,
+  ActionContract, ContractAction, ContractBinding, ContractCall, ContractCaller, ContractColumn, ContractError,
+  ContractHttp, ContractInput, ContractLimits, ContractOutput,
 } from "./action-contract-schema";
 export const ACTION_CONTRACT_FILE = "action-contract.json";
 export const ACTION_CONTRACT_MARKDOWN = "action-contract.md";
@@ -21,48 +21,6 @@ export const ACTION_CONTRACT_SCHEMA_FILE = "action-contract.schema.json";
 
 export type ColumnType = ContractColumn["type"];
 export type ContractSignature = NonNullable<ContractHttp["signature"]>;
-
-export type ContractOutput =
-  | {
-    kind: "rows";
-    columns: ContractColumn[];
-    unnamed: { expression: string }[];
-  }
-  | { kind: "changes"; fields: ["changes", "lastInsertId"] }
-  | { kind: "signal"; signal: string }
-  | { kind: "queued"; fields: ["callId", "queued"] };
-
-export type ContractAction = {
-  name: string;
-  kind: "query" | "mutation" | "signal" | "call";
-  access: "anonymous" | "authenticated" | "scheduled";
-  actorBound: boolean;
-  inputs: ContractInput[];
-  output: ContractOutput;
-  signal?: { name: string; properties: string[] };
-  guard?: string;
-  notify?: { to: "owner" | "actor" | { column: string }; changes?: string[]; subject: string; body: string };
-  schedule?: ScheduleDeclaration;
-  search?: SearchDeclaration;
-  call?: ContractCall;
-  thenOf?: string;
-  page?: { path: string; file: string; list?: string };
-  runtime: { endpoint: string; tool: string; sdk: string; callers: ContractCaller[] };
-  http?: ContractHttp;
-  errors: ContractError[];
-  limits: ContractLimits;
-  statement: string;
-  bindings: ContractBinding[];
-};
-
-export type ActionContract = {
-  format: "konae-action-contract";
-  version: 1;
-  project?: { id: string; name: string };
-  errors: ContractError[];
-  actions: ContractAction[];
-  notes: string[];
-};
 
 export type ContractWarning = { action: string; message: string };
 
