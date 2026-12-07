@@ -196,13 +196,7 @@ pub(crate) fn retire_without_cut(
 }
 
 pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
-    if crate::table_exists(db, "installation_app_publications")? {
-        db.execute(
-            "DELETE FROM installation_app_publications WHERE app_id=?1",
-            [app],
-        )?;
-    }
-    Ok(())
+    crate::app_data::clear_existing_app_rows(db, &["installation_app_publications"], app)
 }
 
 #[cfg(test)]
