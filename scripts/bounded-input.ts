@@ -1,7 +1,7 @@
-import { Buffer } from "node:buffer";
+import { concatenateBytes } from "../src/lib/bytes";
 
 export function decodeChunks(chunks: Uint8Array[], length: number) {
-  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, length));
+  return new TextDecoder("utf-8", { fatal: true }).decode(concatenateBytes(chunks, length));
 }
 
 export async function readBoundedText(stream: ReadableStream<Uint8Array> | null, maxBytes: number, label: string) {
