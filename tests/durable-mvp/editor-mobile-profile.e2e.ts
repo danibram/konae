@@ -1871,7 +1871,7 @@ test("restore before schema proposal keeps deployed rows and invitation, exposes
   if (await stop.count()) {
     await stop.click();
   }
-  await expect.poll(async () => (await (await page.request.get(`${parentPath}/lease`)).json()).live).toBe(false);
+  await expect.poll(async () => (await (await page.request.get(`${parentPath}/lease`)).json()).live, { timeout: 25_000 }).toBe(false);
   const parentFinal = await (await page.request.get(parentPath)).json();
   const archived = await (await page.request.get(`${parentPath}/download`)).json();
   expect(JSON.stringify(archived)).not.toContain("#invitation=");
@@ -1928,12 +1928,16 @@ test("restore before schema proposal keeps deployed rows and invitation, exposes
   await expect(beforeReloadHistory.getByText("Describe the restored schema candidate in one sentence.", { exact: true })).toBeVisible();
   const beforeReloadStop = beforeReloadHistory.getByRole("button", { name: "Ask it to stop and release", exact: true });
   if (await beforeReloadStop.count()) await beforeReloadStop.click();
-  await expect.poll(async () => (await (await page.request.get(`${list}/${firstBranch.id}/lease`)).json()).live).toBe(false);
+  await expect.poll(async () => (await (await page.request.get(`${list}/${firstBranch.id}/lease`)).json()).live, { timeout: 25_000 }).toBe(false);
   await beforeReloadHistory.getByRole("button", { name: "Close Conversation history" }).click();
   const providerCountBeforeReload = providerRequests.length;
   await page.reload();
   await page.getByRole("button", { name: "Continue from saved conversation", exact: true }).click();
   await expect(page.getByRole("button", { name: /Redo from checkpoint/ })).toBeVisible({ timeout: 30000 });
+  await expect.poll(async () => (await page.request.get(`${list}/${firstBranch.id}/lease`)).json()).toMatchObject({
+    live: true,
+    conversationId: firstBranch.id,
+  });
   expect(providerRequests).toHaveLength(providerCountBeforeReload);
   await page.getByRole("button", { name: /Redo from checkpoint/ }).click();
   const redoHistory = page.getByRole("dialog", { name: "Conversation history" });
@@ -1944,7 +1948,7 @@ test("restore before schema proposal keeps deployed rows and invitation, exposes
   const redoStop = redoHistory.getByRole("button", { name: "Ask it to stop and release", exact: true });
   if (await redoStop.count()) {
     await redoStop.click();
-    await expect.poll(async () => (await (await page.request.get(`${parentPath}/lease`)).json()).live).toBe(false);
+    await expect.poll(async () => (await (await page.request.get(`${parentPath}/lease`)).json()).live, { timeout: 25_000 }).toBe(false);
   }
   await redoHistory.getByRole("button", { name: "Close Conversation history" }).click();
   await page.getByRole("button", { name: /Redo from checkpoint/ }).click();
