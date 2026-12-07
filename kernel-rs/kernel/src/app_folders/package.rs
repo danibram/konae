@@ -772,6 +772,7 @@ pub(crate) fn unpack_files(
     unpack_files_with_references(archive, accounts, destination, limits, &[])
 }
 
+#[cfg(test)]
 pub(crate) fn unpack_files_with_references(
     archive: &Path,
     accounts: Option<&Connection>,

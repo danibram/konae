@@ -5,10 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::{
-    SqliteSnapshot,
-    database_log::{Database, PreparedAppCut},
-};
+use konae_backup::database_log::{Database, PreparedAppCut};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -565,6 +562,7 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use konae_backup::SqliteSnapshot;
     use std::{sync::Arc, time::Duration};
 
     async fn seed_historical_app(root: &Path) -> Result<()> {
