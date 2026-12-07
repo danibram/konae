@@ -209,6 +209,45 @@ pub(crate) fn verify_component(
     Ok(())
 }
 
+type Signature<'a> = (&'a str, &'a [(&'a str, &'a str)], Option<&'a str>);
+
+const HOST_SIGNATURES: &[Signature<'_>] = &[
+    ("op-worker-call", &[("args", "string")], Some("string")),
+    ("op-worker-body-read", &[], Some("bytes")),
+    (
+        "op-worker-response-chunk",
+        &[("bytes", "bytes")],
+        Some("bool"),
+    ),
+    (
+        "op-worker-failure",
+        &[("code", "string"), ("detail", "option-string")],
+        None,
+    ),
+    ("now-ms", &[], Some("f64")),
+    ("random-seed", &[], Some("u64")),
+];
+
+const RESOURCE_SIGNATURES: &[Signature<'_>] = &[
+    (
+        "op-worker-operation",
+        &[("operation", "string"), ("args", "string")],
+        Some("string"),
+    ),
+    (
+        "op-worker-resource-read",
+        &[("handle", "u32")],
+        Some("bytes-done"),
+    ),
+    ("op-worker-resource-close", &[("handle", "u32")], None),
+];
+
+const RESOURCE_WRITE_SIGNATURES: &[Signature<'_>] = &[(
+    "op-worker-resource-write",
+    &[("handle", "u32"), ("bytes", "bytes")],
+    None,
+)];
+
 fn host_interface_matches(types: TypesRef<'_>) -> bool {
     let Some(ComponentEntityType::Instance(instance)) =
         types.component_entity_type_of_import("konae:worker/host")
@@ -216,61 +255,12 @@ fn host_interface_matches(types: TypesRef<'_>) -> bool {
         return false;
     };
     let exports = &types[instance].exports;
-    let resources_match = match exports.len() {
-        6 => true,
-        9 | 10 => {
-            function_matches(
-                types,
-                exports.get("op-worker-operation"),
-                &[(&["operation"], "string"), (&["args"], "string")],
-                Some("string"),
-            ) && function_matches(
-                types,
-                exports.get("op-worker-resource-read"),
-                &[(&["handle"], "u32")],
-                Some("bytes-done"),
-            ) && function_matches(
-                types,
-                exports.get("op-worker-resource-close"),
-                &[(&["handle"], "u32")],
-                None,
-            ) && (exports.len() == 9
-                || function_matches(
-                    types,
-                    exports.get("op-worker-resource-write"),
-                    &[(&["handle"], "u32"), (&["bytes"], "bytes")],
-                    None,
-                ))
-        }
-        _ => false,
-    };
-    resources_match
-        && function_matches(
-            types,
-            exports.get("op-worker-call"),
-            &[(&["args"], "string")],
-            Some("string"),
-        )
-        && function_matches(
-            types,
-            exports.get("op-worker-body-read"),
-            &[],
-            Some("bytes"),
-        )
-        && function_matches(
-            types,
-            exports.get("op-worker-response-chunk"),
-            &[(&["bytes"], "bytes")],
-            Some("bool"),
-        )
-        && function_matches(
-            types,
-            exports.get("op-worker-failure"),
-            &[(&["code"], "string"), (&["detail"], "option-string")],
-            None,
-        )
-        && function_matches(types, exports.get("now-ms"), &[], Some("f64"))
-        && function_matches(types, exports.get("random-seed"), &[], Some("u64"))
+    let lookup = |name: &str| exports.get(name).copied();
+    let count = exports.len();
+    matches!(count, 6 | 9 | 10)
+        && functions_match(types, HOST_SIGNATURES, lookup)
+        && (count == 6 || functions_match(types, RESOURCE_SIGNATURES, lookup))
+        && (count != 10 || functions_match(types, RESOURCE_WRITE_SIGNATURES, lookup))
 }
 
 fn crypto_interface_matches(types: TypesRef<'_>) -> bool {
@@ -281,72 +271,72 @@ fn crypto_interface_matches(types: TypesRef<'_>) -> bool {
     };
     let exports = &types[instance].exports;
     let signature = [
-        (&["id"][..], "u32"),
-        (&["algorithm"][..], "string"),
-        (&["hash"][..], "string"),
-        (&["salt-length"][..], "u32"),
-        (&["data"][..], "bytes"),
+        ("id", "u32"),
+        ("algorithm", "string"),
+        ("hash", "string"),
+        ("salt-length", "u32"),
+        ("data", "bytes"),
     ];
     let mut verification = signature.to_vec();
-    verification.push((&["signature"], "bytes"));
-    exports.len() == 6
-        && function_matches(
-            types,
-            exports.get("digest"),
-            &[(&["hash"], "string"), (&["data"], "bytes")],
+    verification.push(("signature", "bytes"));
+    let expected: &[Signature<'_>] = &[
+        (
+            "digest",
+            &[("hash", "string"), ("data", "bytes")],
             Some("result-bytes"),
-        )
-        && function_matches(
-            types,
-            exports.get("random-bytes"),
-            &[(&["length"], "u32")],
-            Some("result-bytes"),
-        )
-        && function_matches(
-            types,
-            exports.get("import-key"),
-            &[(&["options"], "string"), (&["material"], "bytes")],
+        ),
+        ("random-bytes", &[("length", "u32")], Some("result-bytes")),
+        (
+            "import-key",
+            &[("options", "string"), ("material", "bytes")],
             Some("result-string"),
-        )
-        && function_matches(
-            types,
-            exports.get("export-key"),
-            &[(&["id"], "u32"), (&["format"], "string")],
+        ),
+        (
+            "export-key",
+            &[("id", "u32"), ("format", "string")],
             Some("result-bytes"),
-        )
-        && function_matches(types, exports.get("sign"), &signature, Some("result-bytes"))
-        && function_matches(
-            types,
-            exports.get("verify"),
-            &verification,
-            Some("result-bool"),
-        )
+        ),
+        ("sign", &signature, Some("result-bytes")),
+        ("verify", &verification, Some("result-bool")),
+    ];
+    exports.len() == expected.len()
+        && functions_match(types, expected, |name| exports.get(name).copied())
 }
 
 fn runner_exports_match(types: TypesRef<'_>) -> bool {
-    function_matches(
-        types,
-        types.component_entity_type_of_export("handle").as_ref(),
-        &[(&["input"], "string"), (&["limit"], "u32")],
-        Some("string"),
-    ) && function_matches(
-        types,
-        types.component_entity_type_of_export("spin").as_ref(),
-        &[],
-        None,
-    )
+    let expected: &[Signature<'_>] = &[
+        (
+            "handle",
+            &[("input", "string"), ("limit", "u32")],
+            Some("string"),
+        ),
+        ("spin", &[], None),
+    ];
+    functions_match(types, expected, |name| {
+        types.component_entity_type_of_export(name)
+    })
+}
+
+fn functions_match(
+    types: TypesRef<'_>,
+    signatures: &[Signature<'_>],
+    lookup: impl Fn(&str) -> Option<ComponentEntityType>,
+) -> bool {
+    signatures
+        .iter()
+        .all(|(name, params, result)| function_matches(types, lookup(name), params, *result))
 }
 
 fn function_matches(
     types: TypesRef<'_>,
-    entity: Option<&ComponentEntityType>,
-    params: &[(&[&str], &str)],
+    entity: Option<ComponentEntityType>,
+    params: &[(&str, &str)],
     result: Option<&str>,
 ) -> bool {
     let Some(ComponentEntityType::Func(id)) = entity else {
         return false;
     };
-    let function = &types[*id];
+    let function = &types[id];
     if function.async_
         || function.params.len() != params.len()
         || function.result.is_some() != result.is_some()
@@ -358,7 +348,7 @@ fn function_matches(
         .iter()
         .zip(params)
         .all(|((name, ty), (expected_name, expected_ty))| {
-            name.as_str() == expected_name[0] && value_matches(types, *ty, expected_ty)
+            name.as_str() == *expected_name && value_matches(types, *ty, expected_ty)
         })
         && function
             .result
