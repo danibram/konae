@@ -1,3 +1,4 @@
+use crate::boxed_async::boxed_async;
 use std::{future::Future, net::IpAddr, path::Path, pin::Pin, sync::Arc, time::Duration};
 
 use anyhow::Result;
@@ -71,8 +72,8 @@ impl Transport for DevelopmentTransport {
         "development"
     }
 
-    fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome> {
-        Box::pin(async move {
+    boxed_async! {
+        async fn send<'a>(&'a self, email: &'a OutgoingEmail) -> SendOutcome {
             let written = match &email.account {
                 Some(account) => self.0.deliver(account),
                 None => self.0.append(&NoticeLine {
@@ -88,11 +89,9 @@ impl Transport for DevelopmentTransport {
                 Ok(()) => SendOutcome::Accepted { provider_id: None, delivered: true },
                 Err(error_value) => SendOutcome::Retry(format!("mailbox write failed: {error_value}")),
             }
-        })
-    }
+        }
 
-    fn preflight<'a>(&'a self, _sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async { PreflightResult::Ready })
+        async fn preflight<'a>(&'a self, _sender: &'a str) -> PreflightResult { PreflightResult::Ready }
     }
 }
 
@@ -131,8 +130,12 @@ impl Transport for ResendTransport {
         "resend"
     }
 
-    fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome> {
-        Box::pin(async move {
+    fn webhook_secret(&self) -> Option<&[u8]> {
+        self.webhook_secret.as_deref()
+    }
+
+    boxed_async! {
+        async fn send<'a>(&'a self, email: &'a OutgoingEmail) -> SendOutcome {
             let body = json!({
                 "from": email.from,
                 "to": [email.to],
@@ -169,11 +172,9 @@ impl Transport for ResendTransport {
                 (status, _) if status >= 500 => SendOutcome::Retry(format!("Resend {status} {name}")),
                 _ => SendOutcome::Rejected(format!("Resend {status} {name}")),
             }
-        })
-    }
+        }
 
-    fn preflight<'a>(&'a self, sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async move {
+        async fn preflight<'a>(&'a self, sender: &'a str) -> PreflightResult {
             let Some(domain) = sender_domain(sender) else {
                 return PreflightResult::Refused("KONAE_MAIL_FROM has no domain.".into());
             };
@@ -210,11 +211,7 @@ impl Transport for ResendTransport {
                 )),
                 None => PreflightResult::Refused(format!("The sender domain {domain} is not a domain of this Resend account.")),
             }
-        })
-    }
-
-    fn webhook_secret(&self) -> Option<&[u8]> {
-        self.webhook_secret.as_deref()
+        }
     }
 }
 
@@ -294,14 +291,14 @@ impl Transport for SmtpTransport {
         })
     }
 
-    fn preflight<'a>(&'a self, _sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-        Box::pin(async move {
+    boxed_async! {
+        async fn preflight<'a>(&'a self, _sender: &'a str) -> PreflightResult {
             match self.mailer.test_connection().await {
                 Ok(true) => PreflightResult::Ready,
                 Ok(false) => PreflightResult::Refused("The SMTP server did not answer the connection check.".into()),
                 Err(error_value) => PreflightResult::Refused(format!("The SMTP connection check failed: {error_value}")),
             }
-        })
+        }
     }
 }
 

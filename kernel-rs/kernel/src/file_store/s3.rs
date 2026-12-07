@@ -1,3 +1,4 @@
+use crate::boxed_async::boxed_async;
 mod layout;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -325,13 +326,21 @@ impl FileStore for S3Store {
         "s3"
     }
 
-    fn put<'a>(
+    fn get_for_copy<'a>(
         &'a self,
         deployment: &'a str,
         file: &'a str,
-        source: &'a Path,
-    ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
+    ) -> BoxFuture<'a, Result<Option<(Blob, Option<String>)>>> {
+        Box::pin(self.read_object(deployment, file, None))
+    }
+
+    boxed_async! {
+        async fn put<'a>(
+            &'a self,
+            deployment: &'a str,
+            file: &'a str,
+            source: &'a Path,
+        ) -> Result<()> {
             self.load_layout().await?;
             let length = tokio::fs::metadata(source).await?.len();
             let body = aws_sdk_s3::primitives::ByteStream::from_path(source).await?;
@@ -359,39 +368,27 @@ impl FileStore for S3Store {
                 )
             })?;
             Ok(())
-        })
-    }
+        }
 
-    fn get<'a>(
-        &'a self,
-        deployment: &'a str,
-        file: &'a str,
-        range: Option<Range<u64>>,
-    ) -> BoxFuture<'a, Result<Option<Blob>>> {
-        Box::pin(async move {
+        async fn get<'a>(
+            &'a self,
+            deployment: &'a str,
+            file: &'a str,
+            range: Option<Range<u64>>,
+        ) -> Result<Option<Blob>> {
             Ok(self
                 .read_object(deployment, file, range)
                 .await?
                 .map(|(blob, _)| blob))
-        })
-    }
+        }
 
-    fn get_for_copy<'a>(
-        &'a self,
-        deployment: &'a str,
-        file: &'a str,
-    ) -> BoxFuture<'a, Result<Option<(Blob, Option<String>)>>> {
-        Box::pin(self.read_object(deployment, file, None))
-    }
-
-    fn confirms_version<'a>(
-        &'a self,
-        deployment: &'a str,
-        file: &'a str,
-        version: &'a str,
-        size: u64,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
+        async fn confirms_version<'a>(
+            &'a self,
+            deployment: &'a str,
+            file: &'a str,
+            version: &'a str,
+            size: u64,
+        ) -> bool {
             if self.load_layout().await.is_err() {
                 return false;
             }
@@ -413,11 +410,9 @@ impl FileStore for S3Store {
                             == Some(version)
                         && object.content_length().and_then(|n| u64::try_from(n).ok()) == Some(size)
                 })
-        })
-    }
+        }
 
-    fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
+        async fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> Result<()> {
             self.load_layout().await?;
             let mut request = self
                 .client
@@ -447,11 +442,9 @@ impl FileStore for S3Store {
                     self.settings.bucket
                 ))),
             }
-        })
-    }
+        }
 
-    fn objects<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<StoredObject>>> {
-        Box::pin(async move {
+        async fn objects<'a>(&'a self, deployment: &'a str) -> Result<Vec<StoredObject>> {
             self.load_layout().await?;
             let folder = self.deployment_prefix(deployment);
             let (keys, _) = self.keys(&folder).await?;
@@ -493,11 +486,9 @@ impl FileStore for S3Store {
             }
             objects.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(objects)
-        })
-    }
+        }
 
-    fn deployments(&self) -> BoxFuture<'_, Result<Vec<String>>> {
-        Box::pin(async move {
+        async fn deployments<'a>(&'a self) -> Result<Vec<String>> {
             let (_, folders) = self.keys(&self.key_prefix).await?;
             let mut ids = Vec::new();
             for id in folders
@@ -510,15 +501,13 @@ impl FileStore for S3Store {
             }
             ids.sort();
             Ok(ids)
-        })
-    }
+        }
 
-    fn owns_object<'a>(
-        &'a self,
-        deployment: &'a str,
-        file: &'a str,
-    ) -> BoxFuture<'a, Result<bool>> {
-        Box::pin(async move {
+        async fn owns_object<'a>(
+            &'a self,
+            deployment: &'a str,
+            file: &'a str,
+        ) -> Result<bool> {
             self.load_layout().await?;
             let head = match self
                 .client
@@ -548,6 +537,6 @@ impl FileStore for S3Store {
                 .metadata()
                 .and_then(|metadata| metadata.get(OWNER_METADATA))
                 .is_some_and(|value| value == OWNER_VERSION))
-        })
+        }
     }
 }
