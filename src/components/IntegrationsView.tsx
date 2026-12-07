@@ -1,6 +1,6 @@
 import { platformAccessHref } from "./owner-session";
 import { Copy, KeyRound, Plus } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import {
   createApiKey, createFtpsDevice, deleteSecret, ftpsWriteThenReadBack, listApiKeys, listFtpsCredentials, listSecrets,
   revokeApiKey, revokeFtpsCredential, rotateFtpsDevice, setSecret,
@@ -42,8 +42,6 @@ export function IntegrationsView({ projectId, deploymentId, deploymentUrl, actio
 }
 
 function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSignedOut: () => void }) {
-  const [listed, setListed] = useState<FtpsCredentialList | null>(null);
-  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [destination, setDestination] = useState("");
   const [label, setLabel] = useState("");
@@ -51,21 +49,12 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
   const [revealed, setRevealed] = useState<FtpsConnection | null>(null);
   const confirm = useConfirm(onSignedOut);
 
-  useEffect(() => {
-    let current = true;
-    listFtpsCredentials(deploymentId).then((answer) => {
-      if (!current) return;
-      setListed(answer);
-      setError("");
-      const firstDevice = Object.entries(answer.destinations).find(([, item]) => item.kind === "device")?.[0] ?? "";
-      setDestination((value) => value && answer.destinations[value]?.kind === "device" ? value : firstDevice);
-    }, (cause) => {
-      if (!current) return;
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    });
-    return () => { current = false; };
-  }, [deploymentId, onSignedOut]);
+  const read = useCallback(() => listFtpsCredentials(deploymentId), [deploymentId]);
+  const selectDevice = useCallback(({ destinations }: FtpsCredentialList) => {
+    const firstDevice = Object.entries(destinations).find(([, item]) => item.kind === "device")?.[0] ?? "";
+    setDestination((value) => value && destinations[value]?.kind === "device" ? value : firstDevice);
+  }, []);
+  const { list: listed, setList: setListed, error, setError } = useAccessList(read, onSignedOut, 0, selectDevice);
 
   const issue = async (request: () => Promise<FtpsConnection>) => {
     setSaving(true);
