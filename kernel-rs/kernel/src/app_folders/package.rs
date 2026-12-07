@@ -782,17 +782,20 @@ pub(crate) fn unpack_files_with_references(
     materialize_files(archive, destination, references, Some(ImportFiles { accounts, limits }))
 }
 
-pub(super) fn restore_files(
+pub(super) fn materialize_archive(
     archive: &Path,
-    destination: (&Path, &file_store::BlockingFiles),
-    references: &[crate::modules::BlobReference],
+    database: Option<&Path>,
+    scratch: &Path,
+    destination: Option<(&Path, &file_store::BlockingFiles)>,
+    policy: Option<ImportFiles<'_>>,
 ) -> Result<usize> {
-    materialize_files(archive, Some(destination), references, None)
+    let references = references_for_archive(archive, database, scratch)?;
+    materialize_files(archive, destination, &references, policy)
 }
 
-struct ImportFiles<'a> {
-    accounts: Option<&'a Connection>,
-    limits: &'a file_store::FileLimits,
+pub(super) struct ImportFiles<'a> {
+    pub accounts: Option<&'a Connection>,
+    pub limits: &'a file_store::FileLimits,
 }
 
 impl ImportFiles<'_> {
@@ -995,8 +998,7 @@ pub fn unpack_into(
 ) -> Result<usize> {
     let data = directory.parent().context("The files directory has no app data folder.")?;
     let database = data.join("database.sqlite");
-    let references = references_for_archive(archive, Some(&database), data)?;
-    unpack_files_with_references(archive, Some(accounts), Some((directory, blobs)), limits, &references)
+    materialize_archive(archive, Some(&database), data, Some((directory, blobs)), Some(ImportFiles { accounts: Some(accounts), limits }))
 }
 
 fn skip(input: &mut impl Read, bytes: u64) -> Result<()> {
@@ -1210,8 +1212,7 @@ pub fn check_components_for_modules(
     };
     if let Some(files) = path("files") {
         let staging = files.parent().context("The files component has no staging directory.")?;
-        let references = references_for_archive(&files, database.as_deref(), staging)?;
-        unpack_files_with_references(&files, accounts.as_ref(), None, file_limits, &references)?;
+        materialize_archive(&files, database.as_deref(), staging, None, Some(ImportFiles { accounts: accounts.as_ref(), limits: file_limits }))?;
     }
     if let Some(usage) = path("usage") {
         integrity(&usage, "usage")?;
@@ -1281,13 +1282,10 @@ pub async fn install(state: &AppState, package: &InitialPackage, id: &str) -> Re
                 "The files component does not match the SHA-256 in the manifest."
             );
             let accounts = crate::app_db::read_optional(&identity)?;
-            let references = references_for_archive(source, Some(&directory.join("database.sqlite")), &directory)?;
-            unpack_files_with_references(
-                source,
-                accounts.as_deref(),
+            materialize_archive(
+                source, Some(&directory.join("database.sqlite")), &directory,
                 Some((&directory.join("files"), &blobs)),
-                &file_limits,
-                &references,
+                Some(ImportFiles { accounts: accounts.as_deref(), limits: &file_limits }),
             )?;
         }
         if let Some((content, source)) = find("usage") {
