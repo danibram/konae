@@ -149,12 +149,6 @@ struct TokenInput {
     token: String,
 }
 
-#[derive(Deserialize)]
-struct AcceptInput {
-    token: String,
-    password: String,
-}
-
 async fn inspect_route(State(state): State<AppState>, request: Request) -> Response {
     let Some(deployment) = deployment_for(&state, request.headers()).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
@@ -177,21 +171,9 @@ async fn inspect_route(State(state): State<AppState>, request: Request) -> Respo
 }
 
 async fn accept_route(State(state): State<AppState>, request: Request) -> Response {
-    let Some(deployment) = deployment_for(&state, request.headers()).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "accept an app invitation") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let cookie_name = crate::app_cookie_name(&state, &deployment.id, request.headers());
-    let input: AcceptInput = match accounts::read_body(&state, request, &deployment.id, |_| "account-link".into()).await {
-        Ok((input, _client)) => input,
-        Err(response) => return response,
-    };
-    match accept(&state, &deployment, &input.token, &input.password).await {
-        Ok(session) => accounts::app_session_response(&cookie_name, session),
-        Err(error_value) => auth_error(error_value),
-    }
+    accounts::password_challenge(&state, request, "accept an app invitation", async |state, deployment, answer| {
+        accept(state, deployment, &answer.token, &answer.password).await
+    }).await
 }
 
 async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
