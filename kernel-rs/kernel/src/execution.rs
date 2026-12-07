@@ -145,6 +145,47 @@ impl Dispatcher {
     }
 }
 
+pub(crate) enum TimerOnWake {
+    Cancel,
+    Keep,
+}
+
+pub(crate) enum NextTurn {
+    Disabled,
+    Idle,
+    Rescan,
+    Retry,
+    RetryAt(Instant),
+    CheckAt(Instant),
+}
+
+pub(crate) async fn serve_serial_work(
+    state: &crate::AppState,
+    resource: WorkResource,
+    timer_on_wake: TimerOnWake,
+    process: impl AsyncFn(&crate::AppState, &str) -> NextTurn,
+) {
+    let mut timers = AppTimers::default();
+    loop {
+        let turn = state.dispatcher.next_due_turn(resource, &mut timers).await;
+        let app = turn.app();
+        if matches!(timer_on_wake, TimerOnWake::Cancel) {
+            timers.cancel(app);
+        }
+        let next = process(state, app).await;
+        if matches!(next, NextTurn::Idle | NextTurn::Rescan | NextTurn::CheckAt(_)) {
+            timers.reset_retries(app);
+        }
+        match next {
+            NextTurn::Disabled => timers.remove(app),
+            NextTurn::Idle => {}
+            NextTurn::Rescan => state.dispatcher.wake(resource, app),
+            NextTurn::Retry => timers.schedule_retry(app.to_owned(), Instant::now()),
+            NextTurn::RetryAt(deadline) | NextTurn::CheckAt(deadline) => timers.schedule(app.to_owned(), deadline),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct AppTimers {
     deadlines: BTreeMap<String, Instant>,
