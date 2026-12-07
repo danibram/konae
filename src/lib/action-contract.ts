@@ -1,25 +1,26 @@
 import { parseServerActionSource, type HttpBinding, type RouteCaller, type ScheduleDeclaration, type ServerActionDefinition, type ServerActionProgram } from "../kernel/actions";
-import type { RouteSignature, SignatureScheme } from "../kernel/route-declaration";
+import type { RouteSignature } from "../kernel/route-declaration";
 import { thenOf, type CallDeclaration } from "../kernel/calls";
 import type { SearchDeclaration } from "../kernel/search";
 import { actionCallErrors, routeErrors, runtimeErrors } from "../sdk/contract";
 import { limitIndex } from "./query-bound";
 import { splitTopLevelCommas, sqlStatementTokens, sqlTokens, type SqlToken } from "./sql-tokens";
-import { actionContractSchema, type JsonSchema } from "./action-contract-schema";
+import {
+  actionContractSchema, type JsonSchema,
+  type ContractBinding, type ContractCall, type ContractCaller, type ContractColumn, type ContractError,
+  type ContractHttp, type ContractInput, type ContractLimits,
+} from "./action-contract-schema";
 
 export { actionContractSchema };
+export type {
+  ContractBinding, ContractCall, ContractCaller, ContractColumn, ContractError, ContractHttp, ContractInput, ContractLimits,
+} from "./action-contract-schema";
 export const ACTION_CONTRACT_FILE = "action-contract.json";
 export const ACTION_CONTRACT_MARKDOWN = "action-contract.md";
 export const ACTION_CONTRACT_SCHEMA_FILE = "action-contract.schema.json";
 
-export type ColumnType = "integer" | "real" | "text" | "blob" | "numeric" | "any" | "unknown";
-
-export type ContractColumn = {
-  name: string;
-  type: ColumnType;
-  nullable: boolean | null;
-  from?: { table: string; column: string };
-};
+export type ColumnType = ContractColumn["type"];
+export type ContractSignature = NonNullable<ContractHttp["signature"]>;
 
 export type ContractOutput =
   | {
@@ -30,78 +31,6 @@ export type ContractOutput =
   | { kind: "changes"; fields: ["changes", "lastInsertId"] }
   | { kind: "signal"; signal: string }
   | { kind: "queued"; fields: ["callId", "queued"] };
-
-export type ContractCall = {
-  method: "GET" | "POST";
-  url: string;
-  body: Record<string, string | { value: string | number | boolean | null }>;
-  auth?: { secret: string; header: string; scheme: string } | { key: string };
-  then?: { action: string; inputs: Record<string, string> };
-  answer: string;
-};
-
-export type ContractInput = {
-  key: string;
-  type: "string" | "number" | "boolean";
-  required: boolean;
-  nullable: boolean;
-  maxLength?: number;
-};
-
-export type ContractBinding =
-  | { source: "input"; key: string }
-  | { source: "actor"; field: "id" | "role" }
-  | { source: "kernel"; field: "now" }
-  | { source: "literal"; value: string | number | null };
-
-export type ContractCaller = {
-  kind: "visitor" | "person" | "service";
-  proof: string;
-  actor: "none" | "user id" | "key id";
-};
-
-export type ContractSignature = {
-  scheme: SignatureScheme;
-  header: string;
-  headers: string[];
-  secret: string;
-  format: string;
-  windowSeconds: number | null;
-  acceptedOnce: true;
-  replay: string;
-  algorithm?: "sha256" | "sha1";
-  encoding?: "hex" | "base64";
-  prefix?: string;
-  tag?: string;
-};
-
-export type ContractHttp = {
-  method: "GET" | "POST";
-  path: string;
-  input: string;
-  signature?: ContractSignature;
-  fields?: Record<string, string>;
-  callers: ContractCaller[];
-  declaredCallers?: RouteCaller[];
-  onlyDoor: "always" | "on a private Deployment";
-};
-
-export type ContractError = {
-  message: string;
-  when: string;
-  via: "runtime" | "http" | "both";
-  status?: number;
-};
-
-export type ContractLimits = {
-  limit: number | null;
-  bound: "limit" | "single-row" | "none";
-  maxRows: number;
-  maxResultBytes: number;
-  statementSeconds: number;
-  rate: { caller: string; calls: number; seconds: number }[];
-  maxRequestBytes?: number;
-};
 
 export type ContractAction = {
   name: string;
