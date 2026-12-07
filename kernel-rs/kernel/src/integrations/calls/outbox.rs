@@ -59,45 +59,45 @@ pub(crate) fn retire_recovered_outcomes(data_root: &Path, app_id: &str) -> Resul
     db.verify_read()
 }
 
+#[cfg(test)]
 pub(super) fn claim(data_root: &Path, app_id: &str) -> Result<Option<Claimed>> {
-    let mut db = app_connection(data_root, app_id)?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let at = now();
-    let claimed = tx.query_row(
-        "UPDATE __konae_calls SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
-         WHERE id = (SELECT id FROM __konae_calls WHERE deployment = ?3 AND state = 'pending'
-           AND execution_mode = 'live' AND next_attempt_at <= ?2 AND (leased_until IS NULL OR leased_until < ?2)
-           ORDER BY next_attempt_at, created_at, rowid LIMIT 1)
-         RETURNING id, deployment, action, release, declaration, continuation, input, attempts, leased_until, traceparent",
-        rusqlite::params![at + LEASE_MS, at, app_id],
-        claimed_row,
-    ).optional()?;
-    tx.commit()?;
-    Ok(claimed)
+    claim_work(data_root, app_id, None)
 }
 
 pub(super) fn claim_recovery(data_root: &Path, app_id: &str, mode: ExecutionMode) -> Result<Option<Claimed>> {
+    claim_work(data_root, app_id, Some(mode))
+}
+
+fn claim_work(data_root: &Path, app_id: &str, continuation: Option<ExecutionMode>) -> Result<Option<Claimed>> {
     let mut db = app_connection(data_root, app_id)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let at = now();
-    let claimed = tx.query_row(
+    let statement = if continuation.is_some() {
         "UPDATE __konae_calls SET leased_until=?1, updated_at=?2
          WHERE id=(SELECT id FROM __konae_calls WHERE deployment=?3 AND execution_mode=?4
            AND state IN ('delivered','failed') AND then_state='processing'
            AND (leased_until IS NULL OR leased_until < ?2) ORDER BY updated_at, created_at, rowid LIMIT 1)
          RETURNING id, deployment, action, release, declaration, continuation, input, attempts, leased_until, traceparent,
-                   status, error, response_body",
-        rusqlite::params![at + LEASE_MS, at, app_id, mode_key(mode)],
-        |row| {
-            let mut job = claimed_row(row)?;
+                   status, error, response_body"
+    } else {
+        "UPDATE __konae_calls SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
+         WHERE id = (SELECT id FROM __konae_calls WHERE deployment = ?3 AND state = 'pending'
+           AND execution_mode = ?4 AND next_attempt_at <= ?2 AND (leased_until IS NULL OR leased_until < ?2)
+           ORDER BY next_attempt_at, created_at, rowid LIMIT 1)
+         RETURNING id, deployment, action, release, declaration, continuation, input, attempts, leased_until, traceparent"
+    };
+    let mode = continuation.unwrap_or(ExecutionMode::Live);
+    let claimed = tx.query_row(statement, rusqlite::params![at + LEASE_MS, at, app_id, mode_key(mode)], |row| {
+        let mut job = claimed_row(row)?;
+        if continuation.is_some() {
             job.stored_response = Some(StoredResponse {
                 status: row.get::<_, Option<i64>>(10)?.and_then(|value| u16::try_from(value).ok()),
                 error: row.get::<_, Option<String>>(11)?.as_deref().and_then(stored_error),
                 answer: row.get::<_, Option<Vec<u8>>>(12)?.unwrap_or_default(),
             });
-            Ok(job)
-        },
-    ).optional()?;
+        }
+        Ok(job)
+    }).optional()?;
     tx.commit()?;
     Ok(claimed)
 }
@@ -119,7 +119,7 @@ fn claimed_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Claimed> {
 }
 
 pub(super) fn claim_live_work(data_root: &Path, app: &str) -> Result<Option<Claimed>> {
-    match claim(data_root, app)? {
+    match claim_work(data_root, app, None)? {
         Some(job) => Ok(Some(job)),
         None => claim_recovery(data_root, app, ExecutionMode::Live),
     }
