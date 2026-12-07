@@ -1,66 +1,6 @@
-export type SqlToken = (
-  | { kind: "word"; text: string; depth: number }
-  | { kind: "identifier"; text: string; depth: number }
-  | { kind: "string"; depth: number }
-  | { kind: "symbol"; text: string; depth: number }
-) & {
-  start: number;
-  end: number;
-};
+import { sqlTokens, type SqlToken } from "./sql-checks";
 
-const asciiWhitespace = /^[ \t\n\r\f\v]$/;
-
-export function sqlTokens(sql: string): SqlToken[] {
-  const tokens: SqlToken[] = [];
-  let depth = 0;
-  let index = 0;
-  while (index < sql.length) {
-    const char = sql[index];
-    const next = sql[index + 1];
-    if (char === "-" && next === "-") {
-      const end = sql.indexOf("\n", index + 2);
-      index = end === -1 ? sql.length : end + 1;
-    } else if (char === "/" && next === "*") {
-      const end = sql.indexOf("*/", index + 2);
-      index = end === -1 ? sql.length : end + 2;
-    } else if (char === "'" || char === '"' || char === "`" || char === "[") {
-      const close = char === "[" ? "]" : char;
-      let end = index + 1;
-      let text = "";
-      while (end < sql.length) {
-        if (sql[end] === close) {
-          if (close !== "]" && sql[end + 1] === close) {
-            text += close;
-            end += 2;
-            continue;
-          }
-          break;
-        }
-        text += sql[end];
-        end += 1;
-      }
-      const span = { start: index, end: Math.min(end + 1, sql.length) };
-      tokens.push(char === "'" ? { kind: "string", depth, ...span } : { kind: "identifier", text, depth, ...span });
-      index = end + 1;
-    } else if (/[A-Za-z_\u0080-\uffff]/.test(char)) {
-      const match = /^[A-Za-z_\u0080-\uffff][A-Za-z0-9_$\u0080-\uffff]*/.exec(sql.slice(index))![0];
-      tokens.push({ kind: "word", text: match, depth, start: index, end: index + match.length });
-      index += match.length;
-    } else if (/[0-9]/.test(char)) {
-      const match = /^[0-9][0-9A-Za-z_.]*/.exec(sql.slice(index))![0];
-      tokens.push({ kind: "symbol", text: match, depth, start: index, end: index + match.length });
-      index += match.length;
-    } else if (asciiWhitespace.test(char)) {
-      index += 1;
-    } else {
-      if (char === ")") depth = Math.max(0, depth - 1);
-      tokens.push({ kind: "symbol", text: char, depth, start: index, end: index + 1 });
-      if (char === "(") depth += 1;
-      index += 1;
-    }
-  }
-  return tokens;
-}
+export { sqlTokens, type SqlToken };
 
 export function sqlWordsOf(tokens: SqlToken[]): string[] {
   return tokens.flatMap((token) => token.kind === "word" ? [token.text.toUpperCase()] : []);
