@@ -123,8 +123,7 @@ impl<'a> BackupRestore<'a> {
         let backup_id = &record.id;
         let observed = deployment_by_id(state, id).await;
         let project = observed.as_ref().map_or(id, |app| app.project_id.as_str());
-        let _project = AppLock::Project.acquire(state, project, true).await;
-        let _publication = AppLock::Publication.acquire(state, id, true).await;
+        let _publication = AppLock::lock_project_publication(state, project, id, true).await;
         let _switch = lock_release_switch(state, id).await;
         let active = deployment_by_id(state, id).await;
         let current = copies::history::checked_record(&backup_dir(state, id), backup_id)?;

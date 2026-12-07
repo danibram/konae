@@ -11,7 +11,7 @@ use crate::projects::{
     build_identity,
     sources::{ensure_no_component, materialize, validate_sources},
 };
-use crate::{Konae, database_lock, digest, sources, transfers};
+use crate::{Konae, digest, sources, transfers};
 
 pub(super) const READ: &[&str] = &["read", "write", "publish"];
 const START: &[&str] = &["write", "publish"];
@@ -282,7 +282,7 @@ async fn admit(
         "operation":op,"baseRevision":base_revision,"candidateDigest":args["candidateDigest"],"uploaded":transfer.is_some()
     }))?);
 
-    let _guard = database_lock(state, &format!("project:{project}")).await;
+    let _guard = kernel::AppLock::Project.acquire(state, project, true).await;
     if let Some(previous) = jobs::replay(
         &builds::open(&state.data_root)?,
         &owner.id,
@@ -309,7 +309,7 @@ async fn admit(
         }
         return Ok(previous);
     }
-    let _publish = kernel::named_lock(state, &format!("publish:{project}"), true).await;
+    let _publish = kernel::AppLock::Publication.acquire(state, project, true).await;
     let current: u64 = store(state)?.query_row(
         "SELECT sources FROM projects WHERE id=?1 AND owner=?2",
         rusqlite::params![project, owner.id],

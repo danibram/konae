@@ -286,11 +286,11 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
     let _project_effects = super::conversations::guard_project_deletion(state, &owner.id, id)
         .await
         .map_err(|message| anyhow::anyhow!(message))?;
-    let _guard = database_lock(state, &format!("project:{id}")).await;
+    let _guard = kernel::AppLock::Project.acquire(state, id, true).await;
     let (project, _) = owned_project(state, owner, id, "write")?;
     anyhow::ensure!(&project["name"] == expected_name, "{}", DELETE_NAME_MISMATCH);
-    let _publication = kernel::named_lock(state, &format!("publish:{id}"), true).await;
-    let _serve = kernel::named_lock(state, &format!("serve:{id}"), true).await;
+    let _publication = kernel::AppLock::Publication.acquire(state, id, true).await;
+    let _serve = kernel::AppLock::Serving.acquire(state, id, true).await;
     let _generation = state.copies.generations.read().await;
     let pending = crate::copies::Pending::begin(&state.data_root, id, "removing the project folder and catalogue entry")?;
     let published = {
@@ -948,7 +948,7 @@ async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> 
 
     let mut projects = Vec::with_capacity(rows.len());
     for (id, _, _) in rows {
-        let _project_lock = database_lock(state, &format!("project:{id}")).await;
+        let _project_lock = kernel::AppLock::Project.acquire(state, &id, true).await;
         let record = {
             let db = store(state)?;
             db.query_row(
@@ -1051,7 +1051,7 @@ async fn admin_call(
                     && a.get("manifest").is_none_or(|manifest| super::sources::manifest_without_runtime(manifest) == source["manifest"]), "Initial files must match the project metadata.");
                 Some(source)
             } else { None };
-            let _guard = database_lock(state, &format!("project:{id}")).await;
+            let _guard = kernel::AppLock::Project.acquire(state, &id, true).await;
             let db = store(state)?;
             let existing: Option<String> = db
                 .query_row("SELECT owner FROM projects WHERE id=?1", [&id], |r| {
@@ -1199,7 +1199,7 @@ async fn admin_call(
             let id = a["projectId"].as_str().unwrap();
             owned_project(state, owner, id, if name == "secrets_list" { "read" } else { "publish" })?;
 
-            let _guard = database_lock(state, &format!("project:{id}")).await;
+            let _guard = kernel::AppLock::Project.acquire(state, id, true).await;
             let deployment = find_project_deployment(&*state.deployments.read().await, id);
             if name == "secret_set" && super::http::sets_route_secret(&a) {
                 anyhow::ensure!(!route_secret_reused(state, &owner.id, id, a["value"].as_str().unwrap_or(""))?, super::http::SECRET_REUSED);
@@ -1301,8 +1301,7 @@ async fn admin_call(
             let id = a["projectId"].as_str().unwrap_or_default();
             let deployment = owned_deployment(state, owner, id, "publish").await?;
 
-            let _guard = database_lock(state, &format!("project:{}", deployment.project_id)).await;
-            let _publication = kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
+            let _publication = kernel::AppLock::lock_project_publication(state, &deployment.project_id, &deployment.id, true).await;
             let current = owned_deployment(state, owner, id, "publish").await?;
             super::refusal::check_setting_expected(a.get("expected"), json!(current.contact_email), owner.scopes.iter().any(|scope| scope == "read"))?;
             super::notify::set_contact_email(state, &current, a["email"].as_str()).await
@@ -1310,9 +1309,9 @@ async fn admin_call(
         "maintenance_set" => {
             let id = a["projectId"].as_str().unwrap_or_default();
             let found = owned_deployment(state, owner, id, "publish").await?;
-            let _guard = database_lock(state, &format!("project:{}", found.project_id)).await;
+            let _guard = kernel::AppLock::Project.acquire(state, &found.project_id, true).await;
             let deployment = owned_deployment(state, owner, id, "publish").await?;
-            let _release = kernel::named_lock(state, &format!("publish:{}", deployment.id), true).await;
+            let _release = kernel::AppLock::Publication.acquire(state, &deployment.id, true).await;
             let on = a["on"].as_bool().ok_or_else(|| anyhow::anyhow!("on must be true or false."))?;
             let current = super::maintenance::read(&state.data_root, &deployment.id)["maintenance"].clone();
             super::refusal::check_setting_expected(a.get("expected"), current, owner.scopes.iter().any(|scope| scope == "read"))?;
@@ -1361,7 +1360,7 @@ async fn admin_call(
             let scope = if name.ends_with("_read") { "read" } else { "publish" };
             let id = a["projectId"].as_str().unwrap_or_default();
             let found = owned_deployment(state, owner, id, scope).await?;
-            let _guard = if scope == "publish" && !name.starts_with("hostname_") { Some(database_lock(state, &format!("project:{}", found.project_id)).await) } else { None };
+            let _guard = if scope == "publish" && !name.starts_with("hostname_") { Some(kernel::AppLock::Project.acquire(state, &found.project_id, true).await) } else { None };
             let deployment = owned_deployment(state, owner, id, scope).await?;
             let can_read = owner.scopes.iter().any(|scope| scope == "read");
             if a.get("expected").is_some() && name != "hostname_set" {
