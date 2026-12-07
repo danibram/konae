@@ -539,6 +539,10 @@ fn source_metadata<'a>(
 }
 
 pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Settings> {
+    Ok(settings_and_record_for_export(root, id).await?.0)
+}
+
+pub(crate) async fn settings_and_record_for_export(root: &Path, id: &str) -> Result<(crate::Settings, Option<crate::Installed>)> {
     let mut settings = crate::Settings::read(root, id)?;
     if !settings.source_encodings.is_empty() {
         let app = layout::sources(root, id);
@@ -552,14 +556,11 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
         }
         settings.source_encodings = present;
     }
-    let record_path = layout::record(root, id);
-    match tokio::fs::read(record_path).await {
-        Ok(bytes) => {
-            let installed: crate::Installed = serde_json::from_slice(&bytes).context("The installed Deployment record is malformed.")?;
-            settings.released = Some(capture_released_state(root, id, &settings, &installed)?);
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    let installed = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
+        .map(|bytes| serde_json::from_slice(&bytes).context("The installed Deployment record is malformed."))
+        .transpose()?;
+    if let Some(record) = &installed {
+        settings.released = Some(capture_released_state(root, id, &settings, record)?);
     }
     if let Some(legacy) = read_legacy_metadata(root, id).await? {
         if let Some(name) = legacy["name"].as_str() { settings.name = name.to_owned(); }
@@ -574,5 +575,5 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
         }
     }
     settings.manifest = manifest_without_runtime(&settings.manifest);
-    Ok(settings)
+    Ok((settings, installed))
 }
