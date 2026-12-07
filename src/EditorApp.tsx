@@ -3,7 +3,6 @@ import {
   Activity,
   BarChart3,
   Box,
-  ChevronDown,
   CircleAlert,
   Code2,
   Database,
@@ -85,7 +84,7 @@ import { parseServerActionSource } from "./kernel/actions";
 import { parseRoute, pushRoute } from "./lib/routing";
 import { defaultTemplate, type TemplateId } from "./lib/templates";
 import { cloneStarter } from "./lib/starter";
-import type { MiniAppProject, ProjectFile } from "./lib/types";
+import type { MiniAppProject } from "./lib/types";
 import { isEncoded, sourceBytes, textFiles, type SourceFiles } from "./lib/source-files";
 import { formatBytes } from "./lib/usage";
 import { createDirectory, createFile, normalizeProjectPath, protectedProjectPaths, removePath } from "./lib/project-files";
@@ -122,8 +121,6 @@ const knownFileMeta: Record<string, { label: string; icon: typeof FileText; lang
   "schema.sql": { label: "SQL", icon: Database, language: "SQL" },
   "actions.json": { label: "actions.json", icon: ShieldCheck, language: "SERVER ACTIONS" },
 };
-
-const modKey = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl+";
 
 type PublicationReadback = {
   receipt: DeploymentReceipt | null;
@@ -2065,9 +2062,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     if (!parsed.actions?.[name]) return;
     parsed.actions[name].access = access;
     const source = JSON.stringify(parsed, null, 2);
-    let program;
     try {
-      program = parseServerActionSource(source);
+      parseServerActionSource(source);
     } catch (error) {
       setOperationError(error instanceof Error ? error.message : String(error));
       return;
