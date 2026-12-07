@@ -77,6 +77,9 @@ A call to a tool outside the credential's list answers `Unknown tool or insuffic
 | `publish` | `release_plan`, `release_apply`, `secret_set`, `secret_delete`, `api_keys_create`, `api_keys_revoke`, `hostname_set`, `domain_set`, `domain_clear`, `path_set`, `path_clear`, `maintenance_set`, `contact_email_set`, `module_set`, `project_import`, and `initialSignupPolicy` on a first release |
 | `manage_users` | `module_set` for `auth`, `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter` from the owner's browser session, the `app_invitations` tools, and `ftps_credentials_list`, `ftps_device_create`, `ftps_device_rotate` and `ftps_credential_revoke` |
 | `export_data` | `project_export` and reading its downloads |
+| `write` or `publish` | `project_build`, `project_build_cancel` |
+| `read`, `write` or `publish` | `project_build_read`, `project_build_review` |
+| `write` | `project_dependencies_edit` |
 | The owner's browser session | `tokens_list`, `token_create`, `token_revoke` and `app_user_enter` |
 
 | Transfer tool | Needs |
@@ -95,6 +98,7 @@ A delegated token cannot create tokens or add permissions to itself. Run `konae 
 | --- | --- |
 | Discovery | `platform_describe`, `platform_guide`, `session_inspect`, `mail_status`, `projects_list`, `project_inspect` |
 | Projects | `project_create`, `project_sources_read`, `project_sources_save`, `project_delete` |
+| Managed builds | `project_build`, `project_build_cancel`, `project_build_read`, `project_build_review`, `project_dependencies_edit` |
 | Owner data | `database_execute` |
 | App export and import | `project_export`, `project_import` |
 | Publishing | `release_plan`, `release_apply`, `release_read` |
@@ -147,6 +151,8 @@ After `transfer_cancel`, `transfer_status` answers `Transfer not found or expire
 | --- | --- |
 | `project_create` | `project_inspect` |
 | `project_sources_save` | `project_sources_read` |
+| `project_build`, `project_build_cancel`, `project_dependencies_edit` | `project_build_read` by build ID or request ID |
+| `project_build_review` | Open the returned URL and verify the artifact digest. |
 | `project_delete` | `projects_list` |
 | `database_execute` | `database_execute` |
 | `secret_set` | `secrets_list` |
