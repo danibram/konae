@@ -297,6 +297,12 @@ async fn read_json<T: serde::de::DeserializeOwned>(
 fn internal(error: impl std::fmt::Display) -> Response {
     fail(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string())
 }
+
+fn begin_write(db: &mut Connection) -> Result<rusqlite::Transaction<'_>, Response> {
+    db.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(internal)
+}
+
 fn json_response(value: Value) -> Response {
     let mut response = Json(value).into_response();
     response
@@ -343,7 +349,7 @@ async fn list(
     AxumPath(project): AxumPath<String>,
     OwnerProject { owner, db }: OwnerProject,
     request: Request,
-) -> Response {
+) -> Result<Response, Response> {
     let page = Query::<Page>::try_from_uri(request.uri())
         .map(|q| q.0)
         .unwrap_or(Page {
@@ -353,26 +359,23 @@ async fn list(
         });
     let limit = page.limit.unwrap_or(50);
     if !(1..=50).contains(&limit) {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Conversation page limit must be between 1 and 50.",
-        );
+        ));
     }
     let before = page.before.unwrap_or(MAX_SAFE_INTEGER);
-    let items = match query_rows(&db,
+    let items = query_rows(&db,
         "SELECT id,format_version,pi_version,registry_version,title,created_at,updated_at,last_seq,current_generation FROM conversations WHERE owner=?1 AND project=?2 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?1 AND project=?2) AND deleted=0 AND (updated_at<?3 OR (updated_at=?3 AND id<?4)) ORDER BY updated_at DESC,id DESC LIMIT ?5",
         params![owner, project, before, page.before_id.unwrap_or_default(), limit as i64],
         conversation_json,
-    ) {
-        Ok(items) => items,
-        Err(error) => return internal(error),
-    };
+    ).map_err(internal)?;
     let next = if items.len() == limit {
         items.last().map(|item| json!({"before":item["updatedAt"],"beforeId":item["id"]}))
     } else {
         None
     };
-    json_response(json!({"items":items,"nextCursor":next}))
+    Ok(json_response(json!({"items":items,"nextCursor":next})))
 }
 
 #[derive(Deserialize)]
@@ -389,53 +392,42 @@ async fn create(
     AxumPath(project): AxumPath<String>,
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
-) -> Response {
-    let (input, bytes) = match read_json::<CreateConversation>(
+) -> Result<Response, Response> {
+    let (input, bytes) = read_json::<CreateConversation>(
         request, 16 * 1024, "Conversation envelope exceeds 16 KiB.", "Invalid conversation envelope.",
-    ).await {
-        Ok(decoded) => decoded,
-        Err(response) => return response,
-    };
+    ).await?;
     if input.id.is_empty()
         || input.id.len() > 128
         || input.format_version <= 0
         || input.pi_version.len() > 64
         || input.registry_version.len() > 128
     {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Conversation ID or version fields are invalid.",
-        );
+        ));
     }
     let now = now_ms();
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(tx) => tx,
-        Err(e) => return internal(e),
-    };
+    let tx = begin_write(&mut db)?;
     let _ = tx.execute(
         "INSERT OR IGNORE INTO conversation_project_epochs(owner,project,epoch) VALUES(?1,?2,1)",
         params![owner, project],
     );
-    let existing_metadata = match metadata_bytes(&tx, &owner) {
-        Ok(value) => value,
-        Err(error) => return internal(error),
-    };
+    let existing_metadata = metadata_bytes(&tx, &owner).map_err(internal)?;
     if existing_metadata.saturating_add(bytes.len() as i64) > OWNER_METADATA_LIMIT {
-        return fail(StatusCode::INSUFFICIENT_STORAGE, "Owner conversation metadata quota is 16 MiB. Delete or download conversations before creating another conversation.");
+        return Err(fail(StatusCode::INSUFFICIENT_STORAGE, "Owner conversation metadata quota is 16 MiB. Delete or download conversations before creating another conversation."));
     }
     let inserted=tx.execute("INSERT OR IGNORE INTO conversations(id,owner,project,project_epoch,format_version,pi_version,registry_version,title,created_at,updated_at,byte_size) SELECT ?1,?2,?3,(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3),?4,?5,?6,?7,?8,?8,?9 WHERE EXISTS(SELECT 1 FROM projects WHERE id=?3 AND owner=?2) AND NOT EXISTS(SELECT 1 FROM conversation_tombstones WHERE owner=?2 AND project=?3 AND conversation=?1)",params![input.id,owner,project,input.format_version,input.pi_version,input.registry_version,input.title.unwrap_or_default(),now,bytes.len() as i64]);
     match inserted {
         Ok(1) => {
-            if let Err(e) = tx.commit() {
-                return internal(e);
-            };
-            json_response(json!({"id":input.id,"createdAt":now,"lastSeq":0,"generation":0}))
+            tx.commit().map_err(internal)?;
+            Ok(json_response(json!({"id":input.id,"createdAt":now,"lastSeq":0,"generation":0})))
         }
-        Ok(_) => fail(
+        Ok(_) => Err(fail(
             StatusCode::CONFLICT,
             "Conversation ID already exists or is tombstoned.",
-        ),
-        Err(e) => internal(e),
+        )),
+        Err(e) => Err(internal(e)),
     }
 }
 
@@ -460,32 +452,26 @@ async fn claim(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
-) -> Response {
-    let (input, _) = match read_json::<Claim>(
+) -> Result<Response, Response> {
+    let (input, _) = read_json::<Claim>(
         request, 4096, "Claim request exceeds 4 KiB.", "Invalid generation claim.",
-    ).await {
-        Ok(decoded) => decoded,
-        Err(response) => return response,
-    };
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+    ).await?;
+    let tx = begin_write(&mut db)?;
     let current:Option<(i64,i64,String,String)>=tx.query_row("SELECT current_generation,format_version,pi_version,registry_version FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().unwrap_or(None);
     let Some((_current, format, pi, registry)) = current else {
-        return fail(StatusCode::NOT_FOUND, "Conversation is not available.");
+        return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
     };
     if format != SUPPORTED_FORMAT
         || pi != SUPPORTED_PI_VERSION
         || registry != RESUMABLE_REGISTRY_VERSION
     {
-        return fail(StatusCode::CONFLICT,"This conversation record or registry version is readable but cannot be resumed by this Konae storage adapter.");
+        return Err(fail(StatusCode::CONFLICT,"This conversation record or registry version is readable but cannot be resumed by this Konae storage adapter."));
     }
     if input.executor_id.is_empty() || input.executor_id.len() > 128 || !input.continue_explicitly {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "A stable executor ID and explicit Continue are required to claim execution.",
-        );
+        ));
     }
     let now = now_ms();
     let lease: Option<(i64, i64)> = tx.query_row(
@@ -493,10 +479,10 @@ async fn claim(
         params![owner, project], |r| Ok((r.get(0)?, r.get(1)?)),
     ).optional().unwrap_or(None);
     if lease.is_some_and(|(_, expires)| expires > now) {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "Another executor still holds this project's live lease.",
-        );
+        ));
     }
     let project_generation: i64 = tx
         .query_row(
@@ -508,47 +494,43 @@ async fn claim(
         .unwrap_or(None)
         .unwrap_or(0);
     if project_generation != input.expected_generation {
-        return fail(StatusCode::CONFLICT, "Project execution generation changed; reload the latest receipts and checkpoint before continuing.");
+        return Err(fail(StatusCode::CONFLICT, "Project execution generation changed; reload the latest receipts and checkpoint before continuing."));
     }
     let unresolved: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state IN ('admitted','running','unknown'))",
         params![owner, project], |r| r.get(0),
     ).unwrap_or(true);
     if unresolved {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "An admitted or ambiguous write must be reconciled before this project can continue.",
-        );
+        ));
     }
     let Some(next) = project_generation
         .checked_add(1)
         .filter(|v| *v <= MAX_SAFE_INTEGER)
     else {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "Conversation generation namespace exhausted.",
-        );
+        ));
     };
     let expires = now.saturating_add(60_000);
-    if let Err(e)=tx.execute("INSERT INTO conversation_project_generations(owner,project,generation) VALUES(?1,?2,?3) ON CONFLICT(owner,project) DO UPDATE SET generation=excluded.generation",params![owner,project,next]) {return internal(e)}
-    if let Err(e) = tx.execute("INSERT INTO conversation_execution_leases(owner,project,conversation,executor_id,generation,expires_at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,project) DO UPDATE SET conversation=excluded.conversation,executor_id=excluded.executor_id,generation=excluded.generation,expires_at=excluded.expires_at", params![owner, project, conversation, input.executor_id, next, expires]) { return internal(e); }
+    tx.execute("INSERT INTO conversation_project_generations(owner,project,generation) VALUES(?1,?2,?3) ON CONFLICT(owner,project) DO UPDATE SET generation=excluded.generation",params![owner,project,next]).map_err(internal)?;
+    tx.execute("INSERT INTO conversation_execution_leases(owner,project,conversation,executor_id,generation,expires_at) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(owner,project) DO UPDATE SET conversation=excluded.conversation,executor_id=excluded.executor_id,generation=excluded.generation,expires_at=excluded.expires_at", params![owner, project, conversation, input.executor_id, next, expires]).map_err(internal)?;
     let _ = tx.execute(
         "DELETE FROM conversation_stop_requests WHERE owner=?1 AND project=?2",
         params![owner, project],
     );
-    if let Err(e) = tx.execute(
+    tx.execute(
         "UPDATE conversations SET current_generation=?2,updated_at=?3 WHERE id=?1",
         params![conversation, next, now],
-    ) {
-        return internal(e);
-    }
-    if let Err(e)=tx.execute("INSERT INTO conversation_live_authority(conversation,owner,project,generation,claimed_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(conversation) DO UPDATE SET owner=excluded.owner,project=excluded.project,generation=excluded.generation,claimed_at=excluded.claimed_at",params![conversation,owner,project,next,now]){return internal(e)}
-    if let Err(e) = tx.commit() {
-        return internal(e);
-    }
-    json_response(
+    ).map_err(internal)?;
+    tx.execute("INSERT INTO conversation_live_authority(conversation,owner,project,generation,claimed_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(conversation) DO UPDATE SET owner=excluded.owner,project=excluded.project,generation=excluded.generation,claimed_at=excluded.claimed_at",params![conversation,owner,project,next,now]).map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(json_response(
         json!({"generation":next,"claimedAt":now,"expiresAt":expires,"renewAfterMs":15_000,"executorId":input.executor_id}),
-    )
+    ))
 }
 
 #[derive(Deserialize)]
@@ -562,7 +544,7 @@ async fn renew(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     authorized: OwnerProject,
     request: Request,
-) -> Response {
+) -> Result<Response, Response> {
     lease_change(authorized, project, conversation, request, false).await
 }
 async fn lease_status(
@@ -597,7 +579,7 @@ async fn release(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     authorized: OwnerProject,
     request: Request,
-) -> Response {
+) -> Result<Response, Response> {
     lease_change(authorized, project, conversation, request, true).await
 }
 #[derive(Deserialize)]
@@ -610,38 +592,28 @@ async fn request_stop(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
-) -> Response {
-    if let Err(r) = require_conversation(&db, &owner, &project, &conversation) {
-        return r;
-    }
-    let (input, _) = match read_json::<StopRequest>(
+) -> Result<Response, Response> {
+    require_conversation(&db, &owner, &project, &conversation)?;
+    let (input, _) = read_json::<StopRequest>(
         request, 4096, "Stop request exceeds 4 KiB.", "Invalid project stop request.",
-    ).await {
-        Ok(decoded) => decoded,
-        Err(response) => return response,
-    };
+    ).await?;
     if input.request_id.is_empty() || input.request_id.len() > 128 {
-        return fail(StatusCode::BAD_REQUEST, "Stop request ID is invalid.");
+        return Err(fail(StatusCode::BAD_REQUEST, "Stop request ID is invalid."));
     }
     let now = now_ms();
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+    let tx = begin_write(&mut db)?;
     let live:Option<(String,i64)>=tx.query_row("SELECT executor_id,generation FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3 AND generation=?4 AND expires_at>?5",params![owner,project,conversation,input.generation,now],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
     let Some((executor, generation)) = live else {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "There is no live project executor to request stop from.",
-        );
+        ));
     };
-    if let Err(e)=tx.execute("INSERT INTO conversation_stop_requests(owner,project,conversation,executor_id,generation,request_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(owner,project) DO UPDATE SET conversation=excluded.conversation,executor_id=excluded.executor_id,generation=excluded.generation,request_id=excluded.request_id,created_at=excluded.created_at",params![owner,project,conversation,executor,generation,input.request_id,now]){return internal(e)}
-    if let Err(e) = tx.commit() {
-        return internal(e);
-    }
-    json_response(
+    tx.execute("INSERT INTO conversation_stop_requests(owner,project,conversation,executor_id,generation,request_id,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(owner,project) DO UPDATE SET conversation=excluded.conversation,executor_id=excluded.executor_id,generation=excluded.generation,request_id=excluded.request_id,created_at=excluded.created_at",params![owner,project,conversation,executor,generation,input.request_id,now]).map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(json_response(
         json!({"requested":true,"requestId":input.request_id,"executorId":executor,"generation":generation,"createdAt":now}),
-    )
+    ))
 }
 async fn lease_change(
     OwnerProject { owner, mut db }: OwnerProject,
@@ -649,29 +621,23 @@ async fn lease_change(
     conversation: String,
     request: Request,
     release: bool,
-) -> Response {
-    let (input, _) = match read_json::<LeaseIdentity>(
+) -> Result<Response, Response> {
+    let (input, _) = read_json::<LeaseIdentity>(
         request, 4096, "Lease request exceeds 4 KiB.", "Invalid lease identity.",
-    ).await {
-        Ok(decoded) => decoded,
-        Err(response) => return response,
-    };
+    ).await?;
     let now = now_ms();
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+    let tx = begin_write(&mut db)?;
     let live: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5 AND expires_at>?6)",params![owner,project,conversation,input.executor_id,input.generation,now],|r|r.get(0)).unwrap_or(false);
     if !live {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "Project execution lease is expired or fenced.",
-        );
+        ));
     }
     if release {
         let running:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_effects WHERE owner=?1 AND project=?2 AND state='running')",params![owner,project],|r|r.get(0)).unwrap_or(true);
         if running {
-            return fail(StatusCode::CONFLICT,"Project handoff is waiting for an admitted MCP write to finish or become observable.");
+            return Err(fail(StatusCode::CONFLICT,"Project handoff is waiting for an admitted MCP write to finish or become observable."));
         }
     }
     let expires = if release {
@@ -679,18 +645,16 @@ async fn lease_change(
     } else {
         now.saturating_add(60_000)
     };
-    if let Err(e)=tx.execute("UPDATE conversation_execution_leases SET expires_at=?6 WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5",params![owner,project,conversation,input.executor_id,input.generation,expires]) { return internal(e); }
+    tx.execute("UPDATE conversation_execution_leases SET expires_at=?6 WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5",params![owner,project,conversation,input.executor_id,input.generation,expires]).map_err(internal)?;
     if release {
         let _=tx.execute("DELETE FROM conversation_live_authority WHERE conversation=?1 AND owner=?2 AND project=?3 AND generation=?4",params![conversation,owner,project,input.generation]);
         let _=tx.execute("DELETE FROM conversation_stop_requests WHERE owner=?1 AND project=?2 AND generation=?3",params![owner,project,input.generation]);
     }
     let stop_requested:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_stop_requests WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5)",params![owner,project,conversation,input.executor_id,input.generation],|r|r.get(0)).unwrap_or(false);
-    if let Err(e) = tx.commit() {
-        return internal(e);
-    }
-    json_response(
+    tx.commit().map_err(internal)?;
+    Ok(json_response(
         json!({"generation":input.generation,"expiresAt":expires,"released":release,"stopRequested":stop_requested}),
-    )
+    ))
 }
 
 #[derive(Deserialize)]
@@ -703,33 +667,27 @@ async fn mint_id(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
-) -> Response {
-    let (input, _) = match read_json::<MintId>(
+) -> Result<Response, Response> {
+    let (input, _) = read_json::<MintId>(
         request, 4096, "ID request exceeds 4 KiB.", "Invalid native ID reservation.",
-    ).await {
-        Ok(decoded) => decoded,
-        Err(response) => return response,
-    };
+    ).await?;
     if input.generation < 1
         || input.generation > MAX_SAFE_INTEGER
         || input.candidate < 0
         || input.candidate > MAX_SAFE_INTEGER
     {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Pi IDs and generation must be safe integers.",
-        );
+        ));
     }
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+    let tx = begin_write(&mut db)?;
     let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases l JOIN conversations c ON c.id=l.conversation WHERE l.conversation=?1 AND l.owner=?2 AND l.project=?3 AND l.generation=?4 AND l.expires_at>?5 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.format_version=?6 AND c.pi_version=?7 AND c.registry_version=?8)",params![conversation,owner,project,input.generation,now_ms(),SUPPORTED_FORMAT,SUPPORTED_PI_VERSION,RESUMABLE_REGISTRY_VERSION],|r|r.get(0)).unwrap_or(false);
     if !live {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "Conversation writer generation is stale, unsupported or has no live authority.",
-        );
+        ));
     }
     let old: Option<i64> = tx
         .query_row(
@@ -741,13 +699,11 @@ async fn mint_id(
         .unwrap_or(None);
     let next = old.unwrap_or(0).saturating_add(1).max(input.candidate);
     if next <= 0 || next > MAX_SAFE_INTEGER {
-        return fail(StatusCode::CONFLICT, "Pi ID namespace exhausted.");
+        return Err(fail(StatusCode::CONFLICT, "Pi ID namespace exhausted."));
     }
-    if let Err(e)=tx.execute("INSERT INTO conversation_id_highwater(owner,project,high_water) VALUES(?1,?2,?3) ON CONFLICT(owner,project) DO UPDATE SET high_water=excluded.high_water",params![owner,project,next]){return internal(e)}
-    if let Err(e) = tx.commit() {
-        return internal(e);
-    }
-    json_response(json!({"id":next}))
+    tx.execute("INSERT INTO conversation_id_highwater(owner,project,high_water) VALUES(?1,?2,?3) ON CONFLICT(owner,project) DO UPDATE SET high_water=excluded.high_water",params![owner,project,next]).map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(json_response(json!({"id":next})))
 }
 
 #[derive(Deserialize)]
@@ -787,13 +743,10 @@ async fn commit(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
-) -> Response {
-    let (input, bytes) = match read_json::<CommitRequest>(
+) -> Result<Response, Response> {
+    let (input, bytes) = read_json::<CommitRequest>(
         request, BODY_LIMIT, "Conversation commit exceeds 4 MiB; upload large immutable files separately.", "Invalid ordered storage commit.",
-    ).await {
-        Ok(decoded) => decoded,
-        Err(response) => return response,
-    };
+    ).await?;
     if input.request_id.is_empty()
         || input.request_id.len() > 128
         || input.expected_seq < 1
@@ -802,42 +755,36 @@ async fn commit(
         || input.generation > MAX_SAFE_INTEGER
         || input.writes.is_empty()
     {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Request ID, sequence, generation or ordered writes are invalid.",
-        );
+        ));
     }
     let wire_hash = hex::encode(Sha256::digest(&bytes));
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+    let tx = begin_write(&mut db)?;
     let current:Option<(i64,i64)>=tx.query_row("SELECT last_seq,current_generation FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
     let Some((last_seq, generation)) = current else {
-        return fail(StatusCode::NOT_FOUND, "Conversation is not available.");
+        return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
     };
     let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases WHERE conversation=?1 AND owner=?2 AND project=?3 AND generation=?4 AND expires_at>?5)",params![conversation,owner,project,input.generation,now_ms()],|r|r.get(0)).unwrap_or(false);
     if !live || generation != input.generation {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "Conversation writer generation is stale or has no live authority.",
-        );
+        ));
     }
     let prior:Option<(String,String)>=tx.query_row("SELECT content_hash,receipt FROM conversation_batches WHERE conversation=?1 AND request_id=?2 AND owner=?3 AND project=?4",params![conversation,input.request_id,owner,project],|r|Ok((r.get(0)?,r.get(1)?))).optional().unwrap_or(None);
     if let Some((previous, receipt)) = prior {
         if previous != wire_hash {
-            return fail(
+            return Err(fail(
                 StatusCode::CONFLICT,
                 "Request ID was already used for different conversation content.",
-            );
+            ));
         }
-        return match serde_json::from_str::<Value>(&receipt) {
-            Ok(v) => json_response(v),
-            Err(e) => internal(e),
-        };
+        return serde_json::from_str::<Value>(&receipt).map(json_response).map_err(internal);
     }
     if last_seq + 1 != input.expected_seq {
-        return fail(StatusCode::CONFLICT,"Conversation sequence changed; read the saved receipt and current sequence before retrying.");
+        return Err(fail(StatusCode::CONFLICT,"Conversation sequence changed; read the saved receipt and current sequence before retrying."));
     }
     let now = now_ms();
     let mut accepted = Vec::new();
@@ -845,11 +792,8 @@ async fn commit(
     let mut seq = input.expected_seq - 1;
     let mut total_added = 0_i64;
     let mut highest_id = 0_i64;
-    let total = match metadata_bytes(&tx, &owner) {
-        Ok(value) => value,
-        Err(error) => return internal(error),
-    };
-    'batches: for (batch_index, batch) in input.writes.iter().enumerate() {
+    let total = metadata_bytes(&tx, &owner).map_err(internal)?;
+    'batches: for batch in &input.writes {
         if batch.is_empty() {
             refusal = Some("Pi StorageWrite batch cannot be empty.".into());
             break;
@@ -956,16 +900,15 @@ async fn commit(
             break;
         }
         accepted.push(seq);
-        let _ = batch_index;
     }
     if accepted.is_empty() {
-        return fail(
+        return Err(fail(
             StatusCode::UNPROCESSABLE_ENTITY,
             refusal.as_deref().unwrap_or("No Pi batches were accepted."),
-        );
+        ));
     }
     if highest_id > 0 {
-        if let Err(e)=tx.execute("INSERT INTO conversation_id_highwater(owner,project,high_water) VALUES(?1,?2,?3) ON CONFLICT(owner,project) DO UPDATE SET high_water=max(high_water,excluded.high_water)",params![owner,project,highest_id]){return internal(e)}
+        tx.execute("INSERT INTO conversation_id_highwater(owner,project,high_water) VALUES(?1,?2,?3) ON CONFLICT(owner,project) DO UPDATE SET high_water=max(high_water,excluded.high_water)",params![owner,project,highest_id]).map_err(internal)?;
     }
     let final_seq = *accepted.last().unwrap_or(&last_seq);
     let mut checkpoint_stored = false;
@@ -973,34 +916,27 @@ async fn commit(
     if refusal.is_none() {
         if let Some(checkpoint) = input.checkpoint {
             if checkpoint.id.is_empty() || checkpoint.id.len() > 128 {
-                return fail(StatusCode::BAD_REQUEST, "Atomic checkpoint ID is invalid.");
+                return Err(fail(StatusCode::BAD_REQUEST, "Atomic checkpoint ID is invalid."));
             }
             let checkpoint_payload = checkpoint.payload.get().to_owned();
             if checkpoint_payload.len() > 256 * 1024 {
-                return fail(
+                return Err(fail(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "Atomic checkpoint metadata exceeds 256 KiB.",
-                );
+                ));
             }
             if total
                 .saturating_add(total_added)
                 .saturating_add(checkpoint_payload.len() as i64)
                 > OWNER_METADATA_LIMIT
             {
-                return fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation metadata quota is 16 MiB. Delete or download conversations before writing more.");
+                return Err(fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation metadata quota is 16 MiB. Delete or download conversations before writing more."));
             }
-            let refs = match checkpoint_blob_refs(&checkpoint.payload) {
-                Ok(refs) => refs,
-                Err(response) => return response,
-            };
-            if let Err(response) = require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs) {
-                return response;
-            }
-            if let Err(e)=tx.execute("INSERT INTO conversation_checkpoints(conversation,checkpoint_id,seq,payload,byte_size,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![conversation,checkpoint.id,final_seq,checkpoint_payload,checkpoint_payload.len() as i64,now]){return fail(StatusCode::CONFLICT,&format!("Atomic checkpoint already exists or could not be stored: {e}"))}
+            let refs = checkpoint_blob_refs(&checkpoint.payload)?;
+            require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs)?;
+            if let Err(e)=tx.execute("INSERT INTO conversation_checkpoints(conversation,checkpoint_id,seq,payload,byte_size,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![conversation,checkpoint.id,final_seq,checkpoint_payload,checkpoint_payload.len() as i64,now]){return Err(fail(StatusCode::CONFLICT,&format!("Atomic checkpoint already exists or could not be stored: {e}")))}
             checkpoint_bytes_added = checkpoint_payload.len() as i64;
-            if let Err(error) = record_checkpoint_blobs(&tx, &conversation, &refs) {
-                return internal(error);
-            }
+            record_checkpoint_blobs(&tx, &conversation, &refs).map_err(internal)?;
             checkpoint_stored = true;
         }
     }
@@ -1012,19 +948,15 @@ async fn commit(
         .saturating_add(receipt_text.len() as i64)
         > OWNER_METADATA_LIMIT
     {
-        return fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation metadata quota is 16 MiB. Delete or download conversations before writing more.");
+        return Err(fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation metadata quota is 16 MiB. Delete or download conversations before writing more."));
     }
-    if let Err(e) = tx.execute(
+    tx.execute(
         "UPDATE conversations SET last_seq=?2,updated_at=?3 WHERE id=?1",
         params![conversation, final_seq, now],
-    ) {
-        return internal(e);
-    }
-    if let Err(e)=tx.execute("INSERT INTO conversation_batches(conversation,owner,project,request_id,content_hash,expected_seq,generation,receipt,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![conversation,owner,project,input.request_id,wire_hash,input.expected_seq,input.generation,receipt_text,now]){return internal(e)}
-    if let Err(e) = tx.commit() {
-        return internal(e);
-    }
-    json_response(receipt)
+    ).map_err(internal)?;
+    tx.execute("INSERT INTO conversation_batches(conversation,owner,project,request_id,content_hash,expected_seq,generation,receipt,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",params![conversation,owner,project,input.request_id,wire_hash,input.expected_seq,input.generation,receipt_text,now]).map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(json_response(receipt))
 }
 
 #[derive(Deserialize)]
@@ -1095,16 +1027,14 @@ async fn records(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     Query(page): Query<RecordPage>,
     OwnerProject { owner, db }: OwnerProject,
-) -> Response {
-    if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
-        return response;
-    }
+) -> Result<Response, Response> {
+    require_conversation(&db, &owner, &project, &conversation)?;
     let limit = page.limit.unwrap_or(50);
     if !(1..=50).contains(&limit) {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Conversation page limit must be between 1 and 50.",
-        );
+        ));
     }
     let before = page.before.unwrap_or(MAX_SAFE_INTEGER);
     let ids_only = page.ids_only.unwrap_or(false);
@@ -1113,20 +1043,17 @@ async fn records(
     } else {
         "SELECT r.seq,r.ordinal,r.record_id,r.record_type,r.format_version,r.payload FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0 AND r.record_type='entry' AND COALESCE(json_extract(r.payload,'$.value.kind'),'') NOT IN ('pi.tool','pi.generation','pi.document.change','pi.system','pi.live','pi.inbox','pi.usage','pi.provider') AND (r.seq<?4 OR (r.seq=?4 AND r.ordinal<COALESCE(?5,9223372036854775807))) ORDER BY r.seq DESC,r.ordinal DESC LIMIT ?6"
     };
-    let rows = match query_rows(&db, sql, params![conversation, owner, project, before, page.before_ordinal, limit as i64], |r| {
+    let rows = query_rows(&db, sql, params![conversation, owner, project, before, page.before_ordinal, limit as i64], |r| {
         let record_id:Option<i64>=r.get(2)?;let record_type:String=r.get(3)?;let payload:String=r.get(5)?;
         Ok(if ids_only { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)?}) } else { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)? ,"summary":timeline_summary(&payload)}) })
-    }) {
-        Ok(rows) => rows,
-        Err(error) => return internal(error),
-    };
+    }).map_err(internal)?;
     let next = if rows.len() == limit {
         rows.last()
             .map(|r| json!({"before":r["sequence"],"beforeOrdinal":r["ordinal"]}))
     } else {
         None
     };
-    json_response(json!({"items":rows,"nextCursor":next}))
+    Ok(json_response(json!({"items":rows,"nextCursor":next})))
 }
 
 fn require_conversation(
@@ -1221,43 +1148,35 @@ async fn batches(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     Query(page): Query<BatchPage>,
     OwnerProject { owner, db }: OwnerProject,
-) -> Response {
-    if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
-        return response;
-    }
+) -> Result<Response, Response> {
+    require_conversation(&db, &owner, &project, &conversation)?;
     let limit = page.limit.unwrap_or(50);
     let max_bytes = match page.max_bytes {
-        Some(value) if !(1024..=4 * 1024 * 1024).contains(&value) => return fail(StatusCode::BAD_REQUEST, "Native batch response byte bound must be between 1024 and 4194304 bytes."),
+        Some(value) if !(1024..=4 * 1024 * 1024).contains(&value) => return Err(fail(StatusCode::BAD_REQUEST, "Native batch response byte bound must be between 1024 and 4194304 bytes.")),
         value => value,
     };
     let limit_ceiling = if max_bytes.is_some() { 250 } else { 50 };
     if !(1..=limit_ceiling).contains(&limit) {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             if max_bytes.is_some() { "Bounded native batch page limit must be between 1 and 250." } else { "Native batch page limit must be between 1 and 50." },
-        );
+        ));
     }
     let after = page.after.unwrap_or(0);
-    let sequences = match query_rows(&db,
+    let sequences = query_rows(&db,
         "SELECT DISTINCT r.seq FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0 AND r.seq>?4 ORDER BY r.seq LIMIT ?5",
         params![conversation, owner, project, after, limit as i64], |row| row.get::<_, i64>(0),
-    ) {
-        Ok(values) => values,
-        Err(error) => return internal(error),
-    };
+    ).map_err(internal)?;
     let mut grouped: Vec<NativeBatchResponse> = Vec::new();
     let mut page_bytes = 128usize;
     for sequence in sequences {
-        let writes = match query_rows(&db,
+        let writes = query_rows(&db,
             "SELECT payload FROM conversation_records WHERE conversation=?1 AND seq=?2 ORDER BY ordinal",
             params![conversation, sequence], |row| decode_stored_json(row.get(0)?, 0),
-        ) {
-            Ok(values) => values,
-            Err(error) => return internal(error),
-        };
+        ).map_err(internal)?;
         let batch = NativeBatchResponse { sequence, writes };
         if let Some(max_bytes) = max_bytes {
-            let batch_bytes = match serde_json::to_vec(&batch) { Ok(value) => value.len(), Err(error) => return internal(error) };
+            let batch_bytes = serde_json::to_vec(&batch).map_err(internal)?.len();
             let additional_batch_exceeds_target = !grouped.is_empty() && page_bytes + batch_bytes + 1 > max_bytes;
             if additional_batch_exceeds_target { break; }
             page_bytes = page_bytes.saturating_add(batch_bytes + 1);
@@ -1265,17 +1184,14 @@ async fn batches(
         grouped.push(batch);
     }
     let next_cursor = if let Some(last) = grouped.last() {
-        let has_more = match db.query_row(
+        let has_more = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0 AND r.seq>?4)",
             params![conversation, owner, project, last.sequence],
             |row| row.get::<_, bool>(0),
-        ) {
-            Ok(value) => value,
-            Err(error) => return internal(error),
-        };
+        ).map_err(internal)?;
         if has_more { Some(last.sequence) } else { None }
     } else { None };
-    serialized_response(&NativeBatchesResponse { batches: grouped, next_cursor })
+    Ok(serialized_response(&NativeBatchesResponse { batches: grouped, next_cursor }))
 }
 
 async fn receipt(
@@ -1299,66 +1215,48 @@ async fn checkpoint(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
-) -> Response {
-    let (input, bytes) = match read_json::<CheckpointInput>(
+) -> Result<Response, Response> {
+    let (input, bytes) = read_json::<CheckpointInput>(
         request, 256 * 1024, "Checkpoint metadata exceeds 256 KiB.", "Invalid immutable checkpoint.",
-    ).await {
-        Ok(decoded) => decoded,
-        Err(response) => return response,
-    };
+    ).await?;
     if input.checkpoint_id.is_empty()
         || input.checkpoint_id.len() > 128
         || input.sequence < 0
         || input.sequence > MAX_SAFE_INTEGER
     {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Checkpoint ID or sequence is invalid.",
-        );
+        ));
     }
     let encoded = input.payload.get().to_owned();
-    let refs = match checkpoint_blob_refs(&input.payload) {
-        Ok(refs) => refs,
-        Err(response) => return response,
-    };
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+    let refs = checkpoint_blob_refs(&input.payload)?;
+    let tx = begin_write(&mut db)?;
     let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_live_authority l JOIN conversations c ON c.id=l.conversation WHERE l.conversation=?1 AND l.owner=?2 AND l.project=?3 AND l.generation=c.current_generation AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3))",params![conversation,owner,project],|r|r.get(0)).unwrap_or(false);
     if !live {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "Checkpoint requires the current live writer generation.",
-        );
+        ));
     }
     let checkpoint_seq:Option<i64>=tx.query_row("SELECT last_seq FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND deleted=0",params![conversation,owner,project],|r|r.get(0)).optional().unwrap_or(None);
     if checkpoint_seq.is_none_or(|last| input.sequence > last) {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "Checkpoint sequence is ahead of acknowledged native history.",
-        );
+        ));
     }
-    if let Err(response) = require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs) {
-        return response;
-    }
-    let total = match metadata_bytes(&tx, &owner) {
-        Ok(value) => value,
-        Err(error) => return internal(error),
-    };
+    require_checkpoint_blobs(&tx, &owner, &project, &conversation, &refs)?;
+    let total = metadata_bytes(&tx, &owner).map_err(internal)?;
     if total.saturating_add(encoded.len() as i64) > OWNER_METADATA_LIMIT {
-        return fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation metadata quota is 16 MiB. Delete or download conversations before storing this checkpoint.");
+        return Err(fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation metadata quota is 16 MiB. Delete or download conversations before storing this checkpoint."));
     }
-    if let Err(e)=tx.execute("INSERT INTO conversation_checkpoints(conversation,checkpoint_id,seq,payload,byte_size,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![conversation,input.checkpoint_id,input.sequence,encoded,bytes.len() as i64,now_ms()]){return fail(StatusCode::CONFLICT,&format!("Checkpoint is immutable and already exists or could not be stored: {e}"))}
-    if let Err(error) = record_checkpoint_blobs(&tx, &conversation, &refs) {
-        return internal(error);
-    }
-    if let Err(e) = tx.commit() {
-        return internal(e);
-    }
-    json_response(
+    if let Err(e)=tx.execute("INSERT INTO conversation_checkpoints(conversation,checkpoint_id,seq,payload,byte_size,created_at) VALUES(?1,?2,?3,?4,?5,?6)",params![conversation,input.checkpoint_id,input.sequence,encoded,bytes.len() as i64,now_ms()]){return Err(fail(StatusCode::CONFLICT,&format!("Checkpoint is immutable and already exists or could not be stored: {e}")))}
+    record_checkpoint_blobs(&tx, &conversation, &refs).map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(json_response(
         json!({"checkpointId":input.checkpoint_id,"sequence":input.sequence,"stored":true}),
-    )
+    ))
 }
 
 fn checkpoint_blob_refs(payload: &RawValue) -> Result<Vec<String>, Response> {
@@ -1410,10 +1308,8 @@ async fn checkpoints(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     Query(query): Query<CheckpointQuery>,
     OwnerProject { owner, db }: OwnerProject,
-) -> Response {
-    if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
-        return response;
-    }
+) -> Result<Response, Response> {
+    require_conversation(&db, &owner, &project, &conversation)?;
     if query.summary.unwrap_or(false) {
         let latest: Option<(String, i64, String, i64)> = db.query_row(
             "SELECT checkpoint_id,seq,payload,created_at FROM conversation_checkpoints WHERE conversation=?1 ORDER BY seq DESC,checkpoint_id DESC LIMIT 1",
@@ -1424,7 +1320,7 @@ async fn checkpoints(
             let value = serde_json::from_str::<Value>(&payload).ok()?;
             Some(json!({"checkpointId":checkpoint_id,"sequence":sequence,"createdAt":created_at,"status":value.get("status"),"sourcesRevision":value.get("sourcesRevision"),"candidateId":value.get("candidateId"),"inspectionOnly":value.pointer("/lifecycle/inspectionOnly")}))
         });
-        return json_response(json!({"item":item}));
+        return Ok(json_response(json!({"item":item})));
     }
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -1439,7 +1335,7 @@ async fn checkpoints(
         items: Vec<Item>,
     }
     let single = query.latest.unwrap_or(false) || query.checkpoint_id.is_some();
-    let items = match query_rows(&db, "SELECT p.checkpoint_id,p.seq,p.payload,p.created_at FROM conversation_checkpoints p JOIN conversations c ON c.id=p.conversation WHERE p.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND (?4 IS NULL OR p.checkpoint_id=?4) ORDER BY p.seq DESC,p.checkpoint_id DESC LIMIT CASE WHEN ?5 THEN 1 ELSE 50 END", params![conversation, owner, project, query.checkpoint_id.as_deref(), single], |r| {
+    let items = query_rows(&db, "SELECT p.checkpoint_id,p.seq,p.payload,p.created_at FROM conversation_checkpoints p JOIN conversations c ON c.id=p.conversation WHERE p.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND (?4 IS NULL OR p.checkpoint_id=?4) ORDER BY p.seq DESC,p.checkpoint_id DESC LIMIT CASE WHEN ?5 THEN 1 ELSE 50 END", params![conversation, owner, project, query.checkpoint_id.as_deref(), single], |r| {
         let payload = decode_stored_json(r.get(2)?, 2)?;
         Ok(Item {
             checkpoint_id: r.get(0)?,
@@ -1447,11 +1343,8 @@ async fn checkpoints(
             payload,
             created_at: r.get(3)?,
         })
-    }) {
-        Ok(values) => values,
-        Err(error) => return internal(error),
-    };
-    serialized_response(&Page { items })
+    }).map_err(internal)?;
+    Ok(serialized_response(&Page { items }))
 }
 
 fn is_digest(value: &str) -> bool {
@@ -1461,35 +1354,25 @@ async fn put_blob(
     AxumPath((project, conversation, digest)): AxumPath<(String, String, String)>,
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
-) -> Response {
+) -> Result<Response, Response> {
     if !is_digest(&digest) {
-        return fail(
+        return Err(fail(
             StatusCode::BAD_REQUEST,
             "Blob path must be a SHA-256 digest.",
-        );
+        ));
     }
-    let bytes = match to_bytes(request.into_body(), BLOB_LIMIT).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Immutable file exceeds 20 MiB.",
-            )
-        }
-    };
+    let bytes = to_bytes(request.into_body(), BLOB_LIMIT).await
+        .map_err(|_| fail(StatusCode::PAYLOAD_TOO_LARGE, "Immutable file exceeds 20 MiB."))?;
     if hex::encode(Sha256::digest(&bytes)) != digest.to_lowercase() {
-        return fail(
+        return Err(fail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Uploaded immutable file does not match its SHA-256 digest.",
-        );
+        ));
     }
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+    let tx = begin_write(&mut db)?;
     let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=?1 AND c.owner=?2 AND c.project=?3 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3))",params![conversation,owner,project],|r|r.get(0)).unwrap_or(false);
     if !current {
-        return fail(StatusCode::NOT_FOUND, "Conversation is not available.");
+        return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
     }
     let existing: Option<Vec<u8>> = tx
         .query_row(
@@ -1503,34 +1386,28 @@ async fn put_blob(
     if !owner_has_digest {
         let total:i64=tx.query_row("SELECT COALESCE(SUM(size),0) FROM (SELECT DISTINCT b.digest,b.size FROM conversation_blobs b JOIN conversation_blob_refs r ON r.digest=b.digest JOIN conversations c ON c.id=r.conversation WHERE c.owner=?1)",[&owner],|r|r.get(0)).unwrap_or(0);
         if total.saturating_add(bytes.len() as i64) > OWNER_BLOB_LIMIT {
-            return fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation file quota is 64 MiB. Delete or download conversations before uploading more.");
+            return Err(fail(StatusCode::INSUFFICIENT_STORAGE,"Owner conversation file quota is 64 MiB. Delete or download conversations before uploading more."));
         }
     }
     if let Some(old) = existing {
         if old != bytes.as_ref() {
-            return fail(
+            return Err(fail(
                 StatusCode::CONFLICT,
                 "Content-addressed immutable blob digest collision.",
-            );
+            ));
         }
     } else {
-        if let Err(e) = tx.execute(
+        tx.execute(
             "INSERT INTO conversation_blobs(digest,bytes,size) VALUES(?1,?2,?3)",
             params![digest, bytes.as_ref(), bytes.len() as i64],
-        ) {
-            return internal(e);
-        }
+        ).map_err(internal)?;
     }
-    if let Err(e) = tx.execute(
+    tx.execute(
         "INSERT OR IGNORE INTO conversation_blob_refs(conversation,digest,size) VALUES(?1,?2,?3)",
         params![conversation, digest, bytes.len() as i64],
-    ) {
-        return internal(e);
-    }
-    if let Err(e) = tx.commit() {
-        return internal(e);
-    }
-    json_response(json!({"digest":digest,"size":bytes.len(),"stored":true}))
+    ).map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(json_response(json!({"digest":digest,"size":bytes.len(),"stored":true})))
 }
 
 async fn blob(
@@ -1560,42 +1437,30 @@ async fn blob(
 async fn download(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, db }: OwnerProject,
-) -> Response {
+) -> Result<Response, Response> {
     let record:Option<(i64,String,String,String,String)>=db.query_row("SELECT format_version,pi_version,registry_version,title,project FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().unwrap_or(None);
     let Some((format, pi, registry, title, project_id)) = record else {
-        return fail(StatusCode::NOT_FOUND, "Conversation is not available.");
+        return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
     };
-    let records = match query_rows(&db, "SELECT payload FROM conversation_records WHERE conversation=?1 ORDER BY seq,ordinal", [&conversation], |row| decode_stored_json(row.get(0)?, 0)) {
-        Ok(values) => values,
-        Err(error) => return internal(error),
-    };
-    let checkpoints = match query_rows(&db, "SELECT checkpoint_id,seq,payload,created_at FROM conversation_checkpoints WHERE conversation=?1 ORDER BY seq,checkpoint_id", [&conversation], |r| {
+    let records = query_rows(&db, "SELECT payload FROM conversation_records WHERE conversation=?1 ORDER BY seq,ordinal", [&conversation], |row| decode_stored_json(row.get(0)?, 0)).map_err(internal)?;
+    let checkpoints = query_rows(&db, "SELECT checkpoint_id,seq,payload,created_at FROM conversation_checkpoints WHERE conversation=?1 ORDER BY seq,checkpoint_id", [&conversation], |r| {
         let payload = decode_stored_json(r.get(2)?, 0)?;
         Ok(DownloadCheckpoint { checkpoint_id: r.get(0)?, sequence: r.get(1)?, payload, created_at: r.get(3)? })
-    }) {
-        Ok(values) => values,
-        Err(error) => return internal(error),
-    };
-    let effects = match query_rows(&db, "SELECT call_id,executor_id,generation,tool,effect_class,args_hash,intent,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at,call_id", params![owner,project,conversation], |r| {
+    }).map_err(internal)?;
+    let effects = query_rows(&db, "SELECT call_id,executor_id,generation,tool,effect_class,args_hash,intent,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at,call_id", params![owner,project,conversation], |r| {
         let intent: Option<String> = r.get(6)?;
         let result: Option<String> = r.get(8)?;
         Ok(json!({"callId":r.get::<_,String>(0)?,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)?,"tool":r.get::<_,String>(3)?,"effectClass":r.get::<_,String>(4)?,"argsHash":r.get::<_,String>(5)?,"intent":intent.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"state":r.get::<_,String>(7)?,"result":result.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(9)?,"observationCallId":r.get::<_,Option<String>>(10)?,"createdAt":r.get::<_,i64>(11)?,"updatedAt":r.get::<_,i64>(12)?}))
-    }) {
-        Ok(values) => values,
-        Err(error) => return internal(error),
-    };
-    let file_values = match query_rows(&db, "SELECT b.digest,b.bytes FROM conversation_blob_refs r JOIN conversation_blobs b ON b.digest=r.digest WHERE r.conversation=?1 ORDER BY b.digest", [&conversation], |r| {
+    }).map_err(internal)?;
+    let file_values = query_rows(&db, "SELECT b.digest,b.bytes FROM conversation_blob_refs r JOIN conversation_blobs b ON b.digest=r.digest WHERE r.conversation=?1 ORDER BY b.digest", [&conversation], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-    }) {
-        Ok(values) => values,
-        Err(error) => return internal(error),
-    };
+    }).map_err(internal)?;
     let total: usize = file_values.iter().map(|(_, b)| b.len()).sum();
     if total > OWNER_BLOB_LIMIT as usize {
-        return fail(
+        return Err(fail(
             StatusCode::INSUFFICIENT_STORAGE,
             "Conversation download exceeds the 64 MiB file limit.",
-        );
+        ));
     }
     let blobs = file_values
         .into_iter()
@@ -1617,30 +1482,24 @@ async fn download(
         effects,
         blobs,
     };
-    let bytes = match serde_json::to_vec(&envelope) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+    let bytes = serde_json::to_vec(&envelope).map_err(internal)?;
     if bytes.len() > 112 * 1024 * 1024 {
-        return fail(
+        return Err(fail(
             StatusCode::INSUFFICIENT_STORAGE,
             "Versioned conversation download exceeds 112 MiB, the encoded bound for 64 MiB of files plus the 16 MiB metadata allowance.",
-        );
+        ));
     }
-    raw_response(String::from_utf8(bytes).expect("serde_json emits UTF-8"))
+    Ok(raw_response(String::from_utf8(bytes).expect("serde_json emits UTF-8")))
 }
 
 async fn remove(
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, mut db }: OwnerProject,
-) -> Response {
-    let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
+) -> Result<Response, Response> {
+    let tx = begin_write(&mut db)?;
     let found:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3))",params![conversation,owner,project],|r|r.get(0)).unwrap_or(false);
     if !found {
-        return fail(StatusCode::NOT_FOUND, "Conversation is not available.");
+        return Err(fail(StatusCode::NOT_FOUND, "Conversation is not available."));
     }
     let unresolved: bool = tx
         .query_row(
@@ -1650,12 +1509,12 @@ async fn remove(
         )
         .unwrap_or(true);
     if unresolved {
-        return fail(
+        return Err(fail(
             StatusCode::CONFLICT,
             "This conversation has a running or unresolved external effect. Read it back through its documented MCP rule before deleting the conversation.",
-        );
+        ));
     }
-    if let Err(e)=tx.execute("INSERT OR REPLACE INTO conversation_tombstones(owner,project,conversation,deleted_at) VALUES(?1,?2,?3,?4)",params![owner,project,conversation,now_ms()]){return internal(e)}
+    tx.execute("INSERT OR REPLACE INTO conversation_tombstones(owner,project,conversation,deleted_at) VALUES(?1,?2,?3,?4)",params![owner,project,conversation,now_ms()]).map_err(internal)?;
     for table in [
         "conversation_live_authority",
         "conversation_effects",
@@ -1664,26 +1523,20 @@ async fn remove(
         "conversation_checkpoints",
         "conversation_blob_refs",
     ] {
-        if let Err(e) = tx.execute(
+        tx.execute(
             &format!("DELETE FROM {table} WHERE conversation=?1"),
             [&conversation],
-        ) {
-            return internal(e);
-        }
+        ).map_err(internal)?;
     }
-    if let Err(e) = tx.execute("DELETE FROM conversations WHERE id=?1", [&conversation]) {
-        return internal(e);
-    }
+    tx.execute("DELETE FROM conversations WHERE id=?1", [&conversation]).map_err(internal)?;
     let _ = tx.execute("DELETE FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3",params![owner,project,conversation]);
     let _ = tx.execute(
         "DELETE FROM conversation_stop_requests WHERE owner=?1 AND project=?2 AND conversation=?3",
         params![owner, project, conversation],
     );
-    if let Err(e)=tx.execute("DELETE FROM conversation_blobs WHERE NOT EXISTS(SELECT 1 FROM conversation_blob_refs r WHERE r.digest=conversation_blobs.digest)",[]){return internal(e)}
-    if let Err(e) = tx.commit() {
-        return internal(e);
-    }
-    json_response(json!({"deleted":true,"conversationId":conversation}))
+    tx.execute("DELETE FROM conversation_blobs WHERE NOT EXISTS(SELECT 1 FROM conversation_blob_refs r WHERE r.digest=conversation_blobs.digest)",[]).map_err(internal)?;
+    tx.commit().map_err(internal)?;
+    Ok(json_response(json!({"deleted":true,"conversationId":conversation})))
 }
 
 pub(super) fn delete_project_tx(
