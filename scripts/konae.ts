@@ -26,7 +26,7 @@ import {
 } from "../src/lib/action-contract";
 import { checkHostname, type DomainRules } from "../src/lib/domain-name";
 import { sourcesUseCalls, sourcesUseHttp } from "../src/lib/module-use";
-import { sourceContents } from "../src/lib/source-files";
+import { folderFileEntries } from "../src/lib/source-files";
 import { checkSourceFiles, skippedName } from "../src/lib/source-rules";
 import { checkArtifact, checkRelease } from "../src/lib/size";
 import { ACTION_TYPES_FILE, renderActionTypes } from "../src/lib/action-types";
@@ -39,7 +39,7 @@ import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candida
 import { resolveBuildRecipe } from "./build-recipe";
 import { settingsDigest } from "./settings-digest";
 import { matchesSourceRevisionScope, sourceRevisionScope } from "./source-revision";
-import { fingerprintSourceTree, readSourceTree } from "./source-tree";
+import { createSourceDirectories, fingerprintSourceTree, readSourceTree } from "./source-tree";
 import { requireTestKernel } from "./test-kernel";
 import { buildLocal as executeLocalBuild, type LocalBuildOptions } from "./build-local";
 import { importWithLocalKernel, observeLocalKernel, rehearsePulledSnapshot } from "./rehearse";
@@ -699,7 +699,7 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
         .map(({ path, contents }) => [path.slice(SERVER_FOLDER.length + 1), contents] as const);
       await verifyServerFolder(Object.fromEntries(server));
       await writeEntries(output, inventory.entries);
-      for (const directory of inventory.settings.directories ?? []) await mkdir(path.join(output, SOURCES_FOLDER, directory), { recursive: true });
+      await createSourceDirectories(output, inventory.settings.directories);
       return { output, data: true };
     } finally {
       await rm(scratch, { recursive: true, force: true });
@@ -717,11 +717,11 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
   const exportSettings = { ...settings, directories, sourceEncodings: source.encodings };
   const inventory = exportProjectInventory([
     { path: SETTINGS_FILE, contents: `${JSON.stringify(exportSettings, null, 2)}\n` },
-    ...Object.keys(source.files).map(file => ({ path: `${SOURCES_FOLDER}/${file}`, contents: sourceContents(source, file) })),
+    ...folderFileEntries(source),
     ...artifacts,
   ], await folderResources());
   await writeEntries(output, inventory.entries);
-  for (const directory of directories ?? []) await mkdir(path.join(output, SOURCES_FOLDER, directory), { recursive: true });
+  await createSourceDirectories(output, directories);
   return { output, data: false };
 }
 

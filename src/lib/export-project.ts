@@ -5,15 +5,15 @@ import localBuilderSource from "./local-builder.js?raw";
 import typecheckAppSource from "./typecheck-app.mjs?raw";
 import nodeCompatSource from "./node-compat.js?raw";
 import nodeCompatProvidersSource from "./node-compat-providers.js?raw";
-import { platformMcp, decodeBase64, type Transfer } from "../mcp/client";
+import { platformMcp, type Transfer } from "../mcp/client";
 import { createTar } from "./tar";
 import type { MiniAppProject } from "./types";
-import { keptEncodings, sourceContents } from "./source-files";
+import { keptEncodings, folderFileEntries } from "./source-files";
 import { exportProjectInventory, folderArchiveEntries } from "./export-project-inventory";
 import { BUILD_PROJECT_FILE } from "./build-project";
 import type { PackageComponentName } from "./portable-package";
 import {
-  DIST_FOLDER, KERNEL_VERSION, SETTINGS_FILE, SOURCES_FOLDER, dataEntries, defaultModuleStates, settingsForFolder,
+  DIST_FOLDER, KERNEL_VERSION, SETTINGS_FILE, dataEntries, defaultModuleStates, settingsForFolder,
   type FolderEntry,
 } from "./app-folder";
 
@@ -49,11 +49,8 @@ export async function createProjectExport(
     entries = [
       ...artifact?.serverArtifact ? await serverFolderEntries(artifact.serverArtifact) : [],
       { path: SETTINGS_FILE, contents: `${JSON.stringify(settings, null, 2)}\n` },
-      ...Object.keys(project.files).map((file) => ({ path: `${SOURCES_FOLDER}/${file}`, contents: sourceContents(project, file) })),
-      ...Object.entries(artifact?.files ?? {}).map(([file, contents]) => ({
-        path: `${DIST_FOLDER}/${file}`,
-        contents: artifact?.encodings?.[file] === "base64" ? decodeBase64(contents) : contents,
-      })),
+      ...folderFileEntries(project),
+      ...(artifact ? folderFileEntries(artifact, DIST_FOLDER) : []),
     ];
   }
   const { parserSource, parserLicense } = await import("../kernel/parser-assets");
