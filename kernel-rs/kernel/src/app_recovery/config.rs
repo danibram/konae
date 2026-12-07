@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::Write,
     path::Path,
     sync::Arc,
 };
@@ -72,17 +72,11 @@ impl Config {
 
 pub(crate) fn enrolled_app(data_root: &Path) -> Result<Option<String>> {
     let marker = data_root.join(ENROLLMENT);
-    match fs::read_to_string(&marker) {
-        Ok(app_id) => {
-            ensure!(
-                crate::runtime::valid_app_id(&app_id),
-                "The S3 app enrollment is invalid."
-            );
-            Ok(Some(app_id))
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).context("Could not read the S3 app enrollment."),
+    let id = crate::optional_file(fs::read_to_string(marker)).context("Could not read the S3 app enrollment.")?;
+    if let Some(app_id) = &id {
+        ensure!(crate::runtime::valid_app_id(app_id), "The S3 app enrollment is invalid.");
     }
+    Ok(id)
 }
 
 pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {

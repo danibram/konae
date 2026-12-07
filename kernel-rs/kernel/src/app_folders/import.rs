@@ -85,11 +85,7 @@ fn read_actions(source: Option<&str>) -> Result<ActionProgram> {
 }
 
 fn read_optional_transform_document(path: &Path) -> Result<Option<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(document) => Ok(Some(document)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    Ok(crate::optional_file(std::fs::read_to_string(path))?)
 }
 
 pub enum Outcome {
