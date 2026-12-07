@@ -1,5 +1,6 @@
 use crate::ActionDefinition;
 use anyhow::Result;
+use konae_backup::{civil_from_days as civil, parse_civil_day as parse_day};
 #[cfg(test)]
 use rusqlite::{Connection, params};
 #[cfg(test)]
@@ -708,39 +709,6 @@ fn write_function_traces(data_folder: &Path, traces: &[(u64, Value)], now: u64) 
 pub fn day(ms: u64) -> String {
     let (year, month, date) = civil((ms / DAY_MS) as i64);
     format!("{year:04}-{month:02}-{date:02}")
-}
-
-fn civil(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let date = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, date)
-}
-
-fn parse_day(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    let number = |range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
-    let (year, month, date) = (number(0..4)?, number(5..7)?, number(8..10)?);
-    if !(1..=12).contains(&month) || date < 1 {
-        return None;
-    }
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let m = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * m + 2) / 5 + date - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    (civil(days) == (year, month as u32, date as u32)).then_some(days)
 }
 
 #[cfg(test)]
