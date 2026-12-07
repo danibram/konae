@@ -227,8 +227,7 @@ pub async fn export(
         .join("transfers")
         .join(format!(".package-{}", Uuid::new_v4()));
     let captured = {
-        let _project = database_lock(state, &format!("project:{}", deployment.project_id)).await;
-        let _release = crate::named_lock(state, &format!("publish:{id}"), false).await;
+        let _publication = crate::AppLock::lock_project_publication(state, &deployment.project_id, &id, false).await;
         let deployment = crate::deployment_by_id(state, &id).await
             .unwrap_or(deployment);
         let Revisions {

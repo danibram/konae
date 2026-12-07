@@ -564,8 +564,7 @@ pub async fn set_for_app(
     options: Option<&Value>,
     expected: Option<&Value>,
 ) -> Result<Value> {
-    let _project = crate::AppLock::Project.acquire(state, id, true).await;
-    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
+    let _publication = crate::AppLock::lock_project_publication(state, id, id, true).await;
     state.app_recovery.ensure_available(id)?;
     let deployment = {
         let deployments = state.deployments.read().await;

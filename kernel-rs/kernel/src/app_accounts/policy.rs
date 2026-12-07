@@ -147,8 +147,7 @@ pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, ent
         find_project_deployment(deployments, id).ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))
     };
     let current = served(&*state.deployments.read().await)?;
-    let _project = AppLock::Project.acquire(state, &current.project_id, true).await;
-    let _publication = AppLock::Publication.acquire(state, &current.id, true).await;
+    let _publication = AppLock::lock_project_publication(state, &current.project_id, &current.id, true).await;
     let mut updated = served(&*state.deployments.read().await)?;
     let previous = updated.signup_policy.mode;
     let entries = entries.as_deref().unwrap_or(&updated.signup_policy.allowlist);

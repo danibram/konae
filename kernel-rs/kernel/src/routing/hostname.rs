@@ -197,8 +197,7 @@ pub async fn set(state: &AppState, id: &str, raw: &str) -> Result<Value> {
 async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&Value>, can_read: bool) -> Result<Value> {
     let hostname = check_name(raw, &state.host_suffix)?;
     let found = deployment_by_id(state, id).await.ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))?;
-    let _project = database_lock(state, &format!("project:{}", found.project_id)).await;
-    let _publication = crate::named_lock(state, &format!("publish:{}", found.id), true).await;
+    let _publication = crate::AppLock::lock_project_publication(state, &found.project_id, &found.id, true).await;
     let _names = database_lock(state, "hostnames").await;
     let current = deployment_by_id(state, id).await.ok_or_else(|| anyhow::anyhow!("The app {id} is not published."))?;
     crate::refusal::check_setting_expected(expected, json!(current.hostname), can_read)?;

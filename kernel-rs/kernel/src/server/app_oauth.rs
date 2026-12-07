@@ -137,7 +137,7 @@ async fn locked_deployment(
     headers: &HeaderMap,
 ) -> Option<(Deployment, crate::NamedLockGuard)> {
     let observed = deployment_for(state, headers).await?;
-    let guard = crate::named_lock(state, &format!("publish:{}", observed.id), false).await;
+    let guard = crate::AppLock::Publication.acquire(state, &observed.id, false).await;
     let current = crate::deployment_by_id(state, &observed.id).await?;
     Some((current, guard))
 }
@@ -439,7 +439,7 @@ async fn token(
     let deployment = deployment_for(&state, &headers).await
         .ok_or_else(|| invalid_grant("The app resource was not found."))?;
     allow_grant_change(&state, &deployment)?;
-    let release = crate::named_lock(&state, &format!("publish:{}", deployment.id), false).await;
+    let release = crate::AppLock::Publication.acquire(&state, &deployment.id, false).await;
     let deployment = crate::deployment_by_id(&state, &deployment.id).await
         .ok_or_else(|| invalid_grant("The app release is unavailable."))?;
     if form.grant_type != "authorization_code" || !enabled(&deployment) {

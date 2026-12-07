@@ -174,8 +174,7 @@ pub async fn rebuild_deployment(state: &AppState, id: &str, input: DeployInput) 
         "Rebuild requires the published app's ID."
     );
     let _generation = state.copies.generations.read().await;
-    let _project = crate::database_lock(state, &format!("project:{id}")).await;
-    let _publish = crate::named_lock(state, &format!("publish:{id}"), true).await;
+    let _publication = crate::AppLock::lock_project_publication(state, id, id, true).await;
     state.app_recovery.verify_available(id).await?;
 
     let marker = layout::private(&state.data_root, id)
