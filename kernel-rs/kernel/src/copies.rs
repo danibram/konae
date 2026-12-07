@@ -739,11 +739,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
     let mut removed = 0;
     let mut clear = |path: &Path, names: &[&str]| -> Result<()> {
         let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        for name in names {
-            if crate::table_exists(&connection, name)? {
-                removed += connection.execute(&format!("DELETE FROM \"{name}\""), [])?;
-            }
-        }
+        removed += crate::app_data::clear_existing_tables(&connection, names)?;
         Ok(())
     };
     for (file, names) in tables {
@@ -755,7 +751,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
         for entry in entries {
             let identity = entry?.path().join("data").join("identity.sqlite");
             if identity.is_file() {
-                clear(&identity, &["app_sessions", "account_challenges", "entry_links"])?;
+                clear(&identity, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
             }
         }
     }
@@ -770,13 +766,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
 fn retire_restored_work(root: &Path) -> Result<()> {
     let path = root.join(crate::calls::CALLS_DATABASE);
     if path.try_exists()? {
-        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        if crate::table_exists(&db, "calls")? {
-            db.execute_batch("UPDATE calls SET state='failed', error='restored-outcome-unknown', leased_until=NULL
-                              WHERE state='pending';
-                              UPDATE calls SET then_state='interrupted', then_message='Check the continuation before repeating it.', leased_until=NULL
-                              WHERE then_state IN ('pending','processing');")?;
-        }
+        retire_restored_calls(&path, "calls")?;
     }
     let apps = crate::layout::apps(root);
     if apps.try_exists()? {
@@ -784,18 +774,25 @@ fn retire_restored_work(root: &Path) -> Result<()> {
             let folder = entry?.path();
             let database = folder.join("data/database.sqlite");
             if database.is_file() {
-                let db = Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-                if crate::table_exists(&db, "__konae_calls")? {
-                    db.execute_batch("UPDATE __konae_calls SET state='failed', error='restored-outcome-unknown', leased_until=NULL
-                        WHERE state='pending';
-                        UPDATE __konae_calls SET then_state='interrupted', then_message='Check the continuation before repeating it.', leased_until=NULL
-                        WHERE then_state IN ('pending','processing');")?;
-                }
-                drop(db);
+                retire_restored_calls(&database, "__konae_calls")?;
                 crate::notify::pause_exported_intents(&database)?;
             }
             crate::usage::reset_restored_schedule_baseline(&folder.join("data").join(crate::usage::USAGE_DATABASE))?;
         }
+    }
+    Ok(())
+}
+
+fn retire_restored_calls(path: &Path, table: &str) -> Result<()> {
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    if crate::table_exists(&db, table)? {
+        let table = crate::quote_identifier(table);
+        db.execute_batch(&format!(
+            "UPDATE {table} SET state='failed', error='restored-outcome-unknown', leased_until=NULL
+             WHERE state='pending';
+             UPDATE {table} SET then_state='interrupted', then_message='Check the continuation before repeating it.', leased_until=NULL
+             WHERE then_state IN ('pending','processing');"
+        ))?;
     }
     Ok(())
 }

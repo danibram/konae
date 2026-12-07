@@ -310,7 +310,7 @@ fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind) -> Re
     let mut connection = acquire_write(root, app_id, kind)?;
     let transaction = connection.transaction()?;
     let tables: &[&str] = if kind == Kind::Identity {
-        &["app_sessions", "account_challenges", "entry_links"]
+        &crate::app_accounts::SESSION_AND_LINK_TABLES
     } else {
         &["__konae_ftps_credentials"]
     };
