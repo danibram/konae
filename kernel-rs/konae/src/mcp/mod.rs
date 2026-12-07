@@ -938,13 +938,7 @@ async fn cancel_owner_transfer(
 }
 
 async fn list_projects(state: &Konae, owner: &Owner, include_metadata: bool) -> Result<Value> {
-    owner.require("read", None).or_else(|e| {
-        if owner.scopes.iter().any(|scope| scope == "read") {
-            Ok(())
-        } else {
-            Err(e)
-        }
-    })?;
+    owner.require_scope("read")?;
     let rows = {
         let db = store(state)?;
         let mut query =
@@ -1435,13 +1429,7 @@ async fn admin_call(
 }
 
 async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a: &Value) -> Result<()> {
-    let scope = if name == "module_set" {
-        kernel::modules::configuration_permission(a["module"].as_str().unwrap_or(""))
-            .unwrap_or("publish")
-    } else {
-        let Some(scope) = recovery_write_scope(name, a["operation"].as_str()) else { return Ok(()) };
-        scope
-    };
+    let Some((scope, check)) = protected_write(name, a) else { return Ok(()) };
     let project = if name == "release_apply" {
         let plan = a["planId"].as_str().unwrap_or_default();
         let row: Option<String> = store(state)?.query_row(
@@ -1459,33 +1447,42 @@ async fn reject_protected_app_write(state: &Konae, owner: &Owner, name: &str, a:
         && state.kernel.app_recovery.protects(&deployment.id)
     {
         owned_project(state, owner, &project, scope)?;
-        if matches!(name, "release_apply" | "project_sources_save" | "project_delete" | "module_set" | "contact_email_set" | "maintenance_set" | "domain_set" | "domain_clear" | "path_set" | "path_clear" | "hostname_set" | "hostname_clear") || (name == "project_create" && a["sourcesTransferId"].is_null())
-            || name == "project_import" {
-            state.kernel.app_recovery.ensure_available(&deployment.id)?;
-        } else if (name == "database_execute" && matches!(a["operation"].as_str(), Some("sql" | "update-cell" | "insert-row" | "delete-row" | "create-backup" | "restore-backup"))) || matches!(name, "secret_set" | "secret_delete" | "api_keys_create" | "api_keys_revoke"
-            | "app_user_enter" | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
-            | "app_invitation_resend" | "app_invitation_revoke") {
-            state.kernel.app_recovery.allow_store_change(&deployment.id, "change app state")?;
-        } else {
-            state.kernel.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
+        let recovery = &state.kernel.app_recovery;
+        match check {
+            ProtectedWrite::Available => recovery.ensure_available(&deployment.id)?,
+            ProtectedWrite::Store => recovery.allow_store_change(&deployment.id, "change app state")?,
+            ProtectedWrite::Cut => recovery.reject_cut_change(&deployment.id, "change app state")?,
         }
     }
     Ok(())
 }
 
+enum ProtectedWrite { Available, Store, Cut }
+
+fn protected_write(name: &str, a: &Value) -> Option<(&'static str, ProtectedWrite)> {
+    use ProtectedWrite::*;
+    let (scope, check) = match name {
+        "module_set" => (kernel::modules::configuration_permission(a["module"].as_str().unwrap_or("")).unwrap_or("publish"), Available),
+        "release_apply" | "project_import" | "contact_email_set" | "maintenance_set"
+        | "domain_set" | "domain_clear" | "path_set" | "path_clear" | "hostname_set" | "hostname_clear" => ("publish", Available),
+        "secret_set" | "secret_delete" | "api_keys_create" | "api_keys_revoke" => ("publish", Store),
+        "project_sources_save" | "project_delete" => ("write", Available),
+        "project_create" => ("write", if a["sourcesTransferId"].is_null() { Available } else { Cut }),
+        "database_execute" => match a["operation"].as_str() {
+            Some("inspect" | "browse" | "list-backups") => return None,
+            Some("sql" | "update-cell" | "insert-row" | "delete-row" | "create-backup" | "restore-backup") => ("write", Store),
+            _ => ("write", Cut),
+        },
+        "app_user_enter" | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
+        | "app_invitation_resend" | "app_invitation_revoke" => ("manage_users", Store),
+        _ => return None,
+    };
+    Some((scope, check))
+}
+
+#[cfg(test)]
 fn recovery_write_scope(name: &str, operation: Option<&str>) -> Option<&'static str> {
-    match name {
-        "release_apply" | "project_import" | "module_set" | "secret_set" | "secret_delete"
-        | "api_keys_create" | "api_keys_revoke" | "contact_email_set" | "maintenance_set"
-        | "domain_set" | "domain_clear" | "path_set" | "path_clear" | "hostname_set"
-        | "hostname_clear" => Some("publish"),
-        "project_sources_save" | "project_delete" | "project_create" => Some("write"),
-        "database_execute" if !["inspect", "browse", "list-backups"].contains(&operation.unwrap_or("")) => Some("write"),
-        "app_user_enter"
-        | "app_user_suspend" | "app_user_resume" | "app_invitations_create"
-        | "app_invitation_resend" | "app_invitation_revoke" => Some("manage_users"),
-        _ => None,
-    }
+    protected_write(name, &json!({ "operation": operation })).map(|(scope, _)| scope)
 }
 
 #[cfg(test)]
