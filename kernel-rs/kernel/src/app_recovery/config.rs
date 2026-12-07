@@ -5,23 +5,16 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use konae_backup::CopyKey;
 
-use crate::file_store::{S3Settings, Vars};
+use crate::file_store::{S3Settings, Vars, parse_flag};
 
 const APP_ID: &str = "KONAE_DURABILITY_APP_ID";
 const SECRET: &str = "KONAE_DURABILITY_SECRET";
 const BOOTSTRAP: &str = "KONAE_DURABILITY_BOOTSTRAP";
-const BUCKET: &str = "KONAE_DURABILITY_S3_BUCKET";
-const ENDPOINT: &str = "KONAE_DURABILITY_S3_ENDPOINT";
-const REGION: &str = "KONAE_DURABILITY_S3_REGION";
-const ACCESS_KEY: &str = "KONAE_DURABILITY_S3_ACCESS_KEY";
-const SECRET_KEY: &str = "KONAE_DURABILITY_S3_SECRET_KEY";
-const PATH_STYLE: &str = "KONAE_DURABILITY_S3_PATH_STYLE";
-const SETTINGS: [&str; 9] = [
-    APP_ID, SECRET, BOOTSTRAP, BUCKET, ENDPOINT, REGION, ACCESS_KEY, SECRET_KEY, PATH_STYLE,
-];
+const S3_PREFIX: &str = "KONAE_DURABILITY_S3";
+const SETTINGS: &[&str] = &[APP_ID, SECRET, BOOTSTRAP];
 const ENROLLMENT: &str = ".s3-app-enrollment";
 
 pub(crate) struct Config {
@@ -37,7 +30,7 @@ impl Config {
     }
 
     fn parse(get: Vars<'_>) -> Result<Option<Self>> {
-        if !SETTINGS.iter().any(|name| get(name).is_some()) {
+        if !has_legacy_settings(get) {
             return Ok(None);
         }
 
@@ -53,17 +46,10 @@ impl Config {
         );
         let secret = required(SECRET)?;
         ensure!(secret.len() >= 32, "{SECRET} must be at least 32 bytes.");
-        let s3 = S3Settings {
-            bucket: required(BUCKET)?,
-            endpoint: required(ENDPOINT)?,
-            region: get(REGION).unwrap_or_else(|| "us-east-1".into()),
-            access_key: required(ACCESS_KEY)?,
-            secret_key: required(SECRET_KEY)?,
-            path_style: flag(get, PATH_STYLE, true)?,
-        };
+        let s3 = S3Settings::durability(get, S3_PREFIX, "app durability")?;
         Ok(Some(Self {
             app_id,
-            bootstrap: flag(get, BOOTSTRAP, false)?,
+            bootstrap: parse_flag(get, BOOTSTRAP, false)?,
             s3,
             key: Arc::new(CopyKey::derive(&secret)),
         }))
@@ -98,18 +84,14 @@ pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn flag(get: Vars<'_>, name: &str, default: bool) -> Result<bool> {
-    match get(name).as_deref() {
-        None => Ok(default),
-        Some("1" | "true") => Ok(true),
-        Some("0" | "false") => Ok(false),
-        Some(_) => bail!("{name} must be 1 or 0."),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BUCKET: &str = "KONAE_DURABILITY_S3_BUCKET";
+    const ENDPOINT: &str = "KONAE_DURABILITY_S3_ENDPOINT";
+    const ACCESS_KEY: &str = "KONAE_DURABILITY_S3_ACCESS_KEY";
+    const SECRET_KEY: &str = "KONAE_DURABILITY_S3_SECRET_KEY";
 
     fn settings(name: &str) -> Option<String> {
         let value = match name {
@@ -177,5 +159,5 @@ mod tests {
 }
 
 pub(super) fn has_legacy_settings(get: Vars<'_>) -> bool {
-    SETTINGS.iter().any(|name| get(name).is_some())
+    SETTINGS.iter().any(|name| get(name).is_some()) || S3Settings::configured(get, S3_PREFIX)
 }

@@ -17,6 +17,7 @@ mod s3;
 pub(crate) use migration::convert_files;
 pub use migration::{Migrated, migrate};
 pub use s3::{S3Settings, S3Store, s3_client};
+pub(crate) use s3::parse_flag;
 
 const MIB: u64 = 1024 * 1024;
 pub const DEFAULT_QUOTA_BYTES: u64 = 20 * MIB;
