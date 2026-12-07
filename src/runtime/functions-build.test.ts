@@ -80,7 +80,7 @@ test("local and refreshed folder builds validate candidate server bundles", asyn
   expect(existsSync(path.join(root, "dist/crons.json"))).toBe(false);
   expect(await readFile(path.join(root, "app/package-lock.json"), "utf8")).toBe(files["package-lock.json"]);
 
-  await writeFile(path.join(root, "scripts/local-builder.mjs"), `export async function bundleModule() { return { script: "", styles: "" }; }
+  await writeFile(path.join(root, "scripts/local-builder.mjs"), `export async function buildStandardPages() { return { files: { "index.html": "<main>Orders</main>" } }; }
 export async function bundleFunctions(app, manifest) { return { version: 1, abi: "konae-functions/1", manifest, bundles: { orders: 'if (false) import("dep"); export const handle = () => null;' } }; }
 `);
   const malformed = Bun.spawn(["node", "scripts/build.mjs"], { cwd: root, stdout: "pipe", stderr: "pipe" });
@@ -344,6 +344,7 @@ test("CLI export keeps a published server bundle when the editable entry was rem
   const settings = JSON.parse(await readFile(settingsPath, "utf8"));
   settings.released = { server: JSON.parse(await readFile(path.join(root, "server/manifest.json"), "utf8")) };
   await writeFile(settingsPath, JSON.stringify(settings));
+  await rm(path.join(root, ".konae"), { recursive: true, force: true });
   await rm(path.join(root, "app/functions/orders.ts"));
   await writeFile(path.join(root, "app/functions.json"), '{"version":1,"functions":{}}');
   const output = path.join(root, "export");

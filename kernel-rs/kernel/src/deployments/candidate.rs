@@ -216,11 +216,14 @@ impl Candidate {
 
     pub async fn record(&self, root: &Path) -> Result<()> {
         let deployment = &self.deployment;
+        let project = self.draft.as_ref().map(|(draft, _)| draft).unwrap_or(&self.input.project);
+        let encodings = project.encodings.keys().map(|path| (path.clone(), sources::SourceEncoding::Base64)).collect();
         persist_release_at(
             root,
             deployment,
             &folder::version_of(&self.artifact_files),
-            &self.input.project.directories,
+            &project.directories,
+            &encodings,
             self.transforms(),
             Some(&deployment.modules),
         )

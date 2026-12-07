@@ -3,10 +3,11 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { defineExtension, defineTool, hook, Harness, createRegistry, GenerationTask, ToolTask, ToolResultEntry, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { MiniAppProject } from "../lib/types";
 import type { AgentExecution } from "../mcp/client";
-import { textFiles } from "../lib/source-files";
+import { textFiles, type SourceFiles } from "../lib/source-files";
+import { materializeScratch } from "./apply";
 import { buildSystemPrompt } from "./system-prompt";
 import { createDurableModels, durableModelFor, modelsWithConfiguredModel } from "./durable-models";
-import { openDurableStorage, readDurableConversation, uploadDurableDetail, type DurableStorageOptions } from "./durable-storage";
+import { type LocalHistoryAttachment, openDurableStorage, readDurableConversation, uploadDurableDetail, type DurableStorageOptions } from "./durable-storage";
 import { boundModelText, durableOwnerMessage, redactDurableValue } from "./durable-trace";
 import { createCapsuleWorkspace } from "./capsule-env";
 import { createCapsuleValidator, type SqlJsLoader } from "./gate";
@@ -17,6 +18,7 @@ import { AgentSubmissionNotAdmitted, isAgentSubmissionNotAdmitted, type AgentKey
 export const SHARED_DURABLE_ACTIVATION = false;
 
 export type DurableEngineOptions = {
+  managedBuild?: CapsuleToolHooks["managedBuild"];
   project: MiniAppProject;
   ownerId?: string;
   conversationId?: string;
@@ -30,7 +32,7 @@ export type DurableEngineOptions = {
   keyStore: AgentKeyStore;
   sessionConfig: AgentSessionConfig;
   platform?: AgentPlatformBinding;
-  onMutation?: (files: CapsuleFiles) => void;
+  onMutation?: (files: CapsuleFiles, encodings?: SourceFiles["encodings"]) => void;
   localOnly?: boolean;
   isCurrent?: () => boolean;
   assertExecution?: () => Promise<void>;
@@ -38,12 +40,13 @@ export type DurableEngineOptions = {
   loadSql?: SqlJsLoader;
   liveDatabase?: CapsuleToolHooks["liveDatabase"];
   previewErrors?: CapsuleToolHooks["previewErrors"];
+  previewTest?: CapsuleToolHooks["previewTest"];
   releaseFacts?: CapsuleToolHooks["releaseFacts"];
   sourceFiles?: CapsuleToolHooks["sourceFiles"];
   functionPreparation?: CapsuleToolHooks["functionPreparation"];
   onModelEvent?: (event: any) => void;
-  onValidation?: (result: ValidationResult, files: CapsuleFiles) => void;
-  onCheckpointStatus?: (status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }) => void;
+  onValidation?: (result: ValidationResult, files: CapsuleFiles, encodings?: SourceFiles["encodings"]) => void;
+  onCheckpointStatus?: (status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }, encodings?: SourceFiles["encodings"]) => void;
   onSavedSourceReadback?: (revision: number, project: MiniAppProject) => void;
   restoredModelContext?: { messages: unknown[] };
   recoveredEncodings?: Record<string, "base64">;
@@ -91,41 +94,42 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
   let currentProject = options.project;
   const files = textFiles(currentProject);
   const workspace = createCapsuleWorkspace(files, options.recoveredFiles ?? files);
-  let binaryCandidate = { ...(options.recoveredBinaryFiles ?? {}) };
-  let binaryCandidateEncodings = { ...(options.recoveredEncodings ?? {}) };
-  const restoredBinaryChanges = () => {
-    if (!options.restoreProvenance) return [];
-    const currentEncodings = currentProject.encodings ?? {};
-    const candidateEncodings = binaryCandidateEncodings;
-    const paths = new Set([...Object.keys(currentEncodings), ...Object.keys(candidateEncodings)]);
-    return [...paths].filter((path) => currentEncodings[path as keyof typeof currentEncodings] === "base64"
-      || candidateEncodings[path as keyof typeof candidateEncodings] === "base64")
-      .filter((path) => currentProject.files[path] !== binaryCandidate[path] || currentEncodings[path as keyof typeof currentEncodings] !== candidateEncodings[path as keyof typeof candidateEncodings]);
+  let recoveredBinaries: SourceFiles | undefined = options.recoveredEncodings !== undefined
+    ? { files: options.recoveredBinaryFiles ?? {}, encodings: options.recoveredEncodings }
+    : undefined;
+  const candidateSnapshot = () => {
+    const candidate = materializeScratch(recoveredBinaries ?? options.sourceFiles?.() ?? currentProject, { files: workspace.files });
+    return { files: candidate.files, encodings: candidate.encodings ?? {} };
   };
-  const withCandidateBinaries = (text: CapsuleFiles) => {
-    const merged = { ...text };
-    for (const [path, value] of Object.entries(binaryCandidate)) if (!Object.hasOwn(text, path)) merged[path] = value;
-    return merged;
+  const proposal = () => {
+    const candidate = candidateSnapshot();
+    const paths = new Set([...workspace.changedFiles(), ...Object.keys(currentProject.files), ...Object.keys(candidate.files)]);
+    const changedFiles = [...paths].filter((path) =>
+      currentProject.files[path] !== candidate.files[path] || currentProject.encodings?.[path] !== candidate.encodings[path]);
+    return { ...candidate, changedFiles };
   };
-  const candidateSnapshot = () => withCandidateBinaries(workspace.serialize().files);
-  const candidateChangedFiles = () => [...new Set([...workspace.changedFiles(), ...restoredBinaryChanges()])];
   const validator = createCapsuleValidator(options.loadSql);
-  const validateCandidate = (files: CapsuleFiles) => validateCapsuleCandidate(validator, files, {
+  const hooks: CapsuleToolHooks = {
+    managedBuild: options.managedBuild,
+    sourceFiles: () => currentProject,
     liveDatabase: options.liveDatabase,
     releaseFacts: options.releaseFacts,
-    sourceFiles: options.sourceFiles ?? (() => currentProject),
-    functionPreparation: options.functionPreparation,
-  });
-  workspace.onMutation(() => options.onMutation?.(candidateSnapshot()));
-  const platformBoundaries = new Map<string, unknown>();
-  const tools = createCapsuleTools(workspace, validator, {
-    sourceFiles: options.sourceFiles ?? (() => currentProject),
-    liveDatabase: options.liveDatabase,
     previewErrors: options.previewErrors,
-    releaseFacts: options.releaseFacts,
+    previewTest: options.previewTest,
+    candidateSources: candidateSnapshot,
     functionPreparation: options.functionPreparation,
-      onValidated: (files, result) => options.onValidation?.(result, withCandidateBinaries(files)),
+    onValidated: (files, result, encodings) => options.onValidation?.(result, files, encodings),
+  };
+  const validateCandidate = async (candidate: Required<SourceFiles>) => {
+    const result = await validateCapsuleCandidate(validator, candidate.files, hooks, candidate.encodings);
+    options.onValidation?.(result, candidate.files, candidate.encodings);
+  };
+  workspace.onMutation(() => {
+    const { files, encodings } = candidateSnapshot();
+    options.onMutation?.(files, encodings);
   });
+  const platformBoundaries = new Map<string, unknown>();
+  const tools = createCapsuleTools(workspace, validator, hooks);
   const projectId = currentProject.id;
   if (options.platform) {
     const platformTools = await createPlatformTools({
@@ -195,9 +199,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       await appendDurableEntry(root, { kind: "konae.restore-proposal", content: notice });
     }
     if (options.recoveredFiles) {
-      const candidate = candidateSnapshot();
-      const result = await validateCandidate(candidate);
-      options.onValidation?.(result, candidate);
+      await validateCandidate(candidateSnapshot());
     }
     return root;
   }
@@ -211,12 +213,8 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       assertCurrent?.();
       const submitted = await conversation.submit({ requestId, type: "input", ...admission }, BACKGROUND_CONTEXT);
       const settled = await submitted.wait(BACKGROUND_CONTEXT);
-      const changedFiles = candidateChangedFiles();
-      if (changedFiles.length) {
-        const candidate = candidateSnapshot();
-        const result = await validateCandidate(candidate);
-        options.onValidation?.(result, candidate);
-      }
+      const candidate = proposal();
+      if (candidate.changedFiles.length) await validateCandidate(candidate);
       if (options.storage || options.openStorage) await appendDurableEntry(conversation, { kind: "konae.checkpoint" });
       return settled;
     },
@@ -224,48 +222,41 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
     async close() { await harness.close(BACKGROUND_CONTEXT); },
     async recordDisposition(status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }) {
       const { proposalDisposition } = await import("./durable-checkpoints");
-      if (status === "discarded") {
-        options.onCheckpointStatus?.(status, textFiles(currentProject));
-      } else {
-        options.onCheckpointStatus?.(status, files, saved);
-      }
+      const pending = candidateSnapshot();
+      const disposition = status === "discarded" ? currentProject : status === "saved" && saved ? saved.project : pending;
+      options.onCheckpointStatus?.(status, disposition.files, saved, disposition.encodings ?? {});
       try {
         await appendDurableEntry(conversation, { kind: "konae.proposal-disposition", content: proposalDisposition(status, { files }) });
       } catch (error) {
-        if (status === "discarded") options.onCheckpointStatus?.("proposal", files);
+        if (status === "discarded") options.onCheckpointStatus?.("proposal", pending.files, undefined, pending.encodings);
         throw error;
       }
       if (status === "discarded") {
         workspace.reset();
-        options.onMutation?.(workspace.serialize().files);
-        options.onValidation?.({ ok: false, errors: [], checked: [] }, candidateSnapshot());
+        recoveredBinaries = undefined;
+        const { files, encodings } = candidateSnapshot();
+        options.onMutation?.(files, encodings);
+        options.onValidation?.({ ok: false, errors: [], checked: [] }, files, encodings);
       }
     },
     adoptSavedBaseline(project: MiniAppProject, revision: number) {
       currentProject = project;
       workspace.adoptBaseline(textFiles(project));
-      binaryCandidate = Object.fromEntries(Object.entries(project.files).filter(([path]) => project.encodings?.[path] === "base64"));
-      binaryCandidateEncodings = { ...(project.encodings ?? {}) };
       options.onSavedSourceReadback?.(revision, project);
     },
     reseed(project: MiniAppProject, config: AgentSessionConfig = options.sessionConfig) {
       currentProject = project;
       workspace.reseed(textFiles(project));
-      binaryCandidate = Object.fromEntries(Object.entries(project.files).filter(([path]) => project.encodings?.[path] === "base64"));
-      binaryCandidateEncodings = { ...(project.encodings ?? {}) };
+      recoveredBinaries = undefined;
       const configured = modelsWithConfiguredModel(durableModels, config, options.keyStore);
       const configuredModel = durableModelFor(config, configured);
       pendingConfiguration = conversation.configure({ model: { provider: config.provider, modelId: configuredModel.id }, thinkingLevel: "off", instructions: `${buildSystemPrompt(project)}${config.systemAppend ? `\n\n${config.systemAppend}` : ""}` }, BACKGROUND_CONTEXT).catch((error) => { options.onModelEvent?.({ type: "error", error }); });
     },
-    proposal: () => {
-      const snapshot = candidateSnapshot();
-      const encodings = Object.fromEntries(Object.entries(binaryCandidateEncodings).filter(([path]) => Object.hasOwn(snapshot, path) && snapshot[path] === binaryCandidate[path]));
-      return { files: snapshot, changedFiles: candidateChangedFiles(), ...(options.restoreProvenance ? { encodings } : Object.keys(encodings).length ? { encodings } : {}) };
-    },
+    proposal,
   };
 }
 
-export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: AgentSessionConfig, keyStore: AgentKeyStore, options: Omit<DurableEngineOptions, "project" | "sessionConfig" | "keyStore" | "localOnly">): KonaeAgent & { initialize(): Promise<void>; dispose(): void; configure(config: AgentSessionConfig): void; discard(): void; reseed(files: CapsuleFiles, encodings?: MiniAppProject["encodings"]): void; adoptSavedBaseline(project: MiniAppProject, revision: number): void; retarget(next: MiniAppProject): void; assertExecution(): Promise<void>; exportLocalHistory(): Promise<{ version: 1; createdAt: number; title: string; records: any[] }>; execution(callId: string, observesCallId?: string): AgentExecution | null; recordDisposition?(status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }): Promise<void> } {
+export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: AgentSessionConfig, keyStore: AgentKeyStore, options: Omit<DurableEngineOptions, "project" | "sessionConfig" | "keyStore" | "localOnly">): KonaeAgent & { initialize(): Promise<void>; dispose(): void; configure(config: AgentSessionConfig): void; discard(): void; reseed(files: CapsuleFiles, encodings?: MiniAppProject["encodings"]): void; adoptSavedBaseline(project: MiniAppProject, revision: number): void; retarget(next: MiniAppProject): void; assertExecution(): Promise<void>; exportLocalHistory(): Promise<Omit<LocalHistoryAttachment, "attachmentId" | "recordIdMap">>; execution(callId: string, observesCallId?: string): AgentExecution | null; recordDisposition?(status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }): Promise<void> } {
   let currentProject = project;
   const modelConfig = { ...sessionConfig };
   let engine: Awaited<ReturnType<typeof openLocalDurableEngine>> | null = null;
@@ -296,13 +287,12 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
           }
           if (event.type === "error") emit({ type: "error", message: safeString(event.error) });
         },
-        onValidation: (result, files) => {
+        onValidation: (result, files, encodings) => {
           validation = result;
-          validationSignature = signature(files);
-          options.onValidation?.(result, files);
+          validationSignature = signature(files, encodings);
+          options.onValidation?.(result, files, encodings);
           emit({ type: "validation", result });
         },
-        onMutation: (files) => options.onMutation?.(files),
       }).then(async (value) => {
         if (token !== runToken) { await value.close(); throw new Error("The current project or agent run changed. Ask again in the current project."); }
         engine = value;
@@ -315,7 +305,7 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
   const proposal = (): AgentProposal | null => {
     const current = engine?.proposal();
     if (!current || current.changedFiles.length === 0) return null;
-    const result = signature(current.files) === validationSignature ? validation : null;
+    const result = signature(current.files, current.encodings) === validationSignature ? validation : null;
     return { ...current, validation: result };
   };
   const applyGateStatus = (): ApplyGateStatus => {
@@ -369,7 +359,11 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
       const exportValue = {
         version: 1 as const, createdAt: Date.now(), title: "Local browser conversation", records,
         modelContext: { messages: Array.isArray((context as any)?.messages) ? (context as any).messages : [] },
-        files: { current: currentFiles, ...(currentProject.encodings ? { encodings: currentProject.encodings } : {}), ...(candidateFiles ? { candidate: candidateFiles, ...(currentProject.encodings ? { candidateEncodings: currentProject.encodings } : {}) } : {}), changedFiles: candidate ? [...new Set([...Object.keys(currentFiles), ...Object.keys(candidateFiles!)])].filter((path) => currentFiles[path] !== candidateFiles![path]).sort() : [] },
+        files: {
+          current: currentFiles, encodings: currentProject.encodings,
+          ...(candidate && candidateFiles ? { candidate: candidateFiles, candidateEncodings: candidate.encodings ?? {} } : {}),
+          changedFiles: candidate ? [...candidate.changedFiles].sort() : [],
+        },
         continuation: { eligible: reasons.length === 0, reasons },
       };
       const encoded = JSON.stringify(exportValue);
@@ -480,7 +474,7 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
   };
 }
 
-function signature(files: CapsuleFiles) { return JSON.stringify(files); }
+function signature(files: CapsuleFiles, encodings?: SourceFiles["encodings"]) { return JSON.stringify([files, encodings ?? {}]); }
 
 async function appendDurableEntry(conversation: any, input: { kind: string; content?: string }) {
   const submission = await conversation.submit({ type: "write", entry: { kind: input.kind, ...(input.content ? { model: [{ role: "user", content: input.content, timestamp: Date.now() }] } : {}) } }, BACKGROUND_CONTEXT);
@@ -516,7 +510,7 @@ function durableTool(tool: any, options: DurableEngineOptions, platformBoundarie
       const effectiveArgs = safeArgs;
       let result: any;
       try {
-        result = await tool.execute(api.callId, args, undefined);
+        result = await tool.execute(api.callId, args, context.abortSignal);
         original = redactDurableValue(result, knownCredentials);
       } catch (error) {
         original = redactDurableValue(serializeError(error), knownCredentials);

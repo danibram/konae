@@ -91,7 +91,7 @@ export type ValidationResult = {
 };
 
 export interface CapsuleValidator {
-  validate(files: CapsuleFiles, live?: LiveDatabase, facts?: ValidationFacts): Promise<ValidationResult>;
+  validate(files: CapsuleFiles, live?: LiveDatabase, facts?: ValidationFacts, encodings?: SourceFiles["encodings"]): Promise<ValidationResult>;
 }
 
 export type LiveDatabase =

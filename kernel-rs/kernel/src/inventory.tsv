@@ -21,6 +21,7 @@ both	root	.copy-health	tree	optional	The copy and restore commands record per-ta
 both	root	recovery-hold.json	file	optional	Restore and offline reconcile set or clear the installation hold.	Omit this marker from the copy.	Compute the hold from the destination revocation record.	recovery
 both	root	transfers	tree	optional	Transfers, package export/import and files-migrate stage bytes under this directory.	Omit transfer payloads and scratch files.	Open new transfers after restore.	profiles
 both	root	validate-{uuid}.sqlite	scratch-db	optional	Folder startup and release planning rehearse schema changes on a private copy.	Omit rehearsal files.	Run a new plan before applying a release.	samples
+konae	root	builds	tree	optional	Projects stores frozen build inputs, logs and verified outputs in this installation.	Omit build jobs and review references.	Build a new candidate on the destination. Published apps retain their reviewed bytes.	profiles
 konae	root	deleted	tree	optional	Project deletion parks its folder here while removing files and catalogue entries.	Omit retired projects.	Leave deleted folders out of the active app list.	samples
 both	root	lost+found	tree	optional	The volume filesystem owns this directory.	Exclude the filesystem recovery directory.	Leave it under filesystem control.	samples
 both	apps	{app}	dir:app	optional	Project creation, folder installation and project deletion add or remove an app.	Capture every installed folder.	Keep its ID on this installation.	samples

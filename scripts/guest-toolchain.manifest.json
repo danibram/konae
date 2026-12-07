@@ -1,0 +1,31 @@
+{
+  "distro": {
+    "url": "https://github.com/pithings/unkernel/releases/download/v0.3.0-261130-3ef745b/debian.erofs",
+    "size": 77791232,
+    "sha256": "3287d779063081d036e1e616ef0b41c601736ad46ad778ad048644a26eaa7450"
+  },
+  "archives": {
+    "node": {
+      "url": "https://nodejs.org/dist/v26.0.0/node-v26.0.0-linux-arm64.tar.gz",
+      "size": 60313464,
+      "sha256": "c802664b5770102999efacf5717854f7652797db522e8cc5727a6209afea824d"
+    },
+    "esbuild": {
+      "url": "https://registry.npmjs.org/esbuild/-/esbuild-0.25.12.tgz",
+      "size": 30947,
+      "sha256": "227584145829e5c4782734b3fb7b91b49c6aa12876d6cf070e6a3d9d4de543f9"
+    },
+    "esbuild-linux-arm64": {
+      "url": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.25.12.tgz",
+      "size": 4042485,
+      "sha256": "d5e01d210e026823d559e2b82554cdcdab6fd87c4a57b519b392ef183c1f87fd"
+    },
+    "typescript": {
+      "url": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+      "size": 4377468,
+      "sha256": "10e108c9cf7d5f2879053dff18515fb405abf2ccef63eaaf017d9c571687a1d3"
+    }
+  },
+  "kernel": { "size": 12692003, "sha256": "a0a4efd7c0d321fab7fb1d287659550586fc7aad0cd41c645fe0e3f090ba12ab" },
+  "tools": { "size": 64290828, "sha256": "8f17b5da4367ce71f7017022464279f14aa50d949b20713dfd27ee24213da67f" }
+}
