@@ -2,6 +2,7 @@ use std::future::Future;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 use super::{Owner, owned_project};
@@ -70,7 +71,7 @@ where
         "Candidate upload size does not match its transfer record."
     );
     ensure!(
-        format!("{:x}", Sha256::digest(&bytes)) == expected,
+        kernel::digest(&bytes) == expected,
         "Candidate upload digest does not match buildFingerprint."
     );
     let value: Value = serde_json::from_slice(&bytes)
