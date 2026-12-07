@@ -9,7 +9,7 @@ import { kernelTarget } from "../../../scripts/conform";
 import { generateActionContract } from "../../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../../src/lib/action-conformance";
 import { fakeResolver } from "../../probes/_dns";
-import { buildKernel, clientWithHeaders, ownerSession, png, repo, spawnKernel, waitForKernel } from "../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, png, repo, spawnKernel, waitForKernel } from "../../replay-support";
 
 const here = import.meta.dir;
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-gallery-"));

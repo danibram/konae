@@ -6,7 +6,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { McpClient, type Transfer } from "../../../src/mcp/client";
 import { appDir, buildLocal, publishLocal } from "../../../scripts/konae";
-import { buildKernel, clientWithHeaders, ownerSession, png, readMailbox, repo, spawnKernel, waitForKernel } from "../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, png, readMailbox, repo, spawnKernel, waitForKernel } from "../../replay-support";
 
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-club-"));
 const portA = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
