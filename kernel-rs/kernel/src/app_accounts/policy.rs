@@ -154,7 +154,7 @@ pub async fn set_signup_policy(state: &AppState, id: &str, mode: SignupMode, ent
     let entries = entries.as_deref().unwrap_or(&updated.signup_policy.allowlist);
     updated.signup_policy = SignupPolicy::from_input(mode, entries).map_err(anyhow::Error::msg)?;
     persist_deployment(state, &updated).await?;
-    state.deployments.write().await.insert(updated.hostname.clone(), updated.clone());
+    crate::deployments::register_deployment(state, &updated).await;
     let mut value = signup_policy_value(&updated);
     value["previousMode"] = json!(previous);
     Ok(value)
