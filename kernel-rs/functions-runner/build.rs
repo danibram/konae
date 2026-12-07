@@ -89,7 +89,7 @@ fn main() {
                     .replace("delete globalThis.__bootstrap;", "");
                 let guest_runtime = include_str!("../functions-guest/runtime.cjs");
                 let bootstrap_source = format!(
-                    "(() => {{ const module = {{ exports: {{}} }}; {{ {guest_runtime} }} const {{ attachModuleClients, cryptoHashes, installDate, keyFormat, uint32 }} = module.exports; return {bootstrap_source}; }})()"
+                    "(() => {{ const module = {{ exports: {{}} }}; {{ {guest_runtime} }} const {{ actionContext, attachModuleClients, cryptoHashes, installDate, keyFormat, responseHeaders, uint32 }} = module.exports; return {bootstrap_source}; }})()"
                 );
                 let bootstrap = runtime
                     .execute_script("worker:bootstrap", bootstrap_source)

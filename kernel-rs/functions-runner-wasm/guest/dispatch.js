@@ -1,4 +1,4 @@
-import { attachModuleClients } from '../../functions-guest/runtime.cjs';
+import { actionContext, attachModuleClients, responseHeaders } from '../../functions-guest/runtime.cjs';
 
 export function dispatch(call, read, writeResponse, failure, resources) {
   const parse = JSON.parse;
@@ -50,16 +50,13 @@ export function dispatch(call, read, writeResponse, failure, resources) {
       },
     }, { highWaterMark: 0 }) : null;
     const request = new Request(input.url, { method: input.method, headers: input.headers, body, duplex: 'half' });
-    const context = {
-      actor: freeze({ userId: input.actor || null }),
-      actions: freeze({
-        async call(name, args = {}) {
-          const result = parse(call(stringify({ name, input: args })));
-          if ('Err' in result) throw new Error(result.Err);
-          return result.Ok;
-        },
-      }),
-    };
+    const context = actionContext(input.actor, {
+      async call(name, args = {}) {
+        const result = parse(call(stringify({ name, input: args })));
+        if ('Err' in result) throw new Error(result.Err);
+        return result.Ok;
+      },
+    }, freeze);
     if (resources) {
       attachModuleClients(context, input.operations, ReadableStream,
         (operation, args) => {
@@ -76,12 +73,7 @@ export function dispatch(call, read, writeResponse, failure, resources) {
       failure('handler_error', handlerDetail(error));
       throw error;
     }
-    if (!(response instanceof Response)) reject('invalid_response');
-    const headers = [...response.headers];
-    let headerBytes = 0;
-    for (const [name, value] of headers) headerBytes += encode(name).length + encode(value).length;
-    if (headers.length > 128 || headerBytes > 16384) reject('response_too_large');
-
+    const headers = responseHeaders(response, Response, text => encode(text).length, reject);
     let total = 0;
     if (response.body) {
       const reader = response.body.getReader();
