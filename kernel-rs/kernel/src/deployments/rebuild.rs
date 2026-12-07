@@ -334,29 +334,8 @@ fn checked_build(
                 .unwrap_or("private"),
         "Rebuild cannot change the published visibility."
     );
-    ensure!(
-        input.artifact.version == 1
-            && input.artifact.entrypoint == "index.html"
-            && input.artifact.files.contains_key("index.html"),
-        "Invalid Build Artifact."
-    );
-    ensure!(
-        input.artifact.files.len() <= 1000,
-        "Artifact has too many files."
-    );
-    for path in input.artifact.files.keys() {
-        ensure!(
-            crate::safe_relative_path(path)
-                && !artifact::kernel_path(path)
-                && !path.starts_with("oauth/")
-                && !path.starts_with(".well-known/")
-                && path != "mcp"
-                && (path != crate::app_data::search::FILE || !input.project.files.contains_key(path))
-                && (path != "crons.json" || !input.project.files.contains_key("crons.json"))
-                && (path != crate::files::DECLARATION_FILE || !input.project.files.contains_key(path)),
-            "Invalid or reserved artifact path."
-        );
-    }
+    artifact::check_entry(&input.artifact)?;
+    artifact::check_paths(&input.artifact, &input.project.files, artifact::kernel_path)?;
     artifact::check_routing(&deployment.manifest).map_err(anyhow::Error::msg)?;
     let files = artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
     crate::size::check_decoded_artifact(&files).map_err(anyhow::Error::msg)?;
@@ -384,19 +363,7 @@ fn checked_build(
         )?;
     }
     let program = crate::action_shape::read(&deployment.actions)?;
-    for (name, action) in &program.actions {
-        if let Some(file) = action
-            .page
-            .as_ref()
-            .and_then(|page| page.get("file"))
-            .and_then(serde_json::Value::as_str)
-        {
-            ensure!(
-                files.contains_key(file),
-                "Action {name} names {file} as its page file, but the Build Artifact does not contain it."
-            );
-        }
-    }
+    artifact::check_page_files(&program, &files).map_err(|refusal| anyhow::Error::msg(refusal.message))?;
     Ok((files, server))
 }
 
