@@ -1177,8 +1177,7 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
         ("reflected_result", "TEXT"),
         ("sync_after", "INTEGER NOT NULL DEFAULT 0"),
     ] {
-        let exists = connection.prepare("SELECT 1 FROM pragma_table_info('notice_receipts') WHERE name=?1")?.exists([column])?;
-        if !exists {
+        if !crate::table_has_column(connection, "notice_receipts", column)? {
             connection.execute(&format!("ALTER TABLE notice_receipts ADD COLUMN {column} {definition}"), [])?;
         }
     }
@@ -1201,18 +1200,13 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
          );
          CREATE INDEX IF NOT EXISTS provider_events_email ON provider_events(email_id);",
     )?;
-    let has_inviter = connection
-        .prepare("SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'inviter'")?
-        .exists([])?;
-    if !has_inviter {
+    if !crate::table_has_column(connection, "jobs", "inviter")? {
         connection.execute("ALTER TABLE jobs ADD COLUMN inviter TEXT", [])?;
     }
     let definition: String =
         connection.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'", [], |row| row.get(0))?;
     if !definition.contains("'notify'") {
-        let has_action = connection
-            .prepare("SELECT 1 FROM pragma_table_info('jobs') WHERE name = 'action'")?
-            .exists([])?;
+        let has_action = crate::table_has_column(connection, "jobs", "action")?;
         let columns = "id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce, link_sealed, link_expires_at,
              state, attempts, next_attempt_at, leased_until, provider_id, error_kind, created_at, updated_at, inviter";
         let transaction = connection.unchecked_transaction()?;

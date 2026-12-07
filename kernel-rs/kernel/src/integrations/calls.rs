@@ -714,20 +714,13 @@ fn legacy_connection(data_root: &Path) -> Result<Connection> {
     let db = Connection::open(data_root.join(CALLS_DATABASE))?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch(include_str!("calls.sql"))?;
-    for (column, declaration) in [
+    crate::ensure_table_columns(&db, "calls", &[
         ("execution_mode", "TEXT NOT NULL DEFAULT 'live'"),
         ("request_body", "TEXT"),
         ("request_headers", "TEXT"),
         ("response_body", "BLOB"),
         ("traceparent", "TEXT"),
-    ] {
-        let exists: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('calls') WHERE name = ?1)",
-            [column],
-            |row| row.get(0),
-        )?;
-        if !exists { db.execute_batch(&format!("ALTER TABLE calls ADD COLUMN {column} {declaration};"))?; }
-    }
+    ])?;
     Ok(db)
 }
 
