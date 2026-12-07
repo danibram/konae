@@ -135,9 +135,7 @@ fn apply_plain(path: &Path, schema: &str, program: &ActionProgram, search: &supe
     if foreign_key_violations(&transaction)?.iter().any(|(key, count)| *count > violations_before.get(key).copied().unwrap_or(0)) {
         anyhow::bail!("schema.sql changes a table so that rows no longer match a foreign key. Keep the referenced columns, or change the rows first.");
     }
-    transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
-    search.install(&transaction)?;
-    check_published_actions(&transaction, program)?;
+    install_search_and_check_actions(&transaction, search, program)?;
     if let Mode::Apply(confirmation) = mode {
         if let Some(expected) = change.confirmation() {
             if confirmation != Some(expected.as_str()) {
@@ -231,9 +229,7 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
     };
     let final_fingerprint = super::schema_transform::fingerprint(&transaction).map_err(anyhow::Error::new)?;
     anyhow::ensure!(final_fingerprint == super::schema_transform::fingerprint_schema(schema).map_err(anyhow::Error::new)?, "schema transformation chain did not produce schema.sql");
-    transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
-    search.install(&transaction)?;
-    check_published_actions(&transaction, program)?;
+    install_search_and_check_actions(&transaction, search, program)?;
     let violations: i64 = transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
     anyhow::ensure!(violations == 0, "schema transformations leave rows that do not match a foreign key.");
     let integrity = konae_backup::sqlite_files::integrity_check(&transaction)?;
@@ -259,8 +255,11 @@ fn configure_schema_change(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn check_published_actions(transaction: &rusqlite::Transaction<'_>, program: &ActionProgram) -> Result<()> {
+fn install_search_and_check_actions(
+    transaction: &rusqlite::Transaction<'_>, search: &super::search::Search, program: &ActionProgram,
+) -> Result<()> {
     transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
+    search.install(transaction)?;
     for (name, action) in program.actions.iter().filter(|(_, action)| action.kind != "signal") {
         crate::actions::search::check_schema(transaction, action, name)?;
         let statement = transaction.prepare(&action.statement).map_err(|error| anyhow::anyhow!("action {name} does not match the deployed schema: {error}"))?;
