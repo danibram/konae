@@ -535,18 +535,29 @@ async fn app_reset(State(state): State<AppState>, request: Request) -> Response 
 }
 
 async fn app_complete(state: AppState, request: Request, purpose: Purpose) -> Response {
-    let Some(deployment) = deployment_for(&state, request.headers()).await else {
+    password_challenge(&state, request, "change app identity or challenges", async |state, deployment, answer| {
+        complete_app(state, deployment, purpose, &answer.token, &answer.password).await
+    }).await
+}
+
+pub(super) async fn password_challenge(
+    state: &AppState,
+    request: Request,
+    operation: &str,
+    apply: impl AsyncFnOnce(&AppState, &Deployment, &ChallengeAnswer) -> Result<AuthSession, AuthError>,
+) -> Response {
+    let Some(deployment) = deployment_for(state, request.headers()).await else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app identity or challenges") {
+    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, operation) {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
-    let cookie_name = app_cookie_name(&state, &deployment.id, request.headers());
-    let answer: ChallengeAnswer = match read_body(&state, request, &deployment.id, |_| "account-link".into()).await {
+    let cookie_name = app_cookie_name(state, &deployment.id, request.headers());
+    let answer = match read_body(state, request, &deployment.id, |_| "account-link".into()).await {
         Ok((answer, _)) => answer,
         Err(response) => return response,
     };
-    match complete_app(&state, &deployment, purpose, &answer.token, &answer.password).await {
+    match apply(state, &deployment, &answer).await {
         Ok(session) => app_session_response(&cookie_name, session),
         Err(error_value) => auth_error(error_value),
     }
