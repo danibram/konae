@@ -6,7 +6,6 @@ import { isSharedOriginRefusal, pathAddressLabel, pathNeedsDomain, readPath, set
 import { checkHostname } from "../lib/domain-name";
 import { checkPathName } from "../lib/path-name";
 import { isSettingChanged } from "../deployments/client";
-import { sdkContract } from "../sdk/contract";
 import { AppContactEmail } from "./AppContactEmail";
 import { AppImport } from "./AppImport";
 import { AppMaintenance } from "./AppMaintenance";
@@ -47,7 +46,6 @@ const sections: { id: Section; label: string }[] = [
 export type AppSettingsSection = Section;
 
 export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, search, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
-  const initialModules = modules ?? Object.fromEntries(sdkContract.modules.filter((module) => module.switch).map((module) => [module.name, { on: false, ...Object.fromEntries(module.options.map((option) => [option.key, option.default])) }]));
   const [hostname, setHostname] = useState("");
   const [inputError, setInputError] = useState("");
   const [notice, setNotice] = useState("");
@@ -112,16 +110,11 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
     <TabBar label="App settings" className="app-settings-tabs" value={section} onChange={onSectionChange}
       items={sections.filter((item) => deploymentId || item.id === "addresses" || item.id === "modules").map((item) => ({ ...item, tabId: `app-settings-tab-${item.id}`, controls: `app-settings-${item.id}` }))} />
     <div className="app-settings-body" aria-busy={busy || loading}>
-      {!deploymentId ? <>
-        <div className="app-settings-section" role="tabpanel" id="app-settings-addresses" aria-labelledby="app-settings-tab-addresses" hidden={section !== "addresses"}>
-        <header className="domain-heading"><Globe2 size={20} /><h3>Addresses</h3></header>
-        <p>Deploy this app first. Then its addresses appear here.</p>
-        </div>
-        <div className="app-settings-section" role="tabpanel" id="app-settings-modules" aria-labelledby="app-settings-tab-modules" hidden={section !== "modules"}>
-          <ModulesSettings projectId={null} initial={initialModules} files={files} search={search} onSignedOut={onSignedOut} />
-        </div>
-      </> : <>
       <div className="app-settings-section" role="tabpanel" id="app-settings-addresses" aria-labelledby="app-settings-tab-addresses" hidden={section !== "addresses"}>
+        {!deploymentId ? <>
+          <header className="domain-heading"><Globe2 size={20} /><h3>Addresses</h3></header>
+          <p>Deploy this app first. Then its addresses appear here.</p>
+        </> : <>
         {loading && <LoadingBlock label="Reading domain settings" rows={2} />}
         {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
         {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
@@ -131,7 +124,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
             <h4>Generated address</h4>
             <a className="domain-address" href={view.generatedUrl} target="_blank" rel="noreferrer">{view.generatedUrl}<ExternalLink size={14} /></a>
             <p>Always on. Sessions on this address stay on this app's own origin.</p>
-            <GeneratedAddressName key={deploymentId} projectId={projectId} deploymentId={deploymentId} url={view.generatedUrl} disabled={busy || signedOut} onSignedOut={() => { setSignedOut(true); onSignedOut(); }} onMoved={(url) => { setView((current) => current && { ...current, generatedUrl: url }); onAddressMoved?.(url); }} />
+            <GeneratedAddressName key={deploymentId} projectId={projectId} deploymentId={deploymentId} url={view.generatedUrl} disabled={busy || signedOut} onSignedOut={signedOutOfDomain} onMoved={(url) => { setView((current) => current && { ...current, generatedUrl: url }); onAddressMoved?.(url); }} />
           </section>
           <section className="domain-step" aria-label="Custom domain">
             <h4>Custom domain</h4>
@@ -172,14 +165,15 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
           </section>
         </>}
         <PathAddress key={deploymentId} deploymentId={deploymentId} signInHref={signInHref} onSignedOut={onSignedOut} />
+        </>}
       </div>
-      <div className="app-settings-section" role="tabpanel" id="app-settings-email" aria-labelledby="app-settings-tab-email" hidden={section !== "email"}>
+      {deploymentId && <div className="app-settings-section" role="tabpanel" id="app-settings-email" aria-labelledby="app-settings-tab-email" hidden={section !== "email"}>
         <AppContactEmail key={`contact-${deploymentId}`} deploymentId={deploymentId} onSignedOut={onSignedOut} />
-      </div>
+      </div>}
       <div className="app-settings-section" role="tabpanel" id="app-settings-modules" aria-labelledby="app-settings-tab-modules" hidden={section !== "modules"}>
-        <ModulesSettings key={`modules-${deploymentId}`} projectId={deploymentId} initial={initialModules} files={files} search={search} onSignedOut={onSignedOut} />
+        <ModulesSettings key={`modules-${deploymentId}`} projectId={deploymentId ?? null} initial={modules} files={files} search={search} onSignedOut={onSignedOut} />
       </div>
-      <div className="app-settings-section" role="tabpanel" id="app-settings-move" aria-labelledby="app-settings-tab-move" hidden={section !== "move"}>
+      {deploymentId && <div className="app-settings-section" role="tabpanel" id="app-settings-move" aria-labelledby="app-settings-tab-move" hidden={section !== "move"}>
         <p>To take this app to another machine with its accounts, rows and rules, export its folder here and import it there. Pause it first so nothing changes in between.</p>
         {onExport && <section className="domain-step" aria-label="Export">
           <header className="domain-heading"><Download size={20} /><h3>Export</h3></header>
@@ -188,8 +182,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
         </section>}
         <AppMaintenance key={`maintenance-${deploymentId}`} deploymentId={deploymentId} onSignedOut={onSignedOut} />
         {importTarget && <AppImport deploymentId={deploymentId} {...importTarget} onSignedOut={onSignedOut} />}
-      </div>
-      </>}
+      </div>}
     </div>
   </Dialog>;
 }
