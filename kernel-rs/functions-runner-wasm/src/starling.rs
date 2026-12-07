@@ -402,36 +402,24 @@ fn link_request_web_imports_version(linker: &mut Linker<Bridge>, version: &str) 
         results[0] = Val::U64(1);
         Ok(())
     })?;
-    clocks.func_new("subscribe-duration", |mut store, params, results| {
-        let Val::U64(nanos) = params[0] else {
-            bail!("invalid clock duration")
-        };
-        let deadline = Instant::now()
-            .checked_add(Duration::from_nanos(nanos))
-            .ok_or_else(|| anyhow::anyhow!("timer duration overflow"))?;
-        let id = store.data_mut().add_pollable(deadline)?;
-        results[0] = Val::Resource(ResourceAny::try_from_resource(
-            Resource::<()>::new_own(id),
-            &mut store,
-        )?);
-        Ok(())
-    })?;
-    clocks.func_new("subscribe-instant", |mut store, params, results| {
-        let Val::U64(when) = params[0] else {
-            bail!("invalid clock instant")
-        };
-        let now = store.data().monotonic_ns();
-        let wait = when.saturating_sub(now);
-        let deadline = Instant::now()
-            .checked_add(Duration::from_nanos(wait))
-            .ok_or_else(|| anyhow::anyhow!("timer instant overflow"))?;
-        let id = store.data_mut().add_pollable(deadline)?;
-        results[0] = Val::Resource(ResourceAny::try_from_resource(
-            Resource::<()>::new_own(id),
-            &mut store,
-        )?);
-        Ok(())
-    })?;
+    for (name, absolute, invalid) in [
+        ("subscribe-duration", false, "invalid clock duration"),
+        ("subscribe-instant", true, "invalid clock instant"),
+    ] {
+        clocks.func_new(name, move |mut store, params, results| {
+            let Val::U64(nanos) = params[0] else { bail!("{invalid}"); };
+            let wait = if absolute { nanos.saturating_sub(store.data().monotonic_ns()) } else { nanos };
+            let deadline = Instant::now()
+                .checked_add(Duration::from_nanos(wait))
+                .ok_or_else(|| anyhow::anyhow!("timer duration overflow"))?;
+            let id = store.data_mut().add_pollable(deadline)?;
+            results[0] = Val::Resource(ResourceAny::try_from_resource(
+                Resource::<()>::new_own(id),
+                &mut store,
+            )?);
+            Ok(())
+        })?;
+    }
 
     let mut wall = linker.instance(&format!("wasi:clocks/wall-clock@{version}"))?;
     wall.func_new("now", |store, _, results| {
