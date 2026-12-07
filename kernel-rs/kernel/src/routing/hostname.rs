@@ -1,4 +1,5 @@
 
+use super::records;
 use crate::refusal::{refuse, Refusal};
 use crate::*;
 use axum::middleware::Next;
@@ -26,11 +27,7 @@ pub fn check_name(raw: &str, suffix: &str) -> std::result::Result<String, Refusa
             "{name} is not one name under this installation's app suffix {suffix}. Name one label, such as notes, or add a hostname outside the suffix with domain_set."
         )));
     }
-    let valid = (1..=63).contains(&label.len())
-        && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !label.starts_with('-')
-        && !label.ends_with('-');
-    if !valid {
+    if !super::address::is_dns_label(label) {
         return Err(refuse("hostname.name-invalid", format!(
             "{label} is not a valid name. Use letters, digits and hyphens, 1 to 63 characters, that do not start or end with a hyphen."
         )));
@@ -50,53 +47,30 @@ pub fn check_free(hostname: &str, installation_hosts: &[String], taken: bool) ->
 
 
 type Index = HashMap<String, String>;
-static INDEXES: OnceLock<std::sync::Mutex<HashMap<PathBuf, Index>>> = OnceLock::new();
-
-fn with_index<T>(state: &AppState, f: impl FnOnce(&mut Index) -> T) -> T {
-    let mut indexes = INDEXES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let index = indexes.entry(state.data_root.clone()).or_insert_with(|| load_index(&state.data_root));
-    f(index)
-}
+static RECORDS: records::Store<Index> = records::Store::new(RECORD_FILE, load_index);
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    let Ok(entries) = std::fs::read_dir(crate::layout::apps(root)) else { return index };
-    for entry in entries.flatten() {
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        for name in read_at(root, &id).previous {
+    for (id, record) in RECORDS.installed::<Record>(root) {
+        for name in record.previous {
             index.entry(name).or_insert_with(|| id.clone());
         }
     }
     index
 }
 
-fn read_at(root: &Path, id: &str) -> Record {
-    std::fs::read(crate::layout::private(root, id).join(RECORD_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
 pub fn read_record(state: &AppState, id: &str) -> Record {
-    read_at(&state.data_root, id)
+    RECORDS.read(&state.data_root, id).unwrap_or_default()
 }
 
 async fn write_record(state: &AppState, id: &str, record: &Record) -> Result<()> {
-    let path = crate::layout::private(&state.data_root, id).join(RECORD_FILE);
     let before = read_record(state, id);
     let record = Record {
         previous: record.previous.iter().filter(|name| !is_installation_host(state, name)).cloned().collect(),
     };
-    if record.previous.is_empty() {
-        match tokio::fs::remove_file(&path).await {
-            Err(error_value) if error_value.kind() != std::io::ErrorKind::NotFound => return Err(error_value.into()),
-            _ => {}
-        }
-    } else {
-        tokio::fs::create_dir_all(crate::layout::private(&state.data_root, id)).await?;
-        write_atomic(&path, &serde_json::to_vec_pretty(&record)?).await?;
-    }
-    with_index(state, |index| {
+    let saved = (!record.previous.is_empty()).then_some(&record);
+    RECORDS.write(&state.data_root, id, saved).await?;
+    RECORDS.with_index(state, |index| {
         for name in &before.previous {
             if index.get(name).is_some_and(|holder| holder == id) {
                 index.remove(name);
@@ -114,7 +88,7 @@ pub fn held_by(state: &AppState, host: &str) -> Option<String> {
     if is_installation_host(state, &host) {
         return None;
     }
-    with_index(state, |index| index.get(&host).cloned())
+    RECORDS.with_index(state, |index| index.get(&host).cloned())
 }
 
 fn is_installation_host(state: &AppState, hostname: &str) -> bool {
