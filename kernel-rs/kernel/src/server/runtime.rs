@@ -74,8 +74,7 @@ pub(crate) fn published_mcp_tools(deployment: &Deployment) -> Vec<Value> {
     if !crate::modules::is_on(&deployment.modules, "mcp") || !crate::modules::is_on(&deployment.modules, "actions") {
         return Vec::new();
     }
-    let Ok(program) = serde_json::from_str::<Value>(&deployment.actions) else { return Vec::new(); };
-    let Some(actions) = program["actions"].as_object() else { return Vec::new(); };
+    let Some(actions) = crate::actions::shape::action_entries(deployment.actions.as_bytes()) else { return Vec::new(); };
     actions.iter().filter_map(|(name, action)| {
         let description = crate::actions::mcp_query_description(
             action["kind"].as_str()?,
@@ -93,9 +92,9 @@ pub(crate) fn published_mcp_tools(deployment: &Deployment) -> Vec<Value> {
             let mut schema = json!({"type":ty});
             if let Some(max) = binding["maxLength"].as_u64() { schema["maxLength"] = json!(max); }
             properties.insert(key.to_owned(), schema);
-            if binding["nullable"] != true { required.push(json!(key)); }
+            if binding["nullable"] != true { required.push(key); }
         }
-        Some(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false}}))
+        Some(tool(name, description, Value::Object(properties), &required, true))
     }).collect()
 }
 

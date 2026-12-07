@@ -767,13 +767,7 @@ fn action_source_uses(source: &[u8], predicate: impl Fn(&Value) -> bool) -> bool
 }
 
 fn try_action_source_use(source: &[u8], predicate: impl Fn(&Value) -> bool) -> Option<bool> {
-    Some(action_program(source)?.values().any(predicate))
-}
-
-fn action_program(source: &[u8]) -> Option<Map<String, Value>> {
-    let Value::Object(mut program) = serde_json::from_slice(source).ok()? else { return None; };
-    let Value::Object(actions) = program.remove("actions")? else { return None; };
-    Some(actions)
+    Some(crate::actions::shape::action_entries(source)?.values().any(predicate))
 }
 
 fn released_action_use(
@@ -792,7 +786,7 @@ fn released_action_program(root: &std::path::Path, id: &str) -> Result<Option<Ma
     };
     let installed: Value = serde_json::from_slice(&bytes)?;
     let source = installed["actions"].as_str().context("Missing published actions")?;
-    action_program(source.as_bytes()).map(Some).context("Invalid published action program")
+    crate::actions::shape::action_entries(source.as_bytes()).map(Some).context("Invalid published action program")
 }
 
 pub fn uses_http(root: &std::path::Path, id: &str) -> bool {
