@@ -22,6 +22,10 @@ pub fn table_column_names(db: &Connection, table: &str) -> rusqlite::Result<Hash
         .query_map([table], |row| row.get(0))?.collect()
 }
 
+pub(crate) fn table_has_column(db: &Connection, table: &str, name: &str) -> rusqlite::Result<bool> {
+    db.prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name=?2")?.exists([table, name])
+}
+
 pub fn ensure_table_columns(
     db: &Connection, table: &'static str, additions: &[(&'static str, &'static str)],
 ) -> rusqlite::Result<()> {

@@ -100,12 +100,7 @@ impl crate::execution::TransactionEffect for IntentEffect {
 
 pub(super) fn ensure_intent_schema(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(INTENT_SCHEMA)?;
-    let has_transfer_state = connection
-        .prepare(
-            "SELECT 1 FROM pragma_table_info('__konae_notify_intents') WHERE name='transfer_state'",
-        )?
-        .exists([])?;
-    if !has_transfer_state {
+    if !crate::table_has_column(connection, "__konae_notify_intents", "transfer_state")? {
         connection.execute(
             "ALTER TABLE __konae_notify_intents ADD COLUMN transfer_state TEXT",
             [],
