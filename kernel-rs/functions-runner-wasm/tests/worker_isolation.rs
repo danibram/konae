@@ -605,6 +605,45 @@ fn web_api_clones_and_microtasks_match_the_contract() {
 
 #[cfg(feature = "starling-runner")]
 #[test]
+fn buffered_responses_preserve_bytes_and_body_overrides() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request) {
+          const path = new URL(request.url).pathname;
+          if (path === '/overridden') {
+            const response = new Response('original');
+            const alternate = new Response('overridden');
+            Object.defineProperty(response, 'body', { get: () => alternate.body });
+            return response;
+          }
+          if (path === '/exposed') {
+            const response = new Response('observed');
+            if (response.body !== response.body) throw new Error('Body identity changed');
+            const reader = response.body.getReader();
+            reader.releaseLock();
+            return response;
+          }
+          const bytes = new TextEncoder().encode('á🌎');
+          const response = new Response(bytes);
+          bytes.fill(0);
+          return response;
+        }
+    "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    for (path, expected) in [
+        ("/overridden", "overridden"),
+        ("/exposed", "observed"),
+        ("/buffered", "á🌎"),
+    ] {
+        let response = invoke(&mut worker, input(path, "alice"), timeout).unwrap();
+        assert_eq!(response.body, expected, "{path}");
+    }
+}
+
+#[cfg(feature = "starling-runner")]
+#[test]
 fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let bundle = Bundle::new(
         r#"

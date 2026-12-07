@@ -173,7 +173,7 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
     write_scratch!(
         dir,
         &entry,
-        b"import { hostRuntime, initializationFailed } from './adapter.mjs';\nimport * as app from './app.mjs';\nif (typeof app.handle !== 'function') throw new Error('KONAE_BUNDLE_CONTRACT');\nif (initializationFailed()) throw new Error('KONAE_INIT_EFFECT');\nexport const { handle, spin } = hostRuntime(app);\n"
+        b"import { hostRuntime, initializationFailed } from './adapter.mjs';\nimport { bufferedResponse } from './web.mjs';\nimport * as app from './app.mjs';\nif (typeof app.handle !== 'function') throw new Error('KONAE_BUNDLE_CONTRACT');\nif (initializationFailed()) throw new Error('KONAE_INIT_EFFECT');\nexport const { handle, spin } = hostRuntime(app, bufferedResponse);\n"
     );
 
     let spliced = splice_bindings(

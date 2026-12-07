@@ -138,6 +138,7 @@ Math.random = () => {
   return (high * 67108864 + low) / 9007199254740992;
 };
 
+let bufferedResponse;
 const runtime = dispatch(opWorkerCall, () => {
   const bytes = opWorkerBodyRead();
   return bytes.length ? bytes : null;
@@ -149,9 +150,10 @@ const runtime = dispatch(opWorkerCall, () => {
   },
   close: opWorkerResourceClose,
   write: opWorkerResourceWrite,
-});
+}, response => bufferedResponse?.(response));
 
-export function hostRuntime(app) {
+export function hostRuntime(app, readBufferedResponse) {
+  bufferedResponse = readBufferedResponse;
   return {
     async handle(input, limit) {
       running = true;

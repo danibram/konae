@@ -1,5 +1,5 @@
 import { AbortController, AbortSignal, DOMException } from './abort.js';
-import { ReadableStream } from 'web-streams-polyfill';
+import { ReadableStream, ReadableStreamDefaultReader } from 'web-streams-polyfill';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -117,8 +117,11 @@ export class FormData {
   [Symbol.iterator]() { return this.entries(); }
 }
 
+let bufferedResponse;
+
 class Body {
   #stream;
+  #buffer;
   #used = false;
 
   constructor(value, init) {
@@ -146,14 +149,38 @@ class Body {
       const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
         : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
       if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
-      this.#stream = byteStream(bytesOf(value).slice());
+      const bytes = bytesOf(value).slice();
+      if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
+      else this.#stream = byteStream(bytes);
     }
   }
 
-  get body() { return this.#stream; }
+  get body() {
+    return this.#materialize();
+  }
+
+  #materialize() {
+    if (this.#buffer !== undefined) {
+      this.#stream = byteStream(this.#buffer);
+      this.#buffer = undefined;
+    }
+    return this.#stream;
+  }
+
+  static {
+    bufferedResponse = response => {
+      if (!(#buffer in response) || Object.getPrototypeOf(response) !== Response.prototype
+        || Object.getOwnPropertyDescriptor(response, 'body')
+        || Object.getOwnPropertyDescriptor(Response.prototype, 'body')
+        || Object.getOwnPropertyDescriptor(Body.prototype, 'body')?.get !== bodyGetter
+        || !pristineStreamMethods()) return undefined;
+      return response.#buffer;
+    };
+  }
   get bodyUsed() { return this.#used; }
 
   fork() {
+    this.#materialize();
     if (this.#used || this.#stream?.locked) throw new TypeError('Body already used');
     if (!this.#stream) return null;
     const [current, copy] = this.#stream.tee();
@@ -162,6 +189,7 @@ class Body {
   }
 
   async bytes() {
+    this.#materialize();
     if (!this.#stream) return new Uint8Array();
     if (this.#used) throw new TypeError('Body already used');
     const reader = this.#stream.getReader();
@@ -251,4 +279,15 @@ export class Response extends Body {
   }
 }
 
-export { AbortController, AbortSignal, DOMException, ReadableStream };
+const bodyGetter = Object.getOwnPropertyDescriptor(Body.prototype, 'body').get;
+const defaultGetReader = ReadableStream.prototype.getReader;
+const defaultRead = ReadableStreamDefaultReader.prototype.read;
+const defaultReleaseLock = ReadableStreamDefaultReader.prototype.releaseLock;
+
+function pristineStreamMethods() {
+  return ReadableStream.prototype.getReader === defaultGetReader
+    && ReadableStreamDefaultReader.prototype.read === defaultRead
+    && ReadableStreamDefaultReader.prototype.releaseLock === defaultReleaseLock;
+}
+
+export { AbortController, AbortSignal, DOMException, ReadableStream, bufferedResponse };
