@@ -63,32 +63,37 @@ impl<'a> FileResources<'a> {
     }
 
     pub(super) fn open(&self, args: Value) -> Result<Value, String> {
+        self.open_file(args, |id, remaining| {
+            let files = FileReads::open(self.state, self.deployment).map_err(|failure| failure.code)?;
+            Ok(async move {
+                files.open_file(self.actor, &id, remaining).await.map_err(|failure| match failure {
+                    FileReadError::AuthenticationRequired => "authentication-required",
+                    FileReadError::Limit => LIMIT,
+                    FileReadError::Index | FileReadError::BlobMissing | FileReadError::Store
+                    | FileReadError::Unavailable(_) => UNAVAILABLE,
+                }.into())
+            })
+        })
+    }
+
+    fn open_file<F: Future<Output = Result<Option<OpenFile>, String>>>(
+        &self,
+        args: Value,
+        open: impl FnOnce(String, u64) -> Result<F, String>,
+    ) -> Result<Value, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct OpenArgs {
-            id: String,
-        }
+        struct OpenArgs { id: String }
 
         let mut resources = self.resources.borrow_mut();
         resources.check_storage()?;
         let args: OpenArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
         let handle = resources.reserve_handle()?;
-        let files = FileReads::open(self.state, self.deployment).map_err(|failure| failure.code)?;
         let remaining = RESOURCE_BYTE_LIMIT as u64 - resources.opened_bytes;
-        let Some(file) = self
-            .wait_for_storage(files.open_file(self.actor, &args.id, remaining))?
-            .map_err(|failure| match failure {
-                FileReadError::AuthenticationRequired => "authentication-required",
-                FileReadError::Limit => LIMIT,
-                FileReadError::Index
-                | FileReadError::BlobMissing
-                | FileReadError::Store
-                | FileReadError::Unavailable(_) => UNAVAILABLE,
-            })?
-        else {
-            return Ok(Value::Null);
-        };
-        resources.open_reader(handle, file)
+        match self.wait_for_storage(open(args.id, remaining)?)?? {
+            Some(file) => resources.open_reader(handle, file),
+            None => Ok(Value::Null),
+        }
     }
 
     pub(super) fn begin_save(&self, args: Value) -> Result<Value, String> {
@@ -150,19 +155,9 @@ impl<'a> FileResources<'a> {
         event: &super::intake::IntakeEvent,
         args: Value,
     ) -> Result<Value, String> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct OpenArgs { id: String }
-
-        let mut resources = self.resources.borrow_mut();
-        resources.check_storage()?;
-        let args: OpenArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
-        let handle = resources.reserve_handle()?;
-        let remaining = RESOURCE_BYTE_LIMIT as u64 - resources.opened_bytes;
-        let Some(file) = self.wait_for_storage(self.intake_file(event, &args.id, remaining))?? else {
-            return Ok(Value::Null);
-        };
-        resources.open_reader(handle, file)
+        self.open_file(args, |id, remaining| {
+            Ok(async move { self.intake_file(event, &id, remaining).await })
+        })
     }
 
     async fn intake_file(
