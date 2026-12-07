@@ -95,7 +95,7 @@ async fn resource_metadata(State(state): State<Konae>, headers: HeaderMap) -> Re
         return StatusCode::FORBIDDEN.into_response();
     }
     let origin = origin(&state, &headers);
-    Json(json!({"resource":format!("{origin}/mcp"),"authorization_servers":[origin],"scopes_supported":["read","write","publish","manage_users","export_data"],"bearer_methods_supported":["header"]})).into_response()
+    Json(json!({"resource":format!("{origin}/mcp"),"authorization_servers":[origin],"scopes_supported":crate::guide::SCOPES,"bearer_methods_supported":["header"]})).into_response()
 }
 
 async fn server_metadata(State(state): State<Konae>, headers: HeaderMap) -> Response {
@@ -103,7 +103,7 @@ async fn server_metadata(State(state): State<Konae>, headers: HeaderMap) -> Resp
         return StatusCode::FORBIDDEN.into_response();
     }
     let origin = origin(&state, &headers);
-    Json(json!({"issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),"token_endpoint":format!("{origin}/oauth/token"),"registration_endpoint":format!("{origin}/oauth/register"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"scopes_supported":["read","write","publish","manage_users","export_data"],"authorization_response_iss_parameter_supported":true})).into_response()
+    Json(json!({"issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),"token_endpoint":format!("{origin}/oauth/token"),"registration_endpoint":format!("{origin}/oauth/register"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"scopes_supported":crate::guide::SCOPES,"authorization_response_iss_parameter_supported":true})).into_response()
 }
 
 fn token_lifetime_ms(redirect: &str) -> Result<u64> {
@@ -232,10 +232,7 @@ async fn authorization(
     let loopback = is_loopback(get("redirect_uri"));
     anyhow::ensure!(
         !scopes.is_empty()
-            && scopes.iter().all(|s| {
-                ["read", "write", "publish", "manage_users"].contains(s)
-                    || (loopback && *s == "export_data")
-            }),
+            && scopes.iter().all(|s| crate::guide::SCOPES.contains(s) && (loopback || *s != "export_data")),
         "Invalid scope. Request one or more of read, write, publish and manage_users, separated by spaces. Only a client that redirects to this machine, such as konae login --browser --export-data, may ask for export_data."
     );
     anyhow::ensure!(get("state").len() <= 2048, "State is too large.");

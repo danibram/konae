@@ -1,5 +1,5 @@
 
-use super::mcp::{Owner, OwnerToolAccess};
+use super::mcp::{Owner, OwnerToolAccess, owner_tool};
 use super::runtime::runtime_tools;
 use anyhow::{bail, Result};
 use kernel::modules::{ConfigurationAccess, configuration_access};
@@ -18,8 +18,7 @@ pub(super) const TOPICS: [&str; 10] = [
     "refusals",
 ];
 
-#[cfg(test)]
-const SCOPES: [&str; 5] = ["read", "write", "publish", "manage_users", "export_data"];
+pub(super) const SCOPES: [&str; 5] = ["read", "write", "publish", "manage_users", "export_data"];
 
 pub(super) const READ_BACK: &[(&str, &str)] = &[
     ("project_create", "project_inspect"),
@@ -355,20 +354,16 @@ fn refusals() -> Value {
 }
 
 pub(super) fn session_can(owner: &Owner) -> Value {
-    let holds = |scope: &str| owner.scopes.iter().any(|s| s == scope);
-    json!({
-        "read": holds("read"),
-        "write": holds("write"),
-        "publish": holds("publish"),
-        "manage_users": holds("manage_users"),
-        "export_data": holds("export_data"),
-        "projectBuild": holds("write") || holds("publish"),
-        "projectBuildCancel": holds("write") || holds("publish"),
-        "projectBuildRead": holds("read") || holds("write") || holds("publish"),
-        "projectBuildReview": holds("read") || holds("write") || holds("publish"),
-        "projectDependenciesEdit": holds("write"),
-        "createTokens": owner.session
-    })
+    let scopes = SCOPES.into_iter().map(|scope| (scope, owner.scopes.iter().any(|held| held == scope)));
+    let capabilities = [
+        ("projectBuild", "project_build"),
+        ("projectBuildCancel", "project_build_cancel"),
+        ("projectBuildRead", "project_build_read"),
+        ("projectBuildReview", "project_build_review"),
+        ("projectDependenciesEdit", "project_dependencies_edit"),
+        ("createTokens", "token_create"),
+    ].into_iter().map(|(key, tool)| (key, owner_tool(tool).is_some_and(|(access, _)| access.is_listed_for(owner))));
+    Value::Object(scopes.chain(capabilities).map(|(name, allowed)| (name.to_owned(), json!(allowed))).collect())
 }
 
 fn login_flag(scope: &str) -> Option<&'static str> {
