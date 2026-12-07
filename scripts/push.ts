@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpClient, Transfer } from "../src/mcp/client";
@@ -8,6 +8,7 @@ import { parseSearch, searchIndexObjects, SEARCH_FILE } from "../src/kernel/sear
 import { DATA_FOLDER, SOURCES_FOLDER } from "../src/lib/app-folder";
 import { describeSchemaChange, type SchemaChange } from "../src/deployments/release";
 import { checksumFile, uploadFromFile, writeTarFile } from "./package-files";
+import { withScratchDirectory } from "./build-scratch";
 
 export type FileLimits = { quotaBytes: number; maxFileBytes: number };
 const DEFAULT_LIMITS: FileLimits = { quotaBytes: 20 * 1024 * 1024, maxFileBytes: 2 * 1024 * 1024 };
@@ -213,9 +214,8 @@ export async function pushData(root: string, client: McpClient, project: { id: s
   if (!deployment) throw Error("This project has no Deployment to push to. Publish it first.");
   const actionsOn = deployment.modules?.actions?.on !== false;
   const limits = await fileLimits(client);
-  const scratch = await mkdtemp(path.join(tmpdir(), "konae-push-"));
-  const transfers: Transfer[] = [];
-  try {
+  return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-push-")), async (scratch) => {
+    const transfers: Transfer[] = [];
     const local = await stageData(root, scratch, limits, actionsOn);
     const before = actionsOn ? await remoteRows(client, deployment.id) : undefined;
     const sent = local.components.map((component) => component.name);
@@ -291,7 +291,5 @@ export async function pushData(root: string, client: McpClient, project: { id: s
     }
     if (paused) log("The app was in maintenance before push, so it stays there. Take it out with maintenance_set on false when you are ready.");
     return { backupId: backupId!, deploymentId: deployment.id, leftInMaintenance: paused };
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+  });
 }
