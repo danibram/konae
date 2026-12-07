@@ -722,138 +722,117 @@ fn usage_tools() -> Vec<Value> {
     ]
 }
 
-async fn admin(State(state): State<Konae>, request: Request) -> Response {
+async fn admin(State(state): State<Konae>, request: Request) -> Result<Response, Response> {
     let headers = request.headers().clone();
     if super::security::from_app_origin(&state, &headers).await {
-        return error(StatusCode::FORBIDDEN, "Administration refuses requests from app origins.");
+        return Err(error(StatusCode::FORBIDDEN, "Administration refuses requests from app origins."));
     }
     if !same_origin(&headers) || !valid_host(&state, &headers) {
-        return error(
+        return Err(error(
             StatusCode::FORBIDDEN,
             "Cross-origin or unrecognized-host MCP request rejected.",
-        );
+        ));
     }
     if !super::owners::oauth::valid_owner_host(&state, &headers).await {
-        return error(
+        return Err(error(
             StatusCode::FORBIDDEN,
             "Administration is unavailable on app hosts.",
-        );
+        ));
     }
     let owner = match authenticate_owner(&state, &headers) {
         Ok(Some(owner)) => owner,
-        Ok(None) => return owner_unauthorized(&state, &headers),
-        Err(_) => return unauthorized(&state, &headers),
+        Ok(None) => return Err(owner_unauthorized(&state, &headers)),
+        Err(_) => return Err(unauthorized(&state, &headers)),
     };
     if headers.get("x-konae-owner-id").is_some_and(|expected| expected.as_bytes() != owner.id.as_bytes()) {
-        return error(StatusCode::CONFLICT, "The signed-in owner changed. Reload before continuing.");
+        return Err(error(StatusCode::CONFLICT, "The signed-in owner changed. Reload before continuing."));
     }
     let principal = format!("owner:{}", owner.id);
 
 
 
 
-    let bytes = match read_body_up_to(request, ADMIN_MCP_BODY_BYTES, &admin_body_refused()).await {
-        Ok(bytes) => bytes,
-        Err(response) => return response,
-    };
+    let bytes = read_body_up_to(request, ADMIN_MCP_BODY_BYTES, &admin_body_refused()).await?;
     let call = match parse_call(&bytes) {
         Ok(call) if bytes.len() <= MCP_BODY_BYTES || (call["method"] == "tools/call" && call["params"]["name"] == "transfer_write") => call,
-        Ok(_) => return error(StatusCode::PAYLOAD_TOO_LARGE, MCP_BODY_REFUSED),
-        Err(_) if bytes.len() > MCP_BODY_BYTES => return error(StatusCode::PAYLOAD_TOO_LARGE, MCP_BODY_REFUSED),
-        Err(response) => return response,
+        Ok(_) => return Err(error(StatusCode::PAYLOAD_TOO_LARGE, MCP_BODY_REFUSED)),
+        Err(_) if bytes.len() > MCP_BODY_BYTES => return Err(error(StatusCode::PAYLOAD_TOO_LARGE, MCP_BODY_REFUSED)),
+        Err(response) => return Err(response),
     };
-    let id = call.get("id").cloned().unwrap_or(Value::Null);
-    let method = call["method"].as_str().unwrap();
-    if call.get("id").is_none() {
-        return without_id(method);
+    let (id, name) = match dispatch(&call, env!("CARGO_PKG_VERSION"), OWNER_INITIALIZE_INSTRUCTIONS, || admin_tools(&owner)) {
+        McpDispatch::Tool { id, name } => (id, name),
+        McpDispatch::Reply(response) => return Ok(response),
+    };
+    let tool = owner_tool(name);
+    let Some((_, definition)) = tool.filter(|(access, _)| access.is_listed_for(&owner)) else {
+        let module = call["params"]["arguments"]["module"].as_str();
+        let hint = super::guide::unlisted_tool_hint(name, tool.map(|(access, _)| access), module);
+        return Err(rpc_error(id, -32602, &hint.map_or("Unknown tool or insufficient permission.".to_owned(), |hint| format!("Unknown tool or insufficient permission. {hint}"))));
+    };
+    let mut arguments = tool_arguments(&call, definition)
+        .map_err(|error| rpc_error(id.clone(), -32602, &error.to_string()))?;
+    let execution_headers = [
+        "x-konae-execution-project",
+        "x-konae-execution-conversation",
+        "x-konae-execution-id",
+        "x-konae-execution-generation",
+        "x-konae-execution-call",
+    ];
+    let any_execution = execution_headers
+        .iter()
+        .any(|name| headers.contains_key(*name));
+    if any_execution && matches!(name, "ftps_device_create" | "ftps_device_rotate") {
+        return Err(rpc_error(id, -32000, "Issue FTPS device passwords from Integrations or a direct owner MCP client."));
     }
-    let result = match method {
-        "initialize" => Ok(initialize(env!("CARGO_PKG_VERSION"), OWNER_INITIALIZE_INSTRUCTIONS)),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools":admin_tools(&owner)})),
-        "tools/call" => {
-            let Some(name) = call["params"]["name"].as_str() else {
-                return rpc_error(id, -32602, "Tool name is required.");
-            };
-            let tool = owner_tool(name);
-            let Some((_, definition)) = tool.filter(|(access, _)| access.is_listed_for(&owner)) else {
-                let module = call["params"]["arguments"]["module"].as_str();
-                let hint = super::guide::unlisted_tool_hint(name, tool.map(|(access, _)| access), module);
-                return rpc_error(id, -32602, &hint.map_or("Unknown tool or insufficient permission.".to_owned(), |hint| format!("Unknown tool or insufficient permission. {hint}")));
-            };
-            let mut arguments = match tool_arguments(&call, definition) {
-                Ok(arguments) => arguments,
-                Err(error) => return rpc_error(id, -32602, &error.to_string()),
-            };
-            let execution_headers = [
-                "x-konae-execution-project",
-                "x-konae-execution-conversation",
-                "x-konae-execution-id",
-                "x-konae-execution-generation",
-                "x-konae-execution-call",
-            ];
-            let any_execution = execution_headers
-                .iter()
-                .any(|name| headers.contains_key(*name));
-            if any_execution && matches!(name, "ftps_device_create" | "ftps_device_rotate") {
-                return rpc_error(id, -32000, "Issue FTPS device passwords from Integrations or a direct owner MCP client.");
-            }
-            let execution = if any_execution {
-                let get = |name: &str| {
-                    headers.get(name).and_then(|value| value.to_str().ok())
-                };
-                let (Some(project), Some(conversation), Some(executor), Some(generation), Some(call_id)) = (
-                    get(execution_headers[0]), get(execution_headers[1]), get(execution_headers[2]),
-                    get(execution_headers[3]), get(execution_headers[4]),
-                ) else { return rpc_error(id, -32602, "Incomplete agent execution identity."); };
-                let generation = match generation.parse::<i64>() {
-                    Ok(value) => value,
-                    Err(_) => return rpc_error(id, -32602, "Invalid agent execution generation."),
-                };
-                if name == "transfer_begin" {
-                    arguments["agentBuildConversation"] = json!(conversation);
-                }
-                let requested = AgentExecution {
-                    project, conversation, executor, generation, call_id,
-                    observes: get("x-konae-execution-observes"),
-                };
-                match requested.admit(&state, &owner.id, name, &arguments).await {
-                    Ok(admitted) => Some(admitted),
-                    Err(message) => return rpc_error(id, -32000, &message),
-                }
-            } else {
-                None
-            };
-            let (mut result, transfer) = if name.starts_with("transfer_") {
-                owner_transfer(&state, &owner, &principal, name, &arguments).await
-            } else {
-                let result = match admin_guard(&state, name, &arguments).await {
-                    Ok(()) => admin_call(&state, &owner, &principal, name, arguments.clone()).await,
-                    Err(error) => Err(error),
-                };
-                (result, None)
-            };
-            if let Some(admitted) = execution {
-                let definitive_refusal = result.as_ref().err().is_some_and(|error| {
-                    if matches!(name, "project_build" | "project_dependencies_edit" | "project_build_cancel") {
-                        // These operations return success directly from their single catalog transaction.
-                        // Leave a storage error pending so the client can reconcile it by job or request ID.
-                        return !error.is::<rusqlite::Error>();
-                    }
-                    let message = format!("{error:#}");
-                    message.contains("Permission denied") || message.contains("Sources changed since revision")
-                });
-                let observed = result.as_ref().is_ok_and(|value| name != "release_read" || value["receipt"].is_object());
-                if let Err(message) = admitted.finish(&state, observed, definitive_refusal) {
-                    result = Err(anyhow::anyhow!(message));
-                }
-            }
-            audit::tool_call(&state, &principal, name, &arguments, transfer.as_ref(), &result);
-            Ok(tool_result(result))
+    let execution = if any_execution {
+        let get = |name: &str| kernel::server::header_text(&headers, name);
+        let [Some(project), Some(conversation), Some(executor), Some(generation), Some(call_id)] =
+            execution_headers.map(get)
+        else {
+            return Err(rpc_error(id, -32602, "Incomplete agent execution identity."));
+        };
+        let generation = generation.parse::<i64>()
+            .map_err(|_| rpc_error(id.clone(), -32602, "Invalid agent execution generation."))?;
+        if name == "transfer_begin" {
+            arguments["agentBuildConversation"] = json!(conversation);
         }
-        _ => return rpc_error(id, -32601, "Method not found."),
+        let requested = AgentExecution {
+            project, conversation, executor, generation, call_id,
+            observes: get("x-konae-execution-observes"),
+        };
+        match requested.admit(&state, &owner.id, name, &arguments).await {
+            Ok(admitted) => Some(admitted),
+            Err(message) => return Err(rpc_error(id, -32000, &message)),
+        }
+    } else {
+        None
     };
-    answer(id, result)
+    let (mut result, transfer) = if name.starts_with("transfer_") {
+        owner_transfer(&state, &owner, &principal, name, &arguments).await
+    } else {
+        let result = match admin_guard(&state, name, &arguments).await {
+            Ok(()) => admin_call(&state, &owner, &principal, name, arguments.clone()).await,
+            Err(error) => Err(error),
+        };
+        (result, None)
+    };
+    if let Some(admitted) = execution {
+        let definitive_refusal = result.as_ref().err().is_some_and(|error| {
+            if matches!(name, "project_build" | "project_dependencies_edit" | "project_build_cancel") {
+                // These operations return success directly from their single catalog transaction.
+                // Leave a storage error pending so the client can reconcile it by job or request ID.
+                return !error.is::<rusqlite::Error>();
+            }
+            let message = format!("{error:#}");
+            message.contains("Permission denied") || message.contains("Sources changed since revision")
+        });
+        let observed = result.as_ref().is_ok_and(|value| name != "release_read" || value["receipt"].is_object());
+        if let Err(message) = admitted.finish(&state, observed, definitive_refusal) {
+            result = Err(anyhow::anyhow!(message));
+        }
+    }
+    audit::tool_call(&state, &principal, name, &arguments, transfer.as_ref(), &result);
+    Ok(answer(id, Ok(tool_result(result))))
 }
 
 async fn owner_transfer(
