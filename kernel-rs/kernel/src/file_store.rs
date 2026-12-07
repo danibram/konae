@@ -679,30 +679,29 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
 
 pub const KERNEL_LOCK_FILE: &str = "kernel.lock";
 
-fn lock_file(data_root: &Path) -> Result<std::fs::File> {
+fn lock_kernel_file(data_root: &Path, blocked: impl FnOnce() -> String) -> Result<std::fs::File> {
     std::fs::create_dir_all(data_root)?;
     let path = data_root.join(KERNEL_LOCK_FILE);
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(&path)
-        .with_context(|| format!("Could not open {}.", path.display()))
+        .with_context(|| format!("Could not open {}.", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => bail!(blocked()),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 pub fn hold_kernel_lock(data_root: &Path) -> Result<std::fs::File> {
-    let file = lock_file(data_root)?;
-    match file.try_lock() {
-        Ok(()) => {
-            crate::copies::check_activation(data_root)?;
-            Ok(file)
-        },
-        Err(std::fs::TryLockError::WouldBlock) => bail!(
-            "Another Kernel or a files command is using {}. Stop it before starting this Kernel.",
-            data_root.display()
-        ),
-        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
-    }
+    let file = lock_kernel_file(data_root, || format!(
+        "Another Kernel or a files command is using {}. Stop it before starting this Kernel.",
+        data_root.display(),
+    ))?;
+    crate::copies::check_activation(data_root)?;
+    Ok(file)
 }
 
 pub fn external_operation(root: &Path) -> Result<std::fs::File> {
@@ -719,19 +718,13 @@ pub struct StoppedVolume {
 }
 
 pub fn hold_while_stopped(data_root: &Path, command: &str) -> Result<StoppedVolume> {
-    let file = lock_file(data_root)?;
-    match file.try_lock() {
-        Ok(()) => {
-            let volume = std::fs::File::open(data_root)?;
-            volume.try_lock().with_context(|| format!("An operator command is using the volume. Retry {command} after it exits."))?;
-            Ok(StoppedVolume { _kernel: file, _volume: volume })
-        }
-        Err(std::fs::TryLockError::WouldBlock) => bail!(
-            "A Kernel is running on {}. Stop it before {command}, so no upload lands while the command reads the files.",
-            data_root.display()
-        ),
-        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
-    }
+    let file = lock_kernel_file(data_root, || format!(
+        "A Kernel is running on {}. Stop it before {command}, so no upload lands while the command reads the files.",
+        data_root.display(),
+    ))?;
+    let volume = std::fs::File::open(data_root)?;
+    volume.try_lock().with_context(|| format!("An operator command is using the volume. Retry {command} after it exits."))?;
+    Ok(StoppedVolume { _kernel: file, _volume: volume })
 }
 
 fn migrate_usage() -> String {
