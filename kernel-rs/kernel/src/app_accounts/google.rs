@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use axum::extract::Query;
+use axum::{extract::Query, http::Method};
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
@@ -193,28 +193,7 @@ fn browser_cookie(state: &AppState, deployment: &Deployment, headers: &HeaderMap
 
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(START_PATH, get(start_get).post(start_post)).route(CALLBACK_PATH, get(callback))
-}
-
-async fn start_get(State(state): State<AppState>, request: Request) -> Response {
-    if state.execution_mode.is_test() { return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."); }
-    let headers = request.headers().clone();
-    let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0);
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    match begin(&state, &deployment, &headers, peer, IdentityIntent::SignIn).await {
-        Ok((location, cookie)) => {
-            let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response();
-            response.headers_mut().insert(header::SET_COOKIE, cookie);
-            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-        }
-        Err((status, message)) => login_link_page(status, &message),
-    }
+    Router::new().route(START_PATH, get(start).post(start)).route(CALLBACK_PATH, get(callback))
 }
 
 #[derive(Deserialize)]
@@ -222,35 +201,45 @@ struct InvitationStart {
     invitation: String,
 }
 
-async fn start_post(State(state): State<AppState>, request: Request) -> Response {
+async fn start(State(state): State<AppState>, request: Request) -> Response {
     if state.execution_mode.is_test() { return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."); }
+    let accepting_invite = request.method() == Method::POST;
     let headers = request.headers().clone();
-    if !same_origin(&headers) {
+    if accepting_invite && !same_origin(&headers) {
         return error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected.");
     }
     let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0);
     let Some(deployment) = deployment_for(&state, &headers).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
+        let message = if accepting_invite { "Deployment not found." } else { "Konae deployment not found." };
+        return error(StatusCode::NOT_FOUND, message);
     };
     if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in") {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
-    let Ok(bytes) = axum::body::to_bytes(request.into_body(), 4096).await else {
-        return error(StatusCode::BAD_REQUEST, "Authentication request is too large.");
+    let intent = if accepting_invite {
+        let Ok(bytes) = axum::body::to_bytes(request.into_body(), 4096).await else {
+            return error(StatusCode::BAD_REQUEST, "Authentication request is too large.");
+        };
+        let Ok(input) = serde_json::from_slice::<InvitationStart>(&bytes) else {
+            return error(StatusCode::BAD_REQUEST, "Send the invitation token.");
+        };
+        IdentityIntent::Invitation { token_hash: auth::hash_token(&input.invitation) }
+    } else {
+        IdentityIntent::SignIn
     };
-    let Ok(input) = serde_json::from_slice::<InvitationStart>(&bytes) else {
-        return error(StatusCode::BAD_REQUEST, "Send the invitation token.");
+    let (location, cookie) = match begin(&state, &deployment, &headers, peer, intent).await {
+        Ok(started) => started,
+        Err((status, message)) if accepting_invite => return error(status, &message),
+        Err((status, message)) => return login_link_page(status, &message),
     };
-    let intent = IdentityIntent::Invitation { token_hash: auth::hash_token(&input.invitation) };
-    match begin(&state, &deployment, &headers, peer, intent).await {
-        Ok((location, cookie)) => {
-            let mut response = Json(json!({"result": {"location": location}})).into_response();
-            response.headers_mut().insert(header::SET_COOKIE, cookie);
-            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-        }
-        Err((status, message)) => error(status, &message),
-    }
+    let mut response = if accepting_invite {
+        Json(json!({"result": {"location": location}})).into_response()
+    } else {
+        (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
+    };
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn begin(
@@ -715,7 +704,7 @@ mod tests {
         /// authorization URL's query.
         async fn start(&self, host: &str) -> (String, HashMap<String, String>) {
             let request = Request::builder().uri(START_PATH).header(header::HOST, host).body(Body::empty()).unwrap();
-            let response = start_get(State(self.state.clone()), request).await;
+            let response = start(State(self.state.clone()), request).await;
             assert_eq!(response.status(), StatusCode::SEE_OTHER, "{}", text(response).await);
             let url = url::Url::parse(&location(&response)).unwrap();
             assert!(url.as_str().starts_with(&format!("{}/authorize?", self.base)));
@@ -809,7 +798,7 @@ mod tests {
         let shown = redirect_uris(&fixture.state, &app);
         assert_eq!(shown[1], format!("http://practice.example.com:8790{CALLBACK_PATH}"));
         let request = Request::builder().uri(START_PATH).header(header::HOST, "practice.localhost:9999").body(Body::empty()).unwrap();
-        let refused = start_get(State(fixture.state.clone()), request).await;
+        let refused = start(State(fixture.state.clone()), request).await;
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
         assert!(text(refused).await.contains(&escape(FAILED)));
     }
@@ -1028,7 +1017,7 @@ mod tests {
             .header(header::HOST, APP)
             .body(Body::from(json!({"invitation": token}).to_string()))
             .unwrap();
-        let started = start_post(State(fixture.state.clone()), request).await;
+        let started = start(State(fixture.state.clone()), request).await;
         assert_eq!(started.status(), StatusCode::OK);
         let cookie = set_cookies(&started).into_iter().next().unwrap();
         let body: Value = serde_json::from_str(&text(started).await).unwrap();
@@ -1131,7 +1120,7 @@ mod tests {
         let fixture = fixture(SignupMode::Open).await;
         let start = |state: AppState| async move {
             let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-            start_get(State(state), request).await
+            start(State(state), request).await
         };
         for item in fixture.state.deployments.write().await.values_mut() {
             item.sign_in_methods = vec![SignInMethod::Password];
@@ -1156,7 +1145,7 @@ mod tests {
         let app = fixture.deployment(APP).await;
         assert!(!offered(&fixture.state, &app));
         let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-        assert_eq!(start_get(State(fixture.state.clone()), request).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(start(State(fixture.state.clone()), request).await.status(), StatusCode::FORBIDDEN);
         let response = super::callback(State(fixture.state.clone()), headers(APP, None), Query(CallbackQuery {
             code: Some("code".into()), state: Some("state".into()), error: None,
         })).await;
