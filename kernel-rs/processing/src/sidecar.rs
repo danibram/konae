@@ -28,7 +28,7 @@ use tokio_util::io::{ReaderStream, StreamReader};
 use crate::{
     Adapter, Operation, ProcessingError as Error, ProcessingFuture,
     ocr::{
-        LocalOcr, MAX_SCAN_DURATION, MAX_TEXT_BYTES, Scan, ScanInput, scan_deadline,
+        LocalOcr, MAX_SCAN_DURATION, MAX_TEXT_BYTES, Scan, ScanInput, bounded_scan,
         supports_language,
     },
 };
@@ -159,12 +159,7 @@ impl Adapter<Scan> for UnixOcr {
     }
 
     fn execute(&self, input: ScanInput, deadline: Instant) -> ProcessingFuture<'_, String> {
-        Box::pin(async move {
-            let deadline = scan_deadline(deadline);
-            timeout_at(deadline, self.scan(input, deadline))
-                .await
-                .map_err(|_| Error::Deadline)?
-        })
+        bounded_scan(deadline, |deadline| self.scan(input, deadline))
     }
 }
 

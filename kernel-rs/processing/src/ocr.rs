@@ -1,4 +1,5 @@
 use std::{
+    future::Future,
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
@@ -26,8 +27,17 @@ const PDF_TEXT: (&str, &str) = ("KONAE_OCR_PDFTOTEXT_BIN", "pdftotext");
 const PDF_IMAGE: (&str, &str) = ("KONAE_OCR_PDFTOPPM_BIN", "pdftoppm");
 const TESSERACT: (&str, &str) = ("KONAE_OCR_TESSERACT_BIN", "tesseract");
 
-pub(crate) fn scan_deadline(deadline: Instant) -> Instant {
-    deadline.min(Instant::now() + MAX_SCAN_DURATION)
+pub(crate) fn bounded_scan<'a, F>(
+    deadline: Instant,
+    scan: impl FnOnce(Instant) -> F + Send + 'a,
+) -> ProcessingFuture<'a, String>
+where
+    F: Future<Output = Result<String, Error>> + Send + 'a,
+{
+    Box::pin(async move {
+        let deadline = deadline.min(Instant::now() + MAX_SCAN_DURATION);
+        timeout_at(deadline, scan(deadline)).await.map_err(|_| Error::Deadline)?
+    })
 }
 
 pub fn default_language() -> String {
@@ -148,12 +158,7 @@ impl LocalOcr {
 
 impl Adapter<Scan> for LocalOcr {
     fn execute(&self, input: ScanInput, deadline: Instant) -> ProcessingFuture<'_, String> {
-        Box::pin(async move {
-            let deadline = scan_deadline(deadline);
-            timeout_at(deadline, self.scan(input, deadline))
-                .await
-                .map_err(|_| Error::Deadline)?
-        })
+        bounded_scan(deadline, |deadline| self.scan(input, deadline))
     }
 }
 

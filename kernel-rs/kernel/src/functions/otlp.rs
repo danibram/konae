@@ -274,30 +274,10 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
         }
-        if queue.is_empty() {
-            if !open {
-                break;
-            }
-            tokio::select! {
-                biased;
-                _ = config.shutdown_notify.notified(), if config.shutdown_requested.load(Ordering::Acquire) => {
-                    rx.close();
-                    open = false;
-                    shutdown_deadline = *config.shutdown_deadline.lock().unwrap_or_else(|error| error.into_inner());
-                    while let Ok(trace) = rx.try_recv() {
-                        add_trace(&mut queue, trace, &config).await;
-                    }
-                }
-                message = rx.recv() => match message {
-                    Some(trace) => add_trace(&mut queue, trace, &config).await,
-                    None => open = false,
-                },
-            }
-            if queue.is_empty() && !open {
-                break;
-            }
+        if queue.is_empty() && !open {
+            break;
         }
-        let deadline = tokio::time::Instant::now() + BATCH_WAIT;
+        let mut batch_deadline = (!queue.is_empty()).then(|| tokio::time::Instant::now() + BATCH_WAIT);
         while open && queue.len() < BATCH_SPANS {
             tokio::select! {
                 biased;
@@ -310,16 +290,25 @@ async fn worker(config: WorkerConfig, mut rx: mpsc::Receiver<QueuedTrace>) {
                     }
                 },
                 message = rx.recv() => match message {
-                    Some(trace) => add_trace(&mut queue, trace, &config).await,
+                    Some(trace) => {
+                        add_trace(&mut queue, trace, &config).await;
+                        batch_deadline.get_or_insert_with(|| tokio::time::Instant::now() + BATCH_WAIT);
+                    }
                     None => {
                         open = false;
-                        shutdown_deadline = Some(
-                            (*config.shutdown_deadline.lock().unwrap_or_else(|error| error.into_inner()))
-                                .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(1)),
-                        );
+                        if batch_deadline.is_some() {
+                            shutdown_deadline = Some(
+                                (*config.shutdown_deadline.lock().unwrap_or_else(|error| error.into_inner()))
+                                    .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(1)),
+                            );
+                        }
                     },
                 },
-                _ = tokio::time::sleep_until(deadline) => break,
+                _ = async {
+                    if let Some(deadline) = batch_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    }
+                }, if batch_deadline.is_some() => break,
             }
         }
         if queue.is_empty() {
