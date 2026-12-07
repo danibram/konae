@@ -422,15 +422,10 @@ pub async fn read_body<T: serde::de::DeserializeOwned>(
 }
 
 pub fn link_sent() -> Response {
-    let mut response = (
+    crate::security::no_store((
         StatusCode::ACCEPTED,
         Json(json!({"result": {"status": "link-sent", "message": LINK_SENT}})),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    ))
 }
 
 pub fn app_session_cookie(cookie_name: &str, session: &AuthSession) -> HeaderValue {
@@ -448,10 +443,7 @@ pub fn app_session_response(cookie_name: &str, session: AuthSession) -> Response
     let mut response =
         Json(json!({"result": {"user": session.user, "expiresAt": session.expires_at}})).into_response();
     response.headers_mut().insert(header::SET_COOKIE, cookie);
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    crate::security::no_store(response)
 }
 
 pub async fn runtime_tool(

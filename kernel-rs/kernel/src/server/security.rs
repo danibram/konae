@@ -26,6 +26,12 @@ impl PublicationHeaders {
     }
 }
 
+pub fn no_store(response: impl IntoResponse) -> Response {
+    let mut response = response.into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 pub fn app_policy(script_hashes: &[String], connects: &[String]) -> String {
     let script = same_origin_sources(script_hashes);
     let connect = same_origin_sources(connects);

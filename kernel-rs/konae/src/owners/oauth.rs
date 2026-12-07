@@ -543,14 +543,11 @@ async fn token(
             json!({"access_token":token,"token_type":"Bearer","expires_in":lifetime / 1000,"scope":scopes.join(" ")}),
         )
     }).await;
-    let mut response = match result {
+    let response = match result {
         Ok(v) => Json(v).into_response(),
         Err(e) => oauth_error("invalid_grant", &e.to_string()),
     };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    kernel::security::no_store(response)
 }
 
 fn oauth_error(kind: &str, description: &str) -> Response {
