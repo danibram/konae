@@ -4,7 +4,7 @@ use crate::transfers::{ADMIN_CHUNK, CHUNK, MAX_TRANSFER, download_body, transfer
 use rusqlite::params;
 
 pub use super::mcp_protocol::{
-    MCP_BODY_BYTES, MCP_BODY_REFUSED, VERSION, answer, parse_call, read_body_up_to, read_call,
+    MCP_BODY_BYTES, MCP_BODY_REFUSED, McpDispatch, VERSION, answer, dispatch, parse_call, read_body_up_to, read_call,
     read_call_up_to, rpc_error, tool, tool_error, tool_result, validate_arguments, without_id, initialize, tool_arguments,
 };
 
@@ -239,30 +239,27 @@ async fn receive_direct_upload(
 }
 
 pub async fn runtime(State(state): State<AppState>, request: Request) -> Response {
+    runtime_reply(state, request).await.into_response()
+}
+
+async fn runtime_reply(state: AppState, request: Request) -> Result<Response, Response> {
     let deferred = request.extensions().get::<super::http::RuntimeAppCheck>().cloned();
     let headers = request.headers().clone();
     let peer = crate::request_peer(&request);
-    let RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard } = match runtime_caller(&state, &headers, peer).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
+    let RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard } = runtime_caller(&state, &headers, peer).await?;
     let actor = credential.actor();
     let anonymous = actor.is_none();
     let account_only = anonymous && is_private(&deployment);
     let fixed_file_access = files::app_user_files(&deployment);
     let app = deployment.id.clone();
-    let call = match read_call(request).await {
-        Ok(call) => call,
-        Err(response) => return response,
-    };
-    let id = call.get("id").cloned().unwrap_or(Value::Null);
+    let call = read_call(request).await?;
     let method = call["method"].as_str().unwrap();
     let deferred_app = deferred.as_ref().map(|check| check.0.as_str());
     if let Some(app_id) = deferred_app
         && !(method == "tools/call" && call["params"]["name"] == "actions_invoke")
         && let Err(failure) = state.app_recovery.verify_available(app_id).await
     {
-        return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string());
+        return Err(error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()));
     }
     if account_only
         && !(["initialize", "ping"].contains(&method)
@@ -270,107 +267,91 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
             || (method == "tools/call"
                 && call["params"]["name"].as_str().is_some_and(|name| tools.iter().any(|t| t["name"] == name))))
     {
-        return app_unauthorized(&state, &headers);
+        return Err(app_unauthorized(&state, &headers));
     }
-    if call.get("id").is_none() {
-        return without_id(method);
-    }
-    let mut clear_cookie = false;
     let mut read_response = false;
     let mut session_cookie: Option<HeaderValue> = None;
-    let result = match method {
-        "initialize" => Ok(initialize(env!("CARGO_PKG_VERSION"), INSTRUCTIONS)),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools":tools})),
-        "tools/call" => {
-            let Some(name) = call["params"]["name"].as_str() else {
-                return rpc_error(id, -32602, "Tool name is required.");
-            };
-            let Some(definition) = tools.iter().find(|t| t["name"] == name) else {
-                if runtime_tools().iter().any(|t| t["name"] == name) {
-                    return Json(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"authentication-required"}],"isError":true}})).into_response();
-                }
-                return rpc_error(id, -32602, "Unknown tool or insufficient permission.");
-            };
-            let arguments = match tool_arguments(&call, definition) {
-                Ok(arguments) => arguments,
-                Err(error) => return rpc_error(id, -32602, &error.to_string()),
-            };
-            let published_action_tool = name.contains('.') && app_tools.iter().any(|tool| tool["name"] == name);
-            if name == "actions_invoke" || published_action_tool {
-                let limited = state.guards.check_action(&app, actor.map(|user| user.user_id.as_str()), || {
-                    state.guards.client_ip(peer, &headers)
-                });
-                if let Err(wait) = limited {
-                    return rate_limited_tool(&id, wait);
-                }
-            }
-            let result = if name == "transfer_read" && anonymous && fixed_file_access {
-                Err(anyhow::anyhow!("File not found."))
-            } else if name.starts_with("transfer_") {
-                transfer_call(&state, &principal, name, &arguments, true).await
-            } else if name == "ftps_upload_create" || name == "ftps_upload_status" {
-                match actor {
-                    Some(actor) if name == "ftps_upload_create" => {
-                        crate::ftps::issue_member_upload(
-                            &state,
-                            &deployment,
-                            &actor.user_id,
-                            arguments["destination"].as_str().unwrap_or_default(),
-                        )
-                        .await
-                    }
-                    Some(actor) => {
-                        crate::ftps::member_upload_status(
-                            &state,
-                            &deployment,
-                            &actor.user_id,
-                            arguments["uploadId"].as_str().unwrap_or_default(),
-                        )
-                        .await
-                    }
-                    None => Err(anyhow::anyhow!("authentication-required")),
-                }
-            } else if account_tools().iter().any(|t| t["name"] == name) {
-                let client = state.guards.client_ip(peer, &headers);
-                match crate::accounts::runtime_tool(&state, &headers, client, name, &arguments).await {
-                    Ok((value, cookie)) => {
-                        session_cookie = cookie;
-                        Ok(value)
-                    }
-                    Err(e) => Err(e),
-                }
-            } else if name == "actions_invoke" {
-                let response = crate::actions::invoke_action_pinned(
-                    state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::Sdk(actor.cloned()),
-                    arguments["name"].as_str().unwrap().to_owned(), headers.clone(),
-                    arguments.get("input").cloned().unwrap_or(json!({})), deferred_app,
-                ).await;
-                let (result, read) = runtime_action_result(response);
-                read_response = read;
-                result
-            } else if published_action_tool {
-                match actor.cloned() {
-                    Some(actor) => runtime_action_result(crate::actions::invoke_action_pinned(
-                        state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::AppMcp(actor),
-                        name.to_owned(), headers.clone(), arguments.clone(), None,
-                    ).await).0,
-                    None => Err(anyhow::anyhow!("authentication-required")),
-                }
-            } else {
-                runtime_call(&state, &headers, &principal, Some(&app), name, arguments.clone()).await
-            };
-            if let Some(limits::Busy(wait)) = result.as_ref().err().and_then(|e| e.downcast_ref::<limits::Busy>()) {
-                return rate_limited_tool(&id, *wait);
-            }
-            if name == "auth_logout" && result.is_ok() {
-                clear_cookie = true;
-            }
-            Ok(tool_result(result))
-        }
-        _ => return rpc_error(id, -32601, "Method not found."),
+    let (id, name) = match dispatch(&call, env!("CARGO_PKG_VERSION"), INSTRUCTIONS, || &tools) {
+        McpDispatch::Tool { id, name } => (id, name),
+        McpDispatch::Reply(response) => return Ok(response),
     };
-    let mut response = answer(id, result);
+    let Some(definition) = tools.iter().find(|t| t["name"] == name) else {
+        if runtime_tools().iter().any(|t| t["name"] == name) {
+            return Err(Json(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"authentication-required"}],"isError":true}})).into_response());
+        }
+        return Err(rpc_error(id, -32602, "Unknown tool or insufficient permission."));
+    };
+    let arguments = tool_arguments(&call, definition)
+        .map_err(|error| rpc_error(id.clone(), -32602, &error.to_string()))?;
+    let published_action_tool = name.contains('.') && app_tools.iter().any(|tool| tool["name"] == name);
+    if name == "actions_invoke" || published_action_tool {
+        let limited = state.guards.check_action(&app, actor.map(|user| user.user_id.as_str()), || {
+            state.guards.client_ip(peer, &headers)
+        });
+        if let Err(wait) = limited {
+            return Err(rate_limited_tool(&id, wait));
+        }
+    }
+    let result = if name == "transfer_read" && anonymous && fixed_file_access {
+        Err(anyhow::anyhow!("File not found."))
+    } else if name.starts_with("transfer_") {
+        transfer_call(&state, &principal, name, &arguments, true).await
+    } else if name == "ftps_upload_create" || name == "ftps_upload_status" {
+        match actor {
+            Some(actor) if name == "ftps_upload_create" => {
+                crate::ftps::issue_member_upload(
+                    &state,
+                    &deployment,
+                    &actor.user_id,
+                    arguments["destination"].as_str().unwrap_or_default(),
+                )
+                .await
+            }
+            Some(actor) => {
+                crate::ftps::member_upload_status(
+                    &state,
+                    &deployment,
+                    &actor.user_id,
+                    arguments["uploadId"].as_str().unwrap_or_default(),
+                )
+                .await
+            }
+            None => Err(anyhow::anyhow!("authentication-required")),
+        }
+    } else if account_tools().iter().any(|t| t["name"] == name) {
+        let client = state.guards.client_ip(peer, &headers);
+        match crate::accounts::runtime_tool(&state, &headers, client, name, &arguments).await {
+            Ok((value, cookie)) => {
+                session_cookie = cookie;
+                Ok(value)
+            }
+            Err(e) => Err(e),
+        }
+    } else if name == "actions_invoke" {
+        let response = crate::actions::invoke_action_pinned(
+            state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::Sdk(actor.cloned()),
+            arguments["name"].as_str().unwrap().to_owned(), headers.clone(),
+            arguments.get("input").cloned().unwrap_or(json!({})), deferred_app,
+        ).await;
+        let (result, read) = runtime_action_result(response);
+        read_response = read;
+        result
+    } else if published_action_tool {
+        match actor.cloned() {
+            Some(actor) => runtime_action_result(crate::actions::invoke_action_pinned(
+                state.clone(), deployment.clone(), crate::actions::RuntimeActionActor::AppMcp(actor),
+                name.to_owned(), headers.clone(), arguments.clone(), None,
+            ).await).0,
+            None => Err(anyhow::anyhow!("authentication-required")),
+        }
+    } else {
+        runtime_call(&state, &headers, &principal, Some(&app), name, arguments.clone()).await
+    };
+    if let Some(limits::Busy(wait)) = result.as_ref().err().and_then(|e| e.downcast_ref::<limits::Busy>()) {
+        return Err(rate_limited_tool(&id, *wait));
+    }
+    let clear_cookie = name == "auth_logout" && result.is_ok();
+    let mut response = answer(id, Ok(tool_result(result)));
     if read_response {
         response.extensions_mut().insert(super::http::DatabaseReadResponse);
     }
@@ -382,7 +363,7 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
     if let Some(cookie) = session_cookie {
         response.headers_mut().insert(header::SET_COOKIE, cookie);
     }
-    response
+    Ok(response)
 }
 
 fn rate_limited_tool(id: &Value, wait: std::time::Duration) -> Response {
