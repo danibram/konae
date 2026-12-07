@@ -268,7 +268,11 @@ pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
     }
     let db = crate::app_recovery::open_database(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
         .with_context(|| format!("Could not read document references from {}.", database.display()))?;
-    if !table_exists(&db)? {
+    blob_references_from_view(&db)
+}
+
+pub(crate) fn blob_references_from_view(db: &Connection) -> Result<Vec<(String, u64)>> {
+    if !table_exists(db)? {
         return Ok(Vec::new());
     }
     let mut stmt = db.prepare("SELECT pdf_blob,pdf_size FROM __konae_documents WHERE state='ready' AND pdf_blob IS NOT NULL ORDER BY pdf_blob")?;

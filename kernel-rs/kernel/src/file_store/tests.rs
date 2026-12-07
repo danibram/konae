@@ -9,11 +9,23 @@ pub struct FakeS3Request {
 }
 
 #[derive(Clone, Default)]
-pub struct FakeS3Metrics(Arc<std::sync::Mutex<Vec<FakeS3Request>>>);
+pub struct FakeS3Metrics {
+    requests: Arc<std::sync::Mutex<Vec<FakeS3Request>>>,
+    head_delay: Arc<std::sync::Mutex<std::time::Duration>>,
+    delayed_head_started: Arc<tokio::sync::Notify>,
+}
 
 impl FakeS3Metrics {
     pub fn snapshot(&self) -> Vec<FakeS3Request> {
-        self.0.lock().unwrap().clone()
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn delay_durable_head_reads(&self, delay: std::time::Duration) {
+        *self.head_delay.lock().unwrap() = delay;
+    }
+
+    pub async fn wait_for_delayed_head(&self) {
+        self.delayed_head_started.notified().await;
     }
 }
 
@@ -164,15 +176,22 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
     async fn put(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>, headers: HeaderMap, body: Bytes) -> Response {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
         let full_key = format!("{bucket}/{key}");
-        metrics.0.lock().unwrap().push(FakeS3Request { method: "PUT", key: full_key.clone(), request_bytes: body.len() as u64, response_bytes: 0 });
+        metrics.requests.lock().unwrap().push(FakeS3Request { method: "PUT", key: full_key.clone(), request_bytes: body.len() as u64, response_bytes: 0 });
         let owned = headers.get("x-amz-meta-konae-owner").is_some_and(|value| value == "files-v1");
         objects.lock().unwrap().insert(full_key, (body.to_vec(), now, owned));
         (StatusCode::OK, [(header::ETAG, "\"fake\"")]).into_response()
     }
     async fn read(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>, headers: HeaderMap) -> Response {
         let full_key = format!("{bucket}/{key}");
+        if key.starts_with("sqlite-wal/v1/") && key.ends_with("/head") {
+            let delay = *metrics.head_delay.lock().unwrap();
+            if !delay.is_zero() {
+                metrics.delayed_head_started.notify_one();
+                tokio::time::sleep(delay).await;
+            }
+        }
         let Some((bytes, _, _)) = objects.lock().unwrap().get(&full_key).cloned() else {
-            metrics.0.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: 0 });
+            metrics.requests.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: 0 });
             return missing();
         };
         let range = headers.get(header::RANGE).and_then(|value| value.to_str().ok()).and_then(|value| {
@@ -184,22 +203,22 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
                 let end = end.min(bytes.len() - 1);
                 let part = bytes[start..=end].to_vec();
                 let content_range = format!("bytes {start}-{end}/{}", bytes.len());
-                metrics.0.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: part.len() as u64 });
+                metrics.requests.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: part.len() as u64 });
                 (StatusCode::PARTIAL_CONTENT, [(header::CONTENT_RANGE, content_range)], part).into_response()
             }
             None => {
-                metrics.0.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: bytes.len() as u64 });
-                (StatusCode::OK, bytes).into_response()
+                metrics.requests.lock().unwrap().push(FakeS3Request { method: "GET", key: full_key, request_bytes: 0, response_bytes: bytes.len() as u64 });
+                (StatusCode::OK, [(header::ETAG, "\"fake\"")], bytes).into_response()
             }
         }
     }
     async fn head(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>) -> Response {
         let full_key = format!("{bucket}/{key}");
         let Some((bytes, _, owned)) = objects.lock().unwrap().get(&full_key).cloned() else {
-            metrics.0.lock().unwrap().push(FakeS3Request { method: "HEAD", key: full_key, request_bytes: 0, response_bytes: 0 });
+            metrics.requests.lock().unwrap().push(FakeS3Request { method: "HEAD", key: full_key, request_bytes: 0, response_bytes: 0 });
             return missing();
         };
-        metrics.0.lock().unwrap().push(FakeS3Request { method: "HEAD", key: full_key, request_bytes: 0, response_bytes: 0 });
+        metrics.requests.lock().unwrap().push(FakeS3Request { method: "HEAD", key: full_key, request_bytes: 0, response_bytes: 0 });
         let mut headers = HeaderMap::new();
         headers.insert(header::CONTENT_LENGTH, bytes.len().to_string().parse().unwrap());
         if owned { headers.insert("x-amz-meta-konae-owner", "files-v1".parse().unwrap()); }
@@ -207,7 +226,7 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
     }
     async fn remove(State((objects, metrics, _)): State<StateData>, UrlPath((bucket, key)): UrlPath<(String, String)>) -> Response {
         let full_key = format!("{bucket}/{key}");
-        metrics.0.lock().unwrap().push(FakeS3Request { method: "DELETE", key: full_key.clone(), request_bytes: 0, response_bytes: 0 });
+        metrics.requests.lock().unwrap().push(FakeS3Request { method: "DELETE", key: full_key.clone(), request_bytes: 0, response_bytes: 0 });
         objects.lock().unwrap().remove(&full_key);
         StatusCode::NO_CONTENT.into_response()
     }
@@ -252,7 +271,7 @@ async fn fake_s3_server(page_size: usize) -> (String, FakeS3Metrics) {
             }
         }
         body.push_str("</ListBucketResult>");
-        metrics.0.lock().unwrap().push(FakeS3Request { method: "LIST", key: format!("{bucket}/{prefix}"), request_bytes: 0, response_bytes: body.len() as u64 });
+        metrics.requests.lock().unwrap().push(FakeS3Request { method: "LIST", key: format!("{bucket}/{prefix}"), request_bytes: 0, response_bytes: body.len() as u64 });
         ([(header::CONTENT_TYPE, "application/xml")], Body::from(body)).into_response()
     }
     let objects: Objects = Arc::default();
