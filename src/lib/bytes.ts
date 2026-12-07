@@ -15,7 +15,7 @@ export function decodeBase64(value: string): Uint8Array {
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes).buffer);
-  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+  return encodeHex(new Uint8Array(hash));
 }
 
 export function concatenateBytes(chunks: readonly Uint8Array[], length = chunks.reduce((total, chunk) => total + chunk.length, 0)): Uint8Array {
@@ -26,4 +26,24 @@ export function concatenateBytes(chunks: readonly Uint8Array[], length = chunks.
     offset += chunk.length;
   }
   return result;
+}
+
+export function encodeHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const encoder = new TextEncoder();
+
+export function compareUtf8(a: string, b: string): number {
+  const left = encoder.encode(a);
+  const right = encoder.encode(b);
+  for (let index = 0; index < Math.min(left.length, right.length); index++) {
+    if (left[index] !== right[index]) return left[index] - right[index];
+  }
+  return left.length - right.length;
+}
+
+export async function signHmac(hash: "SHA-256" | "SHA-1", key: Uint8Array<ArrayBuffer>, message: string): Promise<Uint8Array> {
+  const imported = await crypto.subtle.importKey("raw", key, { name: "HMAC", hash }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", imported, encoder.encode(message)));
 }

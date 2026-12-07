@@ -1,5 +1,5 @@
 import { refusal } from "./refusal";
-import { sha256Hex } from "../lib/bytes";
+import { compareUtf8, sha256Hex } from "../lib/bytes";
 import { parse as parseEsm } from "@babel/parser";
 import functionContract from "../../kernel-rs/kernel/src/function-operations.json" with { type: "json" };
 
@@ -112,7 +112,7 @@ function sourceImports(source: string) {
     .map(value => value.startsWith("node:") ? value.slice(5) : value)
     .filter(name => builtins.has(name.split("/")[0]) && !supported.has(name))
     .sort()[0];
-  return { unsupported, specifiers: [...new Set([...imports, ...requires])].sort(byteOrder) };
+  return { unsupported, specifiers: [...new Set([...imports, ...requires])].sort(compareUtf8) };
 }
 
 export function nodeModuleFromSource(source: string): string | undefined {
@@ -120,7 +120,7 @@ export function nodeModuleFromSource(source: string): string | undefined {
 }
 export function validateFunctionSources(manifest: FunctionsManifest, files: Record<string, string>): void {
   const visited = new Set<string>();
-  const pending = Object.values(manifest.functions).map((fn) => fn.entry).sort(byteOrder);
+  const pending = Object.values(manifest.functions).map((fn) => fn.entry).sort(compareUtf8);
   while (pending.length) {
     const file = pending.shift()!;
     if (visited.has(file)) continue;
@@ -137,27 +137,19 @@ export function validateFunctionSources(manifest: FunctionsManifest, files: Reco
       const resolved = [base, ...[".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"].map((ext) => `${base}${ext}`), ...["index.ts", "index.tsx", "index.js", "index.mjs"].map((index) => `${base}/${index}`)].find((candidate) => Object.hasOwn(files, candidate));
       if (resolved) pending.push(resolved);
     }
-    pending.sort(byteOrder);
+    pending.sort(compareUtf8);
   }
 }
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-function byteOrder(left: string, right: string): number {
-  const encoder = new TextEncoder();
-  const a = encoder.encode(left), b = encoder.encode(right);
-  for (let index = 0; index < Math.min(a.length, b.length); index++) {
-    if (a[index] !== b[index]) return a[index] - b[index];
-  }
-  return a.length - b.length;
-}
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (object(value)) return `{${Object.keys(value).sort(byteOrder).map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+  if (object(value)) return `{${Object.keys(value).sort(compareUtf8).map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
   return JSON.stringify(value);
 }
 function keys(value: Record<string, unknown>, allowed: string[], label: string) {
-  const key = Object.keys(value).sort(byteOrder).find((key) => !allowed.includes(key));
+  const key = Object.keys(value).sort(compareUtf8).find((key) => !allowed.includes(key));
   if (key !== undefined) throw refusal("function.key-unknown", `${label} has unknown key ${key}.`);
 }
 function functionPathsOverlap(a: string, b: string): boolean {
@@ -186,7 +178,7 @@ function readOperations(value: unknown, name: string, access: FunctionDefinition
   if (!Array.isArray(value) || !value.every((operation): operation is string => typeof operation === "string" && operation.length > 0) || new Set(value).size !== value.length) {
     throw refusal("function.operations-invalid", `Function ${name} operations must be an array of unique operation names.`);
   }
-  return [...value].sort(byteOrder).map((operation) => checkOperation(operation, name, access, methods));
+  return [...value].sort(compareUtf8).map((operation) => checkOperation(operation, name, access, methods));
 }
 function clientFields(value: unknown): value is FunctionFields {
   return object(value) && Object.entries(value).every(([key, type]) =>
@@ -227,7 +219,7 @@ export function parseFunctions(source: string): FunctionsManifest {
   keys(value, ["version", "functions"], "functions.json");
   if (Object.keys(value.functions).length > 32) throw refusal("function.count-over", "functions.json may declare at most 32 functions.");
   const functions: Record<string, FunctionDefinition> = {};
-  for (const name of Object.keys(value.functions).sort(byteOrder)) {
+  for (const name of Object.keys(value.functions).sort(compareUtf8)) {
     const declaration = value.functions[name];
     if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw refusal("function.name-invalid", `Function ${name} must have a name of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter.`);
     if (!object(declaration)) throw refusal("function.definition-invalid", `Function ${name} must be an object.`);
@@ -249,7 +241,7 @@ export function parseFunctions(source: string): FunctionsManifest {
     const actions = declaration.actions === undefined ? [] : declaration.actions;
     if (!Array.isArray(actions) || !actions.every((action): action is string => typeof action === "string" && action.length > 0 && new TextEncoder().encode(action).length <= 128) || new Set(actions).size !== actions.length) throw refusal("function.actions-invalid", `Function ${name} actions must be an array of unique action names.`);
     const operations = readOperations(declaration.operations, name, access, methods);
-    const definition: FunctionDefinition = { entry, mount, methods: [...methods].sort(byteOrder), access, actions: [...actions].sort(byteOrder) };
+    const definition: FunctionDefinition = { entry, mount, methods: [...methods].sort(compareUtf8), access, actions: [...actions].sort(compareUtf8) };
     if (operations.length > 0) definition.operations = operations;
     const client = readClient(declaration.client, name, access, methods);
     if (client) definition.client = client;
@@ -289,7 +281,7 @@ function readCrons(value: unknown, manifest: FunctionsManifest | undefined): Rec
     throw refusal("cron.invalid", "crons.json must be a JSON object with version 1 and a crons object.");
   }
   const declarations = value.crons;
-  const ids = Object.keys(declarations).sort(byteOrder);
+  const ids = Object.keys(declarations).sort(compareUtf8);
   if (ids.length > 32) throw refusal("cron.count-over", "crons.json may declare at most 32 jobs.");
   return Object.fromEntries(ids.map((id) => {
     if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id)) throw refusal("cron.id-invalid", `Cron ${id} must have an ID of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter.`);
@@ -398,7 +390,7 @@ export function validateFunctions(manifest: FunctionsManifest, context: Function
         if (object(route) && typeof route.path === "string") paths.push(route.path);
       }
     }
-    for (const raw of paths.sort(byteOrder)) {
+    for (const raw of paths.sort(compareUtf8)) {
       const path = `/${raw.replace(/^\/+/, "")}`;
       if (functionPathsOverlap(fn.mount, path.split("/:")[0])) throw refusal("function.mount-conflict", `Function ${name} mount ${fn.mount} overlaps route ${path}.`);
     }
@@ -414,10 +406,10 @@ export function validateServerArtifact(manifest: FunctionsManifest | undefined, 
   keys(input, ["version", "abi", "manifest", "bundles"], "Server Artifact");
   const normalized = parseServerManifest(input.manifest);
   if (canonical(input.manifest) !== canonical(normalized)) throw refusal("function.artifact-manifest", "Server Artifact manifest does not match functions.json.");
-  if (!object(input.bundles) || JSON.stringify(Object.keys(input.bundles).sort(byteOrder)) !== JSON.stringify(Object.keys(normalized.functions).sort(byteOrder))) throw refusal("function.artifact-bundles", "Server Artifact bundles must match the declared function names.");
+  if (!object(input.bundles) || JSON.stringify(Object.keys(input.bundles).sort(compareUtf8)) !== JSON.stringify(Object.keys(normalized.functions).sort(compareUtf8))) throw refusal("function.artifact-bundles", "Server Artifact bundles must match the declared function names.");
   const bundles: Record<string, string> = {};
   let total = 0;
-  for (const name of Object.keys(input.bundles).sort(byteOrder)) {
+  for (const name of Object.keys(input.bundles).sort(compareUtf8)) {
     const bundle = input.bundles[name];
     const length = typeof bundle === "string" ? new TextEncoder().encode(bundle).length : 0;
     if (typeof bundle !== "string" || length === 0 || length > 1048576) throw refusal("function.bundle-size", `Function ${name} bundle must contain 1 to 1048576 UTF-8 bytes.`);
@@ -441,9 +433,9 @@ export function validateServerArtifact(manifest: FunctionsManifest | undefined, 
 
 export function serverManifestText(manifest: FunctionsManifest, hashes: Record<string, string>): string {
   const ordered = <T>(entries: Record<string, T>) => Object.fromEntries(
-    Object.keys(entries).sort(byteOrder).map(key => [key, entries[key]]),
+    Object.keys(entries).sort(compareUtf8).map(key => [key, entries[key]]),
   );
-  const functions = Object.fromEntries(Object.keys(manifest.functions).sort(byteOrder).map((name) => {
+  const functions = Object.fromEntries(Object.keys(manifest.functions).sort(compareUtf8).map((name) => {
     const { entry, mount, methods, access, actions, operations, client } = manifest.functions[name];
     return [name, {
       entry, mount, methods, access, actions,
@@ -458,7 +450,7 @@ export function serverManifestText(manifest: FunctionsManifest, hashes: Record<s
     }];
   }));
   const crons = manifest.crons ?? {};
-  const cronIds = Object.keys(crons).sort(byteOrder);
+  const cronIds = Object.keys(crons).sort(compareUtf8);
   const declarations = {
     version: manifest.version,
     functions,
@@ -469,7 +461,7 @@ export function serverManifestText(manifest: FunctionsManifest, hashes: Record<s
       })),
     } : {}),
   };
-  const orderedHashes = Object.fromEntries(Object.keys(hashes).sort(byteOrder).map((name) => [name, hashes[name]]));
+  const orderedHashes = Object.fromEntries(Object.keys(hashes).sort(compareUtf8).map((name) => [name, hashes[name]]));
   // Match the Kernel's Published structs and BTreeMap ordering.
   return JSON.stringify({ version: 1, abi: FUNCTIONS_ABI, manifest: declarations, hashes: orderedHashes }, null, 2);
 }
