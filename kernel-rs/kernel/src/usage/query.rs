@@ -508,16 +508,7 @@ pub(super) fn retained_states(
 }
 
 pub fn read_signals(path: &Path, name: Option<&str>, cursor: Option<&str>) -> Result<Value> {
-    let before = match cursor {
-        None => i64::MAX,
-        Some(text) => text
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or_else(|| {
-                anyhow::anyhow!("Invalid cursor. Pass back the nextCursor of an earlier page.")
-            })?,
-    };
+    let before = crate::row_page::before(cursor)?;
     read_snapshot(path, |snapshot| read_signals_in(snapshot, name, before))
 }
 
@@ -530,31 +521,14 @@ fn read_signals_in(
         Some(db) if table_exists(db, "signals")? => db,
         _ => return Ok(json!({"signals": [], "nextCursor": null})),
     };
-    let mut query = db.prepare(
+    Ok(crate::row_page::read(
+        db,
         "SELECT id, name, at, properties FROM signals WHERE id < ?1 AND (?2 IS NULL OR name = ?2) ORDER BY id DESC LIMIT ?3",
-    )?;
-    let rows = query
-        .query_map(params![before, name, SIGNALS_PAGE + 1], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let more = rows.len() as i64 > SIGNALS_PAGE;
-    let page: Vec<_> = rows.into_iter().take(SIGNALS_PAGE as usize).collect();
-    let next = if more {
-        page.last().map(|(id, ..)| id.to_string())
-    } else {
-        None
-    };
-    let signals: Vec<Value> = page
-        .into_iter()
-        .map(|(_, name, at, properties)| {
-            json!({"name": name, "at": at, "properties": serde_json::from_str::<Value>(&properties).unwrap_or(json!({}))})
-        })
-        .collect();
-    Ok(json!({"signals": signals, "nextCursor": next}))
+        before, name, SIGNALS_PAGE, "signals", |row| {
+            let name: String = row.get(1)?;
+            let at: i64 = row.get(2)?;
+            let properties: String = row.get(3)?;
+            Ok(json!({"name": name, "at": at, "properties": serde_json::from_str::<Value>(&properties).unwrap_or(json!({}))}))
+        },
+    )?)
 }

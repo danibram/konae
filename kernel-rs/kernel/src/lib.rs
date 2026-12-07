@@ -50,6 +50,7 @@ pub mod notify;
 pub mod own_page;
 pub mod refusal;
 pub mod routing;
+mod row_page;
 pub mod schedule;
 pub mod server;
 pub mod size;

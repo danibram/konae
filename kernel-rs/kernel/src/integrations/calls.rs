@@ -1942,14 +1942,7 @@ async fn persist_then_outcome(
 
 
 pub fn page_before(a: &Value) -> Result<i64> {
-    match a.get("cursor").and_then(Value::as_str) {
-        None => Ok(i64::MAX),
-        Some(text) => text
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or_else(|| anyhow::anyhow!("Invalid cursor. Pass back the nextCursor of an earlier page.")),
-    }
+    crate::row_page::before(a.get("cursor").and_then(Value::as_str))
 }
 
 pub async fn admin_call(state: &AppState, deployment: &Deployment, a: &Value) -> Result<Value> {
