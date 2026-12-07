@@ -1,6 +1,6 @@
 import { normalizeManifest } from "../deployments/manifest";
 import { isRelativePath } from "../lib/relative-path";
-import { byteOrder, carriedBytes } from "../lib/size";
+import { boundedTail, byteOrder, carriedBytes } from "../lib/size";
 import { checkSourceFiles, sourcePathHeld } from "../lib/source-rules";
 import type { MiniAppProject } from "../lib/types";
 import { checksum, decodeBase64, McpError, type McpClient, type Transfer } from "./client";
@@ -180,14 +180,7 @@ const tailBytes = 16 * 1024;
 const tailCount = 32;
 
 function tail<T>(items: T[], size: (item: T) => number): T[] {
-  let total = 0;
-  let index = items.length;
-  while (index > 0 && items.length - index < tailCount) {
-    total += size(items[index - 1]!);
-    if (total > tailBytes) break;
-    index--;
-  }
-  return items.slice(index);
+  return boundedTail(items, tailBytes, size, tailCount);
 }
 const outputSize = (item: ProjectBuildOutput) => carriedBytes(item.text, false);
 const jsonSize = (item: unknown) => carriedBytes(JSON.stringify(item), false);
