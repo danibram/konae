@@ -1,9 +1,10 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::Result;
+use konae_backup::sqlite_files::with_suffix as database_sidecar;
 use rusqlite::Connection;
 
 use crate::{copies, schema_change};
@@ -35,12 +36,6 @@ pub(super) fn stage_database(
 
     Connection::open(staged)?.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     Ok(change)
-}
-
-fn database_sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
 }
 
 pub(super) fn remove_database_files(path: &Path) {

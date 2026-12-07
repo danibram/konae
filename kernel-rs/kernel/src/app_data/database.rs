@@ -119,12 +119,9 @@ pub fn use_wal(db: &Connection) {
 pub fn replace_database_file(replacement: &Path, path: &Path) -> std::io::Result<()> {
     super::connection::forget(path);
     for suffix in ["-wal", "-shm"] {
-        let mut sidecar = path.as_os_str().to_owned();
-        sidecar.push(suffix);
-        match std::fs::remove_file(&sidecar) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+        konae_backup::sqlite_files::remove_if_present(
+            &konae_backup::sqlite_files::with_suffix(path, suffix),
+        )?;
     }
     std::fs::rename(replacement, path)
 }
