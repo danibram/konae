@@ -1364,42 +1364,32 @@ fn capture_test_requests(data_root: &Path, deployment_row: &Deployment) -> Resul
 }
 
 pub fn spawn_worker(state: AppState) {
+    use crate::execution::{NextTurn, TimerOnWake, WorkResource, serve_serial_work};
+
     tokio::spawn(async move {
-        let resource = crate::execution::WorkResource::Calls;
-        let apps = crate::deployments::deployment_ids(&state).await;
-        for app in apps {
+        let resource = WorkResource::Calls;
+        for app in crate::deployments::deployment_ids(&state).await {
             state.dispatcher.wake(resource, app);
         }
-        let mut timers = crate::execution::AppTimers::default();
-        loop {
-            let turn = state.dispatcher.next_due_turn(resource, &mut timers).await;
-            let app = turn.app().to_owned();
-            timers.cancel(&app);
-            if state.app_recovery.allow_store_change(&app, "deliver app calls").is_err() {
-                timers.remove(&app);
-                continue;
+        serve_serial_work(&state, resource, TimerOnWake::Cancel, async |state, app| {
+            if state.app_recovery.allow_store_change(app, "deliver app calls").is_err()
+                || !state.deployments.read().await.values().any(|deployment| deployment.id == app)
+            {
+                return NextTurn::Disabled;
             }
-            if !state.deployments.read().await.values().any(|deployment| deployment.id == app) {
-                timers.remove(&app);
-                continue;
-            }
-            if let Err(error_value) = run_app_once(&state, &app).await {
+            if let Err(error_value) = run_app_once(state, app).await {
                 eprintln!("Call worker pass failed for {app}: {error_value}");
-                timers.schedule_retry(app, std::time::Instant::now());
-                continue;
+                return NextTurn::Retry;
             }
-            match schedule_next_call(&state, &app).await {
-                Ok(Some(deadline)) => {
-                    timers.reset_retries(&app);
-                    timers.schedule(app, deadline);
-                }
-                Ok(None) => timers.reset_retries(&app),
+            match schedule_next_call(state, app).await {
+                Ok(Some(deadline)) => NextTurn::CheckAt(deadline),
+                Ok(None) => NextTurn::Idle,
                 Err(error_value) => {
                     eprintln!("Call retry schedule failed for {app}: {error_value}");
-                    timers.schedule_retry(app, std::time::Instant::now());
+                    NextTurn::Retry
                 }
             }
-        }
+        }).await;
     });
 }
 

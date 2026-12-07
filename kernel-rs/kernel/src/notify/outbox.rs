@@ -450,51 +450,31 @@ pub(crate) async fn handle_intent(state: &AppState, deployment: &Deployment, id:
 }
 
 pub fn spawn_worker(state: AppState) {
+    use crate::execution::{NextTurn, TimerOnWake, WorkResource, serve_serial_work};
+    use std::time::{Duration, Instant};
+
     if state.accounts.queue.is_none() {
         return;
     }
     tokio::spawn(async move {
         wake_pending(&state).await;
-        let resource = crate::execution::WorkResource::Notices;
-        let mut timers = crate::execution::AppTimers::default();
-        loop {
-            let turn = state.dispatcher.next_due_turn(resource, &mut timers).await;
-            let app = turn.app().to_owned();
-            timers.cancel(&app);
-            if state
-                .app_recovery
-                .allow_store_change(&app, "deliver app notices")
-                .is_err()
-            {
-                timers.remove(&app);
-                continue;
+        serve_serial_work(&state, WorkResource::Notices, TimerOnWake::Cancel, async |state, app| {
+            if state.app_recovery.allow_store_change(app, "deliver app notices").is_err() {
+                return NextTurn::Disabled;
             }
-            let Some(publication) = crate::AppLock::Publication
-                .acquire(&state, &app, false)
-                .now_or_never()
-            else {
-                timers.schedule_retry(app, std::time::Instant::now());
-                continue;
+            let Some(publication) = crate::AppLock::Publication.acquire(state, app, false).now_or_never() else {
+                return NextTurn::Retry;
             };
-            match deliver_turn(&state, &app, None, publication).await {
-                Ok(Turn::Idle) => timers.reset_retries(&app),
-                Ok(Turn::HandedOff) => {
-                    timers.reset_retries(&app);
-                    state.dispatcher.wake(resource, app);
-                }
-                Ok(Turn::Maintenance) => {
-                    timers.reset_retries(&app);
-                    timers.schedule(
-                        app,
-                        std::time::Instant::now() + std::time::Duration::from_secs(60),
-                    );
-                }
+            match deliver_turn(state, app, None, publication).await {
+                Ok(Turn::Idle) => NextTurn::Idle,
+                Ok(Turn::HandedOff) => NextTurn::Rescan,
+                Ok(Turn::Maintenance) => NextTurn::CheckAt(Instant::now() + Duration::from_secs(60)),
                 Err(failure) => {
                     eprintln!("Notify delivery for {app} failed: {failure:#}");
-                    timers.schedule_retry(app, std::time::Instant::now());
+                    NextTurn::Retry
                 }
             }
-        }
+        }).await;
     });
 }
 

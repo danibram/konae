@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::functions::intake::{IntakeBody, IntakeEvent, IntakeResult};
 use crate::{
     AppState, Operation,
-    execution::{AppTimers, WorkResource},
+    execution::{NextTurn, TimerOnWake, WorkResource, serve_serial_work},
 };
 
 const LEASE_MS: i64 = 60_000;
@@ -33,48 +33,21 @@ pub(crate) fn spawn_worker(state: AppState) {
                 .dispatcher
                 .wake(crate::execution::WorkResource::FileIntake, id);
         }
-        let mut timers = AppTimers::default();
-        loop {
-            let turn = state
-                .dispatcher
-                .next_due_turn(WorkResource::FileIntake, &mut timers)
-                .await;
-            let app = turn.app().to_owned();
-            let served = state
-                .deployments
-                .read()
-                .await
-                .values()
-                .any(|deployment| deployment.id == app);
-            if !served {
-                timers.cancel(&app);
-                timers.reset_retries(&app);
-                continue;
+        serve_serial_work(&state, WorkResource::FileIntake, TimerOnWake::Keep, async |state, app| {
+            if !state.deployments.read().await.values().any(|deployment| deployment.id == app) {
+                return NextTurn::Disabled;
             }
-            match run_one(&state, &app).await {
-                Ok(true) => {
-                    timers.reset_retries(&app);
-                    state
-                        .dispatcher
-                        .wake(crate::execution::WorkResource::FileIntake, app)
-                }
-                Ok(false) => {
-                    if crate::maintenance::pause(&state.data_root, &app).is_some() {
-                        timers.schedule_retry(app, std::time::Instant::now());
-                    } else {
-                        timers.reset_retries(&app);
-                    }
-                }
+            match run_one(state, app).await {
+                Ok(true) => NextTurn::Rescan,
+                Ok(false) if crate::maintenance::pause(&state.data_root, app).is_some() => NextTurn::Retry,
+                Ok(false) => NextTurn::Idle,
                 Err(error) => {
                     eprintln!("File intake consumer pass failed for {app}: {error:#}");
-                    defer_retry(&state, &app).await;
-                    timers.schedule(
-                        app,
-                        std::time::Instant::now() + std::time::Duration::from_secs(5),
-                    );
+                    defer_retry(state, app).await;
+                    NextTurn::RetryAt(std::time::Instant::now() + std::time::Duration::from_secs(5))
                 }
             }
-        }
+        }).await;
     });
 }
 
