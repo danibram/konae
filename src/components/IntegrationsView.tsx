@@ -4,12 +4,12 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   createApiKey, createFtpsDevice, deleteSecret, ftpsWriteThenReadBack, listApiKeys, listFtpsCredentials, listSecrets,
   revokeApiKey, revokeFtpsCredential, rotateFtpsDevice, setSecret,
-  type ApiKey, type FileVisibility, type FtpsConnection, type FtpsCredentialList, type ProjectSecret,
+  type ApiKey, type FileVisibility, type FtpsConnection, type FtpsCredentialList,
 } from "../deployments/client";
 import { namedSecrets } from "./action-readiness";
 import { apiKeyProblem, fileCurl, revokedKeyNotes, routeActions, routeCurl, secretProblem, type RouteAction } from "./app-access";
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, LoadingBlock, Select } from "./ui";
-import { useLoadingHold } from "./loading-hold";
+import { useAccessList } from "./use-access-list";
 import { message, signedOut, useConfirm } from "./useConfirm";
 import "./app-access.css";
 
@@ -168,10 +168,9 @@ export function FtpsTransportNotice({ connection }: { connection: Pick<FtpsConne
 }
 
 function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: string; actionsSource?: string; onSignedOut: () => void }) {
-  const [secrets, setSecrets] = useState<ProjectSecret[] | null>(null);
-  const secretsPending = useLoadingHold(!secrets);
-  const [error, setError] = useState("");
-  const [reload, setReload] = useState(0);
+  const read = useCallback(() => listSecrets(projectId), [projectId]);
+  const { list: response, pending: secretsPending, error, reload } = useAccessList(read, onSignedOut);
+  const secrets = response?.secrets ?? null;
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
@@ -179,16 +178,6 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
   const [notice, setNotice] = useState("");
   const confirm = useConfirm(onSignedOut);
   const usage = namedSecrets(actionsSource);
-
-  useEffect(() => {
-    let current = true;
-    listSecrets(projectId).then((answer) => { if (current) { setSecrets(answer.secrets); setError(""); } }, (cause) => {
-      if (!current) return;
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    });
-    return () => { current = false; };
-  }, [projectId, reload, onSignedOut]);
 
   const set = new Set((secrets ?? []).map((secret) => secret.name));
   const missing = [...usage.keys()].filter((secret) => !set.has(secret)).sort();
@@ -205,7 +194,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
       setNotice(`Saved ${name}. Its value cannot be read back.`);
       setName("");
       setValue("");
-      setReload((count) => count + 1);
+      reload();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
       setFormError(message(cause));
@@ -244,7 +233,7 @@ function SecretsCard({ projectId, actionsSource, onSignedOut }: { projectId: str
               title: `Delete ${secret.name}?`,
               description: "Deleting it is refused while the published app signs a route with it. Senders that still sign with it get 401.",
               action: "Delete secret",
-              run: async () => { await deleteSecret(projectId, secret.name); setReload((count) => count + 1); },
+              run: async () => { await deleteSecret(projectId, secret.name); reload(); },
             })}>Delete</Button>
           </span>
         </li>
@@ -277,10 +266,9 @@ function usedBy(actions: string[]): string {
 }
 
 function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { deploymentId: string; deploymentUrl: string; routes: RouteAction[]; onSignedOut: () => void }) {
-  const [keys, setKeys] = useState<ApiKey[] | null>(null);
-  const keysPending = useLoadingHold(!keys);
-  const [error, setError] = useState("");
-  const [reload, setReload] = useState(0);
+  const read = useCallback(() => listApiKeys(deploymentId), [deploymentId]);
+  const { list, pending: keysPending, error, reload } = useAccessList(read, onSignedOut);
+  const keys = list?.keys ?? null;
   const [name, setName] = useState("");
   const [actions, setActions] = useState<string[]>([]);
   const [files, setFiles] = useState<FileVisibility[]>([]);
@@ -288,16 +276,6 @@ function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { dep
   const [formError, setFormError] = useState("");
   const [created, setCreated] = useState<(ApiKey & { key: string }) | null>(null);
   const confirm = useConfirm(onSignedOut);
-
-  useEffect(() => {
-    let current = true;
-    listApiKeys(deploymentId).then((answer) => { if (current) { setKeys(answer.keys); setError(""); } }, (cause) => {
-      if (!current) return;
-      if (signedOut(cause)) onSignedOut();
-      setError(message(cause));
-    });
-    return () => { current = false; };
-  }, [deploymentId, reload, onSignedOut]);
 
   const toggle = <T extends string>(list: T[], item: T) => list.includes(item) ? list.filter((value) => value !== item) : [...list, item];
 
@@ -312,7 +290,7 @@ function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { dep
       setName("");
       setActions([]);
       setFiles([]);
-      setReload((count) => count + 1);
+      reload();
     } catch (cause) {
       if (signedOut(cause)) onSignedOut();
       setFormError(message(cause));
@@ -341,7 +319,7 @@ function ApiKeysCard({ deploymentId, deploymentUrl, routes, onSignedOut }: { dep
                   title: `Revoke ${key.name}?`,
                   description: "Every program that sends this key gets 401 from now on. A revoked key cannot come back.",
                   action: "Revoke key",
-                  run: async () => { await revokeApiKey(deploymentId, key.keyId); setReload((count) => count + 1); },
+                  run: async () => { await revokeApiKey(deploymentId, key.keyId); reload(); },
                 })}>Revoke</Button>
               </div>
               <KeyCommands keyValue={undefined} apiKey={key} routes={routes} deploymentUrl={deploymentUrl} />
