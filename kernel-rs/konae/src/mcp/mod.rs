@@ -1559,82 +1559,58 @@ pub(super) async fn owner_session(State(state): State<Konae>, headers: HeaderMap
     kernel::security::no_store(Json(body))
 }
 
-async fn owner_clerk(State(state): State<Konae>, request: Request) -> Response {
+async fn owner_clerk(State(state): State<Konae>, request: Request) -> Result<Response, Response> {
     let headers = request.headers().clone();
     if !same_origin(&headers) || !super::owners::oauth::valid_owner_host(&state, &headers).await {
-        return error(StatusCode::FORBIDDEN, "Cross-origin sign-in rejected.");
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin sign-in rejected."));
     }
-    let Some(origin) = headers.get(header::ORIGIN).and_then(|value| value.to_str().ok()) else {
-        return error(StatusCode::FORBIDDEN, "Sign-in origin is required.");
-    };
-    let config = match super::owners::clerk::ClerkConfig::from_env() {
-        Ok(Some(config)) => config,
-        _ => return error(StatusCode::SERVICE_UNAVAILABLE, "Clerk sign-in is not configured."),
-    };
+    let origin = kernel::server::header_text(&headers, header::ORIGIN)
+        .ok_or_else(|| error(StatusCode::FORBIDDEN, "Sign-in origin is required."))?;
+    let unconfigured = || error(StatusCode::SERVICE_UNAVAILABLE, "Clerk sign-in is not configured.");
+    let config = super::owners::clerk::ClerkConfig::from_env().ok().flatten().ok_or_else(unconfigured)?;
     let client = state.guards.client_ip(kernel::request_peer(&request), &headers);
-    if let Err(wait) = state.guards.auth_attempt("owner", client, "clerk") { return too_many_attempts(wait); }
-    let bytes = match axum::body::to_bytes(request.into_body(), 20_000).await { Ok(bytes) => bytes, Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response() };
-    let body: Value = match serde_json::from_slice(&bytes) { Ok(body) => body, Err(_) => return error(StatusCode::BAD_REQUEST, "Invalid sign-in request.") };
-    let Some(token) = body["token"].as_str() else { return error(StatusCode::BAD_REQUEST, "Sign-in token required."); };
-    let mut db = match kernel::installation::database::open_path(state.data_root.join("konae.sqlite")) { Ok(db) => db, Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-    let session = match super::owners::clerk::exchange(&mut db, &config, token, origin, (now_ms() / 1000) as i64) {
-        Ok(session) => session,
-        Err(_) => return error(StatusCode::UNAUTHORIZED, "Sign-in failed or this account has not been admitted to the beta."),
-    };
-    owner_cookie_response(&state, session, 3600)
+    state.guards.auth_attempt("owner", client, "clerk").map_err(too_many_attempts)?;
+    let (body, _): (Value, _) = kernel::server::read_json_payload(request, 20_000,
+        || StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        || error(StatusCode::BAD_REQUEST, "Invalid sign-in request."),
+    ).await?;
+    let token = body["token"].as_str().ok_or_else(|| error(StatusCode::BAD_REQUEST, "Sign-in token required."))?;
+    let mut db = kernel::installation::database::open_path(state.data_root.join("konae.sqlite"))
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    let session = super::owners::clerk::exchange(&mut db, &config, token, origin, (now_ms() / 1000) as i64)
+        .map_err(|_| error(StatusCode::UNAUTHORIZED, "Sign-in failed or this account has not been admitted to the beta."))?;
+    Ok(owner_cookie_response(&state, session, 3600))
 }
 
 pub(super) async fn owner_login(State(state): State<Konae>, request: Request) -> Response {
-    owner_auth(state, request, false).await
+    owner_auth(state, request, false).await.into_response()
 }
 pub(super) async fn owner_signup(State(state): State<Konae>, request: Request) -> Response {
-    owner_auth(state, request, true).await
+    owner_auth(state, request, true).await.into_response()
 }
 
-async fn owner_auth(state: Konae, request: Request, signup: bool) -> Response {
+async fn owner_auth(state: Konae, request: Request, signup: bool) -> Result<Response, Response> {
     match super::owners::clerk::ClerkConfig::from_env() {
         Ok(None) => {},
-        Ok(Some(_)) => return error(StatusCode::FORBIDDEN, "Local owner sign-in is disabled on this installation."),
-        Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE, "Owner identity is not configured."),
+        Ok(Some(_)) => return Err(error(StatusCode::FORBIDDEN, "Local owner sign-in is disabled on this installation.")),
+        Err(_) => return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Owner identity is not configured.")),
     }
     let headers = request.headers().clone();
     let peer = kernel::request_peer(&request);
     if !same_origin(&headers)
         || !super::owners::oauth::valid_owner_host(&state, &headers).await
     {
-        return error(
-            StatusCode::FORBIDDEN,
-            "Owner authentication is unavailable on this origin.",
-        );
+        return Err(error(StatusCode::FORBIDDEN, "Owner authentication is unavailable on this origin."));
     }
-    let bytes = match axum::body::to_bytes(request.into_body(), 4096).await {
-        Ok(b) => b,
-        Err(_) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "Authentication request exceeds limit.",
-            );
-        }
-    };
-    let a: Value = match serde_json::from_slice(&bytes) {
-        Ok(a) => a,
-        Err(_) => return error(StatusCode::BAD_REQUEST, "Expected JSON."),
-    };
+    let (a, _): (Value, _) = kernel::server::read_json_payload(request, 4096,
+        || error(StatusCode::BAD_REQUEST, "Authentication request exceeds limit."),
+        || error(StatusCode::BAD_REQUEST, "Expected JSON."),
+    ).await?;
     let client = state.guards.client_ip(peer, &headers);
-
-    if let Err(wait) = state
-        .guards
-        .auth_attempt("owner", client, a["email"].as_str().unwrap_or(""))
-    {
-        return too_many_attempts(wait);
-    }
-
+    state.guards.auth_attempt("owner", client, a["email"].as_str().unwrap_or("")).map_err(too_many_attempts)?;
 
     let admission = if signup {
-        match super::owners::admission::read(&state, &a) {
-            Ok(admission) => Some(admission),
-            Err(e) => return auth_error(e),
-        }
+        Some(super::owners::admission::read(&state, &a).map_err(auth_error)?)
     } else {
         None
     };
@@ -1645,15 +1621,10 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Response {
             &origin(&state, &headers),
             a["returnTo"].as_str(),
         );
-        return match super::owners::signup_creator(&state, &email, &page, admission, client).await {
-            Ok(created) => {
-                if let Some(user_id) = created {
-                    claim_for_first_owner(&state, &user_id).await;
-                }
-                super::accounts::link_sent()
-            }
-            Err(e) => auth_error(e),
-        };
+        if let Some(user_id) = super::owners::signup_creator(&state, &email, &page, admission, client).await.map_err(auth_error)? {
+            claim_for_first_owner(&state, &user_id).await;
+        }
+        return Ok(super::accounts::link_sent());
     }
 
 
@@ -1681,10 +1652,10 @@ async fn owner_auth(state: Konae, request: Request, signup: bool) -> Response {
             if signup {
                 claim_for_first_owner(&state, &session.user.user_id).await;
             }
-            owner_session_response(&state, session)
+            Ok(owner_session_response(&state, session))
         }
-        Err(AuthError::AccountPending) => error(StatusCode::FORBIDDEN, &super::accounts::pending_message(&state, false)),
-        Err(e) => auth_error(e),
+        Err(AuthError::AccountPending) => Err(error(StatusCode::FORBIDDEN, &super::accounts::pending_message(&state, false))),
+        Err(e) => Err(auth_error(e)),
     }
 }
 

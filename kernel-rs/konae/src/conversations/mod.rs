@@ -276,11 +276,10 @@ async fn read_json<T: serde::de::DeserializeOwned>(
     too_large: &str,
     invalid: &str,
 ) -> Result<(T, axum::body::Bytes), Response> {
-    let bytes = to_bytes(request.into_body(), limit)
-        .await
-        .map_err(|_| fail(StatusCode::PAYLOAD_TOO_LARGE, too_large))?;
-    let value = serde_json::from_slice(&bytes).map_err(|_| fail(StatusCode::BAD_REQUEST, invalid))?;
-    Ok((value, bytes))
+    kernel::server::read_json_payload(request, limit,
+        || fail(StatusCode::PAYLOAD_TOO_LARGE, too_large),
+        || fail(StatusCode::BAD_REQUEST, invalid),
+    ).await
 }
 
 fn internal(error: impl std::fmt::Display) -> Response {
