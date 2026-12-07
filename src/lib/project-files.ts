@@ -1,3 +1,4 @@
+import { isRelativePath } from "./relative-path";
 import { keptEncodings } from "./source-files";
 import { checkSources } from "./source-rules";
 export type ProjectTree = {
@@ -50,10 +51,8 @@ export function requireHeldPath(path: string) {
 export function normalizeProjectPath(input: string): string | null {
   if (typeof input !== "string") return null;
   const trimmed = input.trim().replaceAll("\\", "/").replace(/^\/+/, "").replace(/\/+$/, "");
-  if (!trimmed || trimmed.length > 240 || /[\0-\x1f]/.test(trimmed)) return null;
-  const parts = trimmed.split("/");
-  if (parts.some((part) => !part || part === "." || part === "..")) return null;
-  return parts.join("/");
+  if (trimmed.length > 240 || /[\0-\x1f]/.test(trimmed)) return null;
+  return isRelativePath(trimmed) ? trimmed : null;
 }
 
 export function fileAncestor(files: Record<string, string>, path: string): string | null {

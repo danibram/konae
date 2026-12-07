@@ -3,6 +3,7 @@ import { constants, type Dirent } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { functionsForBuild } from "../src/kernel/functions";
 import { DATA_FOLDER, DIST_FOLDER, generatedBuilderFiles, SERVER_FOLDER, SETTINGS_FILE, SOURCES_FOLDER, type AppSettings } from "../src/lib/app-folder";
 import { sdkRequired } from "../src/lib/module-use";
 import { renderFunctionClientRuntime } from "../src/lib/function-client";
@@ -13,7 +14,7 @@ import { buildStandardPages, bundleFunctions } from "../src/lib/local-builder.js
 import { checkAppTypes, formatAppTypeDiagnostics, needsTypeCheck } from "../src/lib/typecheck-app.mjs";
 import { actionsModuleBody } from "../src/sdk/functions";
 import { commitBuildGeneration, commitLegacyBuild, withBuildGeneration, type BuildProvenance } from "./build-generation";
-import { buildDeclarations, collectBuildOutputs, collectBuildPages, finishRecipeServer } from "./build-outputs";
+import { collectBuildOutputs, collectBuildPages, finishRecipeServer } from "./build-outputs";
 import { readSourceTree } from "./source-tree";
 import { readJson, resolveBuildRecipe } from "./build-recipe";
 import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candidate";
@@ -169,7 +170,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
     }
     throw Error("Install the root package dependencies, or list the custom script, package.json and package-lock.json in app/build.json and keep those files under app/build/. Then run `konae build` before publishing.");
   }
-  const { functions, context } = buildDeclarations(source, settings);
+  const { functions, context } = functionsForBuild(files, settings?.modules);
   const sdk = Object.values(functions?.functions ?? {}).some(fn => fn.client)
     || sdkRequired(context.modules, files, settings?.visibility ?? "private");
   if (usesScript) {
@@ -235,7 +236,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
         if (appSettings?.id !== settings?.id) throw Error("The legacy build changed the app ID in konae.json.");
         appSource = await readSourceTree(path.join(work, SOURCES_FOLDER), appSettings?.sourceEncodings);
         checkSourceFiles(appSource);
-        manifest = buildDeclarations(appSource, appSettings).functions;
+        manifest = functionsForBuild(textFiles(appSource), appSettings?.modules).functions;
         if (checksTypes) {
           ({ configDigest, tsconfig } = await prepareBuildTypes(work, appSource, manifest, tools, host.typeScriptLibs, folder));
         }

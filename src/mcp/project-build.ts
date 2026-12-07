@@ -1,4 +1,5 @@
 import { normalizeManifest } from "../deployments/manifest";
+import { isRelativePath } from "../lib/relative-path";
 import { byteOrder, carriedBytes } from "../lib/size";
 import { checkSourceFiles, sourcePathHeld } from "../lib/source-rules";
 import type { MiniAppProject } from "../lib/types";
@@ -70,8 +71,8 @@ function digest(value: unknown, name: string): string {
 
 function relativePath(value: unknown): string {
   const path = text(value, "path");
-  requireProtocol(carriedBytes(path, false) <= 4096 && !/[\\:\x00-\x1f\x7f-\x9f]/.test(path) &&
-    path.split("/").every(part => part && part !== "." && part !== ".."), "Invalid relative path.");
+  requireProtocol(carriedBytes(path, false) <= 4096 && !/[:\x00-\x1f\x7f-\x9f]/.test(path)
+    && isRelativePath(path), "Invalid relative path.");
   return path;
 }
 

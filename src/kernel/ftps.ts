@@ -1,3 +1,4 @@
+import { isRelativePath } from "../lib/relative-path";
 export type FtpsTransport = "tls-required" | "plain-allowed";
 export type FtpsDestination = { transport?: FtpsTransport; kind: "member" | "device"; folder?: string };
 export type FtpsDeclaration = { version: 1; destinations: Record<string, FtpsDestination> };
@@ -53,7 +54,7 @@ function validateFolder(id: string, folder: unknown): asserts folder is string {
   if (typeof folder !== "string" || !folder || new TextEncoder().encode(folder).length > 1024 || folder.startsWith("/") || folder.includes("\\") || /[\x00-\x1f\x7f]/.test(folder)) {
     throw new Error(`FTPS destination ${id} folder must be a normalized relative path of at most 1024 bytes.`);
   }
-  if (folder.split("/").some((part) => !part || part === "." || part === "..")) {
+  if (!isRelativePath(folder)) {
     throw new Error(`FTPS destination ${id} folder must not contain empty, '.' or '..' components.`);
   }
 }

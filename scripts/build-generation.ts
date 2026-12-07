@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { capturePublishedBuild, type ReleasedBuild } from "./published-build";
 import { releasedBuildIdentity } from "./folder-build-candidate";
 import type { FolderEntry } from "../src/lib/app-folder";
+import { isRelativePath } from "../src/lib/relative-path";
 
 type InventoryEntry = { path: string; sha256: string; size: number };
 export type BuildMode = "production" | "development";
@@ -81,10 +82,8 @@ async function withWriter<T>(store: string, run: () => Promise<T>, signal?: Abor
 }
 
 function checkPath(file: string) {
-  const [tree, ...parts] = file.split("/");
-  if ((tree !== "dist" && tree !== "server") || !parts.length ||
-      parts.some(part => !part || part === "." || part === "..") ||
-      /[\\:\0]/.test(file) || Buffer.from(file).toString() !== file) {
+  if (!(file.startsWith("dist/") || file.startsWith("server/")) || !isRelativePath(file)
+      || /[:\0]/.test(file) || Buffer.from(file).toString() !== file) {
     throw Error(`Invalid build artifact path ${JSON.stringify(file)}`);
   }
 }

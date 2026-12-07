@@ -1,23 +1,11 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { FUNCTIONS_ABI, canonicalServerOutput, parseFunctionSources, serverFolderEntries, validateFunctions, validateFunctionSources, validateServerArtifact, withCronModules, type FunctionsManifest } from "../src/kernel/functions";
+import { FUNCTIONS_ABI, canonicalServerOutput, functionsForBuild, serverFolderEntries, validateFunctions, validateServerArtifact, type FunctionsManifest } from "../src/kernel/functions";
 import type { AppSettings, FolderEntry } from "../src/lib/app-folder";
 import { ARTIFACT_BYTES } from "../src/lib/size";
-import { textFiles, utf8Text, type SourceFiles } from "../src/lib/source-files";
+import { sourceFilesFrom, textFiles, utf8Text, type SourceFiles } from "../src/lib/source-files";
 import type { StaticArtifact } from "../src/lib/static-artifact.js";
-
-export function buildDeclarations(source: SourceFiles, settings?: AppSettings) {
-  const files = textFiles(source);
-  const functions = parseFunctionSources(files["functions.json"], files["crons.json"]);
-  const actions = JSON.parse(files["actions.json"] ?? '{"actions":{}}').actions ?? {};
-  const context = { files: Object.keys(files), actions, modules: withCronModules(functions, settings?.modules, actions) };
-  if (functions) {
-    validateFunctionSources(functions, files);
-    validateFunctions(functions, context);
-  }
-  return { functions, context };
-}
 
 async function outputTree(root: string, tree: "dist" | "server") {
   const directory = path.join(root, tree);
@@ -80,28 +68,20 @@ export async function finishRecipeServer(root: string, functions: FunctionsManif
 }
 
 export async function collectBuildPages(root: string, source: SourceFiles) {
-  const entries: FolderEntry[] = [];
   const dist = await outputTree(root, "dist");
   if (!dist.get("index.html")?.length) throw Error("The build wrote no dist/index.html.");
-  const files: [string, string][] = [];
-  const encodings: [string, "base64"][] = [];
-  for (const [file, bytes] of dist) {
+  const entries: FolderEntry[] = [];
+  for (const [file, contents] of dist) {
     if (/^(?:_konae|server|functions|\.konae|oauth|\.well-known)(?:\/|$)/.test(file) || file === "mcp"
       || ((file === "search.json" || file === "crons.json") && Object.hasOwn(source.files, file))) throw Error("Invalid or reserved artifact path.");
-    const text = utf8Text(bytes);
-    if (text === null) encodings.push([file, "base64"]);
-    files.push([file, text ?? Buffer.from(bytes).toString("base64")]);
-    entries.push({ path: "dist/" + file, contents: bytes });
+    entries.push({ path: "dist/" + file, contents });
   }
-  const artifact: StaticArtifact = {
-    version: 1, entrypoint: "index.html", files: Object.fromEntries(files),
-    ...(encodings.length ? { encodings: Object.fromEntries(encodings) } : {}),
-  };
+  const artifact: StaticArtifact = { version: 1, entrypoint: "index.html", ...sourceFilesFrom(dist) };
   return { entries, artifact };
 }
 
 export async function collectBuildOutputs(root: string, source: SourceFiles, settings?: AppSettings) {
-  const { functions, context } = buildDeclarations(source, settings);
+  const { functions, context } = functionsForBuild(textFiles(source), settings?.modules);
   const { entries, artifact } = await collectBuildPages(root, source);
   if (functions) validateFunctions(functions, { ...context, staticPaths: Object.keys(artifact.files) });
   const server = await outputTree(root, "server");
