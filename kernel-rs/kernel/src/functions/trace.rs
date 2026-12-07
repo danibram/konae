@@ -143,7 +143,7 @@ fn hex_into(output: &mut [u8], bytes: &[u8]) {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct TraceRecord<'a> {
     pub parent: Option<u8>,
     pub name: &'static str,
@@ -157,6 +157,20 @@ pub(super) struct TraceRecord<'a> {
     pub reply_bytes: Option<u32>,
     pub sqlite_us: Option<u64>,
     pub error_code: Option<&'a str>,
+}
+
+impl<'a> TraceRecord<'a> {
+    pub fn action(name: &'a str, sequence: u16, start_us: u64) -> Self {
+        Self {
+            parent: Some(0),
+            name: "konae.action",
+            start_us,
+            action_name: Some(name),
+            origin: Some("function"),
+            sequence: Some(sequence),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -356,18 +370,8 @@ impl TraceBuffer {
             records: Mutex::new({
                 let mut recorder = Recorder::new();
                 recorder.push(TraceRecord {
-                    parent: None,
                     name: "konae.http.server",
-                    start_us: 0,
-                    duration_us: 0,
-                    action_name: None,
-                    origin: None,
-                    sequence: None,
-                    rows_read: None,
-                    rows_written: None,
-                    reply_bytes: None,
-                    sqlite_us: None,
-                    error_code: None,
+                    ..TraceRecord::default()
                 });
                 recorder
             }),
@@ -395,14 +399,7 @@ impl TraceBuffer {
             name,
             start_us,
             duration_us: self.elapsed_us().saturating_sub(start_us),
-            action_name: None,
-            origin: None,
-            sequence: None,
-            rows_read: None,
-            rows_written: None,
-            reply_bytes: None,
-            sqlite_us: None,
-            error_code: None,
+            ..TraceRecord::default()
         });
     }
     pub fn set_root_error(&self, code: Option<&str>) {

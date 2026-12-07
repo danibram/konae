@@ -270,6 +270,11 @@ impl ActionResources {
     }
 }
 
+enum ActionAdmissionFailure {
+    Resource(&'static str),
+    Data(function_data::Failure),
+}
+
 struct InvocationLocks {
     _publication: crate::NamedLockGuard,
     _generation: tokio::sync::OwnedRwLockReadGuard<()>,
@@ -581,16 +586,9 @@ fn record(
         let _ = trace.push(TraceRecord {
             parent: Some(0),
             name: "konae.function.receipt_replay",
-            start_us: 0,
             duration_us: timed.queue.as_micros().min(u64::MAX as u128) as u64,
-            action_name: None,
-            origin: None,
-            sequence: None,
-            rows_read: None,
-            rows_written: None,
-            reply_bytes: None,
-            sqlite_us: None,
             error_code: Some(function_data::IDEMPOTENCY_REPLAY_CODE),
+            ..TraceRecord::default()
         });
     }
     let outcome = match timed.outcome {
@@ -1099,17 +1097,11 @@ pub(super) async fn invoke(
                     name: "konae.function.prepare",
                     start_us: worker_trace.elapsed_us().saturating_sub(prepare_us),
                     duration_us: prepare_us,
-                    action_name: None,
-                    origin: None,
-                    sequence: None,
-                    rows_read: None,
-                    rows_written: None,
-                    reply_bytes: None,
-                    sqlite_us: None,
                     error_code: bundles_result
                         .as_ref()
                         .err()
                         .map(|_| "function.artifact-changed"),
+                    ..TraceRecord::default()
                 });
                 let bundles = match bundles_result {
                     Ok(bundles) => bundles,
@@ -1138,6 +1130,20 @@ pub(super) async fn invoke(
                 let actor = config.actor.clone();
                 let files = FileResources::new(&state, &deployment, actor.as_deref(), authenticated_post, &budget);
                 let mut config = Some(config);
+                let mut admit_actions = |mut config: InvocationConfig, (body_len, body_digest): (usize, [u8; 32])| {
+                    config.body_len = body_len;
+                    config.fingerprint = function_data::request_fingerprint_v3(
+                        &config.method, &config.path, body_len, &body_digest, &config.headers,
+                    ).map_err(ActionAdmissionFailure::Data)?;
+                    if config.database.is_some() {
+                        action_resources = Some(ActionResources::in_worker(
+                            &state, &deployment.id, &config.method, &budget, &worker_trace, &files,
+                        ).map_err(ActionAdmissionFailure::Resource)?);
+                    }
+                    function_data::admit_checked_program(
+                        config, budget.clone(), verify_read_response, Some(&worker_trace),
+                    ).map_err(ActionAdmissionFailure::Data)
+                };
                 let mut ipc_sequence = 0u16;
                 let request_body: Arc<dyn konae_functions_executor::RequestBody> = body.clone();
                 let action_body = body.clone();
@@ -1176,8 +1182,10 @@ pub(super) async fn invoke(
                         _ => {}
                     }
                     if operation != "action" {
-                        let _ = action_trace.push(TraceRecord { parent: Some(0), name: "konae.action", start_us: action_trace.elapsed_us(), duration_us: 0,
-                            action_name: Some("<unknown>"), origin: Some("function"), sequence: Some(ipc_sequence), rows_read: None, rows_written: None, reply_bytes: None, sqlite_us: None, error_code: Some("function.operation-forbidden".into()) });
+                        let _ = action_trace.push(TraceRecord {
+                            error_code: Some("function.operation-forbidden"),
+                            ..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us())
+                        });
                         return Err("function.operation-forbidden".into());
                     }
                     if request_method == "POST" && intake.is_none() && !action_body.complete() {
@@ -1200,50 +1208,26 @@ pub(super) async fn invoke(
                         } else {
                             (0, Sha256::digest([]).into())
                         };
-                        let mut config = config.take().ok_or("worker_protocol_error")?;
-                        config.body_len = body_len;
-                        config.fingerprint = match function_data::request_fingerprint_v3(
-                            &config.method,
-                            &config.path,
-                            body_len,
-                            &body_digest,
-                            &config.headers,
-                        ) {
-                            Ok(value) => value,
-                            Err(error) => {
-                                let code = error.code.to_owned();
-                                native_failure = Some(error);
-                                return Err(code);
-                            }
-                        };
-                        if config.database.is_some() {
-                            match ActionResources::in_worker(&state, &deployment.id, &config.method, &budget, &action_trace, &files) {
-                                Ok(resources) => action_resources = Some(resources),
-                                Err(code) => {
-                                    let error = function_data::Failure {
-                                        code,
-                                        message: if code == "function.capacity" {
-                                            "The function could not acquire a data slot."
-                                        } else {
-                                            "The function exceeded its execution budget."
-                                        }.into(),
-                                        status: if code == "function.capacity" { 503 } else { 504 },
-                                    };
-                                    native_failure = Some(error);
-                                    return Err(code.into());
-                                }
-                            }
-                        }
-                        match function_data::admit_checked_program(
-                            config, budget.clone(), verify_read_response, Some(&action_trace),
-                        ) {
+                        let config = config.take().ok_or("worker_protocol_error")?;
+                        match admit_actions(config, (body_len, body_digest)) {
                             Ok(Admission::Replay(error)) => {
                                 let code = error.code.to_owned();
                                 replayed = Some(error);
                                 return Err(code);
                             }
                             Ok(Admission::Run(value)) => invocation = Some(value),
-                            Err(error) => {
+                            Err(failure) => {
+                                let error = match failure {
+                                    ActionAdmissionFailure::Data(error) => error,
+                                    ActionAdmissionFailure::Resource(code) => {
+                                        let (status, message) = if code == "function.capacity" {
+                                            (503, "The function could not acquire a data slot.")
+                                        } else {
+                                            (504, "The function exceeded its execution budget.")
+                                        };
+                                        function_data::Failure { code, status, message: message.into() }
+                                    }
+                                };
                                 let code = error.code.to_owned();
                                 native_failure = Some(error);
                                 return Err(code);
@@ -1251,8 +1235,10 @@ pub(super) async fn invoke(
                         }
                     }
                     let Some(action) = args["name"].as_str() else {
-                        let _ = action_trace.push(TraceRecord { parent: Some(0), name: "konae.action", start_us: action_trace.elapsed_us(), duration_us: 0,
-                            action_name: Some("<unknown>"), origin: Some("function"), sequence: Some(ipc_sequence), rows_read: None, rows_written: None, reply_bytes: None, sqlite_us: None, error_code: Some("function.input-invalid".into()) });
+                        let _ = action_trace.push(TraceRecord {
+                            error_code: Some("function.input-invalid"),
+                            ..TraceRecord::action("<unknown>", ipc_sequence, action_trace.elapsed_us())
+                        });
                         return Err("function.input-invalid".into());
                     };
                     match invocation.as_mut().unwrap().action_traced(action, args.get("input").unwrap_or(&Value::Null), &action_trace, ipc_sequence) {
@@ -1273,31 +1259,19 @@ pub(super) async fn invoke(
                     start_us: action_trace.elapsed_us().saturating_sub(worker_us),
                     duration_us: worker_us,
                     action_name: Some(if run.cold { "cold" } else { "warm" }),
-                    origin: None,
-                    sequence: None,
-                    rows_read: None,
-                    rows_written: None,
-                    reply_bytes: None,
-                    sqlite_us: None,
-                    error_code: None,
+                    ..TraceRecord::default()
                 });
                 let _ = action_trace.push(TraceRecord {
                     parent: Some(0),
                     name: "konae.function.handler",
                     start_us: action_trace.elapsed_us().saturating_sub(handler_us),
                     duration_us: handler_us,
-                    action_name: None,
-                    origin: None,
-                    sequence: None,
-                    rows_read: None,
-                    rows_written: None,
-                    reply_bytes: None,
-                    sqlite_us: None,
                     error_code: run
                         .output
                         .as_ref()
                         .err()
                         .map(executor_error_code),
+                    ..TraceRecord::default()
                 });
                 if run.cold {
                     let _ = action_trace.push(TraceRecord {
@@ -1308,14 +1282,7 @@ pub(super) async fn invoke(
                             .saturating_sub(handler_us)
                             .saturating_sub(init_us),
                         duration_us: init_us,
-                        action_name: None,
-                        origin: None,
-                        sequence: None,
-                        rows_read: None,
-                        rows_written: None,
-                        reply_bytes: None,
-                        sqlite_us: None,
-                        error_code: None,
+                        ..TraceRecord::default()
                     });
                 }
                 let _admission = lease.take_admission();
@@ -1368,48 +1335,15 @@ pub(super) async fn invoke(
                     } else {
                         (0, Sha256::digest([]).into())
                     };
-                    let mut config = config.take().unwrap();
-                    config.body_len = body_len;
-                    config.fingerprint = match function_data::request_fingerprint_v3(
-                        &config.method,
-                        &config.path,
-                        body_len,
-                        &body_digest,
-                        &config.headers,
-                    ) {
-                        Ok(value) => value,
-                        Err(error) => {
-                            return Timed::refusal(
-                                failure(error.status, error.code, &error.message),
-                                started.elapsed(),
-                            );
-                        }
-                    };
-                    if config.database.is_some() {
-                        match ActionResources::in_worker(
-                            &state,
-                            &deployment.id,
-                            &config.method,
-                            &budget,
-                            &worker_trace,
-                            &files,
-                        ) {
-                            Ok(resources) => action_resources = Some(resources),
-                            Err(code) => {
-                                return Timed::refusal(executor_failure(code), started.elapsed());
-                            }
-                        }
-                    }
-                    match function_data::admit_checked_program(
-                        config, budget.clone(), verify_read_response, Some(&worker_trace),
-                    ) {
+                    match admit_actions(config.take().unwrap(), (body_len, body_digest)) {
                         Ok(Admission::Replay(error)) => replayed = Some(error),
                         Ok(Admission::Run(value)) => invocation = Some(value),
                         Err(error) => {
-                            return Timed::refusal(
-                                failure(error.status, error.code, &error.message),
-                                started.elapsed(),
-                            );
+                            let response = match error {
+                                ActionAdmissionFailure::Data(error) => failure(error.status, error.code, &error.message),
+                                ActionAdmissionFailure::Resource(code) => executor_failure(code),
+                            };
+                            return Timed::refusal(response, started.elapsed());
                         }
                     }
                 }
