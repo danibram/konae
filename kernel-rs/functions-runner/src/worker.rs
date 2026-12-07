@@ -160,25 +160,26 @@ impl ChildBridge {
 
     fn cancel(&self, capability: &Capability) {
         let mut active = self.active.lock().unwrap();
-        if !active
-            .as_ref()
-            .is_some_and(|active| &active.capability == capability)
-        {
+        let Some(invocation) = active.as_mut().filter(|invocation| &invocation.capability == capability) else {
             return;
-        }
+        };
         self.cancelled.store(true, Ordering::SeqCst);
         self.record_error("cancelled");
         if !self.operation_cancelled.load(Ordering::SeqCst) {
-            active.as_mut().unwrap().watchdog.arm();
+            invocation.watchdog.arm();
         }
     }
 
-    fn is_active(&self, capability: &Capability) -> bool {
-        self.active
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|invocation| &invocation.capability == capability)
+    fn require_active(&self, capability: &Capability) -> std::result::Result<(), String> {
+        let active = self.active.lock().unwrap().as_ref()
+            .is_some_and(|invocation| &invocation.capability == capability);
+        if !active {
+            return Err(self.reject("capability_expired"));
+        }
+        if self.cancelled() {
+            return Err(self.reject("cancelled"));
+        }
+        Ok(())
     }
 
     fn send(&self, message: &ChildMessage) -> io::Result<()> {
@@ -198,11 +199,10 @@ impl ChildBridge {
                 .unwrap()
                 .recv_timeout(Duration::from_millis(2))
             {
-                Ok(_message) if self.cancelled() => return Err(self.reject("cancelled")),
-                Ok(message) => return Ok(message),
-                Err(mpsc::RecvTimeoutError::Timeout) if self.cancelled() => {
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) if self.cancelled() => {
                     return Err(self.reject("cancelled"));
                 }
+                Ok(message) => return Ok(message),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(self.reject("worker_protocol_error"));
@@ -217,12 +217,7 @@ impl ChildBridge {
         operation: String,
         args: Value,
     ) -> std::result::Result<Value, String> {
-        if !self.is_active(&capability) {
-            return Err(self.reject("capability_expired"));
-        }
-        if self.cancelled() {
-            return Err(self.reject("cancelled"));
-        }
+        self.require_active(&capability)?;
         if let Some(error) = self.error() {
             return Err(error);
         }
@@ -254,12 +249,7 @@ impl ChildBridge {
         sequence: u64,
         maximum: usize,
     ) -> std::result::Result<protocol::BodyChunk, String> {
-        if !self.is_active(&capability) {
-            return Err(self.reject("capability_expired"));
-        }
-        if self.cancelled() {
-            return Err(self.reject("cancelled"));
-        }
+        self.require_active(&capability)?;
         if maximum == 0
             || maximum > protocol::BODY_CHUNK_BYTES
             || sequence != self.body_sequence.fetch_add(1, Ordering::SeqCst) + 1
@@ -285,12 +275,7 @@ impl ChildBridge {
         request: ResourceRequest,
         bytes: Vec<u8>,
     ) -> std::result::Result<protocol::BodyChunk, String> {
-        if !self.is_active(&capability) {
-            return Err(self.reject("capability_expired"));
-        }
-        if self.cancelled() {
-            return Err(self.reject("cancelled"));
-        }
+        self.require_active(&capability)?;
         if let Some(error) = self.error() {
             return Err(error);
         }
@@ -423,56 +408,42 @@ pub fn worker_main() -> Result<()> {
         .build()?;
 
     while let Ok(command) = command_rx.recv() {
-        match command {
-            ParentMessage::Invoke {
-                capability,
-                function,
-                input,
-            } => {
-                if capability.generation != generation {
-                    return Err(anyhow!("generation_mismatch"));
-                }
-                let Some(source) = bundles.get(&function) else {
-                    send_invocation_result(
-                        &bridge,
-                        capability,
-                        Err(anyhow!("invalid_function_name")),
-                    )?;
-                    continue;
-                };
-                bridge.begin(capability.clone());
-                let mut runtime = None;
-                let result = match executor.block_on(Runtime::new(
-                    &function,
-                    source.clone(),
-                    &limits,
-                    bridge.clone(),
-                )) {
-                    Ok(created) => {
-                        executor.block_on(runtime.insert(created).invoke(input, capability.clone()))
-                    }
-                    Err(error) => Err(error),
-                };
-                bridge.end();
-                send_invocation_result(&bridge, capability, result)?;
-                drop(runtime);
-            }
-            ParentMessage::Spin { capability } => {
-                if capability.generation != generation {
-                    return Err(anyhow!("generation_mismatch"));
-                }
-                let (function, source) = bundles.iter().next().expect("validated bundle map");
-                bridge.begin(capability.clone());
-                let result = executor.block_on(async {
-                    let mut runtime =
-                        Runtime::new(&function, source.clone(), &limits, bridge.clone()).await?;
-                    runtime.spin(capability.clone()).await
-                });
-                bridge.end();
-                send_invocation_result(&bridge, capability, result)?;
-            }
+        let (capability, invocation) = match command {
+            ParentMessage::Invoke { capability, function, input } => (capability, Some((function, input))),
+            ParentMessage::Spin { capability } => (capability, None),
             _ => return Err(anyhow!("invalid_command")),
+        };
+        if capability.generation != generation {
+            return Err(anyhow!("generation_mismatch"));
         }
+        let (function, source, input) = if let Some((function, input)) = invocation {
+            let Some((name, source)) = bundles.get_key_value(&function) else {
+                send_invocation_result(&bridge, capability, Err(anyhow!("invalid_function_name")))?;
+                continue;
+            };
+            (name, source, Some(input))
+        } else {
+            let (name, source) = bundles.iter().next().expect("validated bundle map");
+            (name, source, None)
+        };
+        bridge.begin(capability.clone());
+        let mut active_runtime = None;
+        let result = if let Some(input) = input {
+            match executor.block_on(Runtime::new(function, source.clone(), &limits, bridge.clone())) {
+                Ok(created) => {
+                    executor.block_on(active_runtime.insert(created).invoke(input, capability.clone()))
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            executor.block_on(async {
+                let mut runtime = Runtime::new(function, source.clone(), &limits, bridge.clone()).await?;
+                runtime.spin(capability.clone()).await
+            })
+        };
+        bridge.end();
+        send_invocation_result(&bridge, capability, result)?;
+        drop(active_runtime);
     }
     Ok(())
 }
