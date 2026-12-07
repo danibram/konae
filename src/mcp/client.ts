@@ -1,3 +1,4 @@
+import type { PackageComponentName } from "../lib/portable-package";
 import { decodeBase64, encodeBase64, sha256Hex as checksum } from "../lib/bytes";
 
 import { UPLOAD_BYTES, uploadRefused } from "../lib/size";
@@ -33,6 +34,21 @@ const transportCodes = new Set(["ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "E
 export function isMcpTransportError(error: unknown) {
   return error instanceof TypeError || error instanceof DOMException && error.name === "TimeoutError"
     || error instanceof Error && "code" in error && typeof error.code === "string" && transportCodes.has(error.code);
+}
+
+export async function cancelTransfers(client: Pick<McpClient, "cancel">, transfers: readonly Transfer[], onError?: (error: unknown) => void) {
+  for (const { transferId } of transfers) await client.cancel(transferId).catch((error: unknown) => onError?.(error));
+}
+
+type ProjectExport = { manifest: { contents: { name: PackageComponentName }[] }; downloads: Record<string, Transfer>; folder: Transfer; sourcesAhead: boolean };
+
+export async function withProjectExport<T>(client: Pick<McpClient, "call" | "cancel">, projectId: string, use: (output: ProjectExport) => Promise<T>): Promise<T> {
+  const output = await client.call<ProjectExport>("project_export", { projectId });
+  try {
+    return await use(output);
+  } finally {
+    await cancelTransfers(client, [output.folder, ...Object.values(output.downloads)]);
+  }
 }
 
 export class McpClient {

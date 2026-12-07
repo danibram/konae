@@ -80,7 +80,7 @@ import { checkFunctionCandidate } from "./mcp/function-candidate";
 import type { DurableEffectReceipt } from "./agent/durable-storage";
 import { readReleaseFacts } from "./deployments/release-facts";
 import type { DeploymentVisibility, RuntimeActionAccess } from "./deployments/manifest";
-import { parseServerActionSource } from "./kernel/actions";
+import { emptyActionSource, parseServerActionSource } from "./kernel/actions";
 import { parseRoute, pushRoute } from "./lib/routing";
 import { defaultTemplate, type TemplateId } from "./lib/templates";
 import { cloneStarter } from "./lib/starter";
@@ -88,7 +88,7 @@ import type { MiniAppProject } from "./lib/types";
 import { changedSourcePaths, isEncoded, sourceBytes, textFiles, type SourceFiles } from "./lib/source-files";
 import { formatBytes } from "./lib/usage";
 import { createDirectory, createFile, normalizeProjectPath, protectedProjectPaths, removePath } from "./lib/project-files";
-import { actionReadout, emptyActionProgram, refusedSpot } from "./components/action-readiness";
+import { actionReadout, refusedSpot } from "./components/action-readiness";
 import { loadWorkspaceState, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
 import { ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
 import { createPreviewDocument } from "./runtime/preview";
@@ -2037,7 +2037,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const setActionAccess = (name: string, access: RuntimeActionAccess) => {
     let parsed: { actions?: Record<string, { access?: string }> };
     try {
-      parsed = JSON.parse(project.files["actions.json"] ?? emptyActionProgram);
+      parsed = JSON.parse(project.files["actions.json"] ?? emptyActionSource);
     } catch {
       setOperationError("actions.json is not valid JSON, so who can run it cannot be changed from here.");
       return;
@@ -2084,7 +2084,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   const signInHref = platformAccessHref(window.location.pathname);
 
-  const actionsRefusal = actionReadout(project.files["actions.json"] ?? emptyActionProgram, project.manifest.visibility).refusal;
+  const actionsRefusal = actionReadout(project.files["actions.json"] ?? emptyActionSource, project.manifest.visibility).refusal;
   const quietDeploy = asCreated && agentThread.draft.trim() !== "";
   const sections: { id: PanelId; label: string; icon: typeof Code2 }[] = [
     { id: "preview", label: "Preview", icon: Play },
@@ -2112,7 +2112,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const reveal = show;
 
   const openRefusal = () => {
-    const source = projectRef.current.files["actions.json"] ?? emptyActionProgram;
+    const source = projectRef.current.files["actions.json"] ?? emptyActionSource;
     const spot = refusedSpot(source, actionReadout(source, projectRef.current.manifest.visibility).refusal);
     selectFile("actions.json");
     reveal("code");

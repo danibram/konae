@@ -5,19 +5,16 @@ import localBuilderSource from "./local-builder.js?raw";
 import typecheckAppSource from "./typecheck-app.mjs?raw";
 import nodeCompatSource from "./node-compat.js?raw";
 import nodeCompatProvidersSource from "./node-compat-providers.js?raw";
-import { platformMcp, type Transfer } from "../mcp/client";
+import { platformMcp, withProjectExport } from "../mcp/client";
 import { createTar } from "./tar";
 import type { MiniAppProject } from "./types";
 import { keptEncodings, folderFileEntries } from "./source-files";
 import { exportProjectInventory, folderArchiveEntries } from "./export-project-inventory";
 import { BUILD_PROJECT_FILE } from "./build-project";
-import type { PackageComponentName } from "./portable-package";
 import {
   DIST_FOLDER, KERNEL_VERSION, SETTINGS_FILE, dataEntries, defaultModuleStates, settingsForFolder,
   type FolderEntry,
 } from "./app-folder";
-
-type Exported = { manifest: { contents: { name: PackageComponentName }[] }; downloads: Record<string, Transfer>; folder: Transfer; sourcesAhead: boolean };
 
 export async function createProjectExport(
   project: MiniAppProject,
@@ -28,14 +25,11 @@ export async function createProjectExport(
   let sourcesAhead = false;
   const sourcesOnly = !deploymentId && Object.hasOwn(project.files, BUILD_PROJECT_FILE);
   if (deploymentId) {
-    const exported = await door.mcp.call<Exported>("project_export", { projectId: deploymentId });
-    try {
-      entries = folderArchiveEntries(await door.mcp.download(exported.folder));
+    ({ entries, sourcesAhead } = await withProjectExport(door.mcp, deploymentId, async (exported) => {
+      const entries: FolderEntry[] = folderArchiveEntries(await door.mcp.download(exported.folder));
       for (const { name } of exported.manifest.contents) entries.push(...dataEntries(name, await door.mcp.download(exported.downloads[name])));
-      sourcesAhead = exported.sourcesAhead;
-    } finally {
-      for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await door.mcp.cancel(transfer.transferId).catch(() => {});
-    }
+      return { entries, sourcesAhead: exported.sourcesAhead };
+    }));
   } else {
     const artifact = sourcesOnly ? undefined : await door.build(project);
     const { visibility, ...manifest } = project.manifest;
