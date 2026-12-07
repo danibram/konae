@@ -1,3 +1,4 @@
+import { isRecord } from "../lib/records";
 import type { Database } from "sql.js";
 import { sqlTokens } from "../lib/sql-tokens";
 import { refusal } from "./refusal";
@@ -17,11 +18,11 @@ export function readSearch(name: string, value: unknown, statement: string, bind
 }[]): SearchDeclaration | undefined {
   if (value === undefined || value === null) return;
   const invalid = () => refusal("search.declaration", `Action ${name} search must name an app table, one to eight distinct text columns, and one non-null string input binding.`);
-  if (typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3
-    || !("table" in value) || !identifier(value.table) || value.table.startsWith("sqlite_")
-    || !("columns" in value) || !Array.isArray(value.columns) || value.columns.length < 1 || value.columns.length > 8
+  if (!isRecord(value) || Object.keys(value).length !== 3
+    || !identifier(value.table) || value.table.startsWith("sqlite_")
+    || !Array.isArray(value.columns) || value.columns.length < 1 || value.columns.length > 8
     || !value.columns.every(identifier) || new Set(value.columns).size !== value.columns.length
-    || !("input" in value) || typeof value.input !== "string") {
+    || typeof value.input !== "string") {
     throw invalid();
   }
   const { table, columns, input } = value;

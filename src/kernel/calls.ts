@@ -1,3 +1,4 @@
+import { isRecord } from "../lib/records";
 import { isReservedActionSegment } from "./route-declaration";
 
 import { refusal } from "./refusal";
@@ -98,10 +99,10 @@ function sortedEntries(record: Record<string, unknown>): [string, unknown][] {
 }
 
 function isConstant(value: unknown): value is { value: string | number | boolean | null } {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (!isRecord(value)) return false;
   const keys = Object.keys(value);
   if (keys.length !== 1 || keys[0] !== "value") return false;
-  const constant = (value as { value: unknown }).value;
+  const constant = value.value;
   if (typeof constant === "string") return [...constant].length <= MAX_CONSTANT_CHARS;
   return constant === null || typeof constant === "boolean" || (typeof constant === "number" && Number.isFinite(constant));
 }
@@ -125,8 +126,8 @@ function validBodyKey(key: string): boolean {
 function bodyMap(name: string, method: "GET" | "POST", value: unknown, inputs: string[]): Record<string, CallBodyValue> {
   if (value == null) return {};
   const invalid = () => refusal("call.body-invalid", `Action ${name} has an invalid body. Map each body key to one of the call's input keys or to a constant written as an object with "value", at most 32.`);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const entries = sortedEntries(value as Record<string, unknown>);
+  if (!isRecord(value)) throw invalid();
+  const entries = sortedEntries(value);
   if (entries.length > MAX_BODY_KEYS || entries.some(([key, sent]) => !validBodyKey(key) || !(typeof sent === "string" || isConstant(sent)))) throw invalid();
   for (let index = 0; index < entries.length; index++) {
     const key = entries[index][0];
@@ -148,8 +149,8 @@ function bodyMap(name: string, method: "GET" | "POST", value: unknown, inputs: s
 function headersMap(name: string, value: unknown, inputs: string[]): Record<string, CallBodyValue> {
   if (value == null) return {};
   const invalid = () => refusal("call.headers-invalid", `Action ${name} has an invalid headers. Map Idempotency-Key to an input or a constant, at most 8.`);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const entries = sortedEntries(value as Record<string, unknown>);
+  if (!isRecord(value)) throw invalid();
+  const entries = sortedEntries(value);
   if (entries.length === 0 || entries.length > MAX_HEADERS) throw invalid();
   for (const [key, sent] of entries) {
     if (key !== ALLOWED_CALL_HEADER) {
@@ -166,11 +167,10 @@ function headersMap(name: string, value: unknown, inputs: string[]): Record<stri
   return Object.fromEntries(entries) as Record<string, CallBodyValue>;
 }
 
-function parseAuth(name: string, value: unknown): CallAuth | undefined {
-  if (value == null) return undefined;
+function parseAuth(name: string, record: unknown): CallAuth | undefined {
+  if (record == null) return undefined;
   const invalid = () => refusal("call.auth-invalid", `Action ${name} has an invalid auth. Name a secret with "secret" to sign the request, or with "key" to send the API key it holds.`);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const record = value as Record<string, unknown>;
+  if (!isRecord(record)) throw invalid();
   const signs = "secret" in record;
   const keyed = "key" in record;
   const allowed = signs ? ["secret", "header"] : ["key"];
@@ -187,16 +187,15 @@ function parseAuth(name: string, value: unknown): CallAuth | undefined {
   return { kind: "signature", secretName, header };
 }
 
-function parseThen(name: string, value: unknown, inputs: string[]): CallThen | undefined {
-  if (value == null) return undefined;
+function parseThen(name: string, record: unknown, inputs: string[]): CallThen | undefined {
+  if (record == null) return undefined;
   const invalid = () => refusal("call.then-invalid", `Action ${name} has an invalid then. Name a mutation and map its input keys to JSON pointers into the answer.`);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const record = value as Record<string, unknown>;
+  if (!isRecord(record)) throw invalid();
   if (Object.keys(record).some((key) => key !== "action" && key !== "inputs")) throw invalid();
   if (typeof record.action !== "string" || !record.action) throw invalid();
   const mapped = record.inputs === undefined ? {} : record.inputs;
-  if (!mapped || typeof mapped !== "object" || Array.isArray(mapped)) throw invalid();
-  const entries = sortedEntries(mapped as Record<string, unknown>);
+  if (!isRecord(mapped)) throw invalid();
+  const entries = sortedEntries(mapped);
   if (entries.length > MAX_THEN_INPUTS || entries.some(([key, pointer]) => !key || typeof pointer !== "string")) throw invalid();
   for (const [, value] of entries) {
     const pointer = value as string;

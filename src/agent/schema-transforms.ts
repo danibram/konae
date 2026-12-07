@@ -1,3 +1,4 @@
+import { isRecord } from "../lib/records";
 import { refusal, type RefusalError } from "../kernel/refusal";
 import { checkTransformWords } from "../lib/sql-policy";
 import { sqlStatementTokens, sqlTokens, type SqlToken } from "../lib/sql-tokens";
@@ -109,7 +110,6 @@ function canonicalStatementTokens(statement: string, tokens: SqlToken[]): string
 }
 
 function validFingerprint(value: unknown): value is string { return typeof value === "string" && value.length === 71 && /^sha256:[0-9a-f]{64}$/.test(value); }
-function isRecord(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 function exactKeys(value: Record<string, unknown>, required: string[], optional: string[] = []): boolean {
   const keys = Object.keys(value);
   return required.every((key) => keys.includes(key)) && keys.every((key) => required.includes(key) || optional.includes(key));

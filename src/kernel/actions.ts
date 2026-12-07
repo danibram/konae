@@ -1,3 +1,4 @@
+import { isRecord } from "../lib/records";
 import { isRelativePath } from "../lib/relative-path";
 import type { RuntimeActionAccess, RuntimeActionDeclaration } from "../deployments/manifest";
 import { unboundedQueryReason } from "../lib/query-bound";
@@ -79,11 +80,11 @@ export function parseServerActionSource(source: string): ServerActionProgram {
   }
   if (!candidate || typeof candidate !== "object") throw new Error("actions.json must contain an object.");
   const record = candidate as Record<string, unknown>;
-  if (record.version !== 1 || !record.actions || typeof record.actions !== "object" || Array.isArray(record.actions)) {
+  if (record.version !== 1 || !isRecord(record.actions)) {
     throw new Error("actions.json must use server action format version 1.");
   }
 
-  const declared = record.actions as Record<string, unknown>;
+  const declared = record.actions;
   if (Object.keys(declared).length > MAX_ACTIONS) throw refusal("action.count-over", `A project may declare at most ${MAX_ACTIONS} actions.`);
   const invalidNames = Object.keys(declared).filter((name) => !DOTTED_NAME.test(name) || name.length > MAX_ACTION_NAME).sort();
   if (invalidNames.length > 1) throw refusal("action.name-invalid", `Invalid server action names: ${invalidNames.join(", ")}`);
@@ -125,9 +126,8 @@ export function resolveServerAction(
 ) {
   const action = program.actions[name];
   if (!action) throw new Error("Server action not declared.");
-  const values = input === undefined ? {} : input;
-  if (!values || typeof values !== "object" || Array.isArray(values)) throw new Error("Action input must be an object.");
-  const inputRecord = values as Record<string, unknown>;
+  const inputRecord = input === undefined ? {} : input;
+  if (!isRecord(inputRecord)) throw new Error("Action input must be an object.");
   const acceptedKeys = new Set(action.bindings.flatMap((binding) => binding.source === "input" ? [binding.key] : []));
   const unexpected = Object.keys(inputRecord).find((key) => !acceptedKeys.has(key));
   if (unexpected) throw new Error(`Unexpected action input: ${unexpected}`);
@@ -145,20 +145,18 @@ const ACTION_KEYS: Record<ServerActionDefinition["kind"], readonly string[]> = {
 };
 
 function parseAction(name: string, value: unknown): ServerActionDefinition {
+  if (name.length > MAX_ACTION_NAME || !DOTTED_NAME.test(name)) throw refusal("action.name-invalid", `Invalid server action name: ${name}`);
+  if (!isRecord(value)) throw refusal("action.invalid", `Invalid server action: ${name}`);
   const action = parseActionBody(name, value);
-  const record = value as Record<string, unknown>;
   const allowed = ACTION_KEYS[action.kind];
-  const extra = Object.keys(record).sort().find((key) => record[key] != null && !allowed.includes(key));
+  const extra = Object.keys(value).sort().find((key) => value[key] != null && !allowed.includes(key));
   if (extra !== undefined) {
     throw refusal("action.key-unknown", `Action ${name} has a key ${extra} that a ${action.kind} action does not take.`);
   }
   return action;
 }
 
-function parseActionBody(name: string, value: unknown): ServerActionDefinition {
-  if (name.length > MAX_ACTION_NAME || !DOTTED_NAME.test(name)) throw refusal("action.name-invalid", `Invalid server action name: ${name}`);
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("action.invalid", `Invalid server action: ${name}`);
-  const candidate = value as Record<string, unknown>;
+function parseActionBody(name: string, candidate: Record<string, unknown>): ServerActionDefinition {
   if (candidate.access === "granted") {
     throw refusal("action.access-unsupported", `Action ${name} uses "access": "granted", which the Kernel does not support yet. Use "anonymous" or "authenticated".`);
   }
@@ -222,19 +220,17 @@ function parseActionBody(name: string, value: unknown): ServerActionDefinition {
   };
 }
 
-function validMcpDeclaration(value: unknown): value is { description: string } {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
+function validMcpDeclaration(record: unknown): record is { description: string } {
+  if (!isRecord(record)) return false;
   return typeof record.description === "string" && record.description.length > 0 && record.description.length <= 1000
     && Object.keys(record).every((key) => key === "description");
 }
 
-function parseIssue(name: string, kind: string, access: RuntimeActionAccess, bindings: ActionBinding[], value: unknown): IssueDeclaration | undefined {
-  if (value === undefined) return undefined;
+function parseIssue(name: string, kind: string, access: RuntimeActionAccess, bindings: ActionBinding[], issue: unknown): IssueDeclaration | undefined {
+  if (issue === undefined) return undefined;
   if (kind !== "mutation" || access !== "authenticated") throw refusal("documents.issue-key-invalid", `Action ${name} issue.key must name a string input binding on an authenticated mutation.`);
   const invalid = `Action ${name} has an invalid Documents issue declaration.`;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("documents.issue-key-invalid", invalid);
-  const issue = value as Record<string, unknown>;
+  if (!isRecord(issue)) throw refusal("documents.issue-key-invalid", invalid);
   if (Object.keys(issue).some((key) => !["key", "download", "snapshot", "template", "resources", "typstVersion"].includes(key))) throw refusal("documents.issue-key-invalid", invalid);
   if (typeof issue.key !== "string" || !bindings.some((binding) => binding.source === "input" && binding.key === issue.key && binding.type === "string")) {
     throw refusal("documents.issue-key-invalid", `Action ${name} issue.key must name a string input binding on an authenticated mutation.`);
@@ -248,7 +244,7 @@ function parseIssue(name: string, kind: string, access: RuntimeActionAccess, bin
     throw refusal("documents.template-invalid", `Action ${name} issue must include a template of at most 64 KiB and Typst version 0.14.2.`);
   }
   const resources = issue.resources ?? {};
-  if (!resources || typeof resources !== "object" || Array.isArray(resources) || Object.entries(resources).some(([path, content]) =>
+  if (!isRecord(resources) || Object.entries(resources).some(([path, content]) =>
     path.length > 200 || !isRelativePath(path.replaceAll("\\", "/")) || typeof content !== "string"
     || (content.startsWith("base64:") ? !validDocumentBase64(content.slice(7)) : new TextEncoder().encode(content).length > 256 * 1024))) {
     throw refusal("documents.resources-invalid", `Action ${name} issue.resources must use relative paths and values up to 256 KiB.`);
@@ -261,13 +257,12 @@ function validDocumentBase64(encoded: string): boolean {
   return Math.floor(encoded.length * 3 / 4) - (encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0) <= 256 * 1024;
 }
 
-function parsePageBinding(name: string, kind: string, access: string, value: unknown, bindings: ActionBinding[], http?: HttpBinding, statement?: string): PageBinding {
+function parsePageBinding(name: string, kind: string, access: string, record: unknown, bindings: ActionBinding[], http?: HttpBinding, statement?: string): PageBinding {
   if (kind !== "query" || access !== "anonymous") throw refusal("page.query", `Action ${name} declares a page path, so it must be an anonymous query.`);
   if (http) throw refusal("page.route-conflict", `Action ${name} declares both http and page. Declare one.`);
   if (statement && selectedPageColumns(statement)?.has("title") === false) throw refusal("page.title", `Action ${name} has a page query that does not return a title column.`);
   const invalid = `Action ${name} has an invalid page binding.`;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("page.invalid", invalid);
-  const record = value as Record<string, unknown>;
+  if (!isRecord(record)) throw refusal("page.invalid", invalid);
   if (Object.keys(record).some((key) => !["path", "file", "list"].includes(key)) || typeof record.path !== "string" || typeof record.file !== "string") throw refusal("page.invalid", invalid);
   const path = record.path;
   const segments = actionPathSegments(path, true);
@@ -360,7 +355,7 @@ function parseSchedule(name: string, kind: "query" | "mutation" | "signal", bind
     throw refusal("schedule.input", `Action ${name} declares a schedule, so it cannot take input. A scheduled run has no caller to supply it; bind only actor, kernel and literal values.`);
   }
   const invalid = `Action ${name} has an invalid schedule. Declare "every" with minutes or hours, such as "15m" or "6h", or "daily" with a UTC time, such as "02:00".`;
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 1) throw refusal("schedule.invalid", invalid);
+  if (!isRecord(value) || Object.keys(value).length !== 1) throw refusal("schedule.invalid", invalid);
   const [key, text] = Object.entries(value)[0];
   if (typeof text !== "string") throw refusal("schedule.invalid", invalid);
   if (key === "every") {
@@ -395,11 +390,10 @@ const MAX_NOTIFY_BODY = 2000;
 const MAX_NOTIFY_CHANGES = 8;
 const NOTIFY_COLUMN = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
-function parseNotify(name: string, kind: "query" | "mutation" | "signal", bindings: ActionBinding[], value: unknown): NotifyDeclaration | undefined {
-  if (value === undefined) return undefined;
+function parseNotify(name: string, kind: "query" | "mutation" | "signal", bindings: ActionBinding[], record: unknown): NotifyDeclaration | undefined {
+  if (record === undefined) return undefined;
   if (kind !== "mutation") throw refusal("notify.not-mutation", `Action ${name} is a ${kind === "query" ? "query" : "signal action"}, so it cannot declare notify. Declare it on a mutation.`);
-  const record = value as Record<string, unknown> | null;
-  if (!record || typeof record !== "object" || Array.isArray(record)
+  if (!isRecord(record)
     || Object.keys(record).some((key) => !["to", "subject", "body", "changes"].includes(key))
     || typeof record.subject !== "string" || typeof record.body !== "string") {
     throw refusal("notify.invalid", `Action ${name} has an invalid notify declaration. Give "to", "subject", "body" and, to list changed rows, "changes", and nothing else.`);
@@ -430,10 +424,9 @@ function parseNotify(name: string, kind: "query" | "mutation" | "signal", bindin
   return { to, ...(changes ? { changes: changes as string[] } : {}), subject, body };
 }
 
-function notifyRecipient(value: unknown): NotifyDeclaration["to"] | undefined {
-  if (value === "owner" || value === "actor") return value;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
+function notifyRecipient(record: unknown): NotifyDeclaration["to"] | undefined {
+  if (record === "owner" || record === "actor") return record;
+  if (!isRecord(record)) return undefined;
   const keys = Object.keys(record);
   if (keys.length !== 1 || typeof record.column !== "string" || !NOTIFY_COLUMN.test(record.column)) return undefined;
   return { column: record.column };
@@ -477,8 +470,8 @@ function assertPlaceholders(name: string, field: "subject" | "body", template: s
 const MAX_SIGNAL_PROPERTIES = 8;
 const SIGNAL_ACTOR = "actor";
 
-function parseSignal(name: string, kind: "query" | "mutation" | "signal", bindings: ActionBinding[], value: unknown): SignalDeclaration | undefined {
-  if (value === undefined) {
+function parseSignal(name: string, kind: "query" | "mutation" | "signal", bindings: ActionBinding[], record: unknown): SignalDeclaration | undefined {
+  if (record === undefined) {
     if (kind === "signal") throw refusal("signal.missing", `Action ${name} is a signal action, so it must declare a signal.`);
     return undefined;
   }
@@ -486,8 +479,7 @@ function parseSignal(name: string, kind: "query" | "mutation" | "signal", bindin
     throw refusal("signal.on-query", `Action ${name} is a query, so it cannot declare a signal. Declare it on a mutation or on a "kind": "signal" action.`);
   }
   const invalid = `Action ${name} has an invalid signal declaration.`;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("signal.invalid", invalid);
-  const record = value as Record<string, unknown>;
+  if (!isRecord(record)) throw refusal("signal.invalid", invalid);
   if (Object.keys(record).some((key) => key !== "name" && key !== "properties")) throw refusal("signal.invalid", invalid);
   if (typeof record.name !== "string") throw refusal("signal.invalid", invalid);
   if (record.name.length > 64 || !DOTTED_NAME.test(record.name)) {
@@ -509,13 +501,12 @@ function parseSignal(name: string, kind: "query" | "mutation" | "signal", bindin
   return { name: record.name, properties: properties as string[] };
 }
 
-function parseHttpBinding(name: string, kind: "query" | "mutation" | "signal", access: RuntimeActionAccess, value: unknown, bindings: ActionBinding[]): HttpBinding {
+function parseHttpBinding(name: string, kind: "query" | "mutation" | "signal", access: RuntimeActionAccess, record: unknown, bindings: ActionBinding[]): HttpBinding {
   if (kind === "signal") {
     throw refusal("signal.route", `Action ${name} is a signal action, so it takes no route. To record a signal from an HTTP route, declare the signal on a mutation with a POST route.`);
   }
   const invalid = `Action ${name} has an invalid http binding.`;
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("route.invalid", invalid);
-  const record = value as Record<string, unknown>;
+  if (!isRecord(record)) throw refusal("route.invalid", invalid);
   if (Object.keys(record).some((key) => !["method", "path", "signature", "callers", "fields"].includes(key))) throw refusal("route.invalid", invalid);
   if (typeof record.path !== "string") throw refusal("route.invalid", invalid);
   if (!((record.method === "GET" && kind === "query") || (record.method === "POST" && kind === "mutation"))) {
@@ -567,9 +558,8 @@ function assertDistinctRoutes(actions: Record<string, ServerActionDefinition>) {
   }
 }
 
-function parseBinding(actionName: string, index: number, value: unknown): ActionBinding {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("action.binding-invalid", `Invalid binding ${index} in ${actionName}.`);
-  const binding = value as Record<string, unknown>;
+function parseBinding(actionName: string, index: number, binding: unknown): ActionBinding {
+  if (!isRecord(binding)) throw refusal("action.binding-invalid", `Invalid binding ${index} in ${actionName}.`);
   if (binding.nullable !== undefined && typeof binding.nullable !== "boolean" || binding.nullable === true && binding.source !== "input") {
     throw refusal("action.binding-nullable-invalid", `Action ${actionName} has an invalid nullable input binding.`);
   }
