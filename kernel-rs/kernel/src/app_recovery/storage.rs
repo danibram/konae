@@ -196,9 +196,7 @@ fn write_marker(root: &Path, name: &str, value: &serde_json::Value) -> Result<()
     let temporary = root.join(format!(".s3-enrollment-{}", uuid::Uuid::new_v4()));
     let mut file = fs::File::create_new(&temporary)?;
     file.write_all(&serde_json::to_vec(&value)?)?;
-    file.sync_all()?;
-    fs::rename(&temporary, root.join(name))?;
-    fs::File::open(root)?.sync_all()?;
+    crate::temporary::commit_synced_file(file, &temporary, &root.join(name))?;
     Ok(())
 }
 

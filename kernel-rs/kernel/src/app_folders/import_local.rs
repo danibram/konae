@@ -294,9 +294,7 @@ pub(crate) fn in_progress(root: &Path, app: &str) -> bool {
 fn write_record(path: &Path, record: &Record) -> Result<()> {
     let temp = path.with_extension("tmp");
     fs::write(&temp, serde_json::to_vec(record)?)?;
-    fs::File::open(&temp)?.sync_all()?;
-    fs::rename(temp, path)?;
-    fs::File::open(path.parent().unwrap())?.sync_all()?;
+    crate::temporary::commit_synced_file(fs::File::open(&temp)?, &temp, path)?;
     Ok(())
 }
 

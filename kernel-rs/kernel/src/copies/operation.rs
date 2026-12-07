@@ -65,9 +65,7 @@ impl Pending {
         };
         let mut file = fs::File::create_new(&temp)?;
         file.write_all(&serde_json::to_vec(&record)?)?;
-        file.sync_all()?;
-        fs::rename(temp, &path)?;
-        fs::File::open(directory)?.sync_all()?;
+        crate::temporary::commit_synced_file(file, &temp, &path)?;
         Ok(Self { path, local_import: local_import.is_some() })
     }
 
