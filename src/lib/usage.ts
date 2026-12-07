@@ -109,9 +109,6 @@ export function noticeOutcomes(summary: UsageSummary) {
 
 const outcomeLabels: Record<string, string> = { ok: "Correct", refused: "Refused by app rules", failed: "Failed", unchanged: "No changes" };
 export const outcomeLabel = (outcome: string) => outcomeLabels[outcome] ?? outcome;
-export function usageActivity(summary: UsageSummary) {
-  return summary.usage.totals.filter((r) => ["action", "route", "scheduled", "call"].includes(r.kind)).reduce((sum, r) => sum + r.count, 0);
-}
 export function executionTotals(metrics: Metric[]) {
   return metrics.filter((m) => m.feature === "execution").reduce((sum, m) => {
     sum[m.outcome] = (sum[m.outcome] ?? 0) + m.count;

@@ -24,8 +24,6 @@ export const capsuleFileNames: readonly ProjectFile[] = [
   "actions.json",
 ];
 
-export const capsuleFilePaths: readonly string[] = capsuleFileNames.map((name) => `${capsuleRoot}/${name}`);
-
 export function capsulePathFor(file: ProjectFile): string {
   return `${capsuleRoot}/${file}`;
 }

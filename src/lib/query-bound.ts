@@ -2,10 +2,6 @@ import type { SqlToken } from "./sql-tokens";
 
 export { unboundedQueryReason } from "./sql-checks";
 
-export function presentStatement(sql: string): string {
-  return sql.replace(/\s+(FROM|WHERE|GROUP BY|HAVING|ORDER BY|LIMIT)\b/gi, "\n$1");
-}
-
 export function limitIndex(top: SqlToken[]): number {
   return top.findIndex((token, index) => {
     const previous = top[index - 1];
