@@ -172,7 +172,8 @@ fn digest(value: &str) -> String {
 }
 
 fn base64url(bytes: &[u8]) -> String {
-    encode_base64(bytes).trim_end_matches('=').replace('+', "-").replace('/', "_")
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 fn app_origin(state: &AppState, headers: &HeaderMap) -> Option<String> {

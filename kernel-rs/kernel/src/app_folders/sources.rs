@@ -123,8 +123,8 @@ impl PendingWrite {
 
     async fn rollback(self) -> Result<()> {
         let mut failures = Vec::new();
-        if let Err(error) = restore(&self.settings_path, Some(&self.settings_before)).await { failures.push(format!("konae.json: {error:#}")); }
-        if let Err(error) = restore(&self.record_path, self.record_before.as_deref()).await { failures.push(format!(".konae/deployment.json: {error:#}")); }
+        if let Err(error) = crate::write_optional(&self.settings_path, Some(&self.settings_before)).await { failures.push(format!("konae.json: {error:#}")); }
+        if let Err(error) = crate::write_optional(&self.record_path, self.record_before.as_deref()).await { failures.push(format!(".konae/deployment.json: {error:#}")); }
         if let Err(error) = self.installed.restore_previous().await { failures.push(format!("app/: {error:#}")); }
         if failures.is_empty() { self.operation.finish() } else { anyhow::bail!("{}", failures.join("; ")) }
     }
@@ -142,18 +142,6 @@ impl PendingWrite {
             }
         }
     }
-}
-
-async fn restore(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
-    match bytes {
-        Some(bytes) => crate::write_atomic(path, bytes).await?,
-        None => match tokio::fs::remove_file(path).await {
-            Ok(()) => {},
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(error) => return Err(error.into()),
-        },
-    }
-    Ok(())
 }
 
 pub async fn write_with_confirmation(
@@ -246,7 +234,7 @@ pub async fn materialize_version(
     }
     settings.write(root).await?;
     let record = installed.map(serde_json::to_vec).transpose()?;
-    restore(&layout::record(root, id), record.as_deref()).await?;
+    crate::write_optional(&layout::record(root, id), record.as_deref()).await?;
     Ok(())
 }
 

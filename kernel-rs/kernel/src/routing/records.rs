@@ -1,4 +1,4 @@
-use crate::{app_data::lock_release_switch, layout, write_atomic, AppLock, AppState};
+use crate::{app_data::lock_release_switch, layout, write_optional, AppLock, AppState};
 use anyhow::Result;
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
@@ -43,13 +43,8 @@ impl<I> Store<I> {
 
     pub(super) async fn write<T: Serialize>(&self, root: &Path, id: &str, record: Option<&T>) -> Result<()> {
         let path = self.path(root, id);
-        match record {
-            Some(record) => write_atomic(&path, &serde_json::to_vec_pretty(record)?).await?,
-            None => match tokio::fs::remove_file(&path).await {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
-            },
-        }
+        let bytes = record.map(serde_json::to_vec_pretty).transpose()?;
+        write_optional(&path, bytes.as_deref()).await?;
         Ok(())
     }
 }

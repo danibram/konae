@@ -134,23 +134,11 @@ pub(crate) async fn persist_settings_and_record(root: &Path, deployment: &Deploy
     tokio::fs::create_dir_all(layout::private(root, &deployment.id)).await?;
     write_atomic(&settings_path, &settings_bytes).await?;
     if let Err(error) = write_atomic(&record_path, &record_bytes).await {
-        let settings_restore = restore_optional(&settings_path, settings_before.as_deref()).await;
-        let record_restore = restore_optional(&record_path, record_before.as_deref()).await;
+        let settings_restore = crate::write_optional(&settings_path, settings_before.as_deref()).await;
+        let record_restore = crate::write_optional(&record_path, record_before.as_deref()).await;
         if let Err(restore) = settings_restore { anyhow::bail!("Writing the Deployment record failed: {error}. Restoring konae.json failed: {restore:#}"); }
         if let Err(restore) = record_restore { anyhow::bail!("Writing the Deployment record failed: {error}. Restoring the previous record failed: {restore:#}"); }
         return Err(error.into());
-    }
-    Ok(())
-}
-
-async fn restore_optional(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
-    match bytes {
-        Some(bytes) => write_atomic(path, bytes).await?,
-        None => match tokio::fs::remove_file(path).await {
-            Ok(()) => {},
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(error) => return Err(error.into()),
-        },
     }
     Ok(())
 }

@@ -148,6 +148,16 @@ pub async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+pub(crate) async fn write_optional(path: &Path, bytes: Option<&[u8]>) -> std::io::Result<()> {
+    match bytes {
+        Some(bytes) => write_atomic(path, bytes).await,
+        None => match tokio::fs::remove_file(path).await {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+    }
+}
+
 pub fn accepted_owner_id(value: &str) -> bool {
     (1..=80).contains(&value.len())
         && value
@@ -156,58 +166,45 @@ pub fn accepted_owner_id(value: &str) -> bool {
 }
 
 pub fn encode_base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let a = chunk[0] as usize;
-        let b = chunk.get(1).copied().unwrap_or(0) as usize;
-        let c = chunk.get(2).copied().unwrap_or(0) as usize;
-        output.push(ALPHABET[a >> 2] as char);
-        output.push(ALPHABET[((a & 3) << 4) | (b >> 4)] as char);
-        output.push(if chunk.len() > 1 {
-            ALPHABET[((b & 15) << 2) | (c >> 6)] as char
-        } else {
-            '='
-        });
-        output.push(if chunk.len() > 2 {
-            ALPHABET[c & 63] as char
-        } else {
-            '='
-        });
-    }
-    output
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 pub fn decode_base64(value: &str) -> Result<Vec<u8>> {
+    use base64::{
+        Engine, alphabet,
+        engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig, general_purpose::STANDARD},
+    };
+    const LEGACY: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::RequireNone)
+            .with_decode_allow_trailing_bits(true),
+    );
     let normalized = value
         .trim()
         .trim_start_matches("data:")
         .split_once(',')
-        .map(|(_, encoded)| encoded)
-        .unwrap_or(value);
-    let mut output = Vec::with_capacity(normalized.len() * 3 / 4);
-    let mut accumulator = 0u32;
-    let mut bits = 0;
-    for byte in normalized
+        .map_or(value, |(_, encoded)| encoded);
+    if let Ok(bytes) = STANDARD.decode(normalized) {
+        return Ok(bytes);
+    }
+    let mut encoded: Vec<_> = normalized
         .bytes()
         .filter(|byte| *byte != b'=' && !byte.is_ascii_whitespace())
-    {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => anyhow::bail!("Initial database must be base64."),
-        };
-        accumulator = (accumulator << 6) | value as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            output.push((accumulator >> bits) as u8);
-        }
+        .map(|byte| match byte {
+            b'-' => b'+',
+            b'_' => b'/',
+            other => other,
+        })
+        .collect();
+    let valid_last_byte = |byte: &u8| byte.is_ascii_alphanumeric() || b"+/".contains(byte);
+    if encoded.len() % 4 == 1 && encoded.last().is_some_and(valid_last_byte) {
+        encoded.pop();
     }
-    Ok(output)
+    LEGACY
+        .decode(encoded)
+        .map_err(|_| anyhow::anyhow!("Initial database must be base64."))
 }
 
 pub use konae_backup::safe_relative_path;
@@ -241,13 +238,10 @@ pub fn base64url(value: &str) -> Result<Vec<u8>> {
                 .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
         "Invalid base64url encoding."
     );
-    let bytes = crate::decode_base64(value)?;
-    let canonical = crate::encode_base64(&bytes)
-        .trim_end_matches('=')
-        .replace('+', "-")
-        .replace('/', "_");
-    anyhow::ensure!(canonical == value, "Noncanonical base64url encoding.");
-    Ok(bytes)
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(value)
+        .map_err(|_| anyhow::anyhow!("Noncanonical base64url encoding."))
 }
 
 
