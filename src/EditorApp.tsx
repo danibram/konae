@@ -468,11 +468,45 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     if (draftChanged) setSaveError("This draft changed while saved sources were loading. Keep this draft or reload saved sources again.");
   };
 
+  type ReloadStep = "read" | "compile" | "verify";
+  const reloadSavedSources = async (id: string, checks: {
+    current: (step: ReloadStep) => boolean;
+    onDraftChange: (revision: number, step: ReloadStep) => void;
+    onRevisionChange?: () => void;
+    cancelOnFailure?: boolean;
+  }) => {
+    let pending = false;
+    try {
+      const latest = await sources.reload(id);
+      pending = true;
+      const abort = (step: ReloadStep) => {
+        sources.cancelReload(id);
+        checks.onDraftChange(latest.revision, step);
+      };
+      if (!latest.project || !checks.current("read")) return abort("read");
+      const compiled = await compilePreviewSnapshot(latest.project);
+      if (!checks.current("compile")) return abort("compile");
+      const currentRevision = await sources.inspectRevision(id);
+      if (!checks.current("verify")) return abort("verify");
+      if (currentRevision !== latest.revision) {
+        sources.cancelReload(id);
+        conflictedRevision.current = null;
+        checks.onRevisionChange?.();
+        return;
+      }
+      sources.acceptReload(id, latest);
+      pending = false;
+      installReloadedSources(latest.project, compiled);
+    } catch (error) {
+      if (pending || checks.cancelOnFailure) sources.cancelReload(id);
+      throw error;
+    }
+  };
+
   useEffect(() => {
     if (!activeDeployment || route.screen !== "editor" || !sources.isLoaded(project.id)) return;
     let active = true;
     const check = async () => {
-      let reloadPending = false;
       try {
         const revision = await sources.inspectRevision(project.id);
         if (!active || revision === sources.revision(project.id) || conflictedRevision.current === revision) return;
@@ -482,37 +516,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           return;
         }
         const baseline = JSON.stringify(projectRef.current);
-        const latest = await sources.reload(project.id);
-        reloadPending = true;
-        const stillCurrent = () => active && projectRef.current.id === project.id && JSON.stringify(projectRef.current) === baseline;
-        const cancelChangedReload = (draftChanged = false) => {
-          sources.cancelReload(project.id);
-          if (active && projectRef.current.id === project.id) showReloadConflict(latest.revision, draftChanged);
-        };
-        if (!latest.project || !stillCurrent()) {
-          cancelChangedReload();
-          return;
-        }
-        const compiled = await compilePreviewSnapshot(latest.project);
-        if (!stillCurrent()) {
-          cancelChangedReload();
-          return;
-        }
-        const currentRevision = await sources.inspectRevision(project.id);
-        if (!stillCurrent()) {
-          cancelChangedReload(true);
-          return;
-        }
-        if (currentRevision !== latest.revision) {
-          sources.cancelReload(project.id);
-          conflictedRevision.current = null;
-          return;
-        }
-        sources.acceptReload(project.id, latest);
-        reloadPending = false;
-        installReloadedSources(latest.project, compiled);
+        const selected = () => active && projectRef.current.id === project.id;
+        await reloadSavedSources(project.id, {
+          current: () => selected() && JSON.stringify(projectRef.current) === baseline,
+          onDraftChange: (revision, step) => { if (selected()) showReloadConflict(revision, step === "verify"); },
+        });
       } catch (error) {
-        if (reloadPending) sources.cancelReload(project.id);
         if (active && isSignedOutError(error)) refreshOwnerSession();
       }
     };
@@ -525,39 +534,18 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const id = project.id;
     const generation = workspaceGeneration.current;
     const baseline = JSON.stringify(projectRef.current);
+    const selected = () => projectRef.current.id === id;
+    const sameGeneration = () => generation === workspaceGeneration.current;
     try {
-      const latest = await sources.reload(id);
-      if (!latest.project || projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
-        sources.cancelReload(id);
-        if (projectRef.current.id === id) {
-          showReloadConflict(latest.revision, true);
-        }
-        return;
-      }
-      const compiled = await compilePreviewSnapshot(latest.project);
-      if (projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
-        sources.cancelReload(id);
-        showReloadConflict(latest.revision, true);
-        return;
-      }
-      const currentRevision = await sources.inspectRevision(id);
-      if (generation !== workspaceGeneration.current || projectRef.current.id !== id || JSON.stringify(projectRef.current) !== baseline) {
-        sources.cancelReload(id);
-        if (generation === workspaceGeneration.current && projectRef.current.id === id) {
-          showReloadConflict(latest.revision, true);
-        }
-        return;
-      }
-      if (currentRevision !== latest.revision) {
-        sources.cancelReload(id);
-        conflictedRevision.current = null;
-        setSourceConflict(true);
-        return;
-      }
-      sources.acceptReload(id, latest);
-      installReloadedSources(latest.project, compiled);
+      await reloadSavedSources(id, {
+        current: (step) => (step !== "verify" || sameGeneration()) && selected() && JSON.stringify(projectRef.current) === baseline,
+        onDraftChange: (revision, step) => {
+          if (step === "compile" || selected() && (step === "read" || sameGeneration())) showReloadConflict(revision, true);
+        },
+        onRevisionChange: () => setSourceConflict(true),
+        cancelOnFailure: true,
+      });
     } catch (error) {
-      sources.cancelReload(id);
       setSaveError(`Could not reload saved sources: ${error instanceof Error ? error.message : String(error)}`);
     }
   };
