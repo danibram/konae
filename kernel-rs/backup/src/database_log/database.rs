@@ -216,7 +216,7 @@ impl Database {
     }
 
     pub async fn verify_reader(&self) -> Result<()> {
-        self.run(async |writer| writer.verify_reader().await).await
+        self.run(async |writer| writer.verify_live_lease().await).await
     }
 
     pub async fn verify_read_response(&self) -> Result<()> {
@@ -415,7 +415,7 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 Some(Job::Run(work)) => work(&mut writer).await,
                 Some(Job::VerifyResponse(first)) => {
                     let batch = completed_responses(first, &mut requests, &mut next_job);
-                    let result = writer.verify_reader().await.map_err(|failure| Arc::from(format!("{failure:#}")));
+                    let result = writer.verify_live_lease().await.map_err(|failure| Arc::from(format!("{failure:#}")));
                     for reply in batch {
                         let _ = reply.send(result.clone());
                     }
