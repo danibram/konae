@@ -22,6 +22,7 @@ const MANIFEST_BYTES: usize = 8 * 1024 * 1024;
 const SEGMENT_METADATA_BYTES: usize = 4096;
 const MAX_CHAIN: usize = 4096;
 const ENVELOPE_BYTES: usize = 28;
+const SOURCE_OBJECT_BYTES: usize = 64 * 1024 * 1024;
 const APP_CUT_BYTES: usize = 8 * 1024 * 1024;
 const APP_BLOCK_BYTES: usize = 4 * 1024 * 1024;
 
@@ -667,11 +668,7 @@ impl Repository {
                 if let Some(lease) = lease.as_deref_mut() {
                     self.renew_if_due(lease).await?;
                 }
-                let object = Object {
-                    key: block.key.clone(),
-                    sha256: block.sha256.clone(),
-                };
-                let bytes = self.get_object(&object, APP_BLOCK_BYTES).await?;
+                let bytes = self.get_verified(&block.key, &block.sha256, APP_BLOCK_BYTES).await?;
                 ensure!(
                     bytes.len() == block.size as usize,
                     "App-cut block size differs for {}.",
@@ -908,11 +905,7 @@ impl Repository {
             reference.valid_object_reference(),
             "Invalid app-cut reference."
         );
-        let object = Object {
-            key: reference.key.clone(),
-            sha256: reference.sha256.clone(),
-        };
-        let bytes = self.get_object(&object, APP_CUT_BYTES).await?;
+        let bytes = self.get_verified(&reference.key, &reference.sha256, APP_CUT_BYTES).await?;
         serde_json::from_slice::<serde_json::Value>(&bytes)
             .context("App-cut manifest is not valid JSON.")?;
         Ok(bytes)
@@ -920,13 +913,12 @@ impl Repository {
 
     pub async fn put_source_object(&self, bytes: &[u8]) -> Result<String> {
         ensure!(
-            bytes.len() <= 64 * 1024 * 1024,
+            bytes.len() <= SOURCE_OBJECT_BYTES,
             "Source object exceeds 64 MiB."
         );
         let sha256 = hex::encode(Sha256::digest(bytes));
         let key = format!("sources/{sha256}");
-        let result = self.prepare_put(&key, bytes.to_vec())?
-            .if_none_match("*")
+        let result = self.prepare_conditional_put(&key, bytes.to_vec(), None)?
             .send()
             .await;
         let observed = self.read_source_object(&sha256).await;
@@ -945,29 +937,17 @@ impl Repository {
 
     pub async fn read_source_object(&self, reference: &str) -> Result<Vec<u8>> {
         ensure!(hex_lower(reference, 64), "Invalid source object reference.");
-        self.get_object(
-            &Object {
-                key: format!("sources/{reference}"),
-                sha256: reference.to_owned(),
-            },
-            64 * 1024 * 1024,
-        )
-        .await
+        self.get_verified(&format!("sources/{reference}"), reference, SOURCE_OBJECT_BYTES).await
     }
 
     async fn put_app_data(&self, key: &str, sha256: &str, bytes: Vec<u8>) -> Result<()> {
-        let result = self.prepare_put(key, bytes)?
-            .if_none_match("*")
+        let result = self.prepare_conditional_put(key, bytes, None)?
             .send()
             .await;
         match result {
             Ok(_) => Ok(()),
             Err(failure) if crate::s3_status(&failure) == Some(412) => {
-                let object = Object {
-                    key: key.to_owned(),
-                    sha256: sha256.to_owned(),
-                };
-                self.get_object(&object, APP_BLOCK_BYTES).await?;
+                self.get_verified(key, sha256, APP_BLOCK_BYTES).await?;
                 Ok(())
             }
             Err(failure) => Err(failure).context("Could not write immutable app-cut block."),
@@ -998,7 +978,7 @@ impl Repository {
             .create_new(true)
             .open(&temporary.0)?;
         let descriptor = self
-            .get_object(&head.snapshot.manifest, MANIFEST_BYTES)
+            .get_verified(&head.snapshot.manifest.key, &head.snapshot.manifest.sha256, MANIFEST_BYTES)
             .await?;
         let descriptor: SnapshotManifest = serde_json::from_slice(&descriptor)?;
         let mut bytes = 0u64;
@@ -1008,7 +988,7 @@ impl Repository {
             for (position, block) in blocks.iter().cloned().enumerate() {
                 let repository = self.clone();
                 reads.spawn(async move {
-                    let plain = repository.get_object(&block, BLOCK_BYTES).await?;
+                    let plain = repository.get_verified(&block.key, &block.sha256, BLOCK_BYTES).await?;
                     Ok::<_, anyhow::Error>((position, plain))
                 });
             }
@@ -1076,8 +1056,9 @@ impl Repository {
 
     async fn get_segment(&self, reference: &SegmentRef) -> Result<(SegmentMetadata, Segment)> {
         let payload = self
-            .get_object(
-                &reference.object,
+            .get_verified(
+                &reference.object.key,
+                &reference.object.sha256,
                 4 + SEGMENT_METADATA_BYTES + MAX_SEGMENT_BYTES,
             )
             .await?;
@@ -1236,8 +1217,7 @@ impl Repository {
     }
 
     async fn replace_head(&self, proposed: &Head, etag: Option<&str>) -> Result<VersionedHead> {
-        let request = self.prepare_put("head", serde_json::to_vec(proposed)?)?;
-        let result = crate::put_if_current(request, etag).send().await;
+        let result = self.prepare_conditional_put("head", serde_json::to_vec(proposed)?, etag)?.send().await;
         if let Ok(response) = &result {
             if let Some(etag) = response.e_tag() {
                 return Ok(VersionedHead {
@@ -1256,30 +1236,32 @@ impl Repository {
         bail!("Durable database head was not published by this writer.");
     }
 
-    fn prepare_put(&self, key: &str, bytes: Vec<u8>) -> Result<aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder> {
+    fn prepare_conditional_put(
+        &self, key: &str, bytes: Vec<u8>, etag: Option<&str>,
+    ) -> Result<aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder> {
         let encrypted = self.key.seal(&self.scope, key, bytes)?;
-        Ok(self.client.put_object().bucket(&self.bucket)
-            .key(format!("{}/{key}", self.scope)).body(encrypted.into()))
+        let request = self.client.put_object().bucket(&self.bucket)
+            .key(format!("{}/{key}", self.scope)).body(encrypted.into());
+        Ok(crate::put_if_current(request, etag))
     }
 
     async fn put_object(&self, group: &str, bytes: Vec<u8>) -> Result<Object> {
         let key = format!("{group}/{}", id());
         let sha256 = hex::encode(Sha256::digest(&bytes));
-        self.prepare_put(&key, bytes)?
-            .if_none_match("*")
+        self.prepare_conditional_put(&key, bytes, None)?
             .send()
             .await
             .context("Could not write immutable durable database object.")?;
         Ok(Object { key, sha256 })
     }
 
-    async fn get_object(&self, object: &Object, limit: usize) -> Result<Vec<u8>> {
+    async fn get_verified(&self, key: &str, sha256: &str, limit: usize) -> Result<Vec<u8>> {
         let (_, bytes) = self
-            .get(&object.key, limit)
+            .get(key, limit)
             .await?
             .context("Durable database object is missing.")?;
         ensure!(
-            hex::encode(Sha256::digest(&bytes)) == object.sha256,
+            hex::encode(Sha256::digest(&bytes)) == sha256,
             "Durable database object checksum differs."
         );
         Ok(bytes)
