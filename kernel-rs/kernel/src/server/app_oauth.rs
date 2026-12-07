@@ -346,6 +346,11 @@ async fn server_metadata(
     Json(json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/oauth/authorize"),"token_endpoint":format!("{issuer}/oauth/token"),"revocation_endpoint":format!("{issuer}/oauth/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"scopes_supported":crate::server::runtime::published_mcp_tools(&deployment).iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>(),"authorization_response_iss_parameter_supported":true})).into_response()
 }
 
+fn allow_grant_change(state: &AppState, deployment: &Deployment) -> Result<(), Response> {
+    state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants")
+        .map_err(|failure| error(StatusCode::CONFLICT, &failure.to_string()))
+}
+
 async fn authorize(
     State(state): State<AppState>,
     Query(request): Query<AuthorizeRequest>,
@@ -354,8 +359,8 @@ async fn authorize(
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
+    if let Err(response) = allow_grant_change(&state, &deployment) {
+        return response;
     }
     let (_, requested) = match validate_request(&state, &headers, &deployment, &request) {
         Ok(value) => value,
@@ -428,8 +433,8 @@ async fn consent(
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
+    if let Err(response) = allow_grant_change(&state, &deployment) {
+        return response;
     }
     let (registration, requested) =
         match validate_request(&state, &headers, &deployment, &form.request) {
@@ -495,8 +500,8 @@ async fn token(
             "The app resource was not found.",
         );
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
+    if let Err(response) = allow_grant_change(&state, &deployment) {
+        return response;
     }
     let release = crate::named_lock(&state, &format!("publish:{}", deployment.id), false).await;
     let Some(deployment) = crate::deployment_by_id(&state, &deployment.id).await else {
@@ -594,8 +599,8 @@ async fn revoke(
     let Some((deployment, release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::OK.into_response();
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app OAuth grants") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
+    if let Err(response) = allow_grant_change(&state, &deployment) {
+        return response;
     }
     match read_client(&state, &deployment.id, &form.client_id) {
         Ok(Some(_)) => {},
@@ -697,21 +702,7 @@ pub async fn authenticate(
     }))
 }
 
-fn authorize_query(request: &AuthorizeRequest) -> String {
-    let mut query = url::form_urlencoded::Serializer::new(String::new());
-    query
-        .append_pair("response_type", &request.response_type)
-        .append_pair("client_id", &request.client_id)
-        .append_pair("redirect_uri", &request.redirect_uri)
-        .append_pair("state", &request.state)
-        .append_pair("code_challenge", &request.code_challenge)
-        .append_pair("code_challenge_method", &request.code_challenge_method)
-        .append_pair("resource", &request.resource)
-        .append_pair("scope", &request.scope);
-    query.finish()
-}
-
-fn hidden_request(request: &AuthorizeRequest) -> String {
+fn authorize_fields(request: &AuthorizeRequest) -> [(&'static str, &String); 8] {
     [
         ("response_type", &request.response_type),
         ("client_id", &request.client_id),
@@ -722,6 +713,16 @@ fn hidden_request(request: &AuthorizeRequest) -> String {
         ("resource", &request.resource),
         ("scope", &request.scope),
     ]
+}
+
+fn authorize_query(request: &AuthorizeRequest) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.extend_pairs(authorize_fields(request));
+    query.finish()
+}
+
+fn hidden_request(request: &AuthorizeRequest) -> String {
+    authorize_fields(request)
     .iter()
     .map(|(key, value)| {
         format!(
@@ -795,14 +796,7 @@ fn consent_page(
 fn redirect_code(request: &AuthorizeRequest, code: &str) -> Response {
     let uri = url::Url::parse(&request.redirect_uri).unwrap();
     let location = oauth_protocol::code_location(uri, code, &request.state, &request.resource);
-    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-        .headers_mut()
-        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
-    response
+    uncacheable_oauth_response((StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response())
 }
 
 fn redirect_error(request: &AuthorizeRequest, code: &str, description: &str) -> Response {
@@ -818,17 +812,14 @@ fn redirect_error(request: &AuthorizeRequest, code: &str, description: &str) -> 
 }
 
 fn oauth_error(status: StatusCode, code: &str, message: &str) -> Response {
-    let mut response = (
-        status,
-        Json(json!({"error":code,"error_description":message})),
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-        .headers_mut()
-        .insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    let body = Json(json!({"error":code,"error_description":message}));
+    uncacheable_oauth_response((status, body).into_response())
+}
+
+fn uncacheable_oauth_response(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
     response
 }
 
