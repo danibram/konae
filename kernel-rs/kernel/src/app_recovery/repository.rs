@@ -87,7 +87,7 @@ pub(crate) async fn prepare_with_blob_change(
 
     let scratch = app_cut_scratch(root)?;
     let captured_app = layout::folder(&scratch.0, app_id);
-    copy_app_tree(&app_folder, &captured_app, Path::new(""))?;
+    copy_app_tree(&app_folder, &captured_app)?;
     snapshot_app_databases(
         &layout::data(root, app_id),
         &layout::data(&scratch.0, app_id),
@@ -443,36 +443,26 @@ fn verify_permissions(
     anyhow::bail!("{mismatch}")
 }
 
-fn copy_app_tree(source: &Path, target: &Path, relative: &Path) -> Result<()> {
-    fs::create_dir_all(target)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
+fn copy_app_tree(source: &Path, target: &Path) -> Result<()> {
+    konae_backup::copy_tree_with(source, target, &mut |entry, to| {
         let kind = entry.file_type()?;
+        let from = entry.path();
         let name = entry.file_name();
-        let name = name
-            .to_str()
-            .context("App folder contains a non-UTF-8 path.")?;
-        let child_relative = relative.join(name);
-        let parts: Vec<_> = child_relative.components().filter_map(|component| match component {
+        name.to_str().context("App folder contains a non-UTF-8 path.")?;
+        let relative = from.strip_prefix(source)?;
+        let parts: Vec<_> = relative.components().filter_map(|component| match component {
             Component::Normal(name) => name.to_str(),
             _ => None,
         }).collect();
-        if excluded_app_path(&parts) {
-            continue;
-        }
+        if excluded_app_path(&parts) { return Ok(false); }
         ensure!(!kind.is_symlink(), "App folder contains a symbolic link.");
-        let child_target = target.join(name);
-        if kind.is_dir() {
-            copy_app_tree(&entry.path(), &child_target, &child_relative)?;
-        } else if kind.is_file() {
-            if !excluded_database_file(&parts) {
-                fs::copy(entry.path(), &child_target)?;
-            }
-        } else {
-            anyhow::bail!("App folder contains a non-regular file.");
+        if kind.is_dir() { return Ok(true); }
+        ensure!(kind.is_file(), "App folder contains a non-regular file.");
+        if !excluded_database_file(&parts) {
+            fs::copy(from, to)?;
         }
-    }
-    Ok(())
+        Ok(false)
+    })
 }
 
 fn excluded_app_path(parts: &[&str]) -> bool {
