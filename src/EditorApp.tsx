@@ -788,9 +788,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     sources,
     active: screen === "editor" && route.projectId === project.id && sources.isLoaded(project.id) && !loadingProjectId,
     onSaved(before, next) {
-      const snapshot = JSON.stringify(next);
-      serverSnapshots.current.set(next.id, snapshot);
-      synchronized.current.set(next.id, snapshot);
+      recordSavedSnapshot(next);
       if (projectRef.current !== before) return;
       projectRef.current = next;
       setProject(next);
@@ -1406,6 +1404,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     if (compact && target === "agent") requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById("agent-start")?.focus()));
   }, [route]);
 
+  const installRecoverySources = (id: string, revision: number, saved: MiniAppProject) => {
+    sources.markPublished(id, revision, saved);
+    projectRef.current = saved;
+    setProject(saved);
+  };
+
   const startLinkedRecoveryAttempt = async () => {
     const review = staleRecoveryReview;
     if (!review || !review.checkpointId || !durableRecoveryStaging) return;
@@ -1413,9 +1417,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const observed = await sources.observeSaved(project.id);
       if (!observed.project) throw new Error("Current saved sources could not be read for the linked attempt.");
       const { createDurableConversation } = await import("./agent/durable-storage");
-      sources.markPublished(project.id, observed.revision, observed.project);
-      projectRef.current = observed.project;
-      setProject(observed.project);
+      installRecoverySources(project.id, observed.revision, observed.project);
       const created = await createDurableConversation(project.id, ownerSession.ownerId);
       stagedParentCheckpointRef.current = review.checkpointId;
       const key = `konae:durable-recovery:${ownerSession.ownerId}:${project.id}`;
@@ -1474,9 +1476,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const freshLease = await readDurableLease(expectedProjectId, parentConversationId, expectedOwnerId);
       if (freshLease.live || freshLease.unresolvedEffects) throw new Error("Project execution state changed while restoring. No branch was created; resolve the current lease or write first.");
       if (!selectionIsCurrent()) throw new Error("The owner or project changed while the checkpoint was being restored. No branch was created.");
-      sources.markPublished(expectedProjectId, rechecked.revision, rechecked.project);
-      projectRef.current = rechecked.project;
-      setProject(rechecked.project);
+      installRecoverySources(expectedProjectId, rechecked.revision, rechecked.project);
       const created = await createDurableConversation(expectedProjectId, expectedOwnerId, fetch, `Restore from ${parentConversationId.slice(0, 8)}`);
       createdConversationId = created.id;
       if (!selectionIsCurrent()) throw new Error("The owner or project changed before the restored branch could be opened.");
@@ -1584,9 +1584,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           const reason = "Saved sources changed while Apply was in flight. The old candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
           setStaleRecoveryReview({ checkpointId, reason, files: stagedCheckpointDiff({ files: project.files, encodings: project.encodings }, { files: next.files, encodings: next.encodings }) });
           setDurableApplyBlocked(true);
-          sources.markPublished(project.id, observed.revision, observed.project);
-          projectRef.current = observed.project;
-          setProject(observed.project);
+          installRecoverySources(project.id, observed.revision, observed.project);
           setPreviewProject(observed.project);
           recordSavedSnapshot(observed.project);
           setOperationError(reason);
