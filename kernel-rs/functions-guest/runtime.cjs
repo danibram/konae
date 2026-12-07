@@ -32,6 +32,19 @@ function installDate(currentTime) {
   globalThis.Date = KonaeDate;
 }
 
+function actionContext(userId, actions, freezeObject) {
+  return { actor: freezeObject({ userId: userId || null }), actions: freezeObject(actions) };
+}
+
+function responseHeaders(response, ResponseClass, byteLength, reject) {
+  if (!(response instanceof ResponseClass)) reject('invalid_response');
+  const headers = [...response.headers];
+  let size = 0;
+  for (const [name, value] of headers) size += byteLength(name) + byteLength(value);
+  if (headers.length > 128 || size > 16384) reject('response_too_large');
+  return headers;
+}
+
 function attachModuleClients(context, operations = [], Stream, call, read, close, write) {
   function fileWithBody(file) {
     const { handle, id, name, type, size, folder } = file;
@@ -144,4 +157,4 @@ function attachModuleClients(context, operations = [], Stream, call, read, close
   }
 }
 
-module.exports = { attachModuleClients, cryptoHashes, installDate, keyFormat, uint32 };
+module.exports = { actionContext, attachModuleClients, cryptoHashes, installDate, keyFormat, responseHeaders, uint32 };
