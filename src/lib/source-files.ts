@@ -1,4 +1,4 @@
-import { decodeBase64, encodeBase64 } from "../mcp/client";
+import { decodeBase64, encodeBase64 } from "./bytes";
 import type { MiniAppProject, ProjectFile } from "./types";
 
 export type SourceFiles = Pick<MiniAppProject, "files" | "encodings">;
