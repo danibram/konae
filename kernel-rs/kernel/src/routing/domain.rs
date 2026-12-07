@@ -141,12 +141,6 @@ fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: O
     }
 }
 
-fn request_host(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let host = host.split(':').next()?.trim_end_matches('.');
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
-}
-
 pub fn serving(state: &AppState, host: &str) -> Option<String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     RECORDS.with_index(state, |index| index.get(&host).filter(|(_, verified)| *verified).map(|(id, _)| id.clone()))
@@ -157,7 +151,7 @@ pub fn claimed(state: &AppState, host: &str) -> bool {
 }
 
 pub fn is_alias_request(state: &AppState, headers: &HeaderMap) -> bool {
-    request_host(headers).is_some_and(|host| serving(state, &host).is_some())
+    super::address::request_dns_host(headers).is_some_and(|host| serving(state, &host).is_some())
 }
 
 pub fn app_url(state: &AppState, deployment: &Deployment) -> String {
