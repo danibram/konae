@@ -1029,11 +1029,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               committedScratch = textFiles(observedAtOpen.project);
               pendingScratch = { ...committedScratch };
               checkpointStatus = "working";
-              if (parentCheckpointId) {
-                const updated = new URL(window.location.href);
-                updated.searchParams.set("conversation", conversationId);
-                history.replaceState(null, "", updated);
-              }
+              if (parentCheckpointId) showRecoveryConversation(conversationId);
             }
             localStorage.setItem(key, conversationId);
             activeConversationId = conversationId;
@@ -1261,6 +1257,21 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return () => { active = false; };
   }, [pendingDurableContinue, durableRecoveryStaging]);
 
+  const showRecoveryConversation = (conversationId: string, agentMode?: "durable-recovery") => {
+    const url = new URL(window.location.href);
+    if (agentMode) url.searchParams.set("agent", agentMode);
+    url.searchParams.set("conversation", conversationId);
+    history.replaceState(null, "", url);
+  };
+
+  const resetRecoveryAgent = () => {
+    agentRef.current?.dispose();
+    agentRef.current = null;
+    agentLoad.current = null;
+    setAgent(null);
+    setThreadResetToken((token) => token + 1);
+  };
+
   const beginDurableContinue = (conversationId: string) => {
     if (!durableRecoveryStaging) return;
     if (!durableKeyReady) {
@@ -1270,21 +1281,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     }
     void platformMcp.call<{ can?: Record<string, unknown> }>("session_inspect", {}).then((session) => {
       if (session.can?.read !== true) throw new Error("Current session_inspect.can.read permission is not granted. History remains readable; continuation did not start.");
-      const updated = new URL(window.location.href);
-      updated.searchParams.set("agent", "durable-recovery");
-      updated.searchParams.set("conversation", conversationId);
-      history.replaceState(null, "", updated);
+      showRecoveryConversation(conversationId, "durable-recovery");
       const executorKey = `konae:durable-executor:${ownerSession.ownerId}:${project.id}`;
       if (!localStorage.getItem(executorKey)) localStorage.setItem(executorKey, crypto.randomUUID());
-      agentRef.current?.dispose();
-      agentRef.current = null;
-      agentLoad.current = null;
-      setAgent(null);
-      setThreadResetToken((token) => token + 1);
+      resetRecoveryAgent();
       setOperationError("");
       setDurableApplyBlocked(false);
       setPendingDurableContinue(conversationId);
     }).catch((error) => setOperationError(error instanceof Error ? error.message : String(error)));
+  };
+
+  const recoveryReadTool = async (effect: DurableEffectReceipt) => {
+    const guide = await platformMcp.call<{ readBack?: { map?: Record<string, unknown> } }>("platform_guide", { topic: "rules" });
+    const documented = guide.readBack?.map?.[effect.tool];
+    return documented === "release_read" && !effect.intent?.planId ? "project_inspect" : documented;
   };
 
   const prepareDurableEffectRead = async (conversationId: string, effect: DurableEffectReceipt, sql: string | undefined, isCurrent: () => boolean) => {
@@ -1294,10 +1304,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const session = await platformMcp.call<{ can?: Record<string, unknown> }>("session_inspect", {});
     if (!current()) throw new Error("The selected owner, project or conversation changed. No read-back was sent.");
     if (session.can?.read !== true) throw new Error("Current session_inspect.can.read permission is not granted. No read-back was sent.");
-    const guide = await platformMcp.call<{ readBack?: { map?: Record<string, unknown> } }>("platform_guide", { topic: "rules" });
+    const expectedRead = await recoveryReadTool(effect);
     if (!current()) throw new Error("The selected owner, project or conversation changed. No read-back was sent.");
-    const documentedRead = guide.readBack?.map?.[effect.tool];
-    const expectedRead = documentedRead === "release_read" && !effect.intent?.planId ? "project_inspect" : documentedRead;
     if (typeof expectedRead !== "string") throw new Error("platform_guide rules does not document a read-back for this effect. Its outcome remains unresolved.");
     if (expectedRead === "project_sources_read") throw new Error("Source Apply keeps its existing source-based reconciliation flow. Use Check saved source outcome for that effect.");
     const supported = new Set(["app_invitations_list", "database_execute", "project_inspect", "release_read", "modules_read", "path_read", "domain_read"]);
@@ -1333,10 +1341,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     if (!current()) throw new Error("The selected owner, project or conversation changed. No observation was recorded.");
     if (session.can?.read !== true) throw new Error("Current session_inspect.can.read permission is not granted. No observation was recorded.");
     if (read.tool === "database_execute" && session.can?.write !== true) throw new Error("Current session_inspect.can.write permission is not granted for database_execute SQL. No observation was recorded.");
-    const guide = await platformMcp.call<{ readBack?: { map?: Record<string, unknown> } }>("platform_guide", { topic: "rules" });
+    const expectedRead = await recoveryReadTool(effect);
     if (!current()) throw new Error("The selected owner, project or conversation changed. No observation was recorded.");
-    const documentedRead = guide.readBack?.map?.[effect.tool];
-    const expectedRead = documentedRead === "release_read" && !effect.intent?.planId ? "project_inspect" : documentedRead;
     if (expectedRead !== read.tool) throw new Error("platform_guide rules changed. Refresh the evidence before confirming this observation.");
     if (read.tool === "app_invitations_list" && session.can?.manage_users !== true) throw new Error("Current session_inspect.can.manage_users permission is not granted. No observation was recorded.");
     const expectedProjectId = project.id;
@@ -1432,14 +1438,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       stagedParentCheckpointRef.current = review.checkpointId;
       const key = `konae:durable-recovery:${ownerSession.ownerId}:${project.id}`;
       localStorage.setItem(key, created.id);
-      const updated = new URL(window.location.href);
-      updated.searchParams.set("conversation", created.id);
-      history.replaceState(null, "", updated);
-      agentRef.current?.dispose();
-      agentRef.current = null;
-      agentLoad.current = null;
-      setAgent(null);
-      setThreadResetToken((token) => token + 1);
+      showRecoveryConversation(created.id);
+      resetRecoveryAgent();
       setOperationError("");
       const handle = await ensureAgent();
       if (!handle) throw new Error("The linked attempt could not be initialized.");
@@ -1509,11 +1509,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       };
       const key = `konae:durable-recovery:${expectedOwnerId}:${expectedProjectId}`;
       localStorage.setItem(key, created.id);
-      const updated = new URL(window.location.href);
-      updated.searchParams.set("conversation", created.id);
-      history.replaceState(null, "", updated);
+      showRecoveryConversation(created.id);
       setDurableHistoryOpen(false);
-      agentRef.current?.dispose(); agentRef.current = null; agentLoad.current = null; setAgent(null); setThreadResetToken((token) => token + 1);
+      resetRecoveryAgent();
       if (!selectionIsCurrent()) throw new Error("The owner or project changed before the restored branch could be activated.");
       const handle = await ensureAgent();
       if (!handle) throw new Error("The restored proposal branch could not be initialized.");
