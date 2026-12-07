@@ -6,7 +6,7 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { McpClient, type Transfer } from "../../../src/mcp/client";
 import { appDir, buildLocal, publishLocal } from "../../../scripts/konae";
-import { buildKernel, clientWithHeaders, ownerSession, png, readMailbox, repo, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, png, readMailbox, repo, runCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-club-"));
 const portA = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
@@ -93,10 +93,6 @@ async function upload(client: McpClient, bytes: Uint8Array, name: string, type: 
   const transfer = await client.upload(bytes);
   try { return await client.call<{ id: string; visibility: string }>("files_upload", { transferId: transfer.transferId, name, type, ...(visibility ? { visibility } : {}) }); }
   finally { await client.cancel(transfer.transferId).catch(() => {}); }
-}
-function cli(args: string[]) {
-  const child = Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
-  return Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
 }
 
 try {

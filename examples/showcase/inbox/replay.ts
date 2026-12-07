@@ -10,7 +10,7 @@ import { appDir, buildLocal } from "../../../scripts/konae";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { starterProject } from "../../../src/lib/starter";
 import type { CapsuleFiles } from "../../../src/agent/contracts";
-import { buildKernel, clientWithHeaders, ownerSession, repo, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, spawnCli as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const source = import.meta.dir;
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-showcase-inbox-"));
@@ -533,7 +533,6 @@ try {
 
   const contractDir = path.join(scratch, "contract");
   await cp(root, contractDir, { recursive: true });
-  const cli = (args: string[]) => Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
   const contract = cli(["contract", "--dir", contractDir]);
   assert.equal(await contract.exited, 0, await new Response(contract.stderr).text());
   const written = JSON.parse(await readFile(path.join(contractDir, "action-contract.json"), "utf8"));

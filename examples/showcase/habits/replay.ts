@@ -8,7 +8,7 @@ import { McpClient } from "../../../src/mcp/client";
 import { appDir, buildLocal } from "../../../scripts/konae";
 import { KERNEL_VERSION, type AppSettings } from "../../../src/lib/app-folder";
 import { createCapsuleValidator } from "../../../src/agent/gate";
-import { buildKernel, clientWithHeaders, kernelBinary as binary, kernelEnvironment, readMailbox, repo, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, clientWithHeaders, kernelBinary as binary, kernelEnvironment, readMailbox, repo, runCliWithoutKonaeEnv as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const appFiles = ["index.html", "styles.css", "app.js", "schema.sql", "actions.json"];
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 21410);
@@ -368,13 +368,6 @@ try {
   const contractDir = path.join(scratch, "contract");
   await mkdir(appDir(contractDir), { recursive: true });
   for (const name of appFiles) await cp(path.join(appDir(appRoot), name), path.join(appDir(contractDir), name));
-  const cli = (args: string[], env: Record<string, string> = {}) => {
-    const child = Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], {
-      cwd: repo, stdout: "pipe", stderr: "pipe",
-      env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KONAE_"))), ...env },
-    });
-    return Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  };
   const [contractCode, contractOut, contractErr] = await cli(["contract", "--dir", contractDir]);
   assert.equal(contractCode, 0, contractOut + contractErr);
   const contract = JSON.parse(await readFile(path.join(contractDir, "action-contract.json"), "utf8"));
