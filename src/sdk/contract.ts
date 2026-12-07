@@ -217,6 +217,10 @@ function moduleDefaults() {
   };
 }
 
+function actionDeclaration<const Definition extends Omit<SdkDeclaration, "file">>(definition: Definition) {
+  return { file: "actions.json" as const, ...definition };
+}
+
 export const sdkContract = /* @__PURE__ */ (() => ({
   version: 1,
   global: "miniapp",
@@ -304,8 +308,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       summary: "The only door to the database. A call names a Server Action declared in actions.json and passes its input; the Kernel authorizes the caller, binds the input and runs the action's one SQL statement, or records its Signal.",
       uses: ["actions.json", "schema.sql", "miniapp.actions"],
       declarations: [
-        {
-          file: "actions.json",
+        actionDeclaration({
           key: "page",
           summary: "{ path, file, list? } on an anonymous query. The Kernel binds path parameters to the query's input bindings, serves the named file with the row's title and card, and exposes parameters as miniapp.page.params. list names an anonymous query with no inputs for the sitemap.",
           errors: [
@@ -317,17 +320,15 @@ export const sdkContract = /* @__PURE__ */ (() => ({
             { message: "Action <name> names <key> as its page list, whose columns must match the page parameters and optional updated.", when: "the list query's selected columns differ", source: "kernel" },
           ],
           limits: ["The first path segment is literal.", "The page query returns at most one row.", "The list query returns at most 1000 rows."],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "kind",
           summary: "Each kind takes its own top-level keys. A query takes kind, access, statement, bindings and http. A mutation takes kind, access, statement, bindings, http, signal, guard, notify and schedule. A signal action takes kind, access, bindings, signal and an empty statement. A call takes kind, access, bindings, url, method, body, headers, auth, then and an empty statement. Any other key is refused, so a misspelled or misplaced key cannot pass and do nothing. A key set to null counts as absent. A key with its own refusal, such as a guard on a query, gets that refusal instead. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
             { message: "Action <name> has a key <key> that a <kind> action does not take.", when: "the action declares a top-level key its kind does not take; with several, the first in sorted order", source: "kernel" },
           ],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "signal",
           summary: "{ \"name\": \"order.placed\", \"properties\"?: [\"input binding keys\", \"actor\"] } on a mutation, or on an action of \"kind\": \"signal\" that has access and bindings but no statement. When the action succeeds, and for a mutation only when it changed at least one row, the Kernel records the Signal with the named inputs as its properties, in the Deployment's Usage store. The property actor records the caller's ID: the user's, the API key's, or null for a visitor or a signed request. A signal action runs no SQL and returns { recorded: true }. The owner reads Signals with signals_read; the app cannot. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
@@ -348,9 +349,8 @@ export const sdkContract = /* @__PURE__ */ (() => ({
             "a mutation that changed no row records no Signal",
             "the Kernel keeps the newest 50,000 Signals per Deployment and drops the oldest",
           ],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "guard",
           summary: "\"guard\": \"<message>\" on a mutation. When its statement changes no row, the Kernel refuses the call with that message instead of answering { changes: 0, lastInsertId: 0 }: a tool error for miniapp.actions.call, 403 on an HTTP route. Usage counts the call under refused, and no Signal is recorded. Write the app's rule into the statement's WHERE, such as \"the caller is an organizer\" or \"the slot is free\", and the guard is what the person sees when the rule says no. Without a guard, a mutation that changes no row answers { changes: 0, lastInsertId: 0 }. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
@@ -361,9 +361,8 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           limits: [
             "a guard is 1 to 200 characters on one line",
           ],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "notify",
           summary: "\"notify\": { \"to\": \"owner\" or \"actor\" or { \"column\": \"<name>\" }, \"changes\": [\"<column>\", ...], \"subject\": \"<template>\", \"body\": \"<template>\" } on a mutation; \"changes\" is optional. When its statement changes a row, the Kernel queues email: to the app's contact email in konae.json, which the owner sets in App settings or with contact_email_set and a first publish from Konae fills with the owner's email when Konae knows it, to the calling account's email when that account proved it by answering a verification, invitation or recovery link, or, with to: { column }, one email to each such account of this app whose ID a changed row holds in that column, listing only that account's rows. It never sends to an address from the input or from a row: a column value is an account ID, and a value that is not a verified account of this Deployment sends nothing. The templates may use {input.<key>} for one of the action's input bindings, {actor.id}, {kernel.now} (the time of the call or run, as 2026-11-08 07:00 UTC), {changes.count} (rows changed, or the recipient's own rows with to: { column }) and, in the body only, {changes}: one line per changed row with the \"changes\" columns joined by \" · \", at most 50 lines and then \"- and <n> more\". The Kernel reads the rows back by appending its own RETURNING to the statement, so the columns belong to the table the statement changes; the author still writes no RETURNING, and the answer stays changes and lastInsertId. A value loses its line breaks, keeps 200 characters and is escaped in the HTML part. The mutation answers as it would without notify, and an email that cannot be sent never fails it: Usage counts every notice under notify as \"<action>: queued\" or \"<action>: <reason>\", and the owner reads the queue with mail_status. Scheduled runs and a call's then mutation also process notify when they change rows. They have no caller, so to owner and to { column } work and to actor records no-account. The editor preview sends no email. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: [
@@ -389,9 +388,8 @@ export const sdkContract = /* @__PURE__ */ (() => ({
             "changes names 1 to 8 columns; {changes} lists at most 50 rows per notice",
             "one run reads back at most 1,000 changed rows and writes to at most 50 accounts through to: { column }, in account ID order; each account past the 50th counts under notify as recipient-cap",
           ],
-        },
-        {
-          file: "actions.json",
+        }),
+        actionDeclaration({
           key: "schedule",
           summary: "\"schedule\": { \"every\": \"15m\" } or { \"every\": \"6h\" } or { \"daily\": \"02:00\" } on a mutation that takes no input. The Kernel's own timer runs it once in each period, or once a day at that UTC time, with no caller: an actor binding is null, kernel.now is the time of the run, and literals bind as written. Use it for work that must happen when nobody asks, such as releasing a hold that lapsed or closing a day. A run that changes no row had nothing to do, so the guard does not apply; a run that changed a row records the action's Signal with actor null. A changed run also processes notify through the notice queue. Use to owner, or to { column } to reach the accounts the changed rows name; to actor records no-account because the timer has no caller. A run queues one notice per recipient, and {changes} lists the rows it changed, so a digest can say what is due. The owner reads each run, with its outcome and changes, under scheduled with usage_summary. Only the timer runs it: a call through miniapp.actions.call or actions_invoke is refused with \"Action <name> runs only on its schedule.\", unless the action also declares an http route, which answers as its callers say. The Validation Gate and the Kernel refuse the same declarations with the same messages. Deployments run schedules automatically. In konae dev, run a scheduled mutation with konae test schedule <action>.",
           errors: [
@@ -413,7 +411,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
             "an app in maintenance runs nothing, and runs once when it leaves it",
             "the Kernel keeps the newest 10,000 runs per Deployment; usage_summary returns the newest 500 in its range",
           ],
-        },
+        }),
       ],
       notes: [
         "A binding passes who calls: { \"source\": \"actor\", \"field\": \"id\" } is the signed-in person's ID or the API key's ID, and refuses a caller without one. It cannot come from the input. Roles are rows in the app's own tables, checked in SQL against that ID.",
@@ -605,8 +603,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       summary: "Calls from this app to another app or an outside service, made by the Kernel from its own process, never from the browser. There is no browser call: the page invokes the call action with miniapp.actions.call, which answers { callId, queued: true }, and the Kernel sends the request, retries it and runs the then mutation with the answer.",
       requires: ["actions"], uses: ["actions.json kind=call"],
       declarations: [
-        {
-          file: "actions.json",
+        actionDeclaration({
           key: "kind: call",
           summary: "{ \"kind\": \"call\", \"access\", \"bindings\": [input bindings only], \"method\": \"GET\" | \"POST\", \"url\": \"https://inbox-2.apps.example.org/hooks/events\", \"body\"?: { \"<body key>\": \"<input key>\" | { \"value\": <constant> } }, \"headers\"?: { \"Idempotency-Key\": \"<input key>\" | { \"value\": <constant> } }, \"auth\"?: { \"secret\": \"<name>\", \"header\"?: \"X-Inbox-Signature\" } | { \"key\": \"<name>\" }, \"then\"?: { \"action\": \"<mutation>\", \"inputs\": { \"<input key>\": \"<JSON pointer>\" } } }. A POST sends the body keys as a JSON object and a GET as query parameters after the URL's own; a null or missing input leaves its key out, and a constant, a string of at most 1000 characters, a number, a boolean or null, is sent as actions.json writes it, so the caller cannot change it. On POST, a body key with dotted segments such as line_items.0.price expands into nested JSON, so a Checkout Session can name line items without a free-form object. headers may set only Idempotency-Key, from an input or a constant, for providers that require it. auth.secret signs the request with Konae's route scheme in the header, X-Konae-Signature unless header names another; auth.key sends the secret's value, an API key, as Authorization: Bearer. The secret's value stays in the Kernel; it never reaches the browser, the artifact or an export. When the call ends, delivered or failed, the then mutation runs once with no actor, its inputs read by JSON pointers from { ok, status, error, body, input }: ok is true for a 2xx answer, status the HTTP status or null, error the Kernel's error kind or null, body the answer parsed as JSON or null, and input the call's own inputs. A then mutation runs only after its call. A URL whose host is an app of this installation goes through that app's route code in the Kernel's process, with the same callers check, signature check, guard, Usage and Signal. The owner reads every call with calls_read. The Validation Gate and the Kernel refuse the same declarations with the same messages, except the three marked as the Kernel's alone.",
           errors: [
@@ -649,7 +646,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
             "no redirect is followed: a 3xx is the answer",
             "the outbox keeps the newest 1000 finished calls per app and the first 1 KiB of each answer",
           ],
-        },
+        }),
         {
           file: "manifest",
           key: "connects",
@@ -680,8 +677,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       summary: "Routes on the Deployment's own host for programs and other services: a JSON endpoint, a webhook, a file a program fetches. There is no browser call; the app's own pages keep using miniapp.actions.call, and may use a file's route as an img src.",
       requires: ["actions"], uses: ["actions.json http"],
       declarations: [
-        {
-          file: "actions.json",
+        actionDeclaration({
           key: "http",
           summary: "{ \"method\": \"GET\" | \"POST\", \"path\": \"/api/items\", \"signature\"?: { \"scheme\"?: \"konae\" | \"hmac-body\" | \"timestamped\" | \"svix\", \"header\": \"X-Signature\", \"secret\": \"items_webhook\", ... }, \"callers\"?: [\"signature\" | \"key\" | \"session\"], \"fields\"?: { \"<input key>\": \"$.data.object.id\" } } on an action declared anonymous. GET binds a query and maps the query string onto its input bindings by type; POST binds a mutation and reads a JSON object body. A signature's scheme is konae by default; hmac-body, timestamped and svix verify a provider's own webhook, such as GitHub's, Shopify's, Stripe's or Resend's. fields reads each named input from a JSON path into the body, and with it the route leaves out body keys no input names. callers names who may call the route; without it a signed route takes the signature or an API key, an unsigned route on a private Deployment an API key or a session, and an unsigned route on a public Deployment anyone. An action whose route does not answer anyone answers only on that route, never through miniapp.actions.call. The route answers { result } with the rows or { changes, lastInsertId }, and { error } with a status code. The Validation Gate and the Kernel refuse the same declarations with the same messages.",
           errors: routeErrors,
@@ -693,7 +689,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
             "the runtime endpoint's action rate limits: 30 per 10 seconds per client address without a key or session, 120 per 10 seconds per user or key",
             "50 live API keys per Deployment",
           ],
-        },
+        }),
       ],
       notes: [
         "The 64 KiB POST body limit applies to routes backed by Server Actions. Server functions use the separate streamed 100 MB request-body limit.",
@@ -763,7 +759,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       summary: "Expose explicitly named authenticated read-only Server Actions as app-user MCP tools.",
       requires: ["actions", "auth"],
       uses: ["actions.json mcp"],
-      declarations: [{ file: "actions.json", key: "mcp", summary: "Publish an authenticated query with a tool description. The app user grants the tool to an operator-registered OAuth client." }],
+      declarations: [actionDeclaration({ key: "mcp", summary: "Publish an authenticated query with a tool description. The app user grants the tool to an operator-registered OAuth client." })],
       notes: ["Use the app's /_konae/mcp endpoint to list and call granted tools. Read docs/mcp-app-tools.md to configure and verify an external client."],
     },
     {
@@ -780,7 +776,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         migrations: ["documents-v1"],
         objects: "documents",
       },
-      declarations: [{ file: "actions.json", key: "issue", summary: "Issue a PDF from one changed row. Declare a stable issue key, a snapshot, a Typst template and the query that decides who may read the PDF." }],
+      declarations: [actionDeclaration({ key: "issue", summary: "Issue a PDF from one changed row. Declare a stable issue key, a snapshot, a Typst template and the query that decides who may read the PDF." })],
       notes: ["Use the app's /_konae/documents/<issue-key> download as the signed-in user. Read docs/documents.md for renderer setup and a verification procedure."],
     },
     {
