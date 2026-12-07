@@ -3,7 +3,7 @@ use crate::{CopyKey, ENCRYPTION, MANIFEST, Manifest, ManifestCache, ManifestFile
 use crate::reader::{manifest_cache_key, read_manifest_cached};
 use crate::writer::check_legacy_blobs;
 use anyhow::{Context, Result, ensure};
-use aws_sdk_s3::{Client as S3Client, primitives::ByteStream};
+use aws_sdk_s3::{Client as S3Client, operation::put_object::builders::PutObjectFluentBuilder, primitives::ByteStream};
 use ring::aead::NONCE_LEN;
 use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, path::Path};
@@ -203,6 +203,13 @@ pub(crate) async fn list_s3_objects(s3: &S3Client, bucket: &str, prefix: &str) -
 pub async fn read_s3_bytes(s3: &S3Client, bucket: &str, key: &str) -> Result<Vec<u8>> {
     let object = s3.get_object().bucket(bucket).key(key).send().await?;
     Ok(object.body.collect().await?.into_bytes().to_vec())
+}
+
+pub fn put_if_current(request: PutObjectFluentBuilder, etag: Option<&str>) -> PutObjectFluentBuilder {
+    match etag {
+        Some(etag) => request.if_match(etag),
+        None => request.if_none_match("*"),
+    }
 }
 
 pub fn s3_status<E>(error: &aws_sdk_s3::error::SdkError<E>) -> Option<u16> {
