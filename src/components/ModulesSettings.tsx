@@ -113,18 +113,15 @@ export function ModulesSettings({ projectId, initial, files = [], search, onSign
             </Field>;
           }
           if (option.type === "boolean") return <Switch key={option.key} checked={value === true} onChange={(next) => change(contract.name, option.key, next)} label={option.label} disabled={busy || reading || !switchable || !projectId} />;
-          if (option.type === "enum") return <Field key={option.key} label={option.label} help={live?.options.find((item) => item.key === option.key)?.help ?? option.help}>
-            <Select value={String(value ?? "")} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={busy || reading || !switchable || !projectId}>
-              <option value="">{option.defaultLabel ?? "Use the default"}</option>
-              {(option.values ?? []).map((item) => <option key={item} value={item}>{option.valueLabels?.[item] ?? item}</option>)}
-            </Select>
-          </Field>;
-          if (option.valuesFrom === "app-images") {
-            const choices = value && !imageFiles.includes(String(value)) ? [String(value), ...imageFiles] : imageFiles;
+          if (option.type === "enum" || option.valuesFrom === "app-images") {
+            const isEnum = option.type === "enum";
+            const selected = String(value ?? "");
+            const choices = isEnum ? option.values ?? [] : imageFiles;
+            const options = !isEnum && value && !choices.includes(selected) ? [selected, ...choices] : choices;
             return <Field key={option.key} label={option.label} help={live?.options.find((item) => item.key === option.key)?.help ?? option.help}>
-              <Select value={String(value ?? "")} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={busy || reading || !switchable || !projectId}>
-                <option value="">No image</option>
-                {choices.map((item) => <option key={item} value={item}>{item}</option>)}
+              <Select value={selected} onChange={(event) => change(contract.name, option.key, event.target.value || null)} disabled={busy || reading || !switchable || !projectId}>
+                <option value="">{isEnum ? option.defaultLabel ?? "Use the default" : "No image"}</option>
+                {options.map((item) => <option key={item} value={item}>{isEnum ? option.valueLabels?.[item] ?? item : item}</option>)}
               </Select>
             </Field>;
           }
