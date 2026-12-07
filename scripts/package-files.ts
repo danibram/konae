@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
-import { open, rm } from "node:fs/promises";
+import { mkdir, open, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { FolderEntry } from "../src/lib/app-folder";
 import { blockLimit, decodeBase64, McpError, type McpClient, type Transfer } from "../src/mcp/client";
 import { normalizeArchivePath, tarHeader, tarPadding, type TarEntry } from "../src/lib/tar";
 
@@ -109,4 +111,14 @@ export async function writeTarFile(output: string, entries: readonly (TarEntry |
     throw error;
   }
   await target.close();
+}
+
+export async function writeFolderEntries(directory: string, entries: Iterable<FolderEntry>, label = "folder") {
+  const root = path.resolve(directory);
+  for (const entry of entries) {
+    const target = path.resolve(root, entry.path);
+    if (!target.startsWith(root + path.sep)) throw Error(`Invalid ${label} path ${entry.path}.`);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, entry.contents);
+  }
 }

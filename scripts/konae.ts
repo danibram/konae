@@ -19,6 +19,7 @@ import { type ProjectTemplates } from "./project-templates";
 import type { AppEvent, ReadRecord } from "./events";
 import { localResetSummary, readReplyFile, readReplyInput, resolveScenarioPath, runScenario, ScenarioRefusal, testCalls, testControls, testReply, testSchedule } from "./local-test";
 import { PULL_DIRECTORY, describePulled, downloadPackage, extractVerifiedPulledData, pullLocal, readPulled, type Pulled } from "./pull";
+import { writeFolderEntries } from "./package-files";
 import { pushData } from "./push";
 import {
   ACTION_CONTRACT_FILE, ACTION_CONTRACT_MARKDOWN, ACTION_CONTRACT_SCHEMA_FILE,
@@ -823,14 +824,13 @@ async function folderFiles(root: string, settings: AppSettings) {
   });
 }
 
-async function writeEntries(root: string, entries: FolderEntry[]) {
-  for (const entry of entries) {
-    if (entry.path === ".gitignore" && existsSync(path.join(root, entry.path))) continue;
-    const target = path.resolve(root, entry.path);
-    if (!target.startsWith(path.resolve(root) + path.sep)) throw Error(`Invalid folder path ${entry.path}.`);
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, entry.contents);
+function writeEntries(root: string, entries: FolderEntry[]) {
+  function* entriesToWrite() {
+    for (const entry of entries) {
+      if (entry.path !== ".gitignore" || !existsSync(path.join(root, entry.path))) yield entry;
+    }
   }
+  return writeFolderEntries(root, entriesToWrite());
 }
 
 export async function exportLocal(root: string, output: string, remote?: { url: string; token: string }) {

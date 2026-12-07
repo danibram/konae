@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpClient } from "../src/mcp/client";
@@ -75,6 +75,37 @@ describe("pull source tree", () => {
     expect(installed.directories).toEqual(["remote", "remote/empty"]);
     const marker = JSON.parse(await readFile(path.join(root, ".konae/source-revision.json"), "utf8"));
     expect(marker).toMatchObject({ sourcesRevision: 2, ...await fingerprintSourceTree(installed) });
+  });
+
+  test("restores the previous files when the source marker cannot be installed", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "konae-pull-tree-"));
+    await mkdir(path.join(root, "app"));
+    await writeFile(path.join(root, "app/index.html"), "Local page");
+    const localSettings = { ...settings, name: "Local name" };
+    await writeFile(path.join(root, "konae.json"), JSON.stringify(localSettings));
+    const markerPath = path.join(root, ".konae/source-revision.json");
+    const old = await fingerprintSourceTree(await readSourceTree(path.join(root, "app")));
+    const marker = JSON.stringify({
+      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(localSettings), ...old,
+    });
+    await mkdir(path.join(root, PULL_DIRECTORY), { recursive: true });
+    const previousPull = path.join(root, PULL_DIRECTORY, "previous");
+    await writeFile(previousPull, "Previous snapshot");
+    await writeFile(markerPath, marker);
+
+    await expect(pullLocal(root, remoteTree([], "Remote page"), url, id, {
+      async rename(from, to) {
+        if (to === markerPath && path.basename(from).startsWith(".source-revision-staged-")) {
+          throw Error("Could not install source marker.");
+        }
+        await rename(from, to);
+      },
+    })).rejects.toThrow("Could not install source marker.");
+
+    expect(await readFile(path.join(root, "app/index.html"), "utf8")).toBe("Local page");
+    expect(await readFile(path.join(root, "konae.json"), "utf8")).toBe(JSON.stringify(localSettings));
+    expect(await readFile(previousPull, "utf8")).toBe("Previous snapshot");
+    expect(await readFile(markerPath, "utf8")).toBe(marker);
   });
 
   test("upgrades a legacy marker when the tree has no unrecorded local directories", async () => {
