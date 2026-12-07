@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { readBoundedText } from "./bounded-input";
 import type { McpClient } from "../src/mcp/client";
-import { usageRange, type UsageSummary } from "../src/lib/usage";
-import { whatHappened, type Call, type Notice, type Signal, type Sources } from "../src/lib/what-happened";
+import { usageRange } from "../src/lib/usage";
+import { readDeploymentActivity, whatHappened, type Sources } from "../src/lib/what-happened";
 
 type FunctionTrace = { at: number; traceId: string; spanId: string; runnerKind: "deno" | "wasm"; status: number; outcome: string; truncated: boolean; spans: { parent: number | null; name: string; startUs: number; durationUs: number; action?: string | null; origin?: string | null; sequence?: number | null; rowsRead?: number | null; rowsWritten?: number | null; replyBytes?: number | null; sqliteUs?: number | null; errorCode?: string | null }[] };
 
@@ -48,15 +48,7 @@ export type LocalTestControls = {
 };
 
 export function deploymentRecord(client: Pick<McpClient, "call">, deploymentId: string): ReadRecord {
-  return async (range) => {
-    const [summary, calls, notices, signals] = await Promise.all([
-      client.call<UsageSummary>("usage_summary", { projectId: deploymentId, ...range }),
-      client.call<{ calls: Call[] }>("calls_read", { projectId: deploymentId }),
-      client.call<{ notices: Notice[] }>("notices_read", { projectId: deploymentId }),
-      client.call<{ signals: Signal[] }>("signals_read", { projectId: deploymentId }),
-    ]);
-    return { summary, calls: calls.calls, notices: notices.notices, signals: signals.signals };
-  };
+  return (range) => readDeploymentActivity(client, deploymentId, range);
 }
 
 export async function kernelEvents(read: ReadRecord, days = 7, mailboxShowsDelivered = false): Promise<AppEvent[]> {
