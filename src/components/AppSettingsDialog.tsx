@@ -45,24 +45,32 @@ const sections: { id: Section; label: string }[] = [
 
 export type AppSettingsSection = Section;
 
-export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, search, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
-  const [hostname, setHostname] = useState("");
-  const [inputError, setInputError] = useState("");
+function useAddressSetting<Name extends string, View extends Record<Name, string | null>, Confirmation>(
+  deploymentId: string | undefined, read: (id: string) => Promise<View>, nameField: Name, onSignedOut: () => void,
+) {
+  const [name, setName] = useState("");
   const [notice, setNotice] = useState("");
   const [signedOut, setSignedOut] = useState(false);
-  const [confirmation, setConfirmation] = useState<{ kind: "replace" | "remove"; hostname: string } | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const confirmationRef = useRef<HTMLElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const signedOutOfDomain = useCallback(() => { setSignedOut(true); onSignedOut(); }, [onSignedOut]);
-  const syncHostname = useCallback((value: DomainView | null, source: "load" | "write") => {
-    if (value) setHostname(value.hostname ?? "");
+  const reportSignedOut = useCallback(() => { setSignedOut(true); onSignedOut(); }, [onSignedOut]);
+  const syncName = useCallback((value: View | null, source: "load" | "write") => {
+    if (value) setName(value[nameField] ?? "");
     if (source === "write") setConfirmation(null);
-  }, []);
-  const { state: view, setState: setView, busy, pending: loading, error, errorRef, save, setError, retry } =
-    usePublishedSetting(deploymentId, readDomain, signedOutOfDomain, { onRead: syncHostname, holdWhileReading: true });
+  }, [nameField]);
+  const setting = usePublishedSetting(deploymentId, read, reportSignedOut, { onRead: syncName, holdWhileReading: true });
   useEffect(() => { if (confirmation) confirmationRef.current?.focus(); }, [confirmation]);
   useEffect(() => { if (notice) noticeRef.current?.focus(); }, [notice]);
+  return { ...setting, name, setName, notice, setNotice, signedOut, reportSignedOut, confirmation, setConfirmation, confirmationRef, noticeRef };
+}
+
+export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, search, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
+  const [inputError, setInputError] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { state: view, setState: setView, name: hostname, setName: setHostname, signedOut, reportSignedOut: signedOutOfDomain,
+    busy, pending: loading, error, errorRef, save, setError, retry, notice, setNotice, noticeRef, confirmation, setConfirmation, confirmationRef } =
+    useAddressSetting<"hostname", DomainView, { kind: "replace" | "remove"; hostname: string }>(deploymentId, readDomain, "hostname", onSignedOut);
   useEffect(() => { if (inputError) inputRef.current?.focus(); }, [inputError]);
 
   const perform = (operation: "set" | "remove", nextHostname: string) => {
@@ -260,21 +268,9 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
 type PathConfirmation = { kind: "accept"; change: PathChange; message: string } | { kind: "remove-name" };
 
 function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: string; signInHref: string; onSignedOut: () => void }) {
-  const [notice, setNotice] = useState("");
-  const [signedOut, setSignedOut] = useState(false);
-  const [name, setName] = useState("");
-  const [confirmation, setConfirmation] = useState<PathConfirmation | null>(null);
-  const confirmationRef = useRef<HTMLElement>(null);
-  const noticeRef = useRef<HTMLParagraphElement>(null);
-  const signedOutOfPath = useCallback(() => { setSignedOut(true); onSignedOut(); }, [onSignedOut]);
-  const syncName = useCallback((value: PathView | null, source: "load" | "write") => {
-    if (value) setName(value.name ?? "");
-    if (source === "write") setConfirmation(null);
-  }, []);
-  const { state: view, busy, pending: loading, error, errorRef, save, setError, retry } =
-    usePublishedSetting(deploymentId, readPath, signedOutOfPath, { onRead: syncName, holdWhileReading: true });
-  useEffect(() => { if (confirmation) confirmationRef.current?.focus(); }, [confirmation]);
-  useEffect(() => { if (notice) noticeRef.current?.focus(); }, [notice]);
+  const { state: view, name, setName, signedOut, busy, pending: loading, error, errorRef, save, setError, retry,
+    notice, setNotice, noticeRef, confirmation, setConfirmation, confirmationRef } =
+    useAddressSetting<"name", PathView, PathConfirmation>(deploymentId, readPath, "name", onSignedOut);
 
   const apply = (next: PathChange) => {
     if (!view || busy) return;

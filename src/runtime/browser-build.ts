@@ -22,15 +22,8 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
   const { functions: manifest, context } = functionsForBuild(project.files, project.modules);
   const files = textFiles(project);
   const runtime = renderFunctionClientRuntime(hostedRuntime, manifest);
-  const artifact = await assembleStaticArtifact({
-    paths: Object.keys(project.files),
-    read: async (path) => sourceContents(project, path),
-    compile: () => compileBrowserEntry(project, files, true),
-    bundle: (path) => bundleInBrowser(project, files, path, true),
-    runtime,
-    sdk: runtime !== hostedRuntime || sdkRequired(context.modules, project.files, project.manifest.visibility as string | undefined),
-    routing: project.manifest.routing,
-  });
+  const sdk = runtime !== hostedRuntime || sdkRequired(context.modules, project.files, project.manifest.visibility as string | undefined);
+  const artifact = await browserPages(project, files, true).assemble(runtime, sdk);
   if (!manifest || !Object.keys(manifest.functions).length) return artifact;
   validateFunctions(manifest, { ...context, staticPaths: Object.keys(artifact.files) });
   const bundles: Record<string, string> = {};
@@ -43,25 +36,23 @@ export async function buildProjectInBrowser(project: MiniAppProject): Promise<Bu
   return { ...artifact, serverArtifact };
 }
 
-function compileBrowserEntry(project: MiniAppProject, files: Record<string, string>, release: boolean) {
-  return compileAppEntry(appEntry(Object.keys(project.files)), (entrypoint) => bundleInBrowser(project, files, entrypoint, release), () => project.files["styles.css"] ?? "");
+function browserPages(project: MiniAppProject, files: Record<string, string>, release: boolean) {
+  const paths = Object.keys(project.files);
+  const bundle = (path: string) => bundleInBrowser(project, files, path, release);
+  let compiled: ReturnType<typeof compileAppEntry> | undefined;
+  const compile = () => compiled ??= compileAppEntry(appEntry(paths), bundle, () => project.files["styles.css"] ?? "");
+  const assemble = (runtime: string, sdk: boolean) => assembleStaticArtifact({
+    paths, read: async (path) => sourceContents(project, path), compile, bundle, runtime, sdk, routing: project.manifest.routing,
+  });
+  return { compile, assemble };
 }
 
 export async function compileProjectInBrowser(project: MiniAppProject): Promise<{ body: string; styles: string; script: string }> {
   requireStandardRecipe(project);
   const body = project.files["index.html"] ?? project.files["public/index.html"] ?? "<main id=app></main>";
-  const files = textFiles(project);
-  let compiled: ReturnType<typeof compileBrowserEntry> | undefined;
-  const compile = () => compiled ??= compileBrowserEntry(project, files, false);
-  const artifact = await assembleStaticArtifact({
-    paths: Object.keys(project.files),
-    read: async (path) => sourceContents(project, path),
-    compile,
-    bundle: (path) => bundleInBrowser(project, files, path, false),
-    runtime: hostedRuntime,
-    sdk: sdkRequired(project.modules, project.files, project.manifest.visibility as string | undefined),
-    routing: project.manifest.routing,
-  });
+  const pages = browserPages(project, textFiles(project), false);
+  const sdk = sdkRequired(project.modules, project.files, project.manifest.visibility as string | undefined);
+  const artifact = await pages.assemble(hostedRuntime, sdk);
   const previewBody = rewriteScriptSources(body, (raw) => {
     const target = resolveReference(raw, "index.html");
     if (!target) return undefined;
@@ -71,7 +62,7 @@ export async function compileProjectInBrowser(project: MiniAppProject): Promise<
     const base64 = artifact.encodings?.[target] === "base64" ? script : encodeBase64(new TextEncoder().encode(script));
     return `data:text/javascript;charset=utf-8;base64,${base64}`;
   });
-  return { body: previewBody, ...(isDocument(body) ? { styles: "", script: "" } : await compile()) };
+  return { body: previewBody, ...(isDocument(body) ? { styles: "", script: "" } : await pages.compile()) };
 }
 
 export async function buildPreviewProject(project: MiniAppProject): Promise<MiniAppProject> {
