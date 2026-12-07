@@ -6,8 +6,6 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use tokio::sync::RwLock;
-use tokio::io::AsyncReadExt;
-use sha2::{Digest, Sha256};
 
 use crate::limits::{Guards, trusted_proxies};
 use crate::{
@@ -595,19 +593,11 @@ async fn publish_restore_blobs(
     )? {
         recovery.renew().await?;
         state.files.store.put(&config.app_id, &blob.id, &blob.path).await?;
-        let mut stored = state.files.store.get(&config.app_id, &blob.id, None).await?
+        let stored = state.files.store.get(&config.app_id, &blob.id, None).await?
             .with_context(|| format!("Restored Files blob {} is absent from its FileStore.", blob.id))?;
         ensure!(stored.length == blob.size, "Restored Files blob {} changed size in its FileStore.", blob.id);
-        let mut digest = Sha256::new();
-        let mut size = 0u64;
-        let mut buffer = [0u8; 16 * 1024];
-        loop {
-            let count = stored.reader.read(&mut buffer).await?;
-            if count == 0 { break; }
-            size = size.checked_add(count as u64).context("Restored Files size overflow.")?;
-            digest.update(&buffer[..count]);
-        }
-        ensure!(size == blob.size && hex::encode(digest.finalize()) == blob.sha256, "Restored Files blob {} changed in its FileStore.", blob.id);
+        let (size, digest) = crate::file_store::blob_digest(stored).await?;
+        ensure!(size == blob.size && digest == blob.sha256, "Restored Files blob {} changed in its FileStore.", blob.id);
         recovery.renew().await?;
     }
     recovery.verify_lease().await?;
