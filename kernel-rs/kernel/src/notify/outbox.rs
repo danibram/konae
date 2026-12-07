@@ -119,7 +119,7 @@ pub(super) fn ensure_intent_schema(connection: &Connection) -> rusqlite::Result<
 }
 
 pub(crate) fn pause_exported_intents(path: &std::path::Path) -> anyhow::Result<()> {
-    let Some(connection) = open_existing_outbox(path)? else {
+    let Some(connection) = open_outbox(path, OutboxAccess::Write)? else {
         return Ok(());
     };
     check_portable_pending(&connection, None)?;
@@ -131,7 +131,7 @@ pub(crate) fn pause_exported_intents(path: &std::path::Path) -> anyhow::Result<(
 }
 
 pub(crate) fn resume_imported_intents(path: &Path, destination: &str) -> anyhow::Result<()> {
-    let Some(connection) = open_existing_outbox(path)? else {
+    let Some(connection) = open_outbox(path, OutboxAccess::Write)? else {
         return Ok(());
     };
     check_handed_off_receipts(&connection)?;
@@ -177,41 +177,26 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> anyhow::Result<()
         queue.prepare_app_transfer(&scope)?;
     }
     let path = crate::layout::database(&state.data_root, app);
-    if let Some(connection) = read_outbox(&path)? {
+    if let Some(connection) = open_outbox(&path, OutboxAccess::Inspect)? {
         check_handed_off_receipts(&connection)?;
     }
     Ok(())
 }
 
 fn check_handed_off_receipts(connection: &Connection) -> anyhow::Result<()> {
-    let mut statement = connection
-        .prepare("SELECT id,payload_json FROM __konae_notify_intents WHERE state='handed_off'")?;
-    for row in statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })? {
-        let (id, payload) = row?;
-        let payload: Value = serde_json::from_str(&payload)?;
+    check_intents(connection, "handed_off", |id, payload| {
         anyhow::ensure!(
             !payload["results"]
                 .as_object()
                 .is_some_and(|results| results.values().any(|result| result == "queued")),
             "App transfer is blocked because notice intent {id} still has an unconfirmed mail receipt. Keep the app on this installation until mail.sqlite records a terminal result."
         );
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
-fn check_portable_pending(
-    connection: &Connection,
-    destination: Option<&str>,
-) -> anyhow::Result<()> {
-    let mut statement = connection
-        .prepare("SELECT id,payload_json FROM __konae_notify_intents WHERE state='pending'")?;
-    for row in statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })? {
-        let (id, payload) = row?;
-        let payload: Value = serde_json::from_str(&payload)?;
+fn check_portable_pending(connection: &Connection, destination: Option<&str>) -> anyhow::Result<()> {
+    check_intents(connection, "pending", |id, payload| {
         anyhow::ensure!(
             !payload["results"]
                 .as_object()
@@ -224,27 +209,28 @@ fn check_portable_pending(
                 "Notice intent {id} needs its original app ID. Import into that app or finish handing off the notice on the source installation, then export again."
             );
         }
+        Ok(())
+    })
+}
+
+fn check_intents(
+    connection: &Connection, state: &str, check: impl Fn(&str, &Value) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut statement =
+        connection.prepare("SELECT id,payload_json FROM __konae_notify_intents WHERE state=?1")?;
+    for row in statement.query_map([state], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+        let (id, payload) = row?;
+        check(&id, &serde_json::from_str(&payload)?)?;
     }
     Ok(())
 }
 
 pub(crate) fn validate_imported_intents(path: &Path, destination: &str) -> anyhow::Result<()> {
-    if let Some(connection) = read_outbox(path)? {
+    if let Some(connection) = open_outbox(path, OutboxAccess::Inspect)? {
         check_handed_off_receipts(&connection)?;
         check_portable_pending(&connection, Some(destination))?;
     }
     Ok(())
-}
-
-fn read_outbox(path: &Path) -> anyhow::Result<Option<crate::app_recovery::ProtectedConnection>> {
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    let connection = crate::app_recovery::open_read_only(path)?;
-    if !crate::table_exists(&connection, "__konae_notify_intents")? {
-        return Ok(None);
-    }
-    Ok(Some(connection))
 }
 
 pub(crate) fn wake_for_commit(state: &AppState, app: &str) {
@@ -253,17 +239,27 @@ pub(crate) fn wake_for_commit(state: &AppState, app: &str) {
         .wake(crate::execution::WorkResource::Notices, app.to_owned());
 }
 
-fn open_existing_outbox(
-    path: &Path,
+enum OutboxAccess {
+    Inspect,
+    Write,
+}
+
+fn open_outbox(
+    path: &Path, access: OutboxAccess,
 ) -> anyhow::Result<Option<crate::app_recovery::ProtectedConnection>> {
     if !path.try_exists()? {
         return Ok(None);
     }
-    let connection = crate::app_recovery::open_read_write(path)?;
+    let connection = match access {
+        OutboxAccess::Inspect => crate::app_recovery::open_read_only(path)?,
+        OutboxAccess::Write => crate::app_recovery::open_read_write(path)?,
+    };
     if !crate::table_exists(&connection, "__konae_notify_intents")? {
         return Ok(None);
     }
-    ensure_intent_schema(&connection)?;
+    if matches!(access, OutboxAccess::Write) {
+        ensure_intent_schema(&connection)?;
+    }
     Ok(Some(connection))
 }
 
@@ -271,7 +267,7 @@ fn pending_intent(
     path: &Path,
     requested: Option<&str>,
 ) -> anyhow::Result<Option<(String, IntentPayload)>> {
-    let Some(connection) = open_existing_outbox(path)? else {
+    let Some(connection) = open_outbox(path, OutboxAccess::Write)? else {
         return Ok(None);
     };
     let result: Option<(String, String)> = connection
@@ -490,7 +486,7 @@ pub(crate) async fn wake_pending(state: &AppState) {
         }
         let path = crate::layout::database(&state.data_root, &app);
         let pending = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
-            let Some(connection) = open_existing_outbox(&path)? else {
+            let Some(connection) = open_outbox(&path, OutboxAccess::Write)? else {
                 return Ok(false);
             };
             Ok(connection.query_row(
