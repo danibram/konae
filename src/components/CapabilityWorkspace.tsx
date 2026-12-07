@@ -1,3 +1,4 @@
+import { byteSizeLabel } from "../lib/size";
 import {
   File,
   FileImage,
@@ -89,7 +90,7 @@ function FilesPanel({ host, onFilesChanged, deployment }: Props) {
       {files.length > 0 && (
         <div className="files-summary">
           <span>{files.length} upload{files.length === 1 ? "" : "s"}</span>
-          <span>{formatBytes(files.reduce((sum, file) => sum + file.size, 0))}</span>
+          <span>{byteSizeLabel(files.reduce((sum, file) => sum + file.size, 0))}</span>
           <Button variant="primary" className="files-upload" disabled={actor === "guest"} onClick={() => inputRef.current?.click()}><HardDriveUpload size={13} /> Upload file</Button>
         </div>
       )}
@@ -98,7 +99,7 @@ function FilesPanel({ host, onFilesChanged, deployment }: Props) {
         {files.length === 0 ? <EmptyState onUpload={() => inputRef.current?.click()} disabled={actor === "guest"} reason={actor === "guest" ? "Choose Alice or Bob under Upload as to upload a file." : undefined} text={previewUploadsNote} /> : files.map((file) => (
           <article key={file.id} className="file-card">
             <div className="file-preview">{file.type.startsWith("image/") ? <img src={file.url} alt="" /> : <File size={27} />}</div>
-            <div><strong>{file.name}</strong><small>{formatBytes(file.size)} · {file.type || "unknown"}</small></div>
+            <div><strong>{file.name}</strong><small>{byteSizeLabel(file.size)} · {file.type || "unknown"}</small></div>
           </article>
         ))}
       </div>
@@ -199,10 +200,6 @@ function rules(source: string | undefined) {
   }
 }
 
-function formatBytes(bytes: number) {
-  if (bytes < 1_024) return `${bytes} B`;
-  return `${(bytes / 1_024).toFixed(1)} KiB`;
-}
 
 function readFile(file: globalThis.File): Promise<string> {
   return new Promise((resolve, reject) => {
