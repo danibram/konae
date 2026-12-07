@@ -1,4 +1,4 @@
-import { checksum } from "./client";
+import { checksum, encodeBase64 } from "./client";
 import type { ServerArtifact } from "../kernel/functions";
 
 export type CandidateCall = (name: string, args: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>;
@@ -17,10 +17,8 @@ export async function checkFunctionCandidate(
     if (!Number.isSafeInteger(upload.chunkBytes) || upload.chunkBytes < 1) throw new Error("The owner MCP returned an invalid transfer block size.");
     for (let offset = 0; offset < bytes.length; offset += upload.chunkBytes) {
       signal?.throwIfAborted();
-      const part = bytes.subarray(offset, offset + upload.chunkBytes);
-      let binary = "";
-      for (let index = 0; index < part.length; index += 0x8000) binary += String.fromCharCode(...part.subarray(index, index + 0x8000));
-      await call("transfer_write", { transferId: upload.transferId, offset, data: btoa(binary) }, signal);
+      const data = encodeBase64(bytes.subarray(offset, offset + upload.chunkBytes));
+      await call("transfer_write", { transferId: upload.transferId, offset, data }, signal);
     }
     await call("transfer_complete", { transferId: upload.transferId }, signal);
     const completed = await call("transfer_status", { transferId: upload.transferId }, signal) as { complete?: boolean; size?: number; sha256?: string };
