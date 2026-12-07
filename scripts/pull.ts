@@ -1,3 +1,4 @@
+import { withScratchDirectory } from "./build-scratch";
 import { cp, mkdir, mkdtemp, readFile, rename as fsRename, rm, stat, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -61,8 +62,7 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
   const remote = await client.call<{ deployment?: { id: string } | null }>("project_inspect", { projectId });
   if (!remote.deployment) throw Error("This project has no Deployment to pull from. Publish it first.");
   await mkdir(path.join(root, ".konae"), { recursive: true });
-  const scratch = await mkdtemp(path.join(root, options.dataOnly ? ".konae/pull-data-" : ".konae/pull-"));
-  try {
+  return withScratchDirectory(mkdtemp(path.join(root, options.dataOnly ? ".konae/pull-data-" : ".konae/pull-")), async (scratch) => {
     const downloaded = await downloadPackage(client, remote.deployment.id, scratch, !options.dataOnly);
     if (options.dataOnly) return await installDataOnlyPull(root, from, rename, scratch, downloaded);
     const manifest = downloaded.manifest;
@@ -165,9 +165,7 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
       await installPull(rename, [pullSwap]);
     }
     return pulled;
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+  });
 }
 
 async function installDataOnlyPull(

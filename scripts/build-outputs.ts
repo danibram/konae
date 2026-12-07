@@ -1,3 +1,4 @@
+import { ignoreMissingFile } from "./optional-file";
 import { constants } from "node:fs";
 import { lstat, open, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -9,9 +10,7 @@ import type { StaticArtifact } from "../src/lib/static-artifact.js";
 
 async function outputTree(root: string, tree: "dist" | "server") {
   const directory = path.join(root, tree);
-  const info = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  const info = await lstat(directory).catch(ignoreMissingFile);
   const result = new Map<string, Uint8Array>();
   if (!info) return result;
   if (!info.isDirectory()) throw Error(`${tree}/ must be a directory of regular files.`);

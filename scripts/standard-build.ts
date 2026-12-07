@@ -1,3 +1,5 @@
+import { withScratchDirectory } from "./build-scratch";
+import { ignoreMissingFile } from "./optional-file";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -30,13 +32,8 @@ export type StandardTools = {
   loadTypeScript?: () => typeof import("typescript");
 };
 
-export const isMissingBuildFile = (error: unknown) =>
-  error instanceof Error && "code" in error && error.code === "ENOENT";
-
 export async function buildDirectoryExists(directory: string) {
-  return (await stat(directory).catch((error: unknown) => {
-    if (!isMissingBuildFile(error)) throw error;
-  }))?.isDirectory() ?? false;
+  return (await stat(directory).catch(ignoreMissingFile))?.isDirectory() ?? false;
 }
 
 export async function stageBuildSources(root: string, work: string, source: SourceTree, settings: AppSettings | undefined) {
@@ -100,9 +97,7 @@ export async function prepareBuildTypes(work: string, source: SourceTree, functi
   if (!checkTypes) {
     if (!folder) return {};
     const configFile = path.join(folder, "tsconfig.json");
-    const config = await readFile(configFile).catch((error: unknown) => {
-      if (!isMissingBuildFile(error)) throw error;
-    });
+    const config = await readFile(configFile).catch(ignoreMissingFile);
     if (!config) return { configDigest: typeConfigDigest(folder, new Map([[configFile, undefined]])) };
   }
   const compiler = ts ?? await loadCompiler();
@@ -153,8 +148,10 @@ export async function runGeneratedBuild(root: string, options: {
   const pageRuntime = renderFunctionClientRuntime(runtime, functions);
   const sdk = pageRuntime !== runtime || sdkRequired(context.modules, files, settings.visibility);
   const direct = pagesOnly || privateOutput;
-  const work = direct ? root : await mkdtemp(path.join(tmpdir(), "konae-generated-build-"));
-  try {
+  if (direct) return build(root);
+  return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-generated-build-")), build);
+
+  async function build(work: string) {
     if (!direct) {
       await stageBuildSources(root, work, source, settings);
       await writeFunctionClientTypes(root, functions);
@@ -181,7 +178,5 @@ export async function runGeneratedBuild(root: string, options: {
         ...(externalInputs ? { externalInputs: true } : {}),
       }, settings?.released);
     }
-  } finally {
-    if (!direct) await rm(work, { recursive: true, force: true });
   }
 }

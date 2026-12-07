@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { withScratchDirectory } from "./build-scratch";
 import { chmod, cp, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
@@ -687,8 +688,7 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
     const client = new McpClient(endpoint(remote.url), { token: remote.token });
     const published = await client.call<{ deployment?: { id: string } | null }>("project_inspect", { projectId: settings.id });
     if (!published.deployment) throw Error("Publish the app before exporting its data, or leave out --with-data.");
-    const scratch = await mkdtemp(path.join(tmpdir(), "konae-export-"));
-    try {
+    return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-export-")), async (scratch) => {
       const { files, folderFile } = await downloadPackage(client, published.deployment.id, scratch);
       if (!folderFile) throw Error("The export has no app folder download.");
       const archiveEntries = folderArchiveEntries(new Uint8Array(await readFile(folderFile)));
@@ -701,9 +701,7 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
       await writeEntries(output, inventory.entries);
       await createSourceDirectories(output, inventory.settings.directories);
       return { output, data: true };
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
-    }
+    });
   }
   const source = await readSourceTree(appDir(root), settings.sourceEncodings);
   if (!settings.released) await requirePortableTypeConfig(root, source, message => console.warn(`${message} The root configuration stays in this folder.`));

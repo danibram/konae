@@ -1,3 +1,4 @@
+import { ignoreMissingFile } from "./optional-file";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type ts from "typescript";
@@ -22,9 +23,7 @@ export async function requirePortableTypeConfig(root: string, source: SourceFile
     const functions = source.files["functions.json"];
     if (functions === undefined || !Object.keys(parseFunctions(functions).functions).length) return;
   }
-  const contents = await readFile(path.join(root, "tsconfig.json"), "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  const contents = await readFile(path.join(root, "tsconfig.json"), "utf8").catch(ignoreMissingFile);
   if (contents === undefined) return;
   const { default: compiler } = await import("typescript");
   const { config, error } = compiler.parseConfigFileTextToJson("tsconfig.json", contents);

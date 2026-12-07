@@ -1,5 +1,6 @@
+import { withScratchDirectory } from "./build-scratch";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -61,8 +62,7 @@ export async function rehearsePulledSnapshot(
 ): Promise<RehearsalEvidence> {
   const pulled = await readPulled(root);
   if (!pulled) throw Error("Run konae pull before rehearse so the exact published snapshot is available.");
-  const scratch = await mkdtemp(path.join(tmpdir(), "konae-rehearsal-"));
-  try {
+  return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-rehearsal-")), async (scratch) => {
     if (candidate) {
       await createSourceDirectories(scratch, candidate.source.directories);
       await writeBuildEntries(scratch, [...folderFileEntries(candidate.source), ...candidate.entries]);
@@ -83,7 +83,5 @@ export async function rehearsePulledSnapshot(
     const snapshotDigest = createHash("sha256").update(`${manifest.packageId}\n${snapshotComponents.sort().join("\n")}`).digest("hex");
     await importSnapshot(scratch, snapshot);
     return { snapshotId: pulled.snapshotId ?? manifest.packageId, packageId: manifest.packageId, candidateSourceDigest, sourceBaselineDigest, sourceBaselineRevision, snapshotDigest };
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+  });
 }
