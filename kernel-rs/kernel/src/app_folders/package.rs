@@ -553,27 +553,22 @@ fn write_files_tar_with_references<R: Read>(
         IndexEncoding::Portable => serde_json::to_vec(&index)?,
         IndexEncoding::Preserve => index_bytes,
     };
-    output.write_all(&tar_header("index.json", index_bytes.len() as u64))?;
+    output.write_all(&tar_header("index.json", "", index_bytes.len() as u64))?;
     output.write_all(&index_bytes)?;
-    output.write_all(&vec![0; tar_padding(index_bytes.len() as u64)])?;
+    output.write_all(&[0; 512][..tar_padding(index_bytes.len() as u64)])?;
     for (id, expected_size) in live_files {
         let name = format!("{id}.blob");
         let (size, mut blob) =
             open(&id)?.with_context(|| format!("Stored file {id} has no data."))?;
-        output.write_all(&tar_header(&name, size))?;
+        output.write_all(&tar_header(&name, "", size))?;
         let copied = std::io::copy(&mut blob, &mut output)?;
         ensure!(
             copied == size && size == expected_size,
             "Stored file {id} changed during the capture."
         );
-        output.write_all(&vec![0; tar_padding(size)])?;
+        output.write_all(&[0; 512][..tar_padding(size)])?;
     }
-    output.write_all(&[0; 1024])?;
-    output
-        .into_inner()
-        .map_err(|error_value| error_value.into_error())?
-        .sync_all()?;
-    Ok(())
+    finish_tar(output)
 }
 
 pub fn folder_files_tar(directory: &Path, target: &Path) -> Result<()> {
@@ -639,8 +634,29 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
         output.write_all(&path_header(&relative, size)?)?;
         let copied = std::io::copy(&mut input, &mut output)?;
         ensure!(copied == size, "{relative} changed during the export.");
-        output.write_all(&vec![0; tar_padding(size)])?;
+        output.write_all(&[0; 512][..tar_padding(size)])?;
     }
+    finish_tar(output)
+}
+
+fn path_header(path: &str, size: u64) -> Result<[u8; 512]> {
+    if path.len() <= 100 {
+        return Ok(tar_header(path, "", size));
+    }
+    let split = path
+        .char_indices()
+        .filter(|(index, c)| *c == '/' && *index <= 155 && path.len() - index - 1 <= 100)
+        .map(|(index, _)| index)
+        .next()
+        .with_context(|| format!("{path} is too long for the export archive."))?;
+    Ok(tar_header(&path[split + 1..], &path[..split], size))
+}
+
+fn tar_padding(size: u64) -> usize {
+    ((512 - size % 512) % 512) as usize
+}
+
+fn finish_tar(mut output: std::io::BufWriter<std::fs::File>) -> Result<()> {
     output.write_all(&[0; 1024])?;
     output
         .into_inner()
@@ -649,29 +665,7 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
     Ok(())
 }
 
-fn path_header(path: &str, size: u64) -> Result<[u8; 512]> {
-    if path.len() <= 100 {
-        return Ok(tar_header(path, size));
-    }
-    let split = path
-        .char_indices()
-        .filter(|(index, c)| *c == '/' && *index <= 155 && path.len() - index - 1 <= 100)
-        .map(|(index, _)| index)
-        .next()
-        .with_context(|| format!("{path} is too long for the export archive."))?;
-    let mut header = tar_header(&path[split + 1..], size);
-    header[345..345 + split].copy_from_slice(&path.as_bytes()[..split]);
-    header[148..156].fill(b' ');
-    let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
-    header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
-    Ok(header)
-}
-
-fn tar_padding(size: u64) -> usize {
-    ((512 - size % 512) % 512) as usize
-}
-
-fn tar_header(name: &str, size: u64) -> [u8; 512] {
+fn tar_header(name: &str, prefix: &str, size: u64) -> [u8; 512] {
     let mut header = [0u8; 512];
     header[..name.len()].copy_from_slice(name.as_bytes());
     let mut octal = |range: std::ops::Range<usize>, value: u64| {
@@ -683,13 +677,18 @@ fn tar_header(name: &str, size: u64) -> [u8; 512] {
     octal(116..124, 0);
     octal(124..136, size);
     octal(136..148, 0);
-    header[148..156].fill(b' ');
     header[156] = b'0';
     header[257..263].copy_from_slice(b"ustar\0");
     header[263..265].copy_from_slice(b"00");
-    let checksum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
+    let checksum = tar_checksum(&mut header);
     header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
     header
+}
+
+fn tar_checksum(header: &mut [u8; 512]) -> u64 {
+    header[148..156].fill(b' ');
+    header.iter().map(|byte| u64::from(*byte)).sum()
 }
 
 fn read_tar_header(input: &mut impl Read) -> Result<Option<(String, u64)>> {
@@ -701,11 +700,8 @@ fn read_tar_header(input: &mut impl Read) -> Result<Option<(String, u64)>> {
         return Ok(None);
     }
     let stored = parse_octal(&header[148..156])?;
-    let mut copy = header;
-    copy[148..156].fill(b' ');
-    let checksum: u64 = copy.iter().map(|byte| u64::from(*byte)).sum();
     ensure!(
-        stored == checksum,
+        stored == tar_checksum(&mut header),
         "The files component has a damaged header."
     );
     ensure!(
@@ -2626,7 +2622,7 @@ mod tests {
 
             let mut bytes = std::fs::read(&archive).unwrap();
             bytes.truncate(bytes.len() - 1024);
-            bytes.extend_from_slice(&tar_header("00000000-0000-4000-8000-00000000000c.blob", 1));
+            bytes.extend_from_slice(&tar_header("00000000-0000-4000-8000-00000000000c.blob", "", 1));
             bytes.extend_from_slice(&[1; 512]);
             bytes.extend_from_slice(&[0; 1024]);
             let extra = root.join("extra.tar");
