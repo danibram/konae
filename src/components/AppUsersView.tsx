@@ -103,8 +103,7 @@ export function AppUsersView({ projectId, deploymentId, visibility, onSetVisibil
 function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymentId: string; onSignedOut: () => void; onSaved: () => void }) {
   const [policy, setPolicy] = useState<SignupPolicy | null>(null);
   const policyPending = useLoadingHold(!policy);
-  const [mode, setMode] = useState<SignupMode>("invitation");
-  const [entries, setEntries] = useState("");
+  const [{ mode, entries }, setDraft] = useState<{ mode: SignupMode; entries: string }>({ mode: "invitation", entries: "" });
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const { busy: saving, run: savePolicy } = useAccessAction(onSignedOut, setError);
@@ -116,8 +115,7 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
     readSignupPolicy(deploymentId).then((value) => {
       if (!current) return;
       setPolicy(value);
-      setMode(value.mode);
-      setEntries(value.allowlist.join("\n"));
+      setDraft({ mode: value.mode, entries: value.allowlist.join("\n") });
     }, (cause) => {
       if (!current) return;
       if (signedOut(cause)) onSignedOut();
@@ -136,8 +134,7 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
       setSaved(false);
       const next = await saveSignupPolicy(deploymentId, mode, mode === "allowlist" ? list : policy.allowlist);
       setPolicy(next);
-      setMode(next.mode);
-      setEntries(next.allowlist.join("\n"));
+      setDraft({ mode: next.mode, entries: next.allowlist.join("\n") });
       setSaved(true);
       onSaved();
     });
@@ -145,7 +142,7 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
 
   return <>
     <Field label="Who can create an app account" help={signupModeCopy[mode].sentence}>
-      <Select value={mode} onChange={(event) => { setMode(event.target.value as SignupMode); setSaved(false); }}>
+      <Select value={mode} onChange={(event) => { const mode = event.target.value as SignupMode; setDraft((current) => ({ ...current, mode })); setSaved(false); }}>
         {signupModes.filter((value) => !signupModeCopy[value].advanced).map((value) => <option key={value} value={value}>{signupModeCopy[value].label}</option>)}
         <optgroup label="Advanced">
           {signupModes.filter((value) => signupModeCopy[value].advanced).map((value) => <option key={value} value={value}>{signupModeCopy[value].label}</option>)}
@@ -153,7 +150,7 @@ function SignupPolicyControl({ deploymentId, onSignedOut, onSaved }: { deploymen
       </Select>
     </Field>
     {mode === "allowlist" && <Field label="Allowed emails and domains" help="One per line, for example ana@example.com or @example.com. Up to 100 entries. Without verified email, whoever signs up first with a listed address gets it.">
-      <Textarea rows={4} value={entries} aria-invalid={Boolean(error) || undefined} onChange={(event) => { setEntries(event.target.value); setSaved(false); }} />
+      <Textarea rows={4} value={entries} aria-invalid={Boolean(error) || undefined} onChange={(event) => { const entries = event.target.value; setDraft((current) => ({ ...current, entries })); setSaved(false); }} />
     </Field>}
     {error && <div className="access-error" role="alert">{error}</div>}
     <div className="access-actions">
@@ -187,48 +184,46 @@ function GoogleSignIn({ projectId, deploymentId, onSignedOut }: { projectId: str
     return () => { current = false; };
   }, [deploymentId, fail]);
 
-  const saveClient = async () => {
+  const save = async (write: () => Promise<void>, onError: (cause: unknown) => void = fail) => {
     setSaving(true);
     setError("");
     setInvalid(undefined);
     setStatus("");
-    let saving: GoogleField | undefined;
     try {
-      if (clientId.trim()) {
-        saving = "clientId";
-        await setGoogleClientPart(projectId, GOOGLE_CLIENT_ID, clientId.trim());
-        setClientId("");
-      }
-      if (clientSecret.trim()) {
-        saving = "clientSecret";
-        await setGoogleClientPart(projectId, GOOGLE_CLIENT_SECRET, clientSecret.trim());
-        setClientSecret("");
-      }
-      saving = undefined;
-      setMethods(await readSignInMethods(deploymentId));
-      setStatus("Saved. Konae keeps the values and never shows them again.");
+      await write();
     } catch (cause) {
-      fail(cause, saving);
-      if (saving === "clientSecret") readSignInMethods(deploymentId).then(setMethods, () => {});
+      onError(cause);
     } finally {
       setSaving(false);
     }
   };
 
-  const toggle = async (next: boolean) => {
-    setSaving(true);
-    setError("");
-    setInvalid(undefined);
-    setStatus("");
-    try {
-      setMethods(await saveSignInMethods(deploymentId, next));
-      setStatus(next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. The sign-in page shows email and password only.");
-    } catch (cause) {
-      fail(cause);
-    } finally {
-      setSaving(false);
-    }
+  const saveClient = () => {
+    let field: GoogleField | undefined;
+    return save(async () => {
+      if (clientId.trim()) {
+        field = "clientId";
+        await setGoogleClientPart(projectId, GOOGLE_CLIENT_ID, clientId.trim());
+        setClientId("");
+      }
+      if (clientSecret.trim()) {
+        field = "clientSecret";
+        await setGoogleClientPart(projectId, GOOGLE_CLIENT_SECRET, clientSecret.trim());
+        setClientSecret("");
+      }
+      field = undefined;
+      setMethods(await readSignInMethods(deploymentId));
+      setStatus("Saved. Konae keeps the values and never shows them again.");
+    }, (cause) => {
+      fail(cause, field);
+      if (field === "clientSecret") readSignInMethods(deploymentId).then(setMethods, () => {});
+    });
   };
+
+  const toggle = (next: boolean) => save(async () => {
+    setMethods(await saveSignInMethods(deploymentId, next));
+    setStatus(next ? "Google is on. The sign-in page shows Continue with Google now." : "Google is off. The sign-in page shows email and password only.");
+  });
 
   let body: ReactNode;
   if (!methods) body = pending ? <LoadingBlock label="Loading Google sign-in" rows={2} /> : null;
