@@ -5,9 +5,11 @@ import { cloneStarter, starterProject } from "../lib/starter";
 import type { MiniAppProject } from "../lib/types";
 import type { AgentSessionConfig, AgentUiEvent, CapsuleFiles, LiveDatabase, ValidationResult } from "./contracts";
 import { AgentSubmissionNotAdmitted } from "./contracts";
+import { applyProposal } from "./apply";
 import { createKonaeAgent, type KonaeAgentOptions } from "./harness";
 import { emptyAgentKeyStore } from "./key-store";
 import type { ReleaseFacts } from "./release-check";
+import { resumeProjectBuild } from "../mcp/project-build";
 
 let sql: Promise<SqlJsStatic> | undefined;
 const loadSql = () => (sql ??= initSqlJs());
@@ -160,6 +162,29 @@ const cssEdit = {
 };
 
 describe("konae agent", () => {
+  test("the browser harness offers the build tool when connected and passes its call identity", async () => {
+    const identity = { projectId: starterProject.id, buildId: "browser-build", candidateDigest: "a".repeat(64), inputDigest: "b".repeat(64) };
+    const { agent, harness } = agentFor([call(cssEdit, { name: "build_candidate", arguments: { kind: "start" } }), say("Build started.")], {
+      managedBuild: async (request, signal, callId) => {
+        expect(request).toMatchObject({ kind: "start", files: { "styles.css": expect.stringContaining("#3157d5") }, changedFiles: ["styles.css"] });
+        expect(callId).toBe("call_1");
+        expect(signal?.aborted).toBe(false);
+        return resumeProjectBuild(identity);
+      },
+    });
+    const local = agentFor([say("Local preview only.")]);
+    try {
+      await agent.send("Update the accent and compile it.");
+      expect(harness.requests[0].tools).toContain("build_candidate");
+      expect(JSON.parse(harness.requests[1].lastMessage)).toMatchObject({ buildId: identity.buildId, state: "queued" });
+      await local.agent.send("Can you build?");
+      expect(local.harness.requests[0].tools).not.toContain("build_candidate");
+    } finally {
+      agent.dispose();
+      local.agent.dispose();
+    }
+  });
+
   test("seeds the whole capsule in the first message and only the prompt afterwards", async () => {
     const { agent, harness } = agentFor([say("Listo."), say("Listo otra vez.")]);
 
@@ -232,6 +257,37 @@ describe("konae agent", () => {
     await agent.send("add a function");
     expect(agent.applyGateStatus().state).toBe("blocked");
     expect(agent.proposal()?.validation?.functionPreparation?.status).toBe("pending");
+  });
+
+  test("automatic preparation sees the candidate that Apply saves after a binary becomes text", async () => {
+    const project = {
+      ...starterProject,
+      files: {
+        ...starterProject.files, "replace.bin": "/w==", "keep.bin": "/g==",
+        "functions.json": JSON.stringify({ version: 1, functions: { main: { entry: "functions/main.ts", mount: "/api", methods: ["GET"], access: "anonymous", actions: [] } } }),
+        "functions/main.ts": "export const handle = () => new Response('ok');",
+      },
+      encodings: { "replace.bin": "base64" as const, "keep.bin": "base64" as const },
+    };
+    const seen: Array<Pick<MiniAppProject, "files" | "encodings">> = [];
+    const { agent } = agentFor([
+      call({ name: "write", arguments: { path: "/workspace/replace.bin", content: "/w==" } }),
+      say("Done."),
+    ], {
+      releaseFacts: async () => ({ modules: { functions: { on: true }, files: { on: true } } }),
+      functionPreparation: async (files, encodings) => {
+        seen.push({ files, encodings });
+        return { status: "accepted", scratchRevision: "checked", buildFingerprint: "built" };
+      },
+    });
+    agent.retarget(project);
+    await agent.send("replace the image with its base64 text");
+    const proposal = agent.proposal()!;
+    const applied = applyProposal(project, proposal);
+    expect(proposal.changedFiles).toEqual(["replace.bin"]);
+    expect(proposal.validation?.functionPreparation?.status).toBe("accepted");
+    expect(applied?.project.encodings).toEqual({ "keep.bin": "base64" });
+    expect(seen).toEqual([{ files: applied!.project.files, encodings: applied!.project.encodings }]);
   });
 
   test("an edit after the model's own validate_capsule makes that result stale", async () => {

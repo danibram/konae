@@ -238,6 +238,7 @@ async fn state_from_configuration(
         public_origin: public_origin.clone(),
         own_origins,
         host_suffix: startup.hosts.host_suffix.clone(),
+        reserved_host_namespace: None,
         path_origin: startup.hosts.path_origin.clone(),
         guards: Arc::new(Guards::new(trusted_proxies(
             &std::env::var("KONAE_TRUSTED_PROXIES").unwrap_or_default(),

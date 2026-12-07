@@ -8,7 +8,7 @@ import { createTar } from "../src/lib/tar";
 import { PULL_DIRECTORY, pullLocal } from "./pull";
 import { settingsDigest } from "./settings-digest";
 import { sourceRevisionScope } from "./source-revision";
-import { fingerprintSourceTree, readSourceTree } from "./source-tree";
+import { exportDirectories, fingerprintSourceTree, readSourceTree } from "./source-tree";
 
 let root: string | undefined;
 afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); root = undefined; });
@@ -106,6 +106,27 @@ describe("pull source tree", () => {
     expect(await readFile(path.join(root, "konae.json"), "utf8")).toBe(JSON.stringify(localSettings));
     expect(await readFile(previousPull, "utf8")).toBe("Previous snapshot");
     expect(await readFile(markerPath, "utf8")).toBe(marker);
+  });
+
+  test.each(["clean", "added empty directory"] as const)("reads a previous managed publication marker with %s", async state => {
+    root = await mkdtemp(path.join(tmpdir(), "konae-pull-tree-"));
+    await mkdir(path.join(root, "app/public"), { recursive: true });
+    await writeFile(path.join(root, "app/public/index.html"), "Old");
+    await writeFile(path.join(root, "konae.json"), JSON.stringify(settings));
+    const snapshot = await readSourceTree(path.join(root, "app"));
+    const old = await fingerprintSourceTree({ ...snapshot, directories: exportDirectories(undefined, snapshot) ?? [] });
+    await mkdir(path.join(root, ".konae"));
+    await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
+      ...sourceRevisionScope(url, id), sourcesRevision: 1, settingsDigest: settingsDigest(settings), ...old,
+    }));
+    if (state === "added empty directory") await mkdir(path.join(root, "app/new"));
+
+    const pulled = await pullLocal(root, remoteTree([], "Remote"), url, id);
+
+    expect(pulled.sourcesInstalled).toBe(state === "clean");
+    const local = await readSourceTree(path.join(root, "app"));
+    expect(local.files).toEqual(state === "clean" ? { "index.html": "Remote" } : { "public/index.html": "Old" });
+    if (state === "added empty directory") expect(local.directories).toContain("new");
   });
 
   test("upgrades a legacy marker when the tree has no unrecorded local directories", async () => {

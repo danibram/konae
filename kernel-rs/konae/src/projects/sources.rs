@@ -9,7 +9,30 @@ use crate::transfers;
 use crate::*;
 use kernel::installation::source_objects;
 
-async fn materialize(state: &Konae, id: &str) -> Result<()> {
+pub(crate) fn saved_candidate(state: &Konae, owner: &Owner, project: &str) -> Result<(u64, Option<String>)> {
+    Ok(store(state)?.query_row(
+        "SELECT sources, CASE WHEN candidate_revision=sources THEN saved_candidate END FROM projects WHERE id=?1 AND owner=?2",
+        params![project, owner.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
+pub(crate) async fn inspect_draft_candidate(state: &Konae, owner: &Owner, project: &str) -> Result<(u64, Option<String>)> {
+    let _guard = database_lock(state, &format!("project:{project}")).await;
+    let _publication = kernel::named_lock(state, &format!("publish:{project}"), true).await;
+    let (revision, saved) = saved_candidate(state, owner, project)?;
+    if saved.is_some() || revision == 0 {
+        return Ok((revision, saved));
+    }
+    materialize(state, project).await?;
+    let modules = crate::builds::modules(state, project).await?;
+    let digest = crate::sources::read(&state.data_root, project).await?
+        .map(|source| super::build_identity::candidate_digest(&owner.id, &source, &modules))
+        .transpose()?;
+    Ok((revision, digest))
+}
+
+pub(crate) async fn materialize(state: &Konae, id: &str) -> Result<()> {
     source_objects::materialize(&state.data_root, id).await?;
     let marker = crate::layout::private(&state.data_root, id).join(source_objects::REBUILD_PENDING);
     match tokio::fs::read(marker).await {
@@ -114,6 +137,9 @@ pub(crate) fn merge_source_delta(current: &Value, delta: &Value, id: &str) -> Re
             .get(key)
             .ok_or_else(|| anyhow::anyhow!("Source metadata is missing {key}."))?;
         merged[key] = value.clone();
+    }
+    if let Some(initial) = metadata.get("initialSettings") {
+        merged["initialSettings"] = initial.clone();
     }
     merged["id"] = json!(id);
     Ok(merged)
@@ -308,11 +334,22 @@ pub(crate) async fn save(
         .ok_or_else(|| anyhow::anyhow!("Source revision exhausted."))?;
     crate::sources::write_with_confirmation(&state.data_root, id, &source, async {
         let reference = source_objects::capture(&state.data_root, id).await?;
+        let candidate = if crate::builds::managed() {
+            let mut saved = crate::sources::read(&state.data_root, id).await?
+                .ok_or_else(|| anyhow::anyhow!("Saved project sources are unavailable."))?;
+            if let Some(initial) = source.get("initialSettings") {
+                saved["initialSettings"] = initial.clone();
+            }
+            let modules = crate::builds::modules(state, id).await?;
+            Some(super::build_identity::candidate_digest(&owner.id, &saved, &modules)?)
+        } else {
+            None
+        };
         let mut db = store(state)?;
         let tx = db.transaction()?;
         let changed = tx.execute(
-            "UPDATE projects SET sources=?2 WHERE id=?1 AND sources=?3",
-            params![id, revision, current],
+            "UPDATE projects SET sources=?2, candidate_revision=?2, saved_candidate=?4 WHERE id=?1 AND sources=?3",
+            params![id, revision, current, candidate],
         )?;
         anyhow::ensure!(changed == 1, "Source revision conflict. Reload the saved project before writing.");
         source_objects::record_draft(&tx, reference.as_ref())?;

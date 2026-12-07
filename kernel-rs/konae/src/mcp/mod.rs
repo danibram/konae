@@ -4,6 +4,7 @@ use super::transfers::{ADMIN_CHUNK, ADMIN_MCP_BODY_BYTES, MAX_TRANSFER, transfer
 use rusqlite::params;
 
 mod audit;
+mod builds;
 pub(super) use audit::runtime_sink as runtime_audit;
 #[cfg(test)]
 use audit::{AUDIT_MAX_ROWS, AUDIT_PRUNE_INTERVAL, audit_partition};
@@ -49,7 +50,7 @@ pub fn routes() -> Router<Konae> {
         .route("/_konae/owner/clerk", post(owner_clerk))
 }
 
-const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 18] = [
+const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 22] = [
     "platform_guide",
     "platform_describe",
     "mail_status",
@@ -59,6 +60,10 @@ const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 18] = [
     "project_inspect",
     "project_sources_read",
     "project_sources_save",
+    "project_build",
+    "project_build_cancel",
+    "project_build_review",
+    "project_dependencies_edit",
     "tokens_list",
     "token_create",
     "token_revoke",
@@ -69,7 +74,7 @@ const TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES: [&str; 18] = [
     "project_export",
     "release_plan",
 ];
-const OWNER_INITIALIZE_INSTRUCTIONS: &str = "A delegated credential can access only projects that already exist; it cannot create a project. Source and builds stay on your computer. Run konae init and konae dev, then konae login --browser and konae publish. After a write, read its effect through the door named by platform_guide rules.";
+const OWNER_INITIALIZE_INSTRUCTIONS: &str = "A delegated credential can access only projects that already exist; it cannot create a project. Managed installations accept build jobs through project_build. Run konae init and konae dev, then konae login --browser and konae publish. After a write, read its effect through the door named by platform_guide rules.";
 
 
 const TOOLS_ALLOWED_DURING_MAINTENANCE: [&str; 2] = ["maintenance_set", "project_import"];
@@ -308,6 +313,7 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
     park(&folder, &trash, id).await?;
     let mut db = store(state)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    crate::builds::forget_project(&state.data_root, &owner.id, id)?;
     super::conversations::delete_project_tx(&tx, &owner.id, id, now_ms() as i64)?;
     for (table, column) in [("plans", "project"), ("package_imports", "project")] {
         let present: bool = kernel::exact_table_exists(&tx, table)?;
@@ -373,6 +379,7 @@ pub(super) async fn owned_deployment(
 pub(super) enum OwnerToolAccess {
     Authenticated,
     Scope(&'static str),
+    Any(&'static [&'static str]),
     ModuleConfiguration,
     BrowserSession,
     BrowserSessionWithScope(&'static str),
@@ -384,6 +391,7 @@ impl OwnerToolAccess {
         match self {
             Self::Authenticated => true,
             Self::Scope(scope) => has_scope(scope),
+            Self::Any(scopes) => scopes.iter().copied().any(has_scope),
             Self::ModuleConfiguration => kernel::modules::switchable_permissions().any(has_scope),
             Self::BrowserSession => owner.session,
             Self::BrowserSessionWithScope(scope) => owner.session && has_scope(scope),
@@ -411,6 +419,10 @@ pub(super) fn owner_tool(name: &str) -> Option<(OwnerToolAccess, &'static Value)
     owner_tool_catalogue().iter().find_map(|(access, definitions)| {
         definitions.iter().find(|tool| tool["name"] == name).map(|tool| (*access, tool))
     })
+}
+
+fn sha256() -> Value {
+    json!({"type":"string","minLength":64,"maxLength":64})
 }
 
 fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
@@ -454,8 +466,8 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         ),
         tool(
             "project_inspect",
-            "Inspect a project and its deployed revision.",
-            json!({"projectId":text}),
+            "Inspect a project and its deployed revision. Set includeSavedCandidate to compute the saved candidate digest for a draft without a recorded digest.",
+            json!({"projectId":text,"includeSavedCandidate":{"type":"boolean"}}),
             &["projectId"],
             true,
         ),
@@ -526,9 +538,10 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         tool("api_keys_revoke", "Revoke a deployment's API key by its ID.", json!({"projectId":text,"keyId":text}), &["projectId","keyId"], false),
         tool(
             "release_plan",
-            "Validate a release against the source revision this caller read. Existing apps need observedSourcesRevision from project_inspect or project_sources_read. If sources changed, run konae pull --dir <folder> and publish again. Repeating an initial package already applied to this project returns its saved receipt even with the original source revision. transferId is the release JSON; sourcesTransferId is app/ as { files, encodings }.",
-            json!({"transferId":text,"sourcesTransferId":text,"observedSourcesRevision":{"type":"integer","minimum":0}}),
-            &["transferId"],
+            "Plan a managed release with projectId, buildRef, candidateDigest, reviewedArtifactDigest and observedSourcesRevision. A legacy release uses an upload. Validate against the source revision this caller read. Existing apps need observedSourcesRevision from project_inspect or project_sources_read. If sources changed, run konae pull --dir <folder> and publish again. Repeating an initial package already applied to this project returns its saved receipt even with the original source revision. transferId is the release JSON; sourcesTransferId is app/ as { files, encodings }.",
+            json!({"projectId":text,"buildRef":text,"candidateDigest":sha256(),"reviewedArtifactDigest":sha256(),
+                "transferId":text,"sourcesTransferId":text,"observedSourcesRevision":{"type":"integer","minimum":0}}),
+            &[],
             false,
         ),
         tool(
@@ -568,6 +581,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
         tool("token_create", "Issue a revocable agent credential with selected scopes and project grants.", json!({"scopes":{"type":"array","items":{"type":"string","enum":["read","write","publish","manage_users","export_data"]},"minItems":1},"projectIds":{"type":"array","items":text},"ttlSeconds":{"type":"integer","minimum":60,"maximum":2592000}}), &["scopes"], false),
         tool("token_revoke", "Revoke an agent credential using its returned ID.", json!({"tokenId":text}), &["tokenId"], false),
     ]));
+    groups.extend(builds::definitions());
     groups.push((Authenticated, transfer_tools(false)));
     groups
 }
@@ -812,7 +826,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
                 let hint = super::guide::unlisted_tool_hint(name, tool.map(|(access, _)| access), module);
                 return rpc_error(id, -32602, &hint.map_or("Unknown tool or insufficient permission.".to_owned(), |hint| format!("Unknown tool or insufficient permission. {hint}")));
             };
-            let arguments = call["params"]
+            let mut arguments = call["params"]
                 .get("arguments")
                 .cloned()
                 .unwrap_or(json!({}));
@@ -844,6 +858,9 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
                     Ok(value) => value,
                     Err(_) => return rpc_error(id, -32602, "Invalid agent execution generation."),
                 };
+                if name == "transfer_begin" {
+                    arguments["agentBuildConversation"] = json!(conversation);
+                }
                 let requested = AgentExecution {
                     project, conversation, executor, generation, call_id,
                     observes: get("x-konae-execution-observes"),
@@ -866,6 +883,11 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
             };
             if let Some(admitted) = execution {
                 let definitive_refusal = result.as_ref().err().is_some_and(|error| {
+                    if matches!(name, "project_build" | "project_dependencies_edit" | "project_build_cancel") {
+                        // These operations return success directly from their single catalog transaction.
+                        // Leave a storage error pending so the client can reconcile it by job or request ID.
+                        return !error.is::<rusqlite::Error>();
+                    }
                     let message = format!("{error:#}");
                     message.contains("Permission denied") || message.contains("Sources changed since revision")
                 });
@@ -908,6 +930,11 @@ async fn owner_transfer(
         };
         let scope = if transfer.as_ref().is_some_and(|record| record["exportData"] == true) {
             "export_data"
+        } else if transfer.as_ref().is_some_and(|record|
+            (record["buildDownload"] == true && matches!(name, "transfer_status" | "transfer_read"))
+                || (record["direction"] == "upload" && name == "transfer_status"))
+        {
+            first_granted_scope(owner, builds::READ)
         } else if matches!(name, "transfer_read" | "transfer_status") {
             "read"
         } else {
@@ -1077,6 +1104,8 @@ async fn admin_call(
                 "scopes":owner.scopes,
                 "can":super::guide::session_can(owner),
                 "projectIds":owner.projects,
+                "managedBuilds":crate::builds::managed(),
+                "buildWorkerAvailable":crate::builds::available(state),
                 "browserSession":owner.session
             }),
         ),
@@ -1200,9 +1229,16 @@ async fn admin_call(
             let id = a["projectId"].as_str().unwrap();
             let (project, revision) = owned_project(state, owner, id, "read")?;
             let deployment = find_project_deployment(&*state.deployments.read().await, id);
-            let sources_revision = crate::projects::catalog::sources_revision(&store(state)?, id)?;
-            Ok(json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"deployment":deployment}))
+            let (mut sources_revision, mut saved_candidate) = crate::projects::sources::saved_candidate(state, owner, id)?;
+            if a["includeSavedCandidate"] == true && crate::builds::managed() && deployment.is_none()
+                && sources_revision > 0 && saved_candidate.is_none()
+            {
+                (sources_revision, saved_candidate) = crate::projects::sources::inspect_draft_candidate(state, owner, id).await?;
+            }
+            Ok(json!({"project":project,"revision":revision,"sourcesRevision":sources_revision,"savedCandidateDigest":saved_candidate,"deployment":deployment}))
         }
+        "project_build" | "project_build_cancel" | "project_dependencies_edit" | "project_build_read" | "project_build_review" =>
+            builds::call(state, owner, principal, name, &a).await,
         "project_sources_read" => crate::projects::sources::read(state, owner, principal, &a).await,
         "project_sources_save" => crate::projects::sources::save(state, owner, principal, &a).await,
         "project_delete" => {
@@ -1404,7 +1440,7 @@ async fn admin_call(
         "release_read" => crate::projects::release::read_receipt(
             state, owner, a["projectId"].as_str().unwrap(), a["planId"].as_str().unwrap(),
         ).await,
-        "project_import" => Box::pin(crate::projects::release::import(state, owner, principal, &a)).await,
+        "project_import" => crate::projects::release::import(state, owner, principal, &a).await,
         "app_user_enter" => {
             anyhow::ensure!(owner.session, "app_user_enter signs a browser in to the app, so it takes the owner's own browser session. A delegated token cannot call it.");
             let deployment = owned_deployment(state, owner, a["projectId"].as_str().unwrap_or_default(), "manage_users").await?;

@@ -1,13 +1,15 @@
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { checkPackageManifest } from "../src/lib/portable-package";
-import { SETTINGS_FILE, type AppSettings } from "../src/lib/app-folder";
-import { sourceFilesFrom } from "../src/lib/source-files";
+import { SETTINGS_FILE, type AppSettings, type FolderEntry } from "../src/lib/app-folder";
+import { sourceContents, sourceFilesFrom } from "../src/lib/source-files";
 import { sourceDigest } from "../src/deployments/source-digest";
 import { extractVerifiedPulledData, readPulled } from "./pull";
+import type { SourceTree } from "./source-tree";
+import { writeBuildEntries } from "./standard-build";
 
 export type RehearsalEvidence = { snapshotId: string; candidateSourceDigest: string; sourceBaselineDigest: string | null; sourceBaselineRevision: number | null; snapshotDigest: string; packageId: string };
 
@@ -38,20 +40,31 @@ export async function importWithLocalKernel(kernel: { binary: string; env: Recor
   return kernel.run(["import", snapshot, ...(confirmation ? ["--confirm-schema", confirmation] : [])]);
 }
 
-export async function rehearsePulledSnapshot(root: string, settings: AppSettings, importSnapshot: (appFolder: string, snapshotFolder: string) => Promise<unknown>): Promise<RehearsalEvidence> {
+export async function rehearsePulledSnapshot(
+  root: string, settings: AppSettings, importSnapshot: (appFolder: string, snapshotFolder: string) => Promise<unknown>,
+  candidate?: { source: SourceTree; entries: FolderEntry[] },
+): Promise<RehearsalEvidence> {
   const pulled = await readPulled(root);
   if (!pulled) throw Error("Run konae pull before rehearse so the exact published snapshot is available.");
   const scratch = await mkdtemp(path.join(tmpdir(), "konae-rehearsal-"));
   try {
-    await cp(path.join(root, "app"), path.join(scratch, "app"), { recursive: true });
-    await cp(path.join(root, "dist"), path.join(scratch, "dist"), { recursive: true });
-    if (existsSync(path.join(root, "server"))) await cp(path.join(root, "server"), path.join(scratch, "server"), { recursive: true });
+    if (candidate) {
+      for (const directory of candidate.source.directories) await mkdir(path.join(scratch, "app", directory), { recursive: true });
+      await writeBuildEntries(scratch, [
+        ...Object.keys(candidate.source.files).map(file => ({ path: `app/${file}`, contents: sourceContents(candidate.source, file) })),
+        ...candidate.entries,
+      ]);
+    } else {
+      await cp(path.join(root, "app"), path.join(scratch, "app"), { recursive: true });
+      await cp(path.join(root, "dist"), path.join(scratch, "dist"), { recursive: true });
+      if (existsSync(path.join(root, "server"))) await cp(path.join(root, "server"), path.join(scratch, "server"), { recursive: true });
+    }
     await writeFile(path.join(scratch, SETTINGS_FILE), `${JSON.stringify(settings, null, 2)}\n`);
     const manifest = checkPackageManifest(pulled.manifest);
     const snapshot = path.join(scratch, "snapshot");
     await extractVerifiedPulledData(root, snapshot, pulled);
     const snapshotComponents = manifest.contents.map(({ name, sha256, size }) => `${name}:${sha256}:${size}`);
-    const candidateSourceDigest = await sourceDigest(sourceFilesFrom(await listSourceFiles(path.join(scratch, "app"))));
+    const candidateSourceDigest = await sourceDigest(candidate?.source ?? sourceFilesFrom(await listSourceFiles(path.join(scratch, "app"))));
     const sourceBaseline = pulled.sourceBaseline;
     const sourceBaselineDigest = sourceBaseline?.sourceDigest ?? pulled.sourceDigest ?? null;
     const sourceBaselineRevision = sourceBaseline?.sourcesRevision ?? pulled.sourcesRevision ?? null;

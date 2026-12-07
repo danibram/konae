@@ -23,6 +23,9 @@ const SCOPES: [&str; 5] = ["read", "write", "publish", "manage_users", "export_d
 
 pub(super) const READ_BACK: &[(&str, &str)] = &[
     ("project_create", "project_inspect"),
+    ("project_build", "project_build_read"),
+    ("project_build_cancel", "project_build_read"),
+    ("project_dependencies_edit", "project_build_read"),
     ("project_sources_save", "project_sources_read"),
     ("project_delete", "projects_list"),
     ("database_execute", "database_execute"),
@@ -72,6 +75,7 @@ const SDK_LOADER: &str = r#"<script>(function(){var m=/^\/p\/([^\/]+)(\/|$)/.exe
 const RELEASE_PLAN_RESULT: &str = "Ordinary planning leaves the live Deployment unchanged and can create a new plan ID each time. If the project already applied the same initial package, a valid release upload can return applied: true, its existing planId and receipt, even with the original source revision. Use the receipt when applied is true. Otherwise inspect the plan and pass its planId to release_apply.";
 
 pub(super) const READ_BACK_IN_ANSWER: &[(&str, &str)] = &[
+    ("project_build_review", "Its URL opens the reviewed artifact and its digest identifies the bytes."),
     ("function_candidate_check", "Its accepted response names scratchRevision and buildFingerprint, binding the check to the current candidate and exact uploaded bytes. It changes no app state."),
     ("transfer_write", "Its nextOffset is where the next block starts. Write the next block there; call transfer_status only to resume after an interrupted call, and transfer_complete checks the whole upload."),
     ("release_plan", RELEASE_PLAN_RESULT),
@@ -112,6 +116,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 "gaps": Value::Object(READ_BACK_GAPS.iter().map(|(write, close)| ((*write).to_owned(), json!(*close))).collect()),
                 "staging": "Bytes in an open transfer are not a Deployment. An upload is transfer_begin, one transfer_write per block of chunkBytes, then transfer_complete, whose read-back is transfer_status. release_read reads the receipt for the release that consumed them."
             },
+            "builds": "Check session_inspect.buildWorkerAvailable before starting a managed build. Read project_build_read by requestId after admission, or by buildId after cancellation. Reuse nextCursor as after until it reaches result.lastSeq. To approve a dependency diff, compare the base revision in project_sources_save and read it back with project_sources_read.",
             "capabilities": "session_inspect answers can for the scopes this credential holds, and createTokens when it is the owner's browser session. Decide from can, not from memory of which flag login took.",
             "divergences": [
                 {"where": "editor preview vs published Deployment", "fact": "The preview applies no Content Security Policy. Inline event handlers, other-origin fetches and WebAssembly can still run there; a published app and bun run konae -- dev refuse them. Its script-src is 'self' plus the hash of each inline script, with no 'wasm-unsafe-eval' and no 'unsafe-eval', so WebAssembly.compile and WebAssembly.instantiate fail with \"Compiling or instantiating WebAssembly module violates the following Content Security policy directive\", and eval and new Function fail too. Attach listeners in JavaScript, keep scripts and fetches on the app's own origin, and pick libraries that run without WebAssembly or eval."},
@@ -205,6 +210,7 @@ pub(super) fn topic(name: &str) -> Result<Value> {
                 "read": "projects_list, project_inspect (including deployment.signupPolicy), project_sources_read, release_read, modules_read, domain_read, path_read, maintenance_read, contact_email_read, secrets_list, api_keys_list, usage_summary, signals_read, usage_overview, calls_read, notices_read and database_execute reads",
                 "write": "project_create, project_sources_save, project_delete and database_execute changes",
                 "publish": "release_plan, release_apply, secret_set, secret_delete, api_keys_create, api_keys_revoke, hostname_set, domain_set, domain_clear, path_set, path_clear, maintenance_set, contact_email_set, module_set for modules with publish permission, project_import, and initialSignupPolicy on a first release",
+                "builds": "Starting or cancelling a build needs write or publish. Reading a build needs read, write or publish. Editing dependencies needs write. Each operation checks projectIds.",
                 "module_set": "Changes a module whose registry permission is held by the credential",
                 "modules_read": "Reads module state and options; requires read",
                 "manage_users": "module_set for auth, app_users_list, app_user_suspend, app_user_resume, app_user_enter from the owner's browser session, app_invitations tools, ftps_credentials_list, ftps_device_create, ftps_device_rotate and ftps_credential_revoke",
@@ -247,9 +253,15 @@ pub(super) fn topic(name: &str) -> Result<Value> {
         "actions" => json!({"filename":"actions.json","format":{"version":1,"actions":{"items.list":{"kind":"query","access":"authenticated","statement":"SELECT id,title FROM items WHERE user_id=?1 LIMIT 50","bindings":[{"source":"actor","field":"id"}]},"items.create":{"kind":"mutation","access":"authenticated","statement":"INSERT INTO items(title,user_id) VALUES(?1,?2)","bindings":[{"source":"input","key":"title","type":"string","maxLength":200},{"source":"actor","field":"id"}]}}},"rules":"SQL and typed bindings stay server-side. Declare schema in schema.sql for artifact publication. Runtime calls only send the declared action name and input. Add nullable:true to an input binding to bind omitted values or explicit null as SQL NULL; supplied strings remain non-empty and all supplied values retain their type checks. Mutations return changes and lastInsertId, so read rows with a query instead of mutation RETURNING, which publication rejects. A query that reads rows needs a top-level LIMIT. A total with count, sum, avg, min or max and no GROUP BY does not. An anonymous action may add http:{method:'GET' for a query or 'POST' for a mutation,path,signature?:{scheme?:'konae'|'hmac-body'|'timestamped'|'svix',header,secret,...},fields?:{inputKey:'$.data.object.id'},callers?:['signature'|'key'|'session']} to answer on that path of its Deployment host; a provider's scheme and fields take a webhook as GitHub, Shopify, Stripe or Resend send it; an action whose route does not answer anyone answers only there, not through actions_invoke. The sdk topic's http module describes routes, callers, signatures, API keys and secret_set. A mutation may add guard:'<sentence>' so a statement that changes no row is refused with it instead of answering changes 0. A mutation may add notify:{to:'owner' or 'actor' or {column:'<name>'},changes?:['<column>'],subject,body} to queue email when it changes a row: to the app's contact email in konae.json, which the owner sets in App settings or with contact_email_set and a first publish from Konae fills with the owner's email when Konae knows it, to the calling account once it has proved its email, or to each proven account of this app whose ID a changed row holds in that column, with only its own rows. The templates take {input.<key>} for its input bindings, {actor.id}, {kernel.now}, {changes.count} and, in the body, {changes}, which lists the changed rows' changes columns; it never sends to an address from the input or a row. Usage counts each notice under notify, and the owner reads each queued notice's state with notices_read. A mutation may add signal:{name:'order.placed',properties:[input keys or 'actor']} to record a Signal when it changes a row, and kind:'signal' with access, bindings and signal but no statement records one without SQL. The owner reads them with signals_read and Usage with usage_summary. kind:'call' with access, input bindings only, method:'GET'|'POST', url, body:{bodyKey:'inputKey' or {value:constant}}, auth?:{secret,header?}|{key}, then?:{action,inputs:{key:'/status'|'/body/...'|'/input/...'}} queues a request the Kernel sends from its own process and answers {callId,queued:true}; the calls module of the sdk topic gives the address rules, and the owner reads the outbox with calls_read."}),
         "sdk" => serde_json::from_str::<Value>(include_str!("sdk-guide.json"))?,
         "publishing" => json!({
+            "managed": [
+                "Check session_inspect.managedBuilds and buildWorkerAvailable. Read project_inspect for the current sourcesRevision. Pin the saved sources or upload a complete candidate scoped to projectId.",
+                "Start project_build with the base revision, candidateDigest, production mode and a requestId. If the response is lost, read project_build_read by requestId. Read further pages by buildId until nextCursor reaches result.lastSeq.",
+                "On success, request artifacts with project_build_read and verify the transfer. Open project_build_review with the buildRef, candidateDigest and reviewedArtifactDigest. The returned URL opens the reviewed page. Use each Function's declared mount on that origin. With auth enabled, sign in as review@example.invalid using the temporary reviewPassword in the URL fragment.",
+                "Confirm the same buildRef, candidateDigest, reviewedArtifactDigest and observedSourcesRevision in release_plan, then apply and read the receipt with release_read."
+            ],
             "schema_transforms": "An optional app/schema-transforms.json carries existing rows through a rename or backfill. Its version 1 transitions form an append-only linear chain with id, predecessor, before and after schema fingerprints, maxRows and statements. Read fingerprints with konae schema fingerprint, using --data for the observed database. Preserve applied transitions unchanged. Write explicit ALTER TABLE RENAME steps to keep values, and rehearse against pulled data before publish. The editor Gate checks shape and supported SQL; the Kernel checks history, fingerprints, measured row counts, final schema, actions and foreign keys on a staged database. INSERT and UPDATE steps need confirmation. The guide docs/guides/schema-transformations.md gives the format and limits; the editor offers it with read at /reference/schema-transforms.md.",
             "steps": [
-                "Use the downloadable konae CLI to publish: run konae init in a folder, run konae dev, then konae login --browser and konae publish. Read the published configuration with project_inspect, open the Deployment URL, sign in if the app is private, and call a real Server Action through its runtime MCP endpoint with the appropriate app session. The tool sequence below documents the internal owner protocol used by existing integrations and tests.",
+                "Use the downloadable konae CLI to publish: run konae init in a folder, run konae dev, then konae login --browser and konae publish. Read the published configuration with project_inspect, open the Deployment URL, sign in if the app is private, and call a real Server Action through its runtime MCP endpoint with the appropriate app session. Use managed on installations with managed builds. The remaining steps describe publication by upload and folder import.",
                 "Create project identity with project_create { projectId, name, slug, manifest }. Keep its id, slug and manifest locally.",
                 "Set every secret an action's http signature names with secret_set { projectId, name, value }. A release that signs with an unset secret is refused and names each one.",
                 "Write the release JSON that payload describes, with the SDK that sdk describes, and the sources JSON that payload.sources describes.",
@@ -350,6 +362,11 @@ pub(super) fn session_can(owner: &Owner) -> Value {
         "publish": holds("publish"),
         "manage_users": holds("manage_users"),
         "export_data": holds("export_data"),
+        "projectBuild": holds("write") || holds("publish"),
+        "projectBuildCancel": holds("write") || holds("publish"),
+        "projectBuildRead": holds("read") || holds("write") || holds("publish"),
+        "projectBuildReview": holds("read") || holds("write") || holds("publish"),
+        "projectDependenciesEdit": holds("write"),
         "createTokens": owner.session
     })
 }
@@ -364,6 +381,7 @@ fn login_flag(scope: &str) -> Option<&'static str> {
 
 pub(super) fn unlisted_tool_hint(name: &str, access: Option<OwnerToolAccess>, module: Option<&str>) -> Option<String> {
     match access {
+        Some(OwnerToolAccess::Any(scopes)) => Some(credential_hint(name, &scopes.join(" or "))),
         Some(OwnerToolAccess::Scope(scope)) => Some(credential_hint(name, scope)),
         Some(OwnerToolAccess::ModuleConfiguration) => {
             let module = module?;

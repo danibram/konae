@@ -1,6 +1,7 @@
 import { McpClient, McpError, platformMcp, type AgentExecution } from "../mcp/client";
 import type { MiniAppProject } from "./types";
 import type { DeploymentReceipt } from "../deployments/client";
+import type { CandidateProject } from "../deployments/source-digest-identity";
 import { checkSourceFiles } from "./source-rules";
 import { checkSourceUpload } from "./size";
 import { isEncoded } from "./source-files";
@@ -15,7 +16,7 @@ export class ProjectCreationUnconfirmed extends Error {
   }
 }
 
-export function sourceSavePayload(previous: MiniAppProject | undefined, next: MiniAppProject, cachedRevision: number | undefined, expectedRevision: number | undefined, hasSavedSources: boolean): unknown {
+export function sourceSavePayload(previous: MiniAppProject | undefined, next: CandidateProject, cachedRevision: number | undefined, expectedRevision: number | undefined, hasSavedSources: boolean): unknown {
   if (!previous || !hasSavedSources || (expectedRevision !== undefined && cachedRevision !== expectedRevision)) return next;
   const files: Record<string, string> = Object.create(null);
   const encodings: Record<string, "base64"> = Object.create(null);
@@ -26,8 +27,10 @@ export function sourceSavePayload(previous: MiniAppProject | undefined, next: Mi
     files[path] = contents;
     if (nowEncoded) encodings[path] = "base64";
   }
-  const removedPaths = Object.keys(previous.files).filter((path) => !(path in next.files));
-  return { format: "delta", metadata: { name: next.name, slug: next.slug, directories: next.directories, manifest: next.manifest, updatedAt: next.updatedAt }, files, ...(Object.keys(encodings).length ? { encodings } : {}), removedPaths };
+  const removedPaths = Object.keys(previous.files).filter((path) => !Object.hasOwn(next.files, path));
+  const { name, slug, directories, manifest, updatedAt, initialSettings } = next;
+  const metadata = { name, slug, directories, manifest, updatedAt, ...(initialSettings ? { initialSettings } : {}) };
+  return { format: "delta", metadata, files, ...(Object.keys(encodings).length ? { encodings } : {}), removedPaths };
 }
 
 type SaveJob = { project: MiniAppProject; snapshot: string; epoch: number; expectedRevision?: number; execution?: AgentExecution; resolve: (revision: number) => void; reject: (error: unknown) => void };
