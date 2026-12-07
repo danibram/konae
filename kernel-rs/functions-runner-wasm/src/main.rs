@@ -152,23 +152,16 @@ fn worker() -> Result<()> {
         } => (abi, generation, limits, bundles),
         _ => bail!("init_required"),
     };
-    let validation = if abi != protocol::ABI {
-        Some("worker_protocol_mismatch")
-    } else if !limits.validate() || {
+    if let Err(code) = protocol::validate_worker_init(&abi, &limits, || {
         #[cfg(feature = "starling-runner")]
         {
-            !PreparedComponents::accepts(&components)
+            PreparedComponents::accepts(&components)
         }
         #[cfg(feature = "quickjs-runner")]
         {
-            !valid_bundles(&bundles)
+            protocol::validate_bundles(&bundles).is_ok() && !bundles.values().any(String::is_empty)
         }
-    } {
-        Some("invalid_init")
-    } else {
-        None
-    };
-    if let Some(code) = validation {
+    }) {
         send(&ChildMessage::Failure {
             capability: None,
             code: code.into(),
@@ -196,47 +189,30 @@ fn worker() -> Result<()> {
                 interrupt.increment_epoch();
             }
         };
-        while let Ok(message) = protocol::read_parent(&mut input) {
-            match message {
-                ParentMessage::OperationResult {
-                    ref result,
-                    ref capability,
-                    ..
-                } if matches!(result, Err(code) if code == "cancelled" || code == "deadline_exceeded") =>
-                {
-                    cancel_active(capability);
-                    if replies_tx.try_send(message).is_err() {
-                        break;
-                    }
+        protocol::dispatch_worker_messages(
+            &mut input,
+            &replies_tx,
+            |message| {
+                let (ParentMessage::Invoke { ref capability, .. }
+                | ParentMessage::Spin { ref capability }) = message
+                else {
+                    return false;
+                };
+                if capability.generation != invoke_generation {
+                    return false;
                 }
-                ParentMessage::OperationResult { .. }
-                | ParentMessage::BodyChunk { .. }
-                | ParentMessage::ResourceChunk { .. } => {
-                    if replies_tx.try_send(message).is_err() {
-                        break;
-                    }
-                }
-                ParentMessage::Cancel { capability } => cancel_active(&capability),
-                ParentMessage::Invoke { ref capability, .. }
-                | ParentMessage::Spin { ref capability } => {
-                    if capability.generation != invoke_generation {
-                        break;
-                    }
-                    let request = Arc::new(Request::new(capability.clone()));
-                    *waiting.lock().unwrap() = Some(request.clone());
-                    let command = match message {
-                        ParentMessage::Invoke {
-                            function, input, ..
-                        } => Command::Invoke(request, function, input),
-                        _ => Command::Spin(request),
-                    };
-                    if command_tx.try_send(command).is_err() {
-                        break;
-                    }
-                }
-                ParentMessage::Init { .. } | ParentMessage::InitPrepared { .. } => break,
-            }
-        }
+                let request = Arc::new(Request::new(capability.clone()));
+                *waiting.lock().unwrap() = Some(request.clone());
+                let command = match message {
+                    ParentMessage::Invoke {
+                        function, input, ..
+                    } => Command::Invoke(request, function, input),
+                    _ => Command::Spin(request),
+                };
+                command_tx.try_send(command).is_ok()
+            },
+            |capability, _| cancel_active(capability),
+        );
         if let Some(request) = waiting.lock().unwrap().as_ref() {
             request.cancel();
             interrupt.increment_epoch();
@@ -330,22 +306,6 @@ fn worker() -> Result<()> {
         drop(instance);
     }
     Ok(())
-}
-
-#[cfg(feature = "quickjs-runner")]
-fn valid_bundles(bundles: &std::collections::BTreeMap<String, String>) -> bool {
-    let total = bundles.values().map(String::len).sum::<usize>();
-    !bundles.is_empty()
-        && total <= protocol::MAX_SOURCE_BYTES
-        && bundles.iter().all(|(name, source)| {
-            !name.is_empty()
-                && name.len() <= 64
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                && !source.is_empty()
-                && source.len() <= 1024 * 1024
-        })
 }
 
 fn send(message: &ChildMessage) -> io::Result<()> {

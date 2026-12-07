@@ -176,14 +176,9 @@ impl Bridge {
         loop {
             self.check()?;
             match self.replies.recv_timeout(Duration::from_millis(1)) {
-                Ok(message @ ParentMessage::OperationResult { .. })
-                | Ok(message @ ParentMessage::BodyChunk { .. })
-                | Ok(message @ ParentMessage::ResourceChunk { .. }) => {
-                    let received = match &message {
-                        ParentMessage::OperationResult { capability, .. }
-                        | ParentMessage::BodyChunk { capability, .. }
-                        | ParentMessage::ResourceChunk { capability, .. } => capability,
-                        _ => unreachable!(),
+                Ok(message) => {
+                    let Some(received) = message.reply_capability() else {
+                        bail!("worker_protocol_error");
                     };
                     if received == capability {
                         self.check()?;
@@ -195,7 +190,7 @@ impl Bridge {
                         bail!("worker_protocol_error");
                     }
                 }
-                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     bail!("worker_protocol_error")
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -222,19 +217,12 @@ impl Bridge {
             operation: operation.into(),
             args,
         };
-        match self.exchange(message, &capability)? {
-            ParentMessage::OperationResult {
-                sequence: received,
-                result,
-                ..
-            } if received == sequence => {
-                if let Err(code) = &result {
-                    self.failure(code.clone());
-                }
-                Ok(serde_json::to_vec(&result)?)
-            }
-            _ => bail!("worker_protocol_error"),
+        let result = self.exchange(message, &capability)?.operation_result(&capability, sequence)
+            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))?;
+        if let Err(code) = &result {
+            self.failure(code.clone());
         }
+        Ok(serde_json::to_vec(&result)?)
     }
 
     pub(crate) fn body(&mut self, maximum: usize) -> Result<Vec<u8>> {
@@ -249,17 +237,10 @@ impl Bridge {
             sequence,
             maximum,
         };
-        match self.exchange(message, &capability)? {
-            ParentMessage::BodyChunk {
-                sequence: received,
-                bytes,
-                done,
-                ..
-            } if received == sequence && bytes.len() <= maximum && (done || !bytes.is_empty()) => {
-                Ok(bytes)
-            }
-            _ => bail!("worker_protocol_error"),
-        }
+        self.exchange(message, &capability)?.body_reply(&capability, sequence, maximum)
+            .filter(|(_, chunk)| chunk.done || !chunk.bytes.is_empty())
+            .map(|(_, chunk)| chunk.bytes)
+            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))
     }
 
     pub(crate) fn response_chunk(&mut self, bytes: Vec<u8>) -> Result<bool> {
@@ -294,21 +275,8 @@ impl Bridge {
             request,
             bytes,
         };
-        match self.exchange(message, &capability)? {
-            ParentMessage::ResourceChunk {
-                sequence: received,
-                handle: received_handle,
-                bytes,
-                done,
-                ..
-            } if received == sequence
-                && received_handle == handle
-                && request.validates_reply(&bytes, done) =>
-            {
-                Ok(protocol::BodyChunk { bytes, done })
-            }
-            _ => bail!("worker_protocol_error"),
-        }
+        self.exchange(message, &capability)?.resource_reply(&capability, sequence, handle, request)
+            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))
     }
 
     pub(crate) fn take_response(&mut self) -> Vec<u8> {
