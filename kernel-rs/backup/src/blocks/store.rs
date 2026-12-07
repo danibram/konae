@@ -37,16 +37,9 @@ pub(super) async fn read(source: &Source, group: &str, id: &str, limit: usize) -
                 .key(format!("{prefix}{group}/{id}"))
                 .send()
                 .await?;
-            let mut body = object.body;
-            let mut bytes = Vec::new();
-            while let Some(chunk) = body.try_next().await? {
-                ensure!(
-                    chunk.len() <= limit - bytes.len(),
-                    "Backup object exceeds {limit} bytes."
-                );
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(bytes)
+            crate::s3::read_bounded_s3_body(object.body, limit, || {
+                anyhow::anyhow!("Backup object exceeds {limit} bytes.")
+            }).await
         }
     }
 }
@@ -104,7 +97,7 @@ pub(super) async fn put(source: &Source, group: &str, id: &str, bytes: &[u8]) ->
                 .await;
             match result {
                 Ok(_) => Ok(true),
-                Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 412) => Ok(false),
+                Err(e) if crate::s3_status(&e) == Some(412) => Ok(false),
                 Err(e) => Err(e.into()),
             }
         }
@@ -145,7 +138,7 @@ pub(super) async fn matches(source: &Source, id: &str, bytes: &[u8]) -> Result<b
                         return Ok(true);
                     }
                 }
-                Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 404) => {
+                Err(e) if crate::s3_status(&e) == Some(404) => {
                     return Ok(false)
                 }
                 Err(e) => return Err(e.into()),

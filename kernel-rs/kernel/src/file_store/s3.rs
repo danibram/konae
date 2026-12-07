@@ -317,9 +317,7 @@ pub fn s3_client(settings: &S3Settings) -> S3Client {
 }
 
 fn not_found<E>(error: &aws_sdk_s3::error::SdkError<E>) -> bool {
-    error
-        .raw_response()
-        .is_some_and(|response| response.status().as_u16() == 404)
+    konae_backup::s3_status(error) == Some(404)
 }
 
 impl FileStore for S3Store {

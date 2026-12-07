@@ -984,11 +984,7 @@ impl Repository {
             .await;
         match result {
             Ok(_) => Ok(()),
-            Err(failure)
-                if failure
-                    .raw_response()
-                    .is_some_and(|response| response.status().as_u16() == 412) =>
-            {
+            Err(failure) if crate::s3_status(&failure) == Some(412) => {
                 let object = Object {
                     key: key.to_owned(),
                     sha256: sha256.to_owned(),
@@ -1326,11 +1322,7 @@ impl Repository {
             .await;
         let response = match response {
             Ok(response) => response,
-            Err(failure)
-                if failure
-                    .raw_response()
-                    .is_some_and(|response| response.status().as_u16() == 404) =>
-            {
+            Err(failure) if crate::s3_status(&failure) == Some(404) => {
                 return Ok(None);
             }
             Err(failure) => return Err(failure).context("Could not read durable database object."),
@@ -1339,15 +1331,9 @@ impl Repository {
             .e_tag()
             .context("Durable database object has no ETag.")?
             .to_owned();
-        let mut body = response.body;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = body.try_next().await? {
-            ensure!(
-                chunk.len() <= limit + ENVELOPE_BYTES - bytes.len(),
-                "Durable database object exceeds its size limit."
-            );
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = crate::s3::read_bounded_s3_body(response.body, limit + ENVELOPE_BYTES, || {
+            anyhow::anyhow!("Durable database object exceeds its size limit.")
+        }).await?;
         let plain = self
             .key
             .open(&self.scope, key, &bytes)
