@@ -40,8 +40,7 @@ pub fn limit_index(top: &[&SqlTok]) -> Option<usize> {
 
 pub fn aggregate_select_list(mut list: &[&SqlTok]) -> bool {
     if list.first().is_some_and(|token| token.is_any(&["ALL", "DISTINCT"])) { list = &list[1..]; }
-    !list.is_empty() && split_expressions(list, 0).iter().all(|expression| {
-        let mut expression = *expression;
+    !list.is_empty() && split_expressions(list, 0).all(|mut expression| {
         if let Some(alias) = expression.iter().position(|token| token.depth == 0 && token.is_word("AS")) {
             expression = &expression[..alias];
         } else if expression.last().is_some_and(|token| matches!(token.kind, SqlTokKind::Word | SqlTokKind::Ident))
@@ -52,14 +51,11 @@ pub fn aggregate_select_list(mut list: &[&SqlTok]) -> bool {
     })
 }
 
-fn split_expressions<'a>(list: &'a [&'a SqlTok], depth: i32) -> Vec<&'a [&'a SqlTok]> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    for (index, token) in list.iter().enumerate() {
-        if token.depth == depth && token.is_symbol(",") { parts.push(&list[start..index]); start = index + 1; }
-    }
-    parts.push(&list[start..]);
-    parts
+fn split_expressions<T: std::borrow::Borrow<SqlTok>>(list: &[T], depth: i32) -> impl Iterator<Item = &[T]> {
+    list.split(move |token| {
+        let token = token.borrow();
+        token.depth == depth && token.is_symbol(",")
+    })
 }
 
 fn total_expression(list: &[&SqlTok]) -> bool {
@@ -67,7 +63,7 @@ fn total_expression(list: &[&SqlTok]) -> bool {
     let name = list[0];
     if name.kind != SqlTokKind::Word || !list[1].is_symbol("(") || !list[list.len()-1].is_symbol(")") || list[list.len()-1].depth != name.depth { return false; }
     if list.iter().enumerate().position(|(index, token)| index > 1 && token.is_symbol(")") && token.depth == name.depth) != Some(list.len()-1) { return false; }
-    let args = split_expressions(&list[2..list.len()-1], name.depth + 1);
+    let args: Vec<_> = split_expressions(&list[2..list.len()-1], name.depth + 1).collect();
     if name.is_any(&["AVG", "COUNT", "GROUP_CONCAT", "MAX", "MIN", "SUM", "TOTAL"]) {
         return args.iter().all(|arg| !arg.is_empty()) && (args.len() == 1 || name.is_word("GROUP_CONCAT") && args.len() == 2);
     }
@@ -230,4 +226,25 @@ pub fn is_sql_word_start(char: char) -> bool {
 
 pub fn is_sql_word_cont(char: char) -> bool {
     char.is_ascii_alphanumeric() || char == '_' || char == '$' || (char as u32) >= 0x80
+}
+
+pub fn page_column_tokens(tokens: &[SqlTok]) -> Option<impl Iterator<Item = &SqlTok>> {
+    let select = tokens.iter().position(|token| token.depth == 0 && token.is_word("SELECT"))?;
+    let projection = &tokens[select + 1..];
+    let end = projection.iter().position(|token| {
+        token.depth == 0 && token.is_any(&["FROM", "WHERE", "GROUP", "ORDER", "LIMIT", "UNION"])
+    }).unwrap_or(projection.len());
+    let projection = &projection[..end];
+    if projection.len() == 1 && projection[0].depth == 0 && projection[0].is_symbol("*") {
+        return None;
+    }
+    Some(split_expressions(projection, 0).filter_map(|expression| {
+        let alias = expression.iter().rposition(|token| token.depth == 0 && token.is_word("AS"));
+        // The editor treats a trailing AS without an alias as unnamed.
+        let selected = match alias {
+            Some(index) if cfg!(target_arch = "wasm32") => expression.get(index + 1),
+            _ => alias.and_then(|index| expression.get(index + 1)).or_else(|| expression.last()),
+        };
+        selected.filter(|token| matches!(token.kind, SqlTokKind::Word | SqlTokKind::Ident))
+    }))
 }

@@ -30,17 +30,24 @@ unsafe extern "C" fn check(ptr: *mut u8, len: usize) -> usize {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn scan(ptr: *mut u8, len: usize, group_statements: u32) -> usize {
+unsafe extern "C" fn scan(ptr: *mut u8, len: usize, mode: u32) -> usize {
     let input = unsafe { std::slice::from_raw_parts(ptr.add(HEADER), len) };
     let source = std::str::from_utf8(input).expect("TextEncoder emits UTF-8");
     let tokens = sql::sql_tokens(source);
     let mut records = Vec::with_capacity(tokens.len());
-    if group_statements == 0 {
-        records.extend(tokens.iter().map(token_record));
-    } else {
-        for range in sql_policy::statement_ranges(&tokens) {
-            records.extend(tokens[range].iter().map(token_record));
-            records.push(STATEMENT_END);
+    match mode {
+        0 => records.extend(tokens.iter().map(token_record)),
+        2 => {
+            if let Some(columns) = sql::page_column_tokens(&tokens) {
+                records.extend(columns.map(token_record));
+                records.push(STATEMENT_END);
+            }
+        }
+        _ => {
+            for range in sql_policy::statement_ranges(&tokens) {
+                records.extend(tokens[range].iter().map(token_record));
+                records.push(STATEMENT_END);
+            }
         }
     }
     let count = records.len();

@@ -91,23 +91,5 @@ fn page_paths_overlap(left: &str, right: &str) -> bool {
 
 fn selected_columns(statement: &str) -> Option<HashSet<String>> {
     let tokens = crate::sql_tokens(statement);
-    let select = tokens.iter().position(|token| token.depth == 0 && token.is_word("SELECT"))?;
-    let from = tokens.iter().enumerate().skip(select + 1).find(|(_, token)| token.depth == 0 && token.is_any(&["FROM", "WHERE", "GROUP", "ORDER", "LIMIT", "UNION"])).map_or(tokens.len(), |(index, _)| index);
-    let projection = &tokens[select + 1..from];
-    if projection.len() == 1 && projection[0].depth == 0 && projection[0].is_symbol("*") { return None }
-    let mut columns = HashSet::new();
-    let mut start = 0;
-    for end in 0..=projection.len() {
-        if end != projection.len() && !(projection[end].depth == 0 && projection[end].is_symbol(",")) { continue }
-        let expression = &projection[start..end];
-        let alias = expression.iter().rposition(|token| token.depth == 0 && token.is_word("AS")).and_then(|index| expression.get(index + 1));
-        let column = alias.or_else(|| expression.last());
-        if let Some(column) = column {
-            if matches!(column.kind, crate::SqlTokKind::Word | crate::SqlTokKind::Ident) {
-                columns.insert(column.text.to_ascii_lowercase());
-            }
-        }
-        start = end + 1;
-    }
-    Some(columns)
+    Some(crate::actions::sql::page_column_tokens(&tokens)?.map(|token| token.text.to_ascii_lowercase()).collect())
 }
