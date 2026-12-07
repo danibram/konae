@@ -151,14 +151,13 @@ fn snapshot(source: &Path, target: &Path) -> Result<()> {
     fence.verify_read()
 }
 
+const STAGED_DATABASES: [fn(&Path, &str) -> PathBuf; 4] = [
+    layout::database, layout::identity, layout::usage, layout::secrets,
+];
+
 fn close_staged_sqlite(root: &Path, id: &str) -> Result<()> {
-    for name in [
-        "database.sqlite",
-        "identity.sqlite",
-        usage::USAGE_DATABASE,
-        layout::SECRETS_DATABASE,
-    ] {
-        let path = layout::data(root, id).join(name);
+    for database in STAGED_DATABASES {
+        let path = database(root, id);
         let image = path.with_extension("confirmed-image");
         crate::app_db::forget(&path);
         konae_backup::sqlite_files::close_image(&path, &image)?;
@@ -170,28 +169,15 @@ async fn stage_current(state: &AppState, id: &str, root: &Path) -> Result<()> {
     let folder = layout::folder(root, id);
     fs::create_dir_all(layout::private(root, id))?;
     fs::create_dir_all(layout::files(root, id))?;
-    fs::copy(
-        layout::settings(&state.data_root, id),
-        layout::settings(root, id),
-    )?;
-    fs::copy(
-        layout::record(&state.data_root, id),
-        layout::record(root, id),
-    )?;
+    for path in [layout::settings, layout::record] {
+        fs::copy(path(&state.data_root, id), path(root, id))?;
+    }
     copy_tree(
         &layout::sources(&state.data_root, id),
         &layout::sources(root, id),
     )?;
-    for name in [
-        "database.sqlite",
-        "identity.sqlite",
-        crate::usage::USAGE_DATABASE,
-        layout::SECRETS_DATABASE,
-    ] {
-        snapshot(
-            &layout::data(&state.data_root, id).join(name),
-            &layout::data(root, id).join(name),
-        )?;
+    for database in STAGED_DATABASES {
+        snapshot(&database(&state.data_root, id), &database(root, id))?;
     }
     for name in [
         "domain.json",
