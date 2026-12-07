@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+mod boxed_async;
 pub mod actions;
 pub mod app_accounts;
 pub mod app_recovery;
