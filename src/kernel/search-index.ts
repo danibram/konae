@@ -1,3 +1,4 @@
+import { quoteIdentifier } from "../runtime/preview-sqlite";
 import type { Database } from "sql.js";
 import { sqlTokens } from "../lib/sql-tokens";
 import { checkModuleChange } from "../lib/module-state";
@@ -98,16 +99,12 @@ export function checkSearchActions(indexes: Map<string, Index>, actions: Record<
   }
 }
 
-function quote(name: string) {
-  return `"${name.replaceAll('"', '""')}"`;
-}
-
 export function removeSearch(db: Database) {
   const rows = db.exec("SELECT name FROM pragma_table_list WHERE schema='main' AND type='virtual' AND name GLOB '__konae_fts_*'")[0]?.values ?? [];
   for (const [name] of rows) {
     if (typeof name !== "string") continue;
-    for (const event of ["insert", "delete", "update"]) db.run(`DROP TRIGGER IF EXISTS ${quote(`${name}__${event}`)}`);
-    db.run(`DROP TABLE ${quote(name)}`);
+    for (const event of ["insert", "delete", "update"]) db.run(`DROP TRIGGER IF EXISTS ${quoteIdentifier(`${name}__${event}`)}`);
+    db.run(`DROP TABLE ${quoteIdentifier(name)}`);
   }
 }
 
@@ -127,21 +124,21 @@ export function installSearch(db: Database, indexes: Map<string, Index>, enabled
     if (!enabled) continue;
     const objects = searchIndexObjects(name, { table, key, columns });
     for (const { definition } of objects) db.run(definition);
-    const object = quote(objects[0].name);
+    const object = quoteIdentifier(objects[0].name);
     db.run(`INSERT INTO ${object}(${object}) VALUES('rebuild')`);
   }
 }
 
 export function searchIndexObjects(name: string, { table, key, columns }: Index) {
   const indexName = prefix + name;
-  const index = quote(indexName);
-  const fields = columns.map(quote).join(", ");
-  const values = (recordName: string) => columns.map((column) => `${recordName}.${quote(column)}`).join(", ");
-  const insert = `INSERT INTO ${index}(rowid, ${fields}) VALUES(new.${quote(key)}, ${values("new")});`;
-  const deleteOld = `INSERT INTO ${index}(${index}, rowid, ${fields}) VALUES('delete', old.${quote(key)}, ${values("old")});`;
+  const index = quoteIdentifier(indexName);
+  const fields = columns.map(quoteIdentifier).join(", ");
+  const values = (recordName: string) => columns.map((column) => `${recordName}.${quoteIdentifier(column)}`).join(", ");
+  const insert = `INSERT INTO ${index}(rowid, ${fields}) VALUES(new.${quoteIdentifier(key)}, ${values("new")});`;
+  const deleteOld = `INSERT INTO ${index}(${index}, rowid, ${fields}) VALUES('delete', old.${quoteIdentifier(key)}, ${values("old")});`;
   const trigger = (event: string, body: string) => {
     const name = `${indexName}__${event}`;
-    return { name, definition: `CREATE TRIGGER ${quote(name)} AFTER ${event.toUpperCase()} ON ${quote(table)} BEGIN ${body} END` };
+    return { name, definition: `CREATE TRIGGER ${quoteIdentifier(name)} AFTER ${event.toUpperCase()} ON ${quoteIdentifier(table)} BEGIN ${body} END` };
   };
   return [
     { name: indexName, definition: `CREATE VIRTUAL TABLE ${index} USING fts5(${fields}, content='${table}', content_rowid='${key}', tokenize='unicode61 remove_diacritics 2')` },
