@@ -120,25 +120,21 @@ export class ProjectSources {
     const beforeRead = this.sources.get(projectId);
     const { signal: activeSignal, read, finish } = this.trackSourceRead(projectId, signal);
     try {
-      const saved = await read();
-      if (activeSignal.aborted && saved.transfer) await this.client.cancel(saved.transfer.transferId).catch(() => {});
-      activeSignal.throwIfAborted();
-      if (saved.cancelled) throw new Error("This project source read was canceled.");
-      const source = saved.transfer ? await this.downloadSources(projectId, saved.transfer, activeSignal) : null;
+      const { revision, project: source } = await read();
       activeSignal.throwIfAborted();
       if (epoch !== this.epochs.get(projectId)) throw new Error("This project source read was canceled.");
       const currentSources = this.sources.get(projectId);
-      if (!source && (currentSources === beforeRead || (currentSources?.hasSources === false && currentSources.revision === saved.revision))) {
-        this.sources.set(projectId, { revision: saved.revision, hasSources: false });
+      if (!source && (currentSources === beforeRead || (currentSources?.hasSources === false && currentSources.revision === revision))) {
+        this.sources.set(projectId, { revision, hasSources: false });
         return null;
       }
       const knownRevision = currentSources?.revision;
-      if (!source || (knownRevision !== undefined && saved.revision < knownRevision)) {
+      if (!source || (knownRevision !== undefined && revision < knownRevision)) {
         const current = this.document(projectId);
         if (current) return current;
         throw new Error("Saved sources changed while they were loading. Try again.");
       }
-      this.cacheSources(projectId, saved.revision, source);
+      this.cacheSources(projectId, revision, source);
       return source;
     } finally {
       finish();
@@ -156,7 +152,7 @@ export class ProjectSources {
     activeSignal.addEventListener("abort", cancelRead, { once: true });
     return {
       signal: activeSignal,
-      read: () => this.client.call<SourceResult>("project_sources_read", { projectId, requestId }),
+      read: () => this.readSavedSources(projectId, requestId, activeSignal),
       finish: () => {
         activeSignal.removeEventListener("abort", cancelRead);
         active.delete(controller);
@@ -171,11 +167,17 @@ export class ProjectSources {
   }
 
   async observeSaved(projectId: string, execution?: AgentExecution): Promise<{ revision: number; project: MiniAppProject | null }> {
-    const requestId = crypto.randomUUID();
-    const saved = await (execution ? this.client.callForAgent<SourceResult>("project_sources_read", { projectId, requestId }, execution) : this.client.call<SourceResult>("project_sources_read", { projectId, requestId }));
+    return this.readSavedSources(projectId, crypto.randomUUID(), undefined, execution);
+  }
+
+  private async readSavedSources(projectId: string, requestId: string, signal?: AbortSignal, execution?: AgentExecution) {
+    const args = { projectId, requestId };
+    const saved = await (execution ? this.client.callForAgent<SourceResult>("project_sources_read", args, execution) : this.client.call<SourceResult>("project_sources_read", args));
+    if (signal?.aborted && saved.transfer) await this.client.cancel(saved.transfer.transferId).catch(() => {});
+    signal?.throwIfAborted();
     if (saved.cancelled) throw new Error("This project source read was canceled.");
-    if (!saved.transfer) return { revision: saved.revision, project: null };
-    return { revision: saved.revision, project: await this.downloadSources(projectId, saved.transfer) };
+    const project = saved.transfer ? await this.downloadSources(projectId, saved.transfer, signal) : null;
+    return { revision: saved.revision, project };
   }
 
   private async downloadSources(projectId: string, transfer: NonNullable<SourceResult["transfer"]>, signal?: AbortSignal): Promise<MiniAppProject> {
@@ -197,13 +199,8 @@ export class ProjectSources {
     try {
       while (this.running.has(projectId)) await new Promise((resolve) => setTimeout(resolve, 0));
       const saved = await read();
-      if (signal.aborted && saved.transfer) await this.client.cancel(saved.transfer.transferId).catch(() => {});
       signal.throwIfAborted();
-      if (saved.cancelled) throw new Error("This project source read was canceled.");
-      if (!saved.transfer) { signal.throwIfAborted(); return { revision: saved.revision, project: null }; }
-      const source = await this.downloadSources(projectId, saved.transfer, signal);
-      signal.throwIfAborted();
-      return { revision: saved.revision, project: source, serverSnapshot: JSON.stringify(source) };
+      return saved.project ? { ...saved, serverSnapshot: JSON.stringify(saved.project) } : saved;
     } catch (error) {
       this.reloading.delete(projectId);
       throw error;
