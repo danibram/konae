@@ -8,7 +8,7 @@ use crate::{
 };
 use axum::{
     Json,
-    body::Body,
+    body::{Body, BodyDataStream, Bytes},
     extract::Request,
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
@@ -43,11 +43,22 @@ fn function_body_budget() -> Arc<tokio::sync::Semaphore> {
 enum BodyFrame {
     Data(Vec<u8>, tokio::sync::OwnedSemaphorePermit),
 }
+#[derive(Default)]
 struct BodyState {
     length: usize,
     digest: Sha256,
     complete: bool,
     error: Option<&'static str>,
+}
+impl BodyState {
+    fn record(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if self.length.saturating_add(bytes.len()) > MAX_FUNCTION_BODY_BYTES {
+            return Err("body_too_large");
+        }
+        self.length += bytes.len();
+        self.digest.update(bytes);
+        Ok(())
+    }
 }
 struct IngressBody {
     receiver: Mutex<tokio::sync::mpsc::Receiver<BodyFrame>>,
@@ -102,12 +113,7 @@ impl IngressBody {
         let (sender, receiver) = tokio::sync::mpsc::channel(2);
         let ingress = Arc::new(Self {
             receiver: Mutex::new(receiver),
-            state: Mutex::new(BodyState {
-                length: 0,
-                digest: Sha256::new(),
-                complete,
-                error: None,
-            }),
+            state: Mutex::new(BodyState { complete, ..BodyState::default() }),
         });
         (sender, ingress)
     }
@@ -141,41 +147,38 @@ impl Drop for BodyPump {
     }
 }
 
+async fn next_body_chunk(
+    stream: &mut BodyDataStream, budget: &Budget,
+) -> Result<Option<Bytes>, &'static str> {
+    tokio::time::timeout_at(tokio::time::Instant::from_std(budget.deadline()), stream.next())
+        .await.map_err(|_| "deadline_exceeded")?
+        .transpose().map_err(|_| "invalid_body")
+}
+
 fn start_body_pump(body: Body, budget: Budget) -> (Arc<IngressBody>, BodyPump) {
     let (sender, ingress) = IngressBody::channel(false);
     let state = ingress.clone();
     let task = tokio::spawn(async move {
         let mut stream = body.into_data_stream();
         loop {
-            let item = tokio::time::timeout_at(
-                tokio::time::Instant::from_std(budget.deadline()),
-                stream.next(),
-            )
-            .await;
-            let chunk = match item {
-                Err(_) => {
-                    state.state.lock().unwrap().error = Some("deadline_exceeded");
-                    return;
-                }
+            let chunk = match next_body_chunk(&mut stream, &budget).await {
+                Ok(Some(chunk)) => chunk,
                 Ok(None) => {
                     state.state.lock().unwrap().complete = true;
                     return;
                 }
-                Ok(Some(Err(_))) => {
-                    state.state.lock().unwrap().error = Some("invalid_body");
+                Err(code) => {
+                    state.state.lock().unwrap().error = Some(code);
                     return;
                 }
-                Ok(Some(Ok(chunk))) => chunk,
             };
             for bytes in chunk.chunks(konae_functions_executor::protocol::BODY_CHUNK_BYTES) {
                 {
                     let mut state = state.state.lock().unwrap();
-                    if state.length.saturating_add(bytes.len()) > MAX_FUNCTION_BODY_BYTES {
-                        state.error = Some("body_too_large");
+                    if let Err(code) = state.record(bytes) {
+                        state.error = Some(code);
                         return;
                     }
-                    state.length += bytes.len();
-                    state.digest.update(bytes);
                 }
                 let permit = match function_body_budget().try_acquire_many_owned(bytes.len() as u32)
                 {
@@ -302,23 +305,13 @@ enum ReceiptPrelookup {
 }
 async fn read_replay_body(body: Body, budget: &Budget) -> Result<(usize, [u8; 32]), Response> {
     let mut incoming = body.into_data_stream();
-    let mut length = 0usize;
-    let mut digest = Sha256::new();
-    while let Some(chunk) = tokio::time::timeout_at(
-        tokio::time::Instant::from_std(budget.deadline()),
-        incoming.next(),
-    )
-    .await
-    .map_err(|_| executor_failure("deadline_exceeded"))?
-    {
-        let chunk = chunk.map_err(|_| request_body_failure("invalid_body"))?;
-        if length.saturating_add(chunk.len()) > MAX_FUNCTION_BODY_BYTES {
-            return Err(request_body_failure("body_too_large"));
-        }
-        length += chunk.len();
-        digest.update(chunk);
+    let mut state = BodyState::default();
+    while let Some(chunk) = next_body_chunk(&mut incoming, budget).await.map_err(|code| {
+        if code == "deadline_exceeded" { executor_failure(code) } else { request_body_failure(code) }
+    })? {
+        state.record(&chunk).map_err(request_body_failure)?;
     }
-    Ok((length, digest.finalize().into()))
+    Ok((state.length, state.digest.finalize().into()))
 }
 struct Completion {
     response: Response,
