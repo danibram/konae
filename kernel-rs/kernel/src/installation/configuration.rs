@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::database;
 use crate::app_recovery::StorageConfig;
+use crate::temporary::TemporaryDirectory;
 
 const FILES: &[&str] = &["ftp.json", "mcp-app-clients.json", "mail-key"];
 const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -186,9 +187,8 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
             );
         }
     }
-    let staging = root.join(format!(".installation-config-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&staging)?;
-    let _cleanup = Staging(staging.clone());
+    let temporary = TemporaryDirectory::create(root, ".installation-config-")?;
+    let staging = &temporary.0;
     for (name, bytes) in &snapshot.files {
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -223,21 +223,14 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-struct Staging(std::path::PathBuf);
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn root() -> Staging {
+    fn root() -> TemporaryDirectory {
         let root = std::env::temp_dir().join(format!("konae-config-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root).unwrap();
-        Staging(root)
+        TemporaryDirectory(root)
     }
 
     #[test]
