@@ -128,7 +128,7 @@ fn copy_tree(source: &Path, target: &Path) -> Result<()> {
     for entry in fs::read_dir(source)? {
         let entry = entry?;
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') || name == "node_modules" {
+        if !crate::sources::source_entry(&name.to_string_lossy()) {
             continue;
         }
         let kind = entry.file_type()?;
