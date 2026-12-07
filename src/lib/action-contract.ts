@@ -2,7 +2,7 @@ import { parseServerActionSource, type HttpBinding, type RouteCaller, type Sched
 import type { RouteSignature, SignatureScheme } from "../kernel/route-declaration";
 import { thenOf, type CallDeclaration } from "../kernel/calls";
 import type { SearchDeclaration } from "../kernel/search";
-import { sdkContract, type SdkError } from "../sdk/contract";
+import { actionCallErrors, routeErrors, runtimeErrors } from "../sdk/contract";
 import { limitIndex } from "./query-bound";
 import { splitTopLevelCommas, sqlStatementTokens, sqlTokens, type SqlToken } from "./sql-tokens";
 import contractSchema from "./action-contract.schema.json";
@@ -346,13 +346,10 @@ function contractHttp(http: HttpBinding, kind: "query" | "mutation" | "signal" |
 }
 
 
-const actionsCall = sdkContract.modules.find((module) => module.name === "actions")!.calls.find((call) => call.name === "call")!;
-const httpDeclaration = sdkContract.modules.find((module) => module.name === "http")!.declarations.find((declaration) => declaration.key === "http")!;
-const sdkErrors: readonly SdkError[] = [...sdkContract.errors, ...actionsCall.errors, ...(httpDeclaration.errors ?? [])];
+const sdkErrors = [...runtimeErrors, ...actionCallErrors, ...routeErrors];
 
 function httpError(message: string): ContractError {
-  const errors: readonly SdkError[] = httpDeclaration.errors ?? [];
-  const error = errors.find((candidate) => candidate.message === message && candidate.status !== undefined);
+  const error = routeErrors.find((candidate) => candidate.message === message && candidate.status !== undefined);
   if (!error) throw new Error(`The http module has no route error "${message}".`);
   return { message: error.message, when: error.when, via: "http", status: error.status };
 }
