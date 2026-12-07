@@ -210,9 +210,7 @@ impl Search {
 impl Index {
     fn check_schema(&self, db: &Connection, name: &str) -> Result<()> {
         let primary_key: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema='main' AND name=?1 COLLATE NOCASE AND type='table' AND wr=0)
-             AND EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2 COLLATE NOCASE AND upper(type)='INTEGER' AND pk=1)
-             AND NOT EXISTS(SELECT 1 FROM pragma_index_list(?1) WHERE origin='pk')",
+            include_str!("search/primary-key.sql"),
             params![self.table, self.key],
             |row| row.get(0),
         )?;
@@ -225,7 +223,7 @@ impl Index {
         }
         for column in &self.columns {
             let exists: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo(?1) WHERE name=?2 COLLATE NOCASE AND hidden=0)",
+                include_str!("search/column.sql"),
                 params![self.table, column], |row| row.get(0),
             )?;
             if !exists {
@@ -240,45 +238,31 @@ impl Index {
     }
 
     fn definitions(&self, name: &str) -> [(String, String); 4] {
-        let index = table_name(name);
-        let table = &self.table;
-        let key = &self.key;
-        let columns = self
-            .columns
-            .iter()
-            .map(|column| quote(column))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let index_name = table_name(name);
+        let index = format!(r#""{index_name}""#);
+        let columns = self.columns.iter().map(|column| quote(column)).collect::<Vec<_>>();
+        let fields = columns.join(", ");
         let values = |record| {
-            self.columns
-                .iter()
-                .map(|column| format!("{record}.{}", quote(column)))
-                .collect::<Vec<_>>()
-                .join(", ")
+            columns.iter().map(|column| format!("{record}.{column}")).collect::<Vec<_>>().join(", ")
         };
-        let new_values = values("new");
-        let old_values = values("old");
+        let key = format!(r#""{}""#, self.key);
         let insert = format!(
-            r#"INSERT INTO "{index}"(rowid, {columns}) VALUES(new."{key}", {new_values});"#
+            include_str!("search/insert.sql"), index = index, fields = fields, key = key, values = values("new"),
         );
         let delete = format!(
-            r#"INSERT INTO "{index}"("{index}", rowid, {columns}) VALUES('delete', old."{key}", {old_values});"#
+            include_str!("search/delete.sql"), index = index, fields = fields, key = key, values = values("old"),
         );
         let trigger = |event: &str, body: &str| {
-            let name = format!("{index}__{event}");
-            let definition = format!(
-                r#"CREATE TRIGGER "{name}" AFTER {} ON "{table}" BEGIN {body} END"#,
-                event.to_ascii_uppercase()
-            );
+            let name = format!("{index_name}__{event}");
+            let definition = format!(include_str!("search/trigger.sql"),
+                name = format_args!(r#""{name}""#), event = event.to_ascii_uppercase(),
+                table = format_args!(r#""{}""#, self.table), body = body);
             (name, definition)
         };
+        let definition = format!(include_str!("search/table.sql"),
+            index = index, fields = fields, table = self.table, key = self.key);
         [
-            (
-                index.clone(),
-                format!(
-                    r#"CREATE VIRTUAL TABLE "{index}" USING fts5({columns}, content='{table}', content_rowid='{key}', tokenize='unicode61 remove_diacritics 2')"#
-                ),
-            ),
+            (index_name.clone(), definition),
             trigger("insert", &insert),
             trigger("delete", &delete),
             trigger("update", &format!("{delete} {insert}")),
@@ -291,46 +275,11 @@ fn quote(value: &str) -> String {
 }
 
 pub(crate) fn references(sql: &str) -> BTreeSet<String> {
-    use crate::SqlTokKind;
     let tokens = crate::actions::sql_tokens(sql);
-    let mut from = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    for (at, token) in tokens.iter().enumerate() {
-        if token.is_any(&["FROM", "JOIN"]) {
-            from.insert(token.depth);
-        } else if token.is_any(&[
-            "SELECT",
-            "WHERE",
-            "GROUP",
-            "HAVING",
-            "ORDER",
-            "LIMIT",
-            "RETURNING",
-            "UNION",
-            "INTERSECT",
-            "EXCEPT",
-        ]) {
-            from.remove(&token.depth);
-        }
-        let previous = at.checked_sub(1).and_then(|index| tokens.get(index));
-        let relation = previous.is_some_and(|previous| {
-            previous.is_any(&["FROM", "JOIN", "UPDATE", "INTO", "TABLE"])
-                || previous.is_symbol(".")
-                || previous.is_symbol(",") && from.contains(&token.depth)
-                || previous.is_any(&["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"])
-                    && at
-                        .checked_sub(2)
-                        .and_then(|index| tokens.get(index))
-                        .is_some_and(|token| token.is_word("OR"))
-        });
-        if (matches!(token.kind, SqlTokKind::Ident | SqlTokKind::Word)
-            || token.kind == SqlTokKind::String && relation)
-            && is_owned(&token.text)
-        {
-            names.insert(token.text.to_ascii_lowercase());
-        }
-    }
-    names
+    crate::actions::sql::referenced_names(&tokens)
+        .filter(|token| is_owned(&token.text))
+        .map(|token| token.text.to_ascii_lowercase())
+        .collect()
 }
 
 pub(crate) fn check_statement(name: &str, action: &crate::ActionDefinition) -> Result<(), Refusal> {

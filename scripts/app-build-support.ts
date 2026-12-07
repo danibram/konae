@@ -11,6 +11,7 @@ export { runGeneratedBuild } from "../scripts/standard-build";
 `,
     },
     bundle: true,
+    loader: { ".sql": "text" },
     format: "iife",
     globalName: "appBuildSupport",
     platform: "node",

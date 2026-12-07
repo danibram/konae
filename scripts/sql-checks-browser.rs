@@ -46,6 +46,7 @@ unsafe extern "C" fn scan(ptr: *mut u8, len: usize, mode: u32) -> usize {
                 records.push(STATEMENT_END);
             }
         }
+        3 => records.extend(sql::referenced_names(&tokens).map(token_record)),
         _ => {
             for range in sql_policy::statement_ranges(&tokens) {
                 records.extend(tokens[range].iter().map(token_record));
