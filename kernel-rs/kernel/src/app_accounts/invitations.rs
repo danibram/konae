@@ -162,9 +162,7 @@ async fn inspect_route(State(state): State<AppState>, request: Request) -> Respo
     };
     match inspect(&state, &deployment, &input.token).await {
         Ok(value) => {
-            let mut response = Json(json!({"result": value})).into_response();
-            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
+            crate::security::no_store(Json(json!({"result": value})))
         }
         Err(error_value) => auth_error(error_value),
     }
