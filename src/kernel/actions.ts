@@ -6,7 +6,8 @@ import { actionPathSegments, isReservedActionSegment, parseRouteFields, parseRou
 import { refusal } from "./refusal";
 import { assertActionStatement } from "./sql-rules";
 import { checkSearchStatement } from "./search-index";
-import { splitTopLevelCommas, sqlTokens } from "../lib/sql-tokens";
+import { sqlTokens } from "../lib/sql-tokens";
+import { selectedPageColumns } from "../lib/sql-checks";
 import { assertCallTargets, assertNoCallKeys, parseCall, type CallDeclaration } from "./calls";
 import { readSearch, type SearchDeclaration } from "./search";
 
@@ -263,7 +264,7 @@ function validDocumentBase64(encoded: string): boolean {
 function parsePageBinding(name: string, kind: string, access: string, value: unknown, bindings: ActionBinding[], http?: HttpBinding, statement?: string): PageBinding {
   if (kind !== "query" || access !== "anonymous") throw refusal("page.query", `Action ${name} declares a page path, so it must be an anonymous query.`);
   if (http) throw refusal("page.route-conflict", `Action ${name} declares both http and page. Declare one.`);
-  if (statement && selectedColumns(statement)?.has("title") === false) throw refusal("page.title", `Action ${name} has a page query that does not return a title column.`);
+  if (statement && selectedPageColumns(statement)?.has("title") === false) throw refusal("page.title", `Action ${name} has a page query that does not return a title column.`);
   const invalid = `Action ${name} has an invalid page binding.`;
   if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("page.invalid", invalid);
   const record = value as Record<string, unknown>;
@@ -282,27 +283,6 @@ function parsePageBinding(name: string, kind: string, access: string, value: unk
   if (!isRelativePath(record.file)) throw refusal("page.invalid", invalid);
   if (record.list !== undefined && (typeof record.list !== "string" || !DOTTED_NAME.test(record.list))) throw refusal("page.list-invalid", `Action ${name} has an invalid page list. Name an anonymous query with no input bindings.`);
   return { path, file: record.file, ...(typeof record.list === "string" ? { list: record.list } : {}) };
-}
-
-function selectedColumns(statement: string): Set<string> | null {
-  const tokens = sqlTokens(statement);
-  const select = tokens.findIndex((token) => token.kind === "word" && token.depth === 0 && token.text.toUpperCase() === "SELECT");
-  if (select < 0) return null;
-  const end = tokens.findIndex((token, index) => index > select && token.kind === "word" && token.depth === 0 && ["FROM", "WHERE", "GROUP", "ORDER", "LIMIT", "UNION"].includes(token.text.toUpperCase()));
-  const projection = tokens.slice(select + 1, end < 0 ? tokens.length : end);
-  if (projection.length === 1 && projection[0].kind === "symbol" && projection[0].depth === 0 && projection[0].text === "*") return null;
-  const columns = new Set<string>();
-  for (const expression of splitTopLevelCommas(projection, 0)) {
-    let aliasAt = expression.length - 1;
-    while (aliasAt >= 0) {
-      const token = expression[aliasAt];
-      if (token.kind === "word" && token.depth === 0 && token.text.toUpperCase() === "AS") break;
-      aliasAt -= 1;
-    }
-    const column = aliasAt >= 0 ? expression[aliasAt + 1] : expression.at(-1);
-    if (column && (column.kind === "word" || column.kind === "identifier")) columns.add(column.text.toLowerCase());
-  }
-  return columns;
 }
 
 function assertPageLists(actions: Record<string, ServerActionDefinition>) {
@@ -327,7 +307,7 @@ function assertPageLists(actions: Record<string, ServerActionDefinition>) {
     if (list.kind !== "query" || list.access !== "anonymous" || list.bindings.some((binding) => binding.source === "input")) {
       throw refusal("page.list-invalid", `Action ${name} has an invalid page list. Name an anonymous query with no input bindings.`);
     }
-    const columns = selectedColumns(list.statement);
+    const columns = selectedPageColumns(list.statement);
     if (!columns) continue;
     const expected = new Set((page.path.match(/:[A-Za-z][A-Za-z0-9_]*/g) ?? []).map((part) => part.slice(1)));
     if (columns.has("updated")) expected.add("updated");

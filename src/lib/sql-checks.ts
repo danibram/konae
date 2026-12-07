@@ -15,6 +15,7 @@ const decoder = new TextDecoder();
 const headerSize = Uint32Array.BYTES_PER_ELEMENT;
 const recordSize = 5;
 const statementEnd = 4;
+const scanMode = { tokens: 0, statements: 1, pageColumns: 2 } as const;
 
 export function readSql<T>(sql: string, operation: (input: number, length: number) => number, read: (pointer: number, length: number) => T): T {
   const bytes = encoder.encode(sql);
@@ -34,15 +35,20 @@ export function unboundedQueryReason(sql: string): string | null {
 }
 
 export function sqlTokens(sql: string): SqlToken[] {
-  return readTokens(sql, false)[0] ?? [];
+  return readTokens(sql)[0] ?? [];
 }
 
 export function sqlStatementTokens(sql: string): SqlToken[][] {
-  return readTokens(sql, true);
+  return readTokens(sql, scanMode.statements);
 }
 
-function readTokens(sql: string, groupStatements: boolean): SqlToken[][] {
-  return readSql(sql, (input, length) => scan(input, length, Number(groupStatements)), (pointer, count) => {
+export function selectedPageColumns(sql: string): Set<string> | null {
+  const [columns] = readTokens(sql, scanMode.pageColumns);
+  return columns ? new Set(columns.flatMap(token => "text" in token ? [token.text.toLowerCase()] : [])) : null;
+}
+
+function readTokens(sql: string, mode: number = scanMode.tokens): SqlToken[][] {
+  return readSql(sql, (input, length) => scan(input, length, mode), (pointer, count) => {
     try {
       const records = new Uint32Array(memory.buffer, pointer, count * recordSize);
       // Rust counts Unicode scalars. Editor selections use UTF-16 offsets.

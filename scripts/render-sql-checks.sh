@@ -27,7 +27,7 @@ cat > src/lib/sql-checks.generated.d.mts <<'TYPES'
 export const memory: { readonly buffer: ArrayBuffer };
 export function allocate(length: number): number;
 export function check(input: number, length: number): number;
-export function scan(input: number, length: number, groupStatements: number): number;
+export function scan(input: number, length: number, mode: number): number;
 export function check_schema(input: number, length: number): number;
 export function check_transform(input: number, length: number): number;
 export function check_action(input: number, length: number, mutation: number): number;
