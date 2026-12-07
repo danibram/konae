@@ -8,7 +8,7 @@ output="src/lib/sql-checks.generated.mjs"
 
 # Compile to static JavaScript so the published demo works under the Kernel CSP.
 rustc +1.91.0 --target wasm32-unknown-unknown --edition 2024 --crate-type cdylib \
-  -C opt-level=z -C panic=abort -C strip=symbols --remap-path-prefix "$PWD"=. \
+  -C opt-level=z -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols --remap-path-prefix "$PWD"=. \
   scripts/sql-checks-browser.rs -o "$temp_dir/sql-checks.wasm"
 bunx --package binaryen@125.0.0 wasm2js --enable-bulk-memory-opt -Oz --deterministic \
   "$temp_dir/sql-checks.wasm" -o "$temp_dir/sql-checks.mjs"
