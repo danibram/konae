@@ -294,20 +294,14 @@ impl Recovery {
         let CutReadiness::NeedsMaterialization(manifest) = &mut self.readiness else {
             bail!("This recovery does not need app-cut materialization.");
         };
-        let reference = self
-            .lease
-            .app_cut_ref()
-            .context("Durable database head has no app cut.")?
-            .clone();
-        let package = self
-            .repository
-            .materialize_package(
-                manifest,
-                &reference,
-                destination,
-                Some(&mut self.lease),
-                u64::MAX,
-            )
+        let reference = self.lease.app_cut_ref().context("Durable database head has no app cut.")?;
+        let package: AppCutPackage = serde_json::from_slice(manifest)
+            .context("App-cut manifest has an unsupported shape.")?;
+        ensure!(package.version == 1, "App-cut manifest version is not supported.");
+        ensure!(package.metadata.is_object(), "App-cut metadata must be a JSON object.");
+        ensure!(reference.matches_metadata(&package.metadata), "App-cut metadata differs from its head reference.");
+        let package = self.repository
+            .materialize_package(package, destination, Some(&mut self.lease), u64::MAX)
             .await?;
         self.readiness = CutReadiness::NeedsValidation(std::mem::take(manifest));
         Ok(package)
@@ -387,7 +381,7 @@ impl Repository {
         image: &Path,
         app_cut: PreparedAppCut,
     ) -> Result<Lease> {
-        self.checked_manifest(&app_cut).await?;
+        self.checked_package(&app_cut).await?;
         self.create_inner(image, Some(app_cut)).await
     }
 
@@ -589,33 +583,17 @@ impl Repository {
         destination: &Path,
         max_bytes: u64,
     ) -> Result<AppCutPackage> {
-        let (reference, manifest) = self.checked_manifest(prepared).await?;
-        self.materialize_package(&manifest, &reference, destination, None, max_bytes)
-            .await
+        let package = self.checked_package(prepared).await?;
+        self.materialize_package(package, destination, None, max_bytes).await
     }
 
     async fn materialize_package(
         &self,
-        manifest: &[u8],
-        reference: &AppCutRef,
+        package: AppCutPackage,
         destination: &Path,
         mut lease: Option<&mut Lease>,
         max_bytes: u64,
     ) -> Result<AppCutPackage> {
-        let package: AppCutPackage = serde_json::from_slice(manifest)
-            .context("App-cut manifest has an unsupported shape.")?;
-        ensure!(
-            package.version == 1,
-            "App-cut manifest version is not supported."
-        );
-        ensure!(
-            package.metadata.is_object(),
-            "App-cut metadata must be a JSON object."
-        );
-        ensure!(
-            reference.matches_metadata(&package.metadata),
-            "App-cut metadata differs from its head reference."
-        );
         ensure!(
             !destination.try_exists()?,
             "App-cut materialization needs an empty staging path."
@@ -722,7 +700,7 @@ impl Repository {
         lease: &mut Lease,
         prepared: PreparedAppCut,
     ) -> Result<AppCutRef> {
-        self.checked_manifest(&prepared).await?;
+        self.checked_package(&prepared).await?;
         self.require_recovered(lease)?;
         let mut proposed = lease.version.head.clone();
         let reference = prepared.reference(proposed.sequence);
@@ -771,7 +749,7 @@ impl Repository {
         self.require_writer(lease)
     }
 
-    async fn checked_manifest(&self, prepared: &PreparedAppCut) -> Result<(AppCutRef, Vec<u8>)> {
+    async fn checked_package(&self, prepared: &PreparedAppCut) -> Result<AppCutPackage> {
         ensure!(
             prepared.scope == self.scope,
             "Prepared app cut belongs to another durable database."
@@ -783,7 +761,7 @@ impl Repository {
             package.version == 1 && reference.matches_metadata(&package.metadata),
             "Prepared app-cut metadata differs from its authenticated manifest."
         );
-        Ok((reference, bytes))
+        Ok(package)
     }
 
     pub async fn append(&self, lease: &mut Lease, segment: &Segment) -> Result<u64> {
@@ -797,7 +775,7 @@ impl Repository {
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
         if let Some(cut) = app_cut.as_ref() {
-            self.checked_manifest(cut).await?;
+            self.checked_package(cut).await?;
         }
         self.require_recovered(lease)?;
         let mut proposed = lease.version.head.clone();
@@ -856,7 +834,7 @@ impl Repository {
         app_cut: Option<PreparedAppCut>,
     ) -> Result<()> {
         if let Some(cut) = app_cut.as_ref() {
-            self.checked_manifest(cut).await?;
+            self.checked_package(cut).await?;
         }
         self.require_recovered(lease)?;
         let snapshot = self
