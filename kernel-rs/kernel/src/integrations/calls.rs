@@ -279,12 +279,7 @@ fn static_url(name: &str, value: Option<&Value>) -> Result<url::Url, Refusal> {
 }
 
 fn valid_body_key(key: &str) -> bool {
-    if !(1..=64).contains(&key.len()) {
-        return false;
-    }
-    let mut segments = key.split('.');
-    let Some(first) = segments.next() else { return false };
-    std::iter::once(first).chain(segments).all(valid_body_segment)
+    (1..=64).contains(&key.len()) && key.split('.').all(valid_body_segment)
 }
 
 const MAX_BODY_INDEX: usize = 31;
@@ -304,15 +299,26 @@ fn valid_body_segment(segment: &str) -> bool {
         && bytes.iter().all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(byte))
 }
 
-fn constant(value: &Value) -> Option<Value> {
+fn mapped_value(value: &Value, allow_null: bool) -> Option<BodyValue> {
+    if let Some(input) = value.as_str() {
+        return Some(BodyValue::Input(input.to_owned()));
+    }
     let record = value.as_object().filter(|record| record.len() == 1)?;
     let constant = record.get("value")?;
     let valid = match constant {
         Value::String(text) => text.chars().count() <= MAX_CONSTANT_CHARS,
-        Value::Number(_) | Value::Bool(_) | Value::Null => true,
+        Value::Number(_) | Value::Bool(_) => true,
+        Value::Null => allow_null,
         _ => false,
     };
-    valid.then(|| constant.clone())
+    valid.then(|| BodyValue::Constant(constant.clone()))
+}
+
+fn unbound_input<'a>(sent: &'a BodyValue, inputs: &[&str]) -> Option<&'a str> {
+    match sent {
+        BodyValue::Input(input) if !inputs.contains(&input.as_str()) => Some(input),
+        _ => None,
+    }
 }
 
 fn body_map(name: &str, method: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Vec<(String, BodyValue)>, Refusal> {
@@ -321,20 +327,21 @@ fn body_map(name: &str, method: &str, value: Option<&Value>, inputs: &[&str]) ->
         refuse("call.body-invalid", format!(r#"Action {name} has an invalid body. Map each body key to one of the call's input keys or to a constant written as an object with "value", at most 32."#))
     };
     let record = value.as_object().ok_or_else(invalid)?;
-    if record.len() > MAX_BODY_KEYS
-        || record.iter().any(|(key, sent)| !valid_body_key(key) || !(sent.is_string() || constant(sent).is_some()))
-    {
+    if record.len() > MAX_BODY_KEYS {
         return Err(invalid());
     }
-    let mut keys: Vec<&String> = record.keys().collect();
-    keys.sort();
-    for (index, key) in keys.iter().enumerate() {
+    let mut body: Vec<_> = record.iter().map(|(key, value)| {
+        let sent = mapped_value(value, true).filter(|_| valid_body_key(key)).ok_or_else(invalid)?;
+        Ok((key.to_owned(), sent))
+    }).collect::<Result<_, Refusal>>()?;
+    body.sort_by(|(left, _), (right, _)| left.cmp(right));
+    for (index, (key, _)) in body.iter().enumerate() {
         if method == "GET" && key.contains('.') {
             return Err(refuse("call.body-path-on-get", format!(
                 "Action {name} sends body key {key} with a path. Nested body keys belong on POST."
             )));
         }
-        for other in keys.iter().skip(index + 1) {
+        for (other, _) in &body[index + 1..] {
             if other.starts_with(&format!("{key}.")) {
                 return Err(refuse("call.body-overlap", format!(
                     "Action {name} has body keys {key} and {other}, which overlap. Use one path or the other."
@@ -342,17 +349,10 @@ fn body_map(name: &str, method: &str, value: Option<&Value>, inputs: &[&str]) ->
             }
         }
     }
-    let mut body = Vec::new();
-    for key in keys {
-        let sent = &record[key];
-        let Some(input) = sent.as_str() else {
-            body.push((key.clone(), BodyValue::Constant(constant(sent).unwrap_or(Value::Null))));
-            continue;
-        };
-        if !inputs.contains(&input) {
+    for (key, sent) in &body {
+        if let Some(input) = unbound_input(sent, inputs) {
             return Err(refuse("call.body-unbound", format!("Action {name} sends body key {key} from {input}, which is not one of its input bindings.")));
         }
-        body.push((key.clone(), BodyValue::Input(input.to_owned())));
     }
     Ok(body)
 }
@@ -378,22 +378,11 @@ fn headers_map(name: &str, value: Option<&Value>, inputs: &[&str]) -> Result<Vec
                 "Action {name} sets header {key}, which is not allowed. Only Idempotency-Key is allowed."
             )));
         }
-        let sent = &record[key];
-        if !(sent.is_string() || constant(sent).is_some()) {
-            return Err(invalid());
-        }
-        let Some(input) = sent.as_str() else {
-            let value = constant(sent).unwrap_or(Value::Null);
-            if !value.is_string() && !value.is_number() && !value.is_boolean() {
-                return Err(invalid());
-            }
-            headers.push((key.clone(), BodyValue::Constant(value)));
-            continue;
-        };
-        if !inputs.contains(&input) {
+        let sent = mapped_value(&record[key], false).ok_or_else(invalid)?;
+        if let Some(input) = unbound_input(&sent, inputs) {
             return Err(refuse("call.header-unbound", format!("Action {name} sends header {key} from {input}, which is not one of its input bindings.")));
         }
-        headers.push((key.clone(), BodyValue::Input(input.to_owned())));
+        headers.push((key.clone(), sent));
     }
     Ok(headers)
 }
