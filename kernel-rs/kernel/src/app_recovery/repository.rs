@@ -576,7 +576,7 @@ pub(crate) fn invalidate_ftps_tickets(path: &Path) -> Result<()> {
         return Ok(());
     }
     let db = Connection::open(path)?;
-    if table_exists(&db, "__konae_ftps_credentials")? {
+    if crate::table_exists(&db, "__konae_ftps_credentials")? {
         db.execute_batch(
             "PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
              BEGIN IMMEDIATE;
@@ -591,25 +591,13 @@ pub(crate) fn invalidate_ftps_tickets(path: &Path) -> Result<()> {
 fn invalidate_sessions_and_links(path: &Path) -> Result<()> {
     let db = Connection::open(path)?;
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
-    for table in ["app_sessions", "account_challenges", "entry_links"] {
-        if table_exists(&db, table)? {
-            db.execute(&format!("DELETE FROM \"{table}\""), [])?;
-        }
-    }
+    crate::app_data::clear_existing_tables(&db, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
     let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     ensure!(
         integrity == "ok",
         "App identity snapshot failed SQLite integrity_check."
     );
     Ok(())
-}
-
-fn table_exists(db: &Connection, table: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE lower(type)='table' AND lower(name)=lower(?1))",
-        [table],
-        |row| row.get(0),
-    )?)
 }
 
 async fn capture_files(
@@ -815,7 +803,7 @@ fn validate_identity(identity: &Path, files_dir: &Path, required: bool) -> Resul
         integrity == "ok",
         "Restored app identity failed SQLite integrity_check."
     );
-    let users = table_exists(&db, "app_users")?;
+    let users = crate::table_exists(&db, "app_users")?;
     ensure!(
         !required || users,
         "Auth is enabled but app identity has no accounts table."
