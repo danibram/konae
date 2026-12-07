@@ -755,15 +755,11 @@ fn published_app_uses_module(root: &std::path::Path, settings: &Settings, deploy
         "http" => uses_http(root, id),
         "calls" => uses_calls(root, id),
         "search" => deployment.map(|app| app.actions.as_str()).or_else(|| settings.released.as_ref().map(|release| release.actions.as_str())).is_some_and(crate::app_data::search::used),
-        "mcp" => released_action_use(root, id, |action| action["mcp"].is_object()),
+        "mcp" => released_action_use(root, id, |action| action["mcp"].is_object(), true),
         "documents" => uses_documents(root, id),
         "file-intake" => released_manifest.is_some_and(|manifest| manifest.get("fileIntake").is_some()),
         _ => false,
     }
-}
-
-fn released_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
-    released_action_use_with_missing_source(root, id, predicate, true)
 }
 
 fn action_source_uses(source: &[u8], predicate: impl Fn(&Value) -> bool) -> bool {
@@ -771,57 +767,69 @@ fn action_source_uses(source: &[u8], predicate: impl Fn(&Value) -> bool) -> bool
 }
 
 fn try_action_source_use(source: &[u8], predicate: impl Fn(&Value) -> bool) -> Option<bool> {
-    let decoded: Value = serde_json::from_slice(source).ok()?;
-    Some(decoded["actions"].as_object()?.values().any(predicate))
+    Some(action_program(source)?.values().any(predicate))
 }
 
-fn released_action_use_with_missing_source(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool) -> bool {
-    match std::fs::read(crate::layout::record(root, id)) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok()
-            .and_then(|installed| installed["actions"].as_str().map(|actions| action_source_uses(actions.as_bytes(), predicate)))
-            .unwrap_or(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-            source_action_use(root, id, predicate, missing_source),
+fn action_program(source: &[u8]) -> Option<Map<String, Value>> {
+    let Value::Object(mut program) = serde_json::from_slice(source).ok()? else { return None; };
+    let Value::Object(actions) = program.remove("actions")? else { return None; };
+    Some(actions)
+}
+
+fn released_action_use(
+    root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool,
+) -> bool {
+    match released_action_program(root, id) {
+        Ok(Some(actions)) => actions.values().any(predicate),
+        Ok(None) => source_action_use(root, id, predicate, missing_source),
         Err(_) => true,
     }
 }
 
+fn released_action_program(root: &std::path::Path, id: &str) -> Result<Option<Map<String, Value>>> {
+    let Some(bytes) = crate::optional_file(std::fs::read(crate::layout::record(root, id)))? else {
+        return Ok(None);
+    };
+    let installed: Value = serde_json::from_slice(&bytes)?;
+    let source = installed["actions"].as_str().context("Missing published actions")?;
+    action_program(source.as_bytes()).map(Some).context("Invalid published action program")
+}
+
 pub fn uses_http(root: &std::path::Path, id: &str) -> bool {
-    released_action_use_or_false_when_source_is_missing(root, id, |action| action["http"].is_object())
+    released_action_use(root, id, |action| action["http"].is_object(), false)
 }
 
 pub fn uses_calls(root: &std::path::Path, id: &str) -> bool {
-    released_action_use_or_false_when_source_is_missing(root, id, |action| action["kind"] == "call")
+    released_action_use(root, id, |action| action["kind"] == "call", false)
 }
 
 pub fn folder_uses_actions(root: &std::path::Path, id: &str) -> bool {
     let sources = crate::layout::sources(root, id);
-    let actions = match std::fs::read(sources.join("actions.json")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"{\"version\":1,\"actions\":{}}".to_vec(),
+    let actions = match crate::optional_file(std::fs::read(sources.join("actions.json"))) {
+        Ok(actions) => actions,
         Err(_) => return true,
     };
-    let schema = match std::fs::read(sources.join("schema.sql")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+    let schema = match crate::optional_file(std::fs::read(sources.join("schema.sql"))) {
+        Ok(schema) => schema,
         Err(_) => return true,
     };
-    if crate::action_shape::read(std::str::from_utf8(&actions).unwrap_or("")).is_err() { return true; }
-    named_sources_use_actions([("actions.json", actions.as_slice()), ("schema.sql", schema.as_slice())])
+    released_actions_used(root, id, actions.as_deref().unwrap_or(br#"{"version":1,"actions":{}}"#),
+        schema.as_deref().unwrap_or_default(), true)
+}
+
+fn released_actions_used(root: &std::path::Path, id: &str, actions: &[u8], schema: &[u8], check_database: bool) -> bool {
+    crate::action_shape::read(std::str::from_utf8(actions).unwrap_or("")).is_err()
+        || sources_use_actions([actions]) || creates_schema_object(schema)
         || walk(&crate::layout::dist(root, id), &|bytes| contains(bytes, b"miniapp.actions"))
-        || database_has_tables(&crate::layout::database(root, id))
+        || (check_database && database_has_tables(&crate::layout::database(root, id)))
 }
 
 pub fn folder_uses_http(root: &std::path::Path, id: &str) -> bool {
-    folder_action_use(root, id, |action| action["http"].is_object())
+    source_action_use(root, id, |action| action["http"].is_object(), false)
 }
 
 pub fn folder_uses_calls(root: &std::path::Path, id: &str) -> bool {
-    folder_action_use(root, id, |action| action["kind"] == "call")
-}
-
-fn folder_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
-    source_action_use(root, id, predicate, false)
+    source_action_use(root, id, |action| action["kind"] == "call", false)
 }
 
 fn source_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool) -> bool {
@@ -833,16 +841,9 @@ fn source_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value
     }
 }
 
-fn released_action_use_or_false_when_source_is_missing(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
-    released_action_use_with_missing_source(root, id, predicate, false)
-}
-
 fn released_action_name(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> Option<String> {
-    let bytes = std::fs::read(crate::layout::record(root, id)).ok()?;
-    let installed = serde_json::from_slice::<Value>(&bytes).ok()?;
-    let actions = installed.get("actions")?.as_str()?;
-    let program = serde_json::from_str::<Value>(actions).ok()?;
-    program["actions"].as_object()?.iter().find_map(|(name, action)| predicate(action).then(|| name.clone()))
+    released_action_program(root, id).ok().flatten()?.into_iter()
+        .find_map(|(name, action)| predicate(&action).then_some(name))
 }
 
 pub fn uses_actions(root: &std::path::Path, id: &str) -> bool {
@@ -856,22 +857,19 @@ pub fn uses_actions(root: &std::path::Path, id: &str) -> bool {
                     .and_then(|settings| settings.pointer("/released/schemaSql").and_then(Value::as_str).map(str::to_owned))
             }).flatten();
             let schema_snapshot = record_schema.or(settings_schema.as_deref());
-            let schema = schema_snapshot.unwrap_or("");
-            if crate::action_shape::read(actions).is_err() { return true; }
-            if named_sources_use_actions([("actions.json", actions.as_bytes()), ("schema.sql", schema.as_bytes())]) { return true; }
-            if walk(&crate::layout::dist(root, id), &|bytes| contains(bytes, b"miniapp.actions")) { return true; }
-            return schema_snapshot.is_none() && database_has_tables(&crate::layout::database(root, id));
+            return released_actions_used(root, id, actions.as_bytes(),
+                schema_snapshot.unwrap_or("").as_bytes(), schema_snapshot.is_none());
         }
         return true;
     }
     let sources = crate::layout::sources(root, id);
     let actions = std::fs::read(sources.join("actions.json")).unwrap_or_default();
     let schema = std::fs::read(sources.join("schema.sql")).unwrap_or_default();
-    named_sources_use_actions([("actions.json", actions.as_slice()), ("schema.sql", schema.as_slice())])
+    sources_use_actions([actions.as_slice()]) || creates_schema_object(&schema)
 }
 
 pub fn uses_documents(root: &std::path::Path, id: &str) -> bool {
-    released_action_use_or_false_when_source_is_missing(root, id, |action| action["issue"].is_object())
+    released_action_use(root, id, |action| action["issue"].is_object(), false)
 }
 
 fn database_has_tables(path: &std::path::Path) -> bool {
