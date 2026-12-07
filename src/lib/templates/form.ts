@@ -1,4 +1,7 @@
-import { templateHelpers, templateStyles } from "./shared";
+import {
+  staffAction, staffSchema, staffSession,
+  templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus,
+} from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS messages (
@@ -9,10 +12,7 @@ const schema = `CREATE TABLE IF NOT EXISTS messages (
   received_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS admins (
-  user_id TEXT PRIMARY KEY
-);
-`;
+${staffSchema}`;
 
 const actions = {
   version: 1,
@@ -39,46 +39,32 @@ const actions = {
       statement: "SELECT id, name, email, body, received_at FROM messages WHERE EXISTS (SELECT 1 FROM admins WHERE user_id = ?1) ORDER BY id DESC LIMIT 100",
       bindings: [{ source: "actor", field: "id" }],
     },
-    "admins.me": {
-      kind: "query",
-      access: "authenticated",
-      statement: "SELECT count(*) AS admin FROM admins WHERE user_id = ?1",
-      bindings: [{ source: "actor", field: "id" }],
-    },
+    "admins.me": staffAction,
   },
 };
 
-const html = `
-<title>Write to us</title>
-<main class="ui-page" data-purpose="A public form. Anyone can send a message; the owner gets an email and reads them here.">
-  <header class="ui-page-header">
-    <div>
-      <p class="ui-eyebrow">Get in touch</p>
-      <h1 class="ui-title">Write to us</h1>
-    </div>
-    <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm">Staff sign in</button></div>
-  </header>
-
-  <form id="message-form" class="ui-card ui-form">
+const html = templatePage({
+  title: "Write to us",
+  purpose: "A public form. Anyone can send a message; the owner gets an email and reads them here.",
+  eyebrow: "Get in touch",
+  signInLabel: "Staff sign in",
+  showSignIn: true,
+}, `  <form id="message-form" class="ui-card ui-form">
     <label class="ui-field">Your name<input class="ui-input" id="name" maxlength="120" autocomplete="name" required></label>
     <label class="ui-field">Your email<input class="ui-input" id="email" type="email" maxlength="254" autocomplete="email" required></label>
     <label class="ui-field">Message<textarea class="ui-textarea" id="message" maxlength="4000" required></textarea></label>
     <button class="ui-button ui-button-primary" type="submit">Send</button>
   </form>
-  <p id="status" class="ui-status" role="status" aria-live="polite"></p>
+  ${templateStatus}
 
   <section id="inbox" hidden>
     <div class="ui-section-head"><span>Messages</span><span>Only the accounts in admins see these</span></div>
     <div id="messages" class="ui-list"></div>
-  </section>
-</main>`;
+  </section>`);
 
 const script = `${templateHelpers}
 async function start() {
-  const session = await miniapp.auth.session();
-  $('#identity').textContent = session.role === 'anonymous' ? '' : session.name;
-  $('#sign-in').hidden = session.role !== 'anonymous';
-  const admin = session.role !== 'anonymous' && (await miniapp.actions.call('admins.me'))[0].admin > 0;
+${staffSession}
   $('#inbox').hidden = !admin;
   if (!admin) return;
   const messages = await miniapp.actions.call('messages.list');
@@ -87,7 +73,7 @@ async function start() {
   ).join('') : '<p class="ui-list-empty">No messages yet.</p>';
 }
 
-$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });
+${templateSignIn}
 
 $('#message-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -100,7 +86,7 @@ $('#message-form').addEventListener('submit', async (event) => {
   } catch (error) { showError(error); }
 });
 
-try { await start(); } catch (error) { showError(error); }
+${templateStart}
 `;
 
 export const formTemplate: TemplateSource = {
@@ -108,11 +94,5 @@ export const formTemplate: TemplateSource = {
   name: "Public form",
   sentence: "Anyone can send a message; the owner gets an email and reads them all here.",
   visibility: "public",
-  files: {
-    "index.html": html,
-    "styles.css": templateStyles,
-    "app.js": script,
-    "schema.sql": schema,
-    "actions.json": `${JSON.stringify(actions, null, 2)}\n`,
-  },
+  files: templateFiles(html, script, schema, actions),
 };

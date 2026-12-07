@@ -1,4 +1,4 @@
-import { templateHelpers, templateStyles } from "./shared";
+import { templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS photos (
@@ -50,27 +50,20 @@ const actions = {
   },
 };
 
-const html = `
-<title>Pictures</title>
-<main class="ui-page" data-purpose="A public gallery. Signed-in people add images; every visitor sees them.">
-  <header class="ui-page-header">
-    <div>
-      <p class="ui-eyebrow">Gallery</p>
-      <h1 class="ui-title">Pictures</h1>
-    </div>
-    <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm" hidden>Sign in to add</button></div>
-  </header>
-
-  <form id="upload-form" class="ui-card ui-form" hidden>
+const html = templatePage({
+  title: "Pictures",
+  purpose: "A public gallery. Signed-in people add images; every visitor sees them.",
+  eyebrow: "Gallery",
+  signInLabel: "Sign in to add",
+}, `  <form id="upload-form" class="ui-card ui-form" hidden>
     <label class="ui-field">Title<input class="ui-input" id="title" maxlength="120" required></label>
     <label class="ui-field">Image<input class="ui-input" id="file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" required></label>
     <button class="ui-button ui-button-primary" type="submit">Add to the gallery</button>
   </form>
-  <p id="status" class="ui-status" role="status" aria-live="polite"></p>
+  ${templateStatus}
 
   <div class="ui-section-head"><span>Images</span><span id="count"></span></div>
-  <div id="photos" class="ui-tiles"></div>
-</main>`;
+  <div id="photos" class="ui-tiles"></div>`);
 
 const script = `${templateHelpers}
 let mine = new Set();
@@ -96,7 +89,7 @@ async function start() {
   await load();
 }
 
-$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });
+${templateSignIn}
 
 $('#upload-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -125,7 +118,7 @@ $('#photos').addEventListener('click', async (event) => {
   } catch (error) { showError(error); }
 });
 
-try { await start(); } catch (error) { showError(error); }
+${templateStart}
 `;
 
 export const galleryTemplate: TemplateSource = {
@@ -133,11 +126,5 @@ export const galleryTemplate: TemplateSource = {
   name: "File gallery",
   sentence: "Signed-in people add images and every visitor sees them.",
   visibility: "public",
-  files: {
-    "index.html": html,
-    "styles.css": templateStyles,
-    "app.js": script,
-    "schema.sql": schema,
-    "actions.json": `${JSON.stringify(actions, null, 2)}\n`,
-  },
+  files: templateFiles(html, script, schema, actions),
 };

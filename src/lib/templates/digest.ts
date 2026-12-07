@@ -1,4 +1,4 @@
-import { templateHelpers, templateStyles } from "./shared";
+import { templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS entries (
@@ -45,19 +45,12 @@ const actions = {
   },
 };
 
-const html = `
-<title>What happened</title>
-<main class="ui-page" data-purpose="A daily log. Each member writes entries; every morning at 07:00 UTC each member who wrote gets one email listing their entries.">
-  <header class="ui-page-header">
-    <div>
-      <p class="ui-eyebrow">Daily log</p>
-      <h1 class="ui-title">What happened</h1>
-    </div>
-    <div class="ui-identity"><span id="identity"></span><button id="sign-in" class="ui-button ui-button-sm" hidden>Sign in</button></div>
-  </header>
-
-  <p class="ui-lede">Every morning at 07:00 UTC the app emails each member the entries they wrote the day before. Nobody presses a button for it.</p>
-  <p id="status" class="ui-status" role="status" aria-live="polite"></p>
+const html = templatePage({
+  title: "What happened",
+  purpose: "A daily log. Each member writes entries; every morning at 07:00 UTC each member who wrote gets one email listing their entries.",
+  eyebrow: "Daily log",
+}, `  <p class="ui-lede">Every morning at 07:00 UTC the app emails each member the entries they wrote the day before. Nobody presses a button for it.</p>
+  ${templateStatus}
 
   <section id="log" hidden>
     <form id="entry-form" class="ui-card ui-form">
@@ -66,8 +59,7 @@ const html = `
     </form>
     <div class="ui-section-head"><span>Your entries</span></div>
     <div id="entries" class="ui-list"></div>
-  </section>
-</main>`;
+  </section>`);
 
 const script = `${templateHelpers}
 async function load() {
@@ -87,7 +79,7 @@ async function start() {
   if (signedIn) await load();
 }
 
-$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });
+${templateSignIn}
 
 $('#entry-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -101,7 +93,7 @@ $('#entry-form').addEventListener('submit', async (event) => {
   } catch (error) { showError(error); }
 });
 
-try { await start(); } catch (error) { showError(error); }
+${templateStart}
 `;
 
 export const digestTemplate: TemplateSource = {
@@ -109,11 +101,5 @@ export const digestTemplate: TemplateSource = {
   name: "Nightly digest",
   sentence: "Members write entries; each morning every member gets an email listing what they wrote the day before.",
   visibility: "private",
-  files: {
-    "index.html": html,
-    "styles.css": templateStyles,
-    "app.js": script,
-    "schema.sql": schema,
-    "actions.json": `${JSON.stringify(actions, null, 2)}\n`,
-  },
+  files: templateFiles(html, script, schema, actions),
 };
