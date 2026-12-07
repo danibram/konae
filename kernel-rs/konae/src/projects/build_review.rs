@@ -83,14 +83,7 @@ fn configured_domain(state: &kernel::AppState) -> Result<String> {
     ensure!(
         domain.len() < 220
             && domain.contains('.')
-            && domain
-                .split('.')
-                .all(|label| (1..=63).contains(&label.len())
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
+            && domain.split('.').all(kernel::routing::is_dns_label),
         "Invalid review domain."
     );
     ensure!(

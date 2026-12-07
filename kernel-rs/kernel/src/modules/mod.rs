@@ -175,15 +175,21 @@ pub fn auth_enabled_defaults() -> BTreeMap<String, Value> {
 pub fn initial_for_release(initial: Option<&BTreeMap<String, Value>>, uses_files: bool, uses_auth: bool, uses_http: bool, uses_calls: bool) -> BTreeMap<String, Value> {
     let mut modules = initial.cloned().unwrap_or_else(defaults);
     complete(&mut modules);
-    if initial.is_none_or(|state| !state.contains_key("files")) && uses_files {
-        modules.get_mut("files").expect("files is switchable")["on"] = json!(true);
-    }
-    if initial.is_none_or(|state| !state.contains_key("auth")) && (uses_auth || uses_files) {
-        modules.get_mut("auth").expect("auth is switchable")["on"] = json!(true);
-    }
-    if initial.is_none_or(|state| !state.contains_key("http")) && uses_http { modules.get_mut("http").expect("http is switchable")["on"] = json!(true); }
-    if initial.is_none_or(|state| !state.contains_key("calls")) && uses_calls { modules.get_mut("calls").expect("calls is switchable")["on"] = json!(true); }
+    enable_inferred_modules(&mut modules, initial, [
+        ("files", uses_files), ("auth", uses_auth || uses_files), ("http", uses_http), ("calls", uses_calls),
+    ]);
     modules
+}
+
+pub(crate) fn enable_inferred_modules(
+    modules: &mut BTreeMap<String, Value>, initial: Option<&BTreeMap<String, Value>>,
+    used: impl IntoIterator<Item = (&'static str, bool)>,
+) {
+    for (name, enabled) in used {
+        if enabled && initial.is_none_or(|state| !state.contains_key(name)) {
+            modules.get_mut(name).expect("inferred module is switchable")["on"] = Value::Bool(true);
+        }
+    }
 }
 
 pub fn artifact_uses_files<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> bool {
@@ -191,7 +197,7 @@ pub fn artifact_uses_files<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> boo
 }
 
 pub fn sources_use_actions<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> bool {
-    files.into_iter().any(|bytes| contains(bytes, b"miniapp.actions") || serde_json::from_slice::<Value>(bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| !actions.is_empty())).unwrap_or(false))
+    files.into_iter().any(|bytes| contains(bytes, b"miniapp.actions") || try_action_source_use(bytes, |_| true).unwrap_or(false))
 }
 
 pub fn named_sources_use_actions<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
@@ -203,21 +209,23 @@ pub fn named_sources_use_actions<'a>(files: impl IntoIterator<Item = (&'a str, &
 }
 
 pub fn sources_use_http<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
-    files.into_iter().filter(|(name, _)| *name == "actions.json").any(|(_, bytes)| {
-        serde_json::from_slice::<Value>(bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(|action| action["http"].is_object()))).unwrap_or(false)
-    })
+    named_action_use(files, |action| action["http"].is_object())
 }
 
 pub fn sources_use_calls<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
-    files.into_iter().filter(|(name, _)| *name == "actions.json").any(|(_, bytes)| {
-        serde_json::from_slice::<Value>(bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(|action| action["kind"] == "call"))).unwrap_or(false)
-    })
+    named_action_use(files, |action| action["kind"] == "call")
 }
 
 pub fn sources_use_documents<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
-    files.into_iter().filter(|(name, _)| *name == "actions.json").any(|(_, bytes)| {
-        serde_json::from_slice::<Value>(bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(|action| !action["issue"].is_null()))).unwrap_or(false)
-    })
+    named_action_use(files, |action| !action["issue"].is_null())
+}
+
+fn named_action_use<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>, predicate: impl Fn(&Value) -> bool) -> bool {
+    files.into_iter().any(|(name, bytes)| name == "actions.json" && try_action_source_use(bytes, &predicate).unwrap_or(false))
+}
+
+pub(crate) fn action_source_uses_mcp(source: &[u8]) -> bool {
+    try_action_source_use(source, |action| !action["mcp"].is_null()).unwrap_or(false)
 }
 
 fn creates_schema_object(bytes: &[u8]) -> bool {
@@ -386,9 +394,7 @@ pub fn check_in_use_action(module: &str, action: &str) -> std::result::Result<()
 }
 
 pub fn release_use_order() -> Vec<String> {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("../module-cases.json")).expect("module cases are valid JSON");
-    cases.into_iter().find(|case| case["rule"] == "release-order").and_then(|case| case["order"].as_array().cloned())
-        .unwrap_or_default().into_iter().filter_map(|module| module.as_str().map(str::to_owned)).collect()
+    serde_json::from_str(include_str!("../module-release-order.json")).expect("module release order is valid JSON")
 }
 
 pub fn check_private_auth(on: bool) -> std::result::Result<(), crate::refusal::Refusal> {
@@ -764,9 +770,12 @@ fn released_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Val
 }
 
 fn action_source_uses(source: &[u8], predicate: impl Fn(&Value) -> bool) -> bool {
-    serde_json::from_slice::<Value>(source).ok()
-        .and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(predicate)))
-        .unwrap_or(true)
+    try_action_source_use(source, predicate).unwrap_or(true)
+}
+
+fn try_action_source_use(source: &[u8], predicate: impl Fn(&Value) -> bool) -> Option<bool> {
+    let decoded: Value = serde_json::from_slice(source).ok()?;
+    Some(decoded["actions"].as_object()?.values().any(predicate))
 }
 
 fn released_action_use_with_missing_source(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool) -> bool {

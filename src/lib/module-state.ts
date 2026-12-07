@@ -1,10 +1,10 @@
 import { isRelativePath } from "./relative-path";
 import registry from "../../kernel-rs/kernel/src/modules.json";
-import moduleCases from "../../kernel-rs/kernel/src/module-cases.json";
+import moduleCheckOrder from "../../kernel-rs/kernel/src/module-release-order.json";
 
 export type ModuleRefusal = { code: string; message: string };
 
-export const moduleCheckOrder = (moduleCases as Array<{ rule: string; order?: string[] }>).find((item) => item.rule === "release-order")?.order ?? [];
+export { moduleCheckOrder };
 
 type ModuleCase = {
   rule: string;
