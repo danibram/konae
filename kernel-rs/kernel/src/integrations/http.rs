@@ -522,71 +522,12 @@ pub async fn get_route(
     AxumPath(relative): AxumPath<String>,
     request: Request,
 ) -> Response {
-    let headers = request.headers().clone();
-    let path = request.uri().path().to_owned();
-    let matched = deployment_for(&state, &headers)
-        .await
-        .map(|deployment| route_table(&deployment).find("GET", &path).is_some())
-        .unwrap_or(false);
-    let mut response = get_route_inner(state, relative, request).await;
-    if matched {
-        crate::functions::trace::attach_request_response(&headers, &mut response);
-    }
-    response
-}
-
-async fn get_route_inner(state: AppState, relative: String, request: Request) -> Response {
-    let path = request.uri().path().to_owned();
     if let Some(deployment) = deployment_for(&state, request.headers()).await {
         let table = route_table(&deployment);
-        if let Some((name, http)) = table.find("GET", &path) {
-            if let Err(refused) = crate::modules::require_on(&deployment.modules, "http") {
-                return crate::refusal_error(&refused);
-            }
-            if request.method() == axum::http::Method::HEAD {
-                let mut response = error(
-                    StatusCode::METHOD_NOT_ALLOWED,
-                    "A route does not answer HEAD. Send GET.",
-                );
-                response
-                    .headers_mut()
-                    .insert(header::ALLOW, HeaderValue::from_static("GET"));
-                return response;
-            }
-            let raw_query = request.uri().query().unwrap_or("");
-            let input = match query_input(&table.program, name, raw_query) {
-                Ok(input) => input,
-                Err(message) => return refusal(StatusCode::BAD_REQUEST, &message),
-            };
-            let client = state.guards.client_ip(crate::request_peer(&request), request.headers());
-            let mut response = run_route(
-                &state,
-                &deployment,
-                &table,
-                name,
-                http,
-                request.headers(),
-                client,
-                input,
-                raw_query,
-                b"",
-            )
-            .await;
-            if route_callers(http, is_private(&deployment)).is_none() {
-                response.headers_mut().insert(
-                    header::ACCESS_CONTROL_ALLOW_ORIGIN,
-                    HeaderValue::from_static("*"),
-                );
-            }
-            return response;
+        if let Some(route) = table.find("GET", request.uri().path()) {
+            return serve_action_route(&state, &deployment, &table, route, request).await;
         }
-        return crate::serve_key_with_routes(
-            state,
-            request.headers().clone(),
-            relative,
-            true,
-        )
-        .await;
+        return crate::serve_key_with_routes(state, request.headers().clone(), relative, true).await;
     }
     serve_artifact(State(state), AxumPath(relative), request.headers().clone()).await
 }
@@ -822,24 +763,49 @@ pub async fn post_route(State(state): State<AppState>, request: Request) -> Resp
         return not_allowed("GET, HEAD");
     };
     let table = route_table(&deployment);
-    let Some((name, http)) = table.find("POST", &path) else {
+    let Some(route) = table.find("POST", &path) else {
         return not_allowed(table.allowed(&path));
     };
+    serve_action_route(&state, &deployment, &table, route, request).await
+}
+
+async fn serve_action_route(
+    state: &AppState,
+    deployment: &Deployment,
+    table: &RouteTable,
+    (name, http): &(String, HttpBinding),
+    request: Request,
+) -> Response {
     let headers = request.headers().clone();
     let mut response = async {
         if let Err(refused) = crate::modules::require_on(&deployment.modules, "http") {
             return crate::refusal_error(&refused);
         }
-        let client = state.guards.client_ip(crate::request_peer(&request), &headers);
+        let is_get = http.method == "GET";
+        if is_get && request.method() == axum::http::Method::HEAD {
+            let mut response = error(StatusCode::METHOD_NOT_ALLOWED, "A route does not answer HEAD. Send GET.");
+            response.headers_mut().insert(header::ALLOW, HeaderValue::from_static("GET"));
+            return response;
+        }
         let raw_query = request.uri().query().unwrap_or("").to_owned();
-        let body = match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
-            Ok(body) => body,
-            Err(_) => return post_body_too_large(),
+        let input = match route_query(table, name, is_get, &raw_query) {
+            Ok(input) => input,
+            Err(response) => return response,
         };
-        run_route(
-            &state, &deployment, &table, name, http, &headers, client, Value::Null, &raw_query, &body,
-        )
-        .await
+        let client = state.guards.client_ip(crate::request_peer(&request), &headers);
+        let body = if is_get {
+            axum::body::Bytes::new()
+        } else {
+            match axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES).await {
+                Ok(body) => body,
+                Err(_) => return post_body_too_large(),
+            }
+        };
+        let mut response = run_route(state, deployment, table, name, http, &headers, client, input, &raw_query, &body).await;
+        if is_get && route_callers(http, is_private(deployment)).is_none() {
+            response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        }
+        response
     }.await;
     crate::functions::trace::attach_request_response(&headers, &mut response);
     response
@@ -873,18 +839,21 @@ pub async fn call_route(
     if method == "POST" && body.len() > MAX_BODY_BYTES {
         return post_body_too_large();
     }
-    let query = if method == "GET" {
-        match query_input(&table.program, name, raw_query) {
-            Ok(input) => input,
-            Err(message) => return refusal(StatusCode::BAD_REQUEST, &message),
-        }
-    } else {
-        Value::Null
+    let query = match route_query(&table, name, method == "GET", raw_query) {
+        Ok(input) => input,
+        Err(response) => return response,
     };
     run_route(
         state, deployment, &table, name, http, headers, client, query, raw_query, body,
     )
     .await
+}
+
+fn route_query(table: &RouteTable, name: &str, is_get: bool, raw_query: &str) -> Result<Value, Response> {
+    if !is_get {
+        return Ok(Value::Null);
+    }
+    query_input(&table.program, name, raw_query).map_err(|message| refusal(StatusCode::BAD_REQUEST, &message))
 }
 
 fn query_input(program: &ActionProgram, name: &str, query: &str) -> Result<Value, String> {
@@ -922,9 +891,6 @@ async fn run_route(
     raw_query: &str,
     body: &[u8],
 ) -> Response {
-    if let Err(refused) = crate::modules::require_on(&deployment.modules, "http") {
-        return crate::refusal_error(&refused);
-    }
     let mut caller = match resolve_caller(state, deployment, headers, client).await {
         Ok(caller) => caller,
         Err(response) => return response,
