@@ -13,7 +13,7 @@ import { createCapsuleWorkspace } from "./capsule-env";
 import { createCapsuleValidator, type SqlJsLoader } from "./gate";
 import { createCapsuleTools, validateCapsuleCandidate, type CapsuleToolHooks } from "./tools";
 import { createPlatformTools, type AgentPlatformBinding } from "./platform-tools";
-import { AgentSubmissionNotAdmitted, isAgentSubmissionNotAdmitted, type AgentKeyStore, type AgentSessionConfig, type CapsuleFiles, type AgentUiEvent, type ApplyGateStatus, type KonaeAgent, type AgentProposal, type ValidationResult } from "./contracts";
+import { AgentSubmissionNotAdmitted, gateStatusFor, isAgentSubmissionNotAdmitted, type AgentKeyStore, type AgentSessionConfig, type CapsuleFiles, type AgentUiEvent, type ApplyGateStatus, type KonaeAgent, type AgentProposal, type ValidationResult } from "./contracts";
 
 export const SHARED_DURABLE_ACTIVATION = false;
 
@@ -310,11 +310,7 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
   };
   const applyGateStatus = (): ApplyGateStatus => {
     const current = proposal();
-    if (!current) return { state: "empty" };
-    if (!current.validation) return { state: "unvalidated", changedFiles: current.changedFiles };
-    return current.validation.ok && current.validation.functionPreparation?.status !== "pending"
-      ? { state: "ready", changedFiles: current.changedFiles, result: current.validation }
-      : { state: "blocked", changedFiles: current.changedFiles, result: current.validation };
+    return gateStatusFor(current?.changedFiles ?? [], current?.validation ?? null);
   };
 
   return {
