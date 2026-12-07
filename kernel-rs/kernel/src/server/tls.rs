@@ -77,15 +77,18 @@ fn installation_path(root: &Path, value: &Path, service: &str) -> Result<PathBuf
 }
 
 fn ensure_private_key(path: &Path, service: &str) -> Result<()> {
+    require_private_file(path, || format!(
+        "{service} private key {} must be readable only by its owner.", path.display(),
+    ))
+}
+
+pub(crate) fn require_private_file(path: &Path, message: impl FnOnce() -> String) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
-        ensure!(
-            mode & 0o077 == 0,
-            "{service} private key {} must be readable only by its owner.",
-            path.display()
-        );
+        anyhow::ensure!(std::fs::metadata(path)?.permissions().mode() & 0o077 == 0, "{}", message());
     }
+    #[cfg(not(unix))]
+    let _ = (path, message);
     Ok(())
 }
