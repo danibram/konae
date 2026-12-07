@@ -105,9 +105,7 @@ pub fn migrate(root: &Path) -> Result<()> {
     transaction.execute_batch("CREATE TABLE __konae_installation_migration(version INTEGER PRIMARY KEY); INSERT INTO __konae_installation_migration VALUES(1)")?;
     transaction.commit()?;
     target.close().map_err(|(_, error)| error)?;
-    std::fs::File::open(&temporary)?.sync_all()?;
-    std::fs::rename(&temporary, path(root))?;
-    std::fs::File::open(root)?.sync_all()?;
+    crate::temporary::commit_synced_file(std::fs::File::open(&temporary)?, &temporary, &path(root))?;
     std::fs::remove_file(marker)?;
     Ok(())
 }

@@ -19,6 +19,13 @@ impl Drop for TemporaryDirectory {
     }
 }
 
+pub(crate) fn commit_synced_file(file: fs::File, staging: &Path, target: &Path) -> io::Result<()> {
+    file.sync_all()?;
+    drop(file);
+    fs::rename(staging, target)?;
+    fs::File::open(target.parent().expect("a staged write has a parent directory"))?.sync_all()
+}
+
 pub(crate) struct TemporaryFile(pub(crate) PathBuf);
 
 impl TemporaryFile {
