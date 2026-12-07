@@ -6,7 +6,11 @@ Describe an app in plain words, apply the change the Validation Gate lets throug
 
 You need two things.
 
-- **The editor, signed in.** It runs at `http://localhost:4173` after `bun run dev:local`, at `http://app.localhost:8080` under Docker Compose, and at `https://app.<domain>` on an installation with `KONAE_DOMAIN` set. The steps are the same on each. [Sign in to the editor](#sign-in-to-the-editor) covers the first visit.
+- **The editor, signed in.** The editor belongs to an installation, and the steps are the same on each. [Sign in to the editor](#sign-in-to-the-editor) covers the first visit.
+    - On konae.es it is `https://app.konae.es`. [Request an invitation](https://konae.app/p/invitation/) first, because a new owner account there needs its code.
+    - On your own installation started with the README's [`docker run`](../../README.md#run-it-in-docker), it is `http://localhost:8787`, and the setup key you chose creates the first owner.
+    - From a checkout, it is `http://localhost:4173` after `bun run dev:local` and `http://app.localhost:8080` under `scripts/dev-compose.sh up --build`.
+    - On another installation with `KONAE_DOMAIN` set, it is `https://app.<domain>`.
 - **A model key.** The build agent needs an API key from Anthropic, OpenAI or OpenRouter. The provider bills the key's account. Step 2 says where to get one.
 
 ## Steps
