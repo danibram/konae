@@ -559,11 +559,7 @@ pub(super) async fn accept(
     let connection = match durable.as_ref() {
         Some(durable) => {
             let connection = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let has_schema: bool = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_versions')",
-                [],
-                |row| row.get(0),
-            )?;
+            let has_schema: bool = crate::exact_table_exists(&connection, "__konae_intake_versions")?;
             if !has_schema {
                 durable.write(|tx| ensure_schema(tx)).await?;
             }

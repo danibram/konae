@@ -8,6 +8,14 @@ pub const MAX_LIKE_PATTERN_BYTES: i32 = 500;
 pub const MAX_APP_DATABASE_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_SQLITE_VALUE_BYTES: i32 = 2 * 1024 * 1024;
 
+pub fn exact_table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [name],
+        |row| row.get(0),
+    )
+}
+
 pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<()> {
     let page_size: u64 = db.query_row("PRAGMA page_size", [], |row| row.get(0))?;
     let pages = (max_bytes / page_size.max(1)).max(1);

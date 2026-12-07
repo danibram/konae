@@ -23,7 +23,7 @@ pub(crate) fn spawn_worker(state: AppState) {
                 let path = crate::layout::database(&root, &app);
                 if path.is_file() {
                     let connection = crate::app_recovery::open_read_write(&path)?;
-                    if connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get::<_, bool>(0))? {
+                    if crate::exact_table_exists(&connection, "__konae_intake_jobs")? {
                         connection.execute("UPDATE __konae_intake_jobs SET state='pending',leased_until=NULL,next_attempt_at=?1 WHERE action<>'' AND state IN ('leased','pending')", [crate::now_ms() as i64])?;
                     }
                 }
@@ -230,11 +230,7 @@ async fn write_jobs<T: Send + 'static>(
 }
 
 fn has_function_jobs(connection: &Connection) -> rusqlite::Result<bool> {
-    connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_function_jobs')",
-        [],
-        |row| row.get(0),
-    )
+    crate::exact_table_exists(connection, "__konae_intake_function_jobs")
 }
 
 fn run_one_blocking(state: &AppState, app: &str) -> Result<bool> {
@@ -327,7 +323,7 @@ async fn defer_retry(state: &AppState, app: &str) {
 }
 
 pub(crate) fn check_pending(connection: &Connection) -> Result<()> {
-    let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get(0))?;
+    let exists: bool = crate::exact_table_exists(connection, "__konae_intake_jobs")?;
     if !exists {
         return Ok(());
     }
@@ -353,7 +349,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
         return Ok(());
     }
     let connection = crate::app_recovery::open_read_write(&path)?;
-    let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get(0))?;
+    let exists: bool = crate::exact_table_exists(&connection, "__konae_intake_jobs")?;
     if exists {
         let active: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM __konae_intake_jobs WHERE state='leased' AND (action='' OR leased_until>?1))", [crate::now_ms() as i64], |row| row.get(0))?;
         anyhow::ensure!(
@@ -366,7 +362,7 @@ pub(crate) fn prepare_transfer(state: &AppState, app: &str) -> Result<()> {
 
 pub(crate) fn pause_export(path: &std::path::Path) -> Result<()> {
     let mut connection = crate::app_recovery::open_read_write(path)?;
-    let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='__konae_intake_jobs')", [], |row| row.get(0))?;
+    let exists: bool = crate::exact_table_exists(&connection, "__konae_intake_jobs")?;
     if exists {
         let transaction = connection.transaction()?;
         if has_function_jobs(&transaction)? {

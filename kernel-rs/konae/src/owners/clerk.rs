@@ -403,11 +403,7 @@ pub fn operator_command() -> Result<bool> {
 fn revoke_delegations(db: &mut Connection, owner: &str) -> Result<()> {
     let tx = db.transaction()?;
     if crate::table_exists(&tx, "credentials")? { tx.execute("DELETE FROM credentials WHERE owner=?1", [owner])?; }
-    let has_codes: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='oauth_codes')",
-        [],
-        |row| row.get(0),
-    )?;
+    let has_codes: bool = kernel::exact_table_exists(&tx, "oauth_codes")?;
     if has_codes {
         tx.execute(
             "DELETE FROM oauth_codes WHERE json_extract(body,'$.owner')=?1",

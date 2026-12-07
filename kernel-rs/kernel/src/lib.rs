@@ -77,7 +77,7 @@ pub(crate) use actions::{
 pub(crate) use actions::COLUMNS_CONVERTED;
 pub use app_data::{
     DENIED_FUNCTIONS, MAX_APP_DATABASE_BYTES, MAX_LIKE_PATTERN_BYTES, arm_deadline,
-    denied_function, initialize_database, limit_database_size, replace_database_file,
+    exact_table_exists, denied_function, initialize_database, limit_database_size, replace_database_file,
     restrict_database, use_wal,
 };
 pub(crate) use app_data::database::restrict_function_database;

@@ -171,11 +171,7 @@ fn store_counts(root: &Path) -> Result<(i64, i64)> {
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let snapshot = connection.unchecked_transaction()?;
     let count = |table: &str| -> rusqlite::Result<i64> {
-        let exists: bool = snapshot.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-            [table],
-            |row| row.get(0),
-        )?;
+        let exists: bool = kernel::exact_table_exists(&snapshot, table)?;
         if !exists {
             return Ok(0);
         }

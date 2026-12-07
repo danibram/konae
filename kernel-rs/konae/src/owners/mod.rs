@@ -213,11 +213,7 @@ fn finish_suspension(root: &Path, entry: super::recovery::Entry) -> Result<()> {
         if crate::table_exists(&transaction, "credentials")? {
             transaction.execute("DELETE FROM credentials WHERE owner = ?1", [&id])?;
         }
-        let has_codes: bool = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'oauth_codes')",
-            [],
-            |row| row.get(0),
-        )?;
+        let has_codes: bool = kernel::exact_table_exists(&transaction, "oauth_codes")?;
         if has_codes {
             transaction.execute("DELETE FROM oauth_codes WHERE json_extract(body, '$.owner') = ?1", [&id])?;
         }

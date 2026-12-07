@@ -310,7 +310,7 @@ async fn delete_project(state: &Konae, owner: &Owner, id: &str, expected_name: &
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     super::conversations::delete_project_tx(&tx, &owner.id, id, now_ms() as i64)?;
     for (table, column) in [("plans", "project"), ("package_imports", "project")] {
-        let present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |r| r.get(0))?;
+        let present: bool = kernel::exact_table_exists(&tx, table)?;
         if present {
             tx.execute(&format!("DELETE FROM {table} WHERE {column}=?1"), [id])?;
         }
