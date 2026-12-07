@@ -132,23 +132,31 @@ impl ConnectionGuard {
     }
 }
 
+struct ProtectedRead {
+    _local: tokio::sync::OwnedRwLockReadGuard<()>,
+    app: Arc<ProtectedApp>,
+    verification: ReadVerification,
+}
+
 pub struct ProtectedConnection {
     connection: Option<Connection>,
     guard: Option<ConnectionGuard>,
-    read_fence: Option<Arc<ProtectedApp>>,
-    _local_read: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
-    protected_reader: Option<Arc<ProtectedApp>>,
+    reader: Option<ProtectedRead>,
 }
 
 impl ProtectedConnection {
     pub fn open_in_memory() -> rusqlite::Result<Self> {
-        Ok(Self {
-            connection: Some(Connection::open_in_memory()?),
-            guard: None,
-            read_fence: None,
-            _local_read: None,
-            protected_reader: None,
-        })
+        Connection::open_in_memory().map(Self::unprotected)
+    }
+
+    fn unprotected(connection: Connection) -> Self {
+        Self { connection: Some(connection), guard: None, reader: None }
+    }
+
+    fn connection_read_fence(&self) -> Option<&Arc<ProtectedApp>> {
+        self.reader.as_ref()
+            .filter(|reader| matches!(reader.verification, ReadVerification::Connection))
+            .map(|reader| &reader.app)
     }
 
     pub fn attach_protected(&mut self, path: &Path, name: &str) -> Result<()> {
@@ -221,7 +229,7 @@ impl ProtectedConnection {
         if let Some(guard) = self.guard.as_ref() {
             apps.push(&guard.app);
             apps.extend(guard.attached.iter().map(|guard| &guard.app));
-        } else if let Some(app) = self.read_fence.as_ref() {
+        } else if let Some(app) = self.connection_read_fence() {
             apps.push(app);
         }
         for app in apps {
@@ -239,7 +247,8 @@ impl ProtectedConnection {
     }
 
     pub(crate) fn read_revision(&self) -> Result<Option<(uuid::Uuid, konae_backup::database_log::ReadRevision)>> {
-        let Some(app) = &self.protected_reader else { return Ok(None); };
+        let Some(reader) = &self.reader else { return Ok(None); };
+        let app = &reader.app;
         ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
         let database = app.database.clone();
         let revision = blocking_runtime(app.runtime.clone(), async move { database.read_revision().await })?;
@@ -280,7 +289,7 @@ impl Drop for ProtectedConnection {
         if can_finish {
             if let Some(guard) = self.guard.take() {
                 guard.finish();
-            } else if let Some(app) = self.read_fence.as_ref() {
+            } else if let Some(app) = self.connection_read_fence() {
                 let result = app.verify_connection();
                 if result.is_err() {
                     app.unavailable.store(true, Ordering::Release);
@@ -698,13 +707,7 @@ fn open_database_with_fence(
     verification: ReadVerification,
 ) -> Result<ProtectedConnection> {
     if path == Path::new(":memory:") {
-        return Ok(ProtectedConnection {
-            connection: Some(Connection::open_with_flags(path, flags)?),
-            guard: None,
-            read_fence: None,
-            _local_read: None,
-            protected_reader: None,
-        });
+        return Ok(ProtectedConnection::unprotected(Connection::open_with_flags(path, flags)?));
     }
     let normalized = normalized_path(path)?;
     let app = protected_databases()
@@ -715,28 +718,24 @@ fn open_database_with_fence(
     } else {
         flags
     };
-    let mut local_read = None;
-    let read_fence = match verification {
-        ReadVerification::Connection => app.clone(),
-        ReadVerification::Response => None,
-    };
-    let mut guard = if let Some(app) = app.as_ref() {
+    let (mut guard, reader) = if let Some(app) = app {
         ensure!(
             app.is_ready(),
             "App {} has no valid S3 writer lease.",
             app.id
         );
         if flags.contains(OpenFlags::SQLITE_OPEN_READ_WRITE) {
-            Some(app.hold_writer()
-                .with_context(|| format!("Could not hold the durable writer for app {}.", app.id))?)
+            let writer = app.hold_writer()
+                .with_context(|| format!("Could not hold the durable writer for app {}.", app.id))?;
+            (Some(writer), None)
         } else {
             let database = app.database.clone();
-            local_read = Some(match database.try_local_read() {
+            let local = match database.try_local_read() {
                 Some(guard) => guard,
                 None => blocking_runtime(app.runtime.clone(), async move {
                     Ok(database.begin_local_read().await)
                 })?,
-            });
+            };
             ensure!(
                 app.is_ready(),
                 "App {} has no valid S3 writer lease.",
@@ -746,10 +745,10 @@ fn open_database_with_fence(
                 app.verify_connection()
                     .with_context(|| format!("Could not verify the durable reader for app {}.", app.id))?;
             }
-            None
+            (None, Some(ProtectedRead { _local: local, app, verification }))
         }
     } else {
-        None
+        (None, None)
     };
     let connection = match Connection::open_with_flags(path, flags) {
         Ok(connection) => connection,
@@ -758,7 +757,6 @@ fn open_database_with_fence(
             return Err(failure.into());
         }
     };
-    let protected_reader = local_read.as_ref().and(app.as_ref()).cloned();
     if let Some(guard) = guard.as_mut() {
         connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         guard.install_wal_hook(&connection, "main", guard.app.clone());
@@ -766,9 +764,7 @@ fn open_database_with_fence(
     Ok(ProtectedConnection {
         connection: Some(connection),
         guard,
-        read_fence,
-        _local_read: local_read,
-        protected_reader,
+        reader,
     })
 }
 
