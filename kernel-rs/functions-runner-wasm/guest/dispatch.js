@@ -1,6 +1,6 @@
 import { attachModuleClients } from '../../functions-guest/module-clients.cjs';
 
-export function dispatch(call, read, writeResponse, failure, resources) {
+export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse) {
   const parse = JSON.parse;
   const stringify = JSON.stringify;
   const freeze = Object.freeze;
@@ -83,7 +83,15 @@ export function dispatch(call, read, writeResponse, failure, resources) {
     if (headers.length > 128 || headerBytes > 16384) reject('response_too_large');
 
     let total = 0;
-    if (response.body) {
+    const buffered = bufferedResponse?.(response);
+    if (buffered !== undefined) {
+      if (buffered.length > responseLimit) reject('response_too_large');
+      for (let offset = 0; offset < buffered.length; offset += 64 * 1024) {
+        if (!writeResponse(buffered.subarray(offset, Math.min(offset + 64 * 1024, buffered.length)))) {
+          reject('response_too_large');
+        }
+      }
+    } else if (response.body) {
       const reader = response.body.getReader();
       let complete = false;
       try {
