@@ -283,13 +283,7 @@ fn validate_function_target(
     Ok(())
 }
 
-pub(super) fn valid_component(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
+pub(super) use crate::valid_component_id as valid_component;
 
 fn valid_id(value: &str, kind: &str) -> Result<()> {
     ensure!(

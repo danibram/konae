@@ -1,3 +1,4 @@
+import { isRelativePath } from "../lib/relative-path";
 import { decodeBase64, encodeBase64 } from "../lib/bytes";
 import type { Database, SqlJsStatic, SqlValue } from "sql.js";
 import initSqlJs from "./sqlite/sql-wasm.mjs";
@@ -17,9 +18,7 @@ import { previewSearchUnavailable } from "../kernel/search";
 
 function readFileFolder(value: unknown): string | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== "string" || value.length > 256 || (value !== "" && !value.split("/").every((segment) => {
-    return segment !== "" && segment !== "." && segment !== ".." && !/[^A-Za-z0-9._-]/.test(segment);
-  }))) {
+  if (value !== "" && (!isRelativePath(value) || value.length > 256 || /[^A-Za-z0-9._/-]/.test(value))) {
     throw new Error("A file folder must be a relative path of up to 256 ASCII letters, digits, dots, underscores, hyphens and slashes.");
   }
   return value;
