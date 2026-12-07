@@ -285,15 +285,9 @@ async fn test_command(state: &AppState, id: &str, words: &mut Arguments) -> Resu
             let root = state.data_root.clone();
             let app = id.to_owned();
             let mail = tokio::task::spawn_blocking(move || -> Result<usize> {
-                let test = crate::mail::end_pending_for_local_reset(
-                    &root.join(crate::mail::TEST_MAIL_DATABASE),
-                    &app,
-                )?;
-                let legacy = crate::mail::end_pending_for_local_reset(
-                    &root.join(crate::mail::MAIL_DATABASE),
-                    &app,
-                )?;
-                Ok(test + legacy)
+                [crate::mail::TEST_MAIL_DATABASE, crate::mail::MAIL_DATABASE].into_iter().try_fold(0, |total, name| {
+                    Ok(total + crate::mail::end_pending_for_local_reset(&root.join(name), &app)?)
+                })
             })
             .await??;
             Ok(json!({"callsRetired": calls, "mailRetired": mail}))
@@ -426,67 +420,39 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
     }
     let deployment = served(state, id).await?;
     let subcommand = words.words.first().map(String::as_str);
-    let refuses_cut_change = match name {
-        "module" | "invite" | "suspend" | "resume" | "signup-policy" | "maintenance" | "sql" => true,
-        "secret" | "api-key" => subcommand != Some("list"),
-        "test" => matches!(subcommand, Some("schedule" | "intake" | "reply" | "reset-effects")),
-        _ => false,
-    };
-    if refuses_cut_change {
-        if matches!(name, "invite" | "suspend" | "resume" | "secret" | "api-key" | "module" | "signup-policy" | "maintenance" | "sql") {
-            state.app_recovery.allow_store_change(&deployment.id, "change app state")?;
-        } else {
-            state.app_recovery.reject_cut_change(&deployment.id, "change app state")?;
-        }
+    if matches!(name, "module" | "invite" | "suspend" | "resume" | "signup-policy" | "maintenance" | "sql")
+        || (name == "api-key" && subcommand != Some("list"))
+    {
+        state.app_recovery.allow_store_change(&deployment.id, "change app state")?;
     }
     match name {
-        "users" => {
-            let mut arguments = json!({});
-            for key in ["state", "cursor"] {
-                if let Some(value) = words.option(key)? {
-                    arguments[key] = json!(value);
+        "users" | "invite" | "suspend" | "resume" => {
+            let (tool, arguments) = match name {
+                "users" => {
+                    let mut arguments = json!({});
+                    for key in ["state", "cursor"] {
+                        if let Some(value) = words.option(key)? {
+                            arguments[key] = json!(value);
+                        }
+                    }
+                    ("app_users_list", arguments)
                 }
-            }
-            invitations::run(
-                state,
-                &deployment,
-                &operator(state, id),
-                "app_users_list",
-                &arguments,
-            )
-            .await
-        }
-        "invite" => {
-            let emails = words.rest();
-            ensure!(!emails.is_empty(), "Name at least one email to invite.");
-            if let Some(queue) = state.accounts.queue.as_ref() {
-                queue.run_preflight().await;
-            }
-            let arguments = json!({"emails": emails, "idempotencyKey": Uuid::new_v4().to_string()});
-            invitations::run(
-                state,
-                &deployment,
-                &operator(state, id),
-                "app_invitations_create",
-                &arguments,
-            )
-            .await
-        }
-        "suspend" | "resume" => {
-            let user = words.required("the user's ID, as kernel users lists it")?;
-            let tool = if name == "suspend" {
-                "app_user_suspend"
-            } else {
-                "app_user_resume"
+                "invite" => {
+                    let emails = words.rest();
+                    ensure!(!emails.is_empty(), "Name at least one email to invite.");
+                    if let Some(queue) = state.accounts.queue.as_ref() {
+                        queue.run_preflight().await;
+                    }
+                    ("app_invitations_create", json!({"emails": emails, "idempotencyKey": Uuid::new_v4().to_string()}))
+                }
+                "suspend" | "resume" => {
+                    let user = words.required("the user's ID, as kernel users lists it")?;
+                    let tool = if name == "suspend" { "app_user_suspend" } else { "app_user_resume" };
+                    (tool, json!({"userId": user}))
+                }
+                _ => unreachable!(),
             };
-            invitations::run(
-                state,
-                &deployment,
-                &operator(state, id),
-                tool,
-                &json!({"userId": user}),
-            )
-            .await
+            invitations::run(state, &deployment, &operator(state, id), tool, &arguments).await
         }
         "signup-policy" => signup_policy(state, deployment, words).await,
         "modules" => {
@@ -505,16 +471,7 @@ async fn run(state: &AppState, id: &str, name: &str, words: &mut Arguments) -> R
                 words.rest().is_empty() && ["on", "off"].contains(&value.as_str()),
                 "kernel module <name> on|off"
             );
-            let result = crate::modules::set_for_app(
-                state,
-                &deployment.id,
-                &name,
-                Some(value == "on"),
-                None,
-                None,
-            )
-            .await?;
-            Ok(result)
+            crate::modules::set_for_app(state, &deployment.id, &name, Some(value == "on"), None, None).await
         }
         "maintenance" => {
             let on = match words.required("on or off")?.as_str() {
