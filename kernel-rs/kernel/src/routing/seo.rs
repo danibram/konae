@@ -1,4 +1,4 @@
-use crate::{AppState, ArtifactCache, Deployment};
+use crate::{AppState, ArtifactCache, Deployment, own_page::escape as escape_all};
 use axum::{http::{HeaderMap, HeaderValue}, response::Response};
 use sha2::Digest;
 use std::path::Path;
@@ -219,10 +219,6 @@ fn remove_head_tag(html: &mut String, element: &str, key: &str, value: &str) {
             return;
         }
     }
-}
-
-fn escape_all(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 pub fn page_canonical(base: &str, file: &str, routing: crate::artifact::Routing) -> String {

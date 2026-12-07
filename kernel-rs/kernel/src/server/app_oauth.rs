@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{AppState, Deployment, auth::AuthUser, deployment_for, error, modules};
+use super::oauth_protocol::{self, valid_redirect, valid_verifier};
+use crate::{AppState, Deployment, auth::AuthUser, deployment_for, error, modules, own_page::escape};
 
 const STORE: &str = crate::installation::database::FILE;
 const CLIENTS: &str = "mcp-app-clients.json";
@@ -267,18 +268,6 @@ fn valid_client(entry: &ClientRegistration) -> bool {
             .all(|redirect| valid_redirect(redirect))
 }
 
-fn valid_redirect(value: &str) -> bool {
-    let Ok(uri) = url::Url::parse(value) else {
-        return false;
-    };
-    uri.fragment().is_none()
-        && uri.username().is_empty()
-        && uri.password().is_none()
-        && (uri.scheme() == "https"
-            || (uri.scheme() == "http"
-                && [Some("127.0.0.1"), Some("localhost"), Some("[::1]")].contains(&uri.host_str())))
-}
-
 fn scopes(scope: &str) -> Option<Vec<String>> {
     let values = scope
         .split_ascii_whitespace()
@@ -294,15 +283,6 @@ fn scopes(scope: &str) -> Option<Vec<String>> {
     Some(values)
 }
 
-fn valid_pkce(request: &AuthorizeRequest) -> bool {
-    request.code_challenge_method == "S256"
-        && request.code_challenge.len() == 43
-        && request
-            .code_challenge
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-}
-
 fn validate_request(
     state: &AppState,
     headers: &HeaderMap,
@@ -315,7 +295,8 @@ fn validate_request(
     if request.response_type != "code"
         || request.state.is_empty()
         || request.state.len() > 500
-        || !valid_pkce(request)
+        || request.code_challenge_method != "S256"
+        || !oauth_protocol::valid_challenge(&request.code_challenge)
     {
         return Err("The authorization request must use response_type=code, state, and PKCE S256.");
     }
@@ -556,7 +537,7 @@ async fn token(
             "The code, redirect URI, resource or PKCE verifier is invalid.",
         );
     }
-    let expected = URL_SAFE_NO_PAD.encode(Sha256::digest(form.code_verifier.as_bytes()));
+    let expected = oauth_protocol::challenge(&form.code_verifier);
     let access = match random("kma_") {
         Ok(value) => value,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -757,15 +738,6 @@ fn hidden_request(request: &AuthorizeRequest) -> String {
     .collect::<String>()
 }
 
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
-}
-
 fn page(body: String) -> Response {
     let mut response = (
         StatusCode::OK,
@@ -825,21 +797,10 @@ fn consent_page(
     ))
 }
 
-fn valid_verifier(verifier: &str) -> bool {
-    (43..=128).contains(&verifier.len())
-        && verifier
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
-}
-
 fn redirect_code(request: &AuthorizeRequest, code: &str) -> Response {
-    let mut uri = url::Url::parse(&request.redirect_uri).unwrap();
-    uri.query_pairs_mut()
-        .append_pair("code", code)
-        .append_pair("state", &request.state)
-        .append_pair("iss", &request.resource);
-    let mut response =
-        (StatusCode::SEE_OTHER, [(header::LOCATION, uri.to_string())]).into_response();
+    let uri = url::Url::parse(&request.redirect_uri).unwrap();
+    let location = oauth_protocol::code_location(uri, code, &request.state, &request.resource);
+    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response();
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
