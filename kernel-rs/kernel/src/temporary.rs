@@ -3,6 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub fn private_dir_builder() -> fs::DirBuilder {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
 pub(crate) struct TemporaryDirectory(pub(crate) PathBuf);
 
 impl TemporaryDirectory {
@@ -32,6 +39,11 @@ impl TemporaryFile {
     pub(crate) fn create(path: PathBuf) -> io::Result<(Self, fs::File)> {
         let file = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
         Ok((Self(path), file))
+    }
+
+    pub(crate) async fn create_async(path: PathBuf) -> anyhow::Result<(Self, tokio::fs::File)> {
+        let (staged, file) = tokio::task::spawn_blocking(move || Self::create(path)).await??;
+        Ok((staged, tokio::fs::File::from_std(file)))
     }
 
     pub(crate) fn path(&self) -> &Path {

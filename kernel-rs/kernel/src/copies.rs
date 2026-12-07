@@ -306,11 +306,7 @@ async fn stage_copy(state: &AppState, staging: &Path, cache: &mut ManifestCache,
     }
     let previous_files: HashMap<_, _> = prior.iter().flat_map(|prior| &prior.files)
         .map(|file| (file.path.as_str(), file.sha256.as_str())).collect();
-    let mut directory = std::fs::DirBuilder::new();
-    directory.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
-    directory.create(crate::layout::apps(staging))?;
+    crate::private_dir_builder().recursive(true).create(crate::layout::apps(staging))?;
     let (created_at, indexed_files) = cut::stage(state, staging, &previous_files, source_cache).await?;
     let root = staging.to_owned();
     tokio::task::spawn_blocking(move || {

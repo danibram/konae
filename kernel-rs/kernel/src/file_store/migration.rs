@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 
 use super::{
     FileStore, LocalFolder, S3Settings, S3Store, blob_digest, describe, indexed_files,
-    read_marker, root_marker_matches, save_blob_to, stage_blob, write_marker,
+    read_marker, root_marker_matches, save_blob_to, write_marker,
 };
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -74,7 +74,7 @@ async fn migrate_files(
                 .await?
                 .with_context(|| format!("File {id} of Deployment {deployment} is in the index but not in {}. Nothing was switched.", source.kind()))?;
             let temp = scratch.join(format!(".files-migrate-{}", uuid::Uuid::new_v4()));
-            let (staged, output) = stage_blob(temp).await?;
+            let (staged, output) = crate::temporary::TemporaryFile::create_async(temp).await?;
             let (length, sha256) = save_blob_to(blob, output).await?;
             ensure!(length == size, "File {id} of Deployment {deployment} holds {length} bytes, but its index says {size}. Nothing was switched.");
             target.put(&deployment, &id, staged.path()).await?;

@@ -6,7 +6,7 @@ use std::{
         fd::AsRawFd,
         unix::{
             ffi::OsStrExt,
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            fs::{MetadataExt, OpenOptionsExt},
         },
     },
     path::{Path, PathBuf},
@@ -102,7 +102,7 @@ fn unmount(path: &Path) -> Result<()> {
 }
 
 fn private_dir(path: &Path) -> Result<()> {
-    fs::DirBuilder::new().mode(0o700).create(path)?;
+    kernel::private_dir_builder().create(path)?;
     Ok(())
 }
 

@@ -444,10 +444,7 @@ impl SourceCache {
             .parent()
             .context("The copy has no staging directory.")?;
         let cache = super::Staging(parent.join(format!("cache-{}", uuid::Uuid::new_v4())));
-        let mut options = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut options, 0o700);
-        options.create(&cache.0)?;
+        crate::private_dir_builder().create(&cache.0)?;
         let mut entries = HashMap::new();
         for (path, file) in files {
             let target = cache.0.join(&path);
