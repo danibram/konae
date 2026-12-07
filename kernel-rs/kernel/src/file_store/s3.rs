@@ -3,10 +3,10 @@ mod layout;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use layout::{FILE_ID, Layout};
-use std::{ops::Range, path::Path};
+use std::{collections::HashMap, ops::Range, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use aws_sdk_s3::Client as S3Client;
+use aws_sdk_s3::{Client as S3Client, operation::head_object::builders::HeadObjectFluentBuilder};
 
 use super::{Blob, BoxFuture, FileStore, StoredObject, Vars, env_var};
 
@@ -122,27 +122,25 @@ impl S3Store {
         }
     }
 
+    fn head_request(&self, deployment: &str, file: &str) -> HeadObjectFluentBuilder {
+        self.client.head_object().bucket(&self.settings.bucket).key(self.key(deployment, file))
+    }
+
+    fn matches_path_binding(&self, deployment: &str, file: &str, metadata: Option<&HashMap<String, String>>) -> bool {
+        self.loaded_layout().path(deployment, file).is_none() || file_id_matches(metadata, file)
+    }
+
     async fn mapped_head(
         &self,
         deployment: &str,
         file: &str,
     ) -> Result<Option<aws_sdk_s3::operation::head_object::HeadObjectOutput>> {
-        let result = self
-            .client
-            .head_object()
-            .bucket(&self.settings.bucket)
-            .key(self.key(deployment, file))
+        let result = self.head_request(deployment, file)
             .send()
             .await;
         match result {
             Ok(object) => {
-                ensure!(
-                    object
-                        .metadata()
-                        .and_then(|m| m.get(FILE_ID))
-                        .is_some_and(|id| id == file),
-                    "The object at the configured S3 path belongs to a different file."
-                );
+                ensure!(file_id_matches(object.metadata(), file), "The object at the configured S3 path belongs to a different file.");
                 Ok(Some(object))
             }
             Err(error) if not_found(&error) => Ok(None),
@@ -220,15 +218,7 @@ impl S3Store {
                 )));
             }
         };
-        if self.loaded_layout().path(deployment, file).is_some() {
-            ensure!(
-                object
-                    .metadata()
-                    .and_then(|m| m.get(FILE_ID))
-                    .is_some_and(|id| id == file),
-                "The object at the configured S3 path belongs to a different file."
-            );
-        }
+        ensure!(self.matches_path_binding(deployment, file, object.metadata()), "The object at the configured S3 path belongs to a different file.");
         let length = object
             .content_length()
             .and_then(|length| u64::try_from(length).ok())
@@ -317,6 +307,10 @@ pub fn s3_client(settings: &S3Settings) -> S3Client {
     S3Client::from_conf(config)
 }
 
+fn file_id_matches(metadata: Option<&HashMap<String, String>>, expected: &str) -> bool {
+    metadata.and_then(|metadata| metadata.get(FILE_ID)).is_some_and(|id| id == expected)
+}
+
 fn not_found<E>(error: &aws_sdk_s3::error::SdkError<E>) -> bool {
     konae_backup::s3_status(error) == Some(404)
 }
@@ -392,18 +386,11 @@ impl FileStore for S3Store {
             if self.load_layout().await.is_err() {
                 return false;
             }
-            self.client
-                .head_object()
-                .bucket(&self.settings.bucket)
-                .key(self.key(deployment, file))
+            self.head_request(deployment, file)
                 .send()
                 .await
                 .is_ok_and(|object| {
-                    (self.loaded_layout().path(deployment, file).is_none()
-                        || object
-                            .metadata()
-                            .and_then(|m| m.get(FILE_ID))
-                            .is_some_and(|id| id == file))
+                    self.matches_path_binding(deployment, file, object.metadata())
                         && self
                             .version_proof(deployment, file, object.version_id())
                             .as_deref()
@@ -509,11 +496,7 @@ impl FileStore for S3Store {
             file: &'a str,
         ) -> Result<bool> {
             self.load_layout().await?;
-            let head = match self
-                .client
-                .head_object()
-                .bucket(&self.settings.bucket)
-                .key(self.key(deployment, file))
+            let head = match self.head_request(deployment, file)
                 .send()
                 .await
             {
@@ -525,12 +508,7 @@ impl FileStore for S3Store {
                     );
                 }
             };
-            if self.loaded_layout().path(deployment, file).is_some()
-                && head
-                    .metadata()
-                    .and_then(|m| m.get(FILE_ID))
-                    .is_none_or(|id| id != file)
-            {
+            if !self.matches_path_binding(deployment, file, head.metadata()) {
                 return Ok(false);
             }
             Ok(head
