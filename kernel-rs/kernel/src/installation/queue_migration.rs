@@ -70,11 +70,8 @@ pub fn preflight(data_root: &Path, deployments: &[Deployment]) -> Result<Preflig
             calls_rows = db.query_row("SELECT count(*) FROM calls", [], |row| {
                 row.get::<_, usize>(0)
             })?;
-            let mut stmt =
-                db.prepare("SELECT DISTINCT deployment FROM calls ORDER BY deployment")?;
-            affected_apps = stmt
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            affected_apps = crate::query_rows(&db,
+                "SELECT DISTINCT deployment FROM calls ORDER BY deployment", [], |row| row.get::<_, String>(0))?;
             for app in &affected_apps {
                 let Some(deployment) = deployments.iter().find(|deployment| &deployment.id == app)
                 else {

@@ -492,9 +492,10 @@ pub(super) fn clear_stopped_reservations(root: &Path, app_id: &str) -> Result<us
 
 pub(super) fn list(root: &Path, app_id: &str) -> Result<Value> {
     let db = database(root, app_id)?;
-    let mut statement = db.prepare("SELECT id,destination,label,created_at FROM __konae_ftps_credentials WHERE app_id=?1 AND kind='device' AND revoked_at IS NULL ORDER BY created_at DESC")?;
-    let rows = statement.query_map([app_id], |row| Ok(json!({"credentialId":row.get::<_,String>(0)?,"destination":row.get::<_,String>(1)?,"label":row.get::<_,Option<String>>(2)?,"createdAt":row.get::<_,i64>(3)?})))?;
-    Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    Ok(Value::Array(crate::query_rows(&db,
+        "SELECT id,destination,label,created_at FROM __konae_ftps_credentials WHERE app_id=?1 AND kind='device' AND revoked_at IS NULL ORDER BY created_at DESC",
+        [app_id], |row| Ok(json!({"credentialId":row.get::<_,String>(0)?,"destination":row.get::<_,String>(1)?,"label":row.get::<_,Option<String>>(2)?,"createdAt":row.get::<_,i64>(3)?})),
+    )?))
 }
 
 #[cfg(test)]

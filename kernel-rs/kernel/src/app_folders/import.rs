@@ -1022,14 +1022,8 @@ fn carry_access(incoming: &Path, live: &Path) -> Result<()> {
         [],
     )?;
     if live_has_keys {
-        let live_keys = {
-            let mut statement =
-                connection.prepare("SELECT name FROM pragma_table_info('api_keys', 'live')")?;
-            let names = statement
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            names
-        };
+        let live_keys = crate::query_rows(&connection,
+            "SELECT name FROM pragma_table_info('api_keys', 'live')", [], |row| row.get::<_, String>(0))?;
         let shared = crate::http::API_KEY_COLUMNS
             .iter()
             .filter(|name| live_keys.iter().any(|live| live.eq_ignore_ascii_case(name)))

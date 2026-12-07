@@ -164,16 +164,9 @@ pub(crate) fn check_schema(db: &Connection, action: &ActionDefinition, name: &st
         "SELECT EXISTS(SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name = ?1 COLLATE NOCASE)",
         [&search.table], |row| row.get(0),
     )?;
-    let mut statement = db.prepare("SELECT name, type, pk FROM pragma_table_info(?1)")?;
-    let columns = statement
-        .query_map([&search.table], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let columns = crate::query_rows(db, "SELECT name, type, pk FROM pragma_table_info(?1)", [&search.table], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?))
+    })?;
     let primary_key = columns
         .iter()
         .filter(|(_, _, pk)| *pk != 0)
