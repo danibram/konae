@@ -36,6 +36,8 @@ The editor uploads a new app's sources without a `projectId`, then calls `projec
 
 The upload can be a full source document with `id`, `name`, `slug`, `files`, `directories`, `manifest` and `updatedAt`. `encodings` is optional. UTF-8 file contents are strings. Binary contents are base64 strings named by `encodings: { "path": "base64" }`.
 
+An app folder stores the decoded bytes under `app/`. Its optional `konae.json` field `sourceEncodings` maps paths relative to `app/` to `"base64"`. A declared file reads back as base64 even when its bytes form valid UTF-8 or the file is empty. For other paths, Konae reads valid UTF-8 as text and returns other bytes as base64. A source save that replaces a binary file with text or deletes it removes that path from the map.
+
 ```json
 { "id": "app_notes", "name": "Notes", "slug": "notes", "updatedAt": 1762430000000,
   "files": { "index.html": "<main id=app></main>", "app.js": "...", "schema.sql": "...", "actions.json": "..." },
@@ -87,7 +89,20 @@ An app in maintenance refuses it. Export the app first to keep its data. The bui
 
 ## Build and publish
 
-The CLI builds the folder and publishes it with two commands. The editor's Publish runs the same release steps.
+With managed builds enabled, the editor, CLI and agent compile the candidate on the installation and publish by reference.
+
+1. Call `project_build` with the project, the observed source revision, the candidate digest and a request ID. Use the saved sources or pass a transfer of the complete candidate. The CLI starts this step with `konae build --remote`.
+2. Read `project_build_read` by build ID. Pass the last `nextCursor` as `after` until the cursor reaches the terminal result's `lastSeq`. `project_build_cancel` requests cancellation. Read the terminal on the same build ID.
+3. Use `project_build_review` with `projectId`, `buildRef`, `candidateDigest` and `reviewedArtifactDigest` to open the page and Functions on the review origin.
+4. Pass those same fields and `observedSourcesRevision` to `release_plan`. After the owner confirms the plan, call `release_apply`, then recover the receipt with `release_read` and observe the Deployment with `project_inspect`.
+
+The review Kernel generates temporary credentials for signed routes and authenticated Calls. Planning and applying the release check the credentials configured on the destination installation.
+
+The managed result fixes both artifact trees. If sources, settings or permissions change, plan and apply check whether the reviewed candidate still matches. Imports and restores continue to validate the artifacts in their app folders.
+
+### Client artifact publishing
+
+When managed builds are disabled, the CLI builds the folder and publishes it with two commands. The editor's Publish follows the same release steps.
 
 ```sh
 bun run konae -- build --dir /tmp/my-app

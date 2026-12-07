@@ -255,7 +255,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
         sign_in_methods, contact_email: input.contact_email.clone(), modules: settings.modules.clone(), released_schema: schema, server,
     };
     if auth_enabled { open_auth(state, &deployment)?; }
-    if rebuilt { persist_release(state, &deployment, &dist_digest, &settings.directories, schema_transforms.as_deref(), None).await?; }
+    if rebuilt { persist_release(state, &deployment, &dist_digest, &settings.directories, &settings.source_encodings, schema_transforms.as_deref(), None).await?; }
     else if candidate_sources || fresh_sources { crate::persist_folder_snapshot_with_transforms(state, &deployment, &dist_digest, schema_transforms.as_deref()).await?; }
     else { crate::persist_folder_snapshot(state, &deployment, &dist_digest).await?; }
     let mut deployments = state.deployments.write().await;

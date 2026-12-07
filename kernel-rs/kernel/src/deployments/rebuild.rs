@@ -1,4 +1,3 @@
-use base64::Engine;
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
@@ -142,7 +141,7 @@ fn reusable_build(
         .artifact_digest
         .as_ref()
         .context("Build cache has no digest.")?;
-    let (files, encodings) = read_build_tree(&previous.join("dist"), false)?;
+    let (files, encodings) = read_build_tree(&previous.join("dist"), None)?;
     let files = artifact::decode(&crate::BuildArtifact {
         version: 1,
         entrypoint: "index.html".into(),
@@ -374,8 +373,8 @@ pub async fn rebuild_from_folder(state: &AppState, id: &str, folder: &Path) -> R
         settings.id == id,
         "The build folder belongs to another app."
     );
-    let (files, encodings) = read_build_tree(&folder.join("app"), true)?;
-    let (artifacts, artifact_encodings) = read_build_tree(&folder.join("dist"), false)?;
+    let (files, encodings) = read_build_tree(&folder.join("app"), Some(&settings.source_encodings))?;
+    let (artifacts, artifact_encodings) = read_build_tree(&folder.join("dist"), None)?;
     let input = DeployInput {
         project: crate::ProjectInput {
             id: id.into(),
@@ -407,7 +406,7 @@ pub async fn rebuild_from_folder(state: &AppState, id: &str, folder: &Path) -> R
 
 fn read_build_tree(
     root: &Path,
-    source: bool,
+    source: Option<&sources::SourceEncodings>,
 ) -> Result<(HashMap<String, String>, HashMap<String, String>)> {
     ensure!(
         std::fs::symlink_metadata(root)?.is_dir(),
@@ -416,13 +415,13 @@ fn read_build_tree(
     let mut files = HashMap::new();
     let mut encodings = HashMap::new();
     let mut total = 0u64;
-    let limit = if source {
+    let limit = if source.is_some() {
         sources::MAX_BYTES
     } else {
         crate::size::MAX_DECODED_ARTIFACT_BYTES
     } as u64;
     let include = |name: &std::ffi::OsStr| {
-        !source || name.to_str().is_none_or(sources::source_entry)
+        source.is_none() || name.to_str().is_none_or(sources::source_entry)
     };
     crate::app_folders::tree::visit_entries(root, include, |entry, kind| {
         ensure!(!kind.is_symlink(), "Build trees must not contain symlinks.");
@@ -441,13 +440,10 @@ fn read_build_tree(
             "The build tree exceeds its file or byte limit."
         );
         let bytes = std::fs::read(full_path)?;
-        let text = match String::from_utf8(bytes) {
-            Ok(text) => text,
-            Err(error) => {
-                encodings.insert(path.clone(), "base64".into());
-                base64::engine::general_purpose::STANDARD.encode(error.into_bytes())
-            }
-        };
+        let (text, binary) = sources::encode_file(bytes, source.is_some_and(|map| map.contains_key(&path)));
+        if binary {
+            encodings.insert(path.clone(), "base64".into());
+        }
         files.insert(path, text);
         Ok(())
     })?;

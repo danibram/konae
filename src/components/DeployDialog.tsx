@@ -14,6 +14,7 @@ import { Alert, Button, Dialog, Radio, Select } from "./ui";
 import "./app-access.css";
 
 type Props = {
+  managedBuild?: { artifactDigest: string | undefined; onOpenBuilds: () => void };
   project: MiniAppProject;
   deployment: DeploymentReceipt | null;
   publishing: boolean;
@@ -80,10 +81,10 @@ function setsSecret(code: string | undefined): boolean {
   return code !== undefined && refusalCodes().includes(code as RefusalCode) && hintOf(code as RefusalCode).tool === "secret_set";
 }
 
-export function DeployDialog({ project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onEditAuth, current = null, onOpenUsers, onOpenIntegrations, onOpenAppSettings, onOpenActions, unchanged = null, ownerEmail }: Props) {
+export function DeployDialog({ managedBuild, project, deployment, publishing, awaitingReadback = false, error, errorCode, session, signInHref, onClose, onDeploy, onEditAuth, current = null, onOpenUsers, onOpenIntegrations, onOpenAppSettings, onOpenActions, unchanged = null, ownerEmail }: Props) {
   const republish = Boolean(current);
   const [chosenVisibility, setVisibility] = useState<DeploymentVisibility>(project.manifest.visibility);
-  const visibility = republish ? project.manifest.visibility : chosenVisibility;
+  const visibility = republish || managedBuild ? project.manifest.visibility : chosenVisibility;
   const [chosenMode, setChosenMode] = useState<SignupMode | null>(null);
   const signupMode = chosenMode ?? defaultSignupMode(visibility);
   const publishedPolicy = usePublishedPolicy(republish && !deployment ? current?.id : undefined);
@@ -115,10 +116,10 @@ export function DeployDialog({ project, deployment, publishing, awaitingReadback
           <Button
             variant="primary"
             className="deploy-confirm"
-            disabled={refusal !== null}
+            disabled={refusal !== null || Boolean(managedBuild && !managedBuild.artifactDigest)}
             aria-disabled={publishing || undefined}
             aria-busy={publishing || undefined}
-            onClick={() => { if (!publishing && !refusal) onDeploy(visibility, republish ? undefined : signupMode); }}
+            onClick={() => { if (!publishing && !refusal) onDeploy(visibility, republish || managedBuild ? undefined : signupMode); }}
           >
             {publishing ? <><Loader2 className="spin" size={14} /> Deploying…</> : <><Rocket size={14} /> {deployLabel}</>}
           </Button>
@@ -132,6 +133,9 @@ export function DeployDialog({ project, deployment, publishing, awaitingReadback
         </>
       ) : (
         <div className="ui-dialog-body publish-body">
+          {managedBuild && (managedBuild.artifactDigest
+            ? <p className="publish-note">Reviewed artifact <code style={{ overflowWrap: "anywhere" }}>{managedBuild.artifactDigest}</code></p>
+            : <Alert tone="warning" action={<Button size="sm" onClick={managedBuild.onOpenBuilds}>Build console</Button>}>Build the current candidate and open its review before publishing.</Alert>)}
           {refusal ? (
             <Alert tone="danger" title="Deploy is refused" action={ownerActs
               ? onOpenIntegrations && <Button size="sm" onClick={onOpenIntegrations}>Open Access &gt; Integrations</Button>
@@ -150,7 +154,7 @@ export function DeployDialog({ project, deployment, publishing, awaitingReadback
                 <div>
                   <dt>Who can open it</dt>
                   <dd>
-                    {republish
+                    {republish || managedBuild
                       ? <>{visibilityCopy[visibility].label}. {visibilityCopy[visibility].sentence}</>
                       : (
                         <div className="publish-visibility" role="radiogroup" aria-label="Deployment visibility">
@@ -161,13 +165,13 @@ export function DeployDialog({ project, deployment, publishing, awaitingReadback
                   </dd>
                 </div>
                 <div>
-                  <dt>{republish ? "Who can create an app account" : <label htmlFor={signupPolicyId}>Who can create an app account</label>}</dt>
+                  <dt>{republish || managedBuild ? "Who can create an app account" : <label htmlFor={signupPolicyId}>Who can create an app account</label>}</dt>
                   <dd>
                     {republish
                       ? publishedPolicy.status === "ready" ? <>{signupModeCopy[publishedPolicy.mode].label}. {signupModeCopy[publishedPolicy.mode].sentence}</>
                         : publishedPolicy.status === "loading" ? <span className="publish-reading">Reading…</span>
                           : signedOut ? "Sign in as the owner to read it." : `Could not read it: ${publishedPolicy.reason}`
-                      : (
+                      : managedBuild ? "The reviewed build fixes the initial Signup Policy." : (
                         <>
                           <Select id={signupPolicyId} aria-describedby={`${signupPolicyId}-help`} value={signupMode} onChange={(event) => setChosenMode(event.target.value as SignupMode)}>
                             {firstPublishModes.map((mode) => <option key={mode} value={mode}>{signupModeCopy[mode].label}</option>)}

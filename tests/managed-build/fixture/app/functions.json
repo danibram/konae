@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "functions": {
+    "hello": { "entry": "functions/hello.ts", "mount": "/api/hello", "methods": ["GET"], "access": "anonymous" },
+    "member": { "entry": "functions/member.ts", "mount": "/api/member", "methods": ["GET"], "access": "authenticated" }
+  }
+}

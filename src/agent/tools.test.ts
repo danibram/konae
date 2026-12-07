@@ -62,6 +62,29 @@ describe("capsule tool set", () => {
     expect(reported).toContain("app.js:49");
   });
 
+  test("both preview tools pass surviving binaries, text replacements and deletions", async () => {
+    const base = {
+      files: { ...starterProject.files, "gone.txt": "old", "keep.bin": "/g==", "replace.bin": "/w==" },
+      encodings: { "keep.bin": "base64" as const, "replace.bin": "base64" as const },
+    };
+    const workspace = createCapsuleWorkspace({ ...starterProject.files, "gone.txt": "old" }, { ...starterProject.files, "replace.bin": "/w==" });
+    const signal = new AbortController().signal;
+    const steps = [{ op: "text" as const, selector: "body", contains: "Hello" }];
+    const calls: unknown[] = [];
+    const tools = createCapsuleTools(workspace, createCapsuleValidator(loadSql), {
+      sourceFiles: () => base,
+      previewTest: async (files, test, receivedSignal, encodings) => {
+        calls.push({ files, encodings, steps: test.steps, signal: receivedSignal });
+        return { revision: "preview", scope: "isolated-candidate", actor: "alice", ok: true, steps: [], actions: [], errors: [], text: "", viewport: { width: 375, scrollWidth: 375 } };
+      },
+    });
+    await call(tools, "preview_test", { steps }, signal);
+    await call(tools, "preview_errors", {}, signal);
+    const files = { ...workspace.files, "keep.bin": "/g==" };
+    const encodings = { "keep.bin": "base64" };
+    expect(calls).toEqual([{ files, encodings, steps, signal }, { files, encodings, steps: [], signal }]);
+  });
+
   test("tells the model to validate after a schema or actions change", () => {
     const { tools } = setup();
     for (const name of ["edit", "write"]) {

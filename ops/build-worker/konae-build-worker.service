@@ -1,0 +1,40 @@
+[Unit]
+Description=Konae managed build worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=konae
+Group=konae
+UMask=0077
+Environment=KONAE_DATA_DIR=/run/konae-build-worker/store
+Environment=KONAE_MANAGED_BUILDS=1
+Environment=KONAE_BUILD_WORK_DIR=/run/konae-build-worker/work
+Environment=KONAE_BUILD_CLI=/usr/local/lib/konae/build-cli
+Environment=KONAE_BUILD_TOOLCHAIN_DIR=/usr/local/share/konae/build-cache
+RuntimeDirectory=konae-build-worker/work konae-build-worker/store
+RuntimeDirectoryMode=0700
+BindPaths=/var/lib/konae/builds:/run/konae-build-worker/store/builds
+InaccessiblePaths=/var/lib/konae
+ExecStart=/usr/local/bin/konae build-worker
+Restart=on-failure
+RestartSec=5s
+KillMode=mixed
+TimeoutStopSec=30s
+Delegate=cpu memory pids
+TasksMax=288
+MemoryMax=5G
+MemorySwapMax=0
+PrivateMounts=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ReadWritePaths=/sys/fs/cgroup /run/konae-build-worker
+CapabilityBoundingSet=CAP_SYS_ADMIN
+AmbientCapabilities=CAP_SYS_ADMIN
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

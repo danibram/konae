@@ -35,6 +35,7 @@ impl Record {
 pub struct Rules {
     pub suffix: String,
     pub installation_hosts: Vec<String>,
+    pub reserved_namespace: Option<String>,
 }
 
 impl Rules {
@@ -42,8 +43,32 @@ impl Rules {
         let host = |value: &str| url::Url::parse(value).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase));
         let mut installation_hosts: Vec<String> = host(&state.public_origin).into_iter().collect();
         installation_hosts.extend(state.own_origins.iter().filter_map(|origin| host(origin)));
-        Self { suffix: state.host_suffix.trim_start_matches('.').to_ascii_lowercase(), installation_hosts }
+        Self {
+            suffix: state.host_suffix.trim_start_matches('.').to_ascii_lowercase(),
+            installation_hosts,
+            reserved_namespace: state.reserved_host_namespace.clone(),
+        }
     }
+
+    pub fn installation_host(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.installation_hosts.contains(&host)
+            || self.reserved_namespace.as_ref().is_some_and(|suffix| in_namespace(suffix, &host))
+    }
+}
+
+pub fn in_namespace(suffix: &str, host: &str) -> bool {
+    host == suffix || host.strip_suffix(suffix).is_some_and(|stem| stem.ends_with('.'))
+}
+
+pub async fn reserve_host_namespace(state: &mut AppState, suffix: String) -> Result<()> {
+    let active = state.deployments.read().await.keys().any(|host| in_namespace(&suffix, host));
+    let domains = RECORDS.with_index(state, |index| index.keys().any(|host| in_namespace(&suffix, host)));
+    if active || domains || crate::hostname::has_alias_in(state, &suffix) {
+        anyhow::bail!("The review namespace {suffix} overlaps an assigned app address.");
+    }
+    state.reserved_host_namespace = Some(suffix);
+    Ok(())
 }
 
 pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, Refusal> {
@@ -76,7 +101,7 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
     if hostname == "localhost" || hostname.ends_with(".localhost") {
         return Err(refuse("domain.local", format!("{hostname} is a local name. Name a hostname under a domain you control.")));
     }
-    if rules.installation_hosts.iter().any(|host| host == &hostname) {
+    if rules.installation_host(&hostname) {
         return Err(refuse("domain.installation-host", format!("{hostname} is this installation's own host. Name a hostname no Konae host uses.")));
     }
     Ok(hostname)
@@ -415,6 +440,7 @@ mod tests {
         let rules = Rules {
             suffix: file["context"]["suffix"].as_str().unwrap().into(),
             installation_hosts: serde_json::from_value(file["context"]["installationHosts"].clone()).unwrap(),
+            reserved_namespace: None,
         };
         let cases = file["cases"].as_array().unwrap();
         assert!(cases.len() >= 20);

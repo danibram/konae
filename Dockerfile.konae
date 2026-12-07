@@ -5,7 +5,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY index.html vite.config.ts tsconfig.json tsconfig.app.json tsconfig.node.json ./
-COPY scripts/dev-owner.ts ./scripts/dev-owner.ts
+COPY scripts ./scripts
 COPY public ./public
 COPY src ./src
 COPY docs/documents.md docs/file-intake.md docs/ftps.md docs/mcp-app-tools.md ./docs/

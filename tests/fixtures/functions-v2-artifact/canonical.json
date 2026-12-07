@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "abi": "konae-functions/1",
+  "manifest": {
+    "version": 1,
+    "functions": {
+      "alpha": {
+        "entry": "functions/alpha.js",
+        "mount": "/api/alpha",
+        "methods": [
+          "GET",
+          "POST"
+        ],
+        "access": "anonymous",
+        "actions": []
+      },
+      "beta": {
+        "entry": "functions/beta.js",
+        "mount": "/api/beta",
+        "methods": [
+          "GET"
+        ],
+        "access": "anonymous",
+        "actions": []
+      }
+    }
+  },
+  "hashes": {
+    "alpha": "e98c260684ab5ed3c3fb28e2b857464e2ea4dc7e8444dd70eff7c91ae32ff229",
+    "beta": "aa300e9e46900322e20956f93aaf5a26908c2a7fc658d316c8aced288fdd8591"
+  }
+}

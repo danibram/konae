@@ -28,6 +28,13 @@ export class McpError extends Error {
   constructor(message: string, readonly status?: number, readonly refusal?: McpRefusal, readonly toolFailure = false) { super(message); }
 }
 
+const transportCodes = new Set(["ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "EPIPE", "ETIMEDOUT", "EAI_AGAIN", "ERR_STREAM_PREMATURE_CLOSE"]);
+
+export function isMcpTransportError(error: unknown) {
+  return error instanceof TypeError || error instanceof DOMException && error.name === "TimeoutError"
+    || error instanceof Error && "code" in error && typeof error.code === "string" && transportCodes.has(error.code);
+}
+
 export class McpClient {
   private connecting?: Promise<void>;
 
@@ -53,7 +60,9 @@ export class McpClient {
     await this.connect();
     const result = await this.request("tools/call", { name, arguments: args }, false, signal);
     if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
-    if (!result.structuredContent || !("result" in result.structuredContent)) throw new McpError("The MCP tool returned no structured result.");
+    if (!result.structuredContent || typeof result.structuredContent !== "object" || !("result" in result.structuredContent)) {
+      throw new McpError("The MCP tool returned no structured result.");
+    }
     return result.structuredContent.result as T;
   }
 
@@ -68,7 +77,9 @@ export class McpClient {
       ...(execution.observesCallId ? { "x-konae-execution-observes": execution.observesCallId } : {}),
     });
     if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
-    if (!result.structuredContent || !("result" in result.structuredContent)) throw new McpError("The MCP tool returned no structured result.");
+    if (!result.structuredContent || typeof result.structuredContent !== "object" || !("result" in result.structuredContent)) {
+      throw new McpError("The MCP tool returned no structured result.");
+    }
     return result.structuredContent.result as T;
   }
 
@@ -81,7 +92,8 @@ export class McpClient {
   async upload(bytes: Uint8Array, projectId?: string, component?: string, signal?: AbortSignal): Promise<Transfer> {
     if (!component && (bytes.length === 0 || bytes.length > UPLOAD_BYTES)) throw new McpError(uploadRefused(bytes.length));
     const sha256 = await checksum(bytes);
-    const transfer = await this.call<Transfer>("transfer_begin", { size: bytes.length, sha256, ...(projectId ? { projectId } : {}), ...(component ? { component } : {}) });
+    signal?.throwIfAborted();
+    const transfer = await this.call<Transfer>("transfer_begin", { size: bytes.length, sha256, ...(projectId ? { projectId } : {}), ...(component ? { component } : {}) }, signal && AbortSignal.timeout(30_000));
     try {
       signal?.throwIfAborted();
       blockLimit(transfer);
@@ -91,7 +103,7 @@ export class McpClient {
       await this.call("transfer_complete", { transferId: transfer.transferId }, signal);
       return transfer;
     } catch (error) {
-      await this.cancel(transfer.transferId).catch(() => {});
+      await this.cancel(transfer.transferId, AbortSignal.timeout(5_000)).catch(() => {});
       throw error;
     }
   }
@@ -134,7 +146,7 @@ export class McpClient {
     }
   }
 
-  cancel(transferId: string) { return this.call("transfer_cancel", { transferId }); }
+  cancel(transferId: string, signal?: AbortSignal) { return this.call("transfer_cancel", { transferId }, signal); }
 
   cancelSourceRead(projectId: string, requestId: string) {
     const params = { name: "project_sources_read", arguments: { projectId, cancelRequestId: requestId } };
@@ -156,13 +168,18 @@ export class McpClient {
       body: JSON.stringify({ jsonrpc: "2.0", ...(!notification ? { id } : {}), method, ...(params ? { params } : {}) }),
     });
     if (notification && response.status === 202) return;
-    const body = await response.json().catch(() => ({}));
+    const body = await response.json().catch((error: unknown) => {
+      signal?.throwIfAborted();
+      if (response.ok && isMcpTransportError(error)) throw error;
+      return {};
+    });
     if (!response.ok) {
       if (response.status === 401) this.connecting = undefined;
-      throw new McpError(typeof body.error === "string" ? body.error : body.error?.message ?? "MCP request failed.", response.status);
+      throw new McpError(typeof body?.error === "string" ? body.error : body?.error?.message ?? "MCP request failed.", response.status);
     }
-    if (body.jsonrpc !== "2.0" || body.id !== id) throw new McpError("Invalid MCP response ID.");
+    if (body?.jsonrpc !== "2.0" || body.id !== id) throw new McpError("Invalid MCP response ID.");
     if (body.error) throw new McpError(body.error.message ?? "MCP protocol error.");
+    if (!body.result || typeof body.result !== "object" || Array.isArray(body.result)) throw new McpError("Invalid MCP response result.");
     return body.result;
   }
 }

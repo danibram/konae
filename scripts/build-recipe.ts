@@ -1,0 +1,104 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { generatedBuildCommand, generatedBuildScript, type FolderEntry } from "../src/lib/app-folder";
+import { buildProjectEntries, parseBuildProject, requireStandardRecipe } from "../src/lib/build-project";
+import { sourceContents, type SourceFiles } from "../src/lib/source-files";
+
+type RootPackage = {
+  scripts?: Record<string, string>;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+};
+type RootRecipe = "standard" | "generated" | "legacy";
+type Producers = { pages: "konae" | "recipe"; server: "konae" | "recipe"; types: "konae" | "recipe" };
+type Recipe =
+  | { kind: RootRecipe; producers: Producers; projection: FolderEntry[] }
+  | { kind: "declared"; version: 1 | 2; producers: Producers; projection: FolderEntry[]; nativeInstall: boolean };
+
+// SHA-256 of scripts/build.mjs emitted by tagged versions, from source and by the packaged CLI.
+const previousGeneratedWrappers = new Set([
+  "0007b669d200b7e9d8a61e29972d611c3cddcb817fafd380b10f05f41624e0e1", // v0.16.0 and v0.17.0
+  "f45ae8d5aeb1e835a207803864f9504afa9e80b3f39021b512a2ffcf3c6720a7",
+  "5afcc94c3072fb3f8805228fb42fbfae6dd9b9a6b763ba6ac62ea92f0ed7b7aa", // v0.15.0
+  "5523bc9f0555d3074c9999000861f9e09af58ecbc7c916871bed71511866b3a6",
+  "5aabd8141896bc9a1551ce54bbfc4f5f1336623b61833fea283a3c52436bd64a", // v0.13.0 to v0.14.4
+  "9cf17852573263a4d0dc5713cb58bf3ea28ebab292e04ed51112276b5debea2f",
+  "5f0ac84430ab263061d77a69db39db56b3145219c1b01a62c8c878107fd98b8d", // v0.11.0 to v0.12.1
+  "4328c855fcf261545b54845d66445af06ae58c68bae58a7978dddad38fff4519",
+  "288d974a051b6c9b4404e7e75cc0e10117ee7ebde2682fb74675e944c8868a8d", // v0.9.0 and v0.10.0
+  "837c3ac34e1fe262994466572738dbf507bc63ffebc29fb6fea1fe2ea05028d6", // v0.8.0
+  "f2a67c881262818cf390ad01b704e49ab5232f4e8c546af78db20cec80351b16", // v0.6.0 and v0.7.0
+]);
+
+function isGeneratedWrapper(source: FolderEntry["contents"] | undefined) {
+  if (typeof source !== "string") return false;
+  const text = source.replaceAll("\r\n", "\n");
+  return text === generatedBuildScript() || previousGeneratedWrappers.has(createHash("sha256").update(text).digest("hex"));
+}
+
+export async function readJson<T>(file: string): Promise<T | undefined> {
+  const contents = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  return contents === undefined ? undefined : JSON.parse(contents);
+}
+
+async function rootRecipe(root: string): Promise<{ kind: RootRecipe; wrapper?: boolean }> {
+  const { scripts } = await readJson<RootPackage>(path.join(root, "package.json")) ?? {};
+  if (!scripts?.build) return { kind: "standard" };
+  if (scripts.build !== generatedBuildCommand) return { kind: "legacy" };
+  const hasHooks = Boolean(scripts.prebuild || scripts.postbuild);
+  const script = await readFile(path.join(root, "scripts/build.mjs"), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  const wrapper = isGeneratedWrapper(script);
+  return wrapper && !hasHooks ? { kind: "generated" } : { kind: "legacy", wrapper };
+}
+
+export async function resolveBuildRecipe(root: string, source: SourceFiles, options: {
+  standard?: boolean; snapshot?: boolean; allowLegacy?: boolean;
+}): Promise<Recipe> {
+  if (options.standard) requireStandardRecipe(source);
+  const declaration = parseBuildProject(source);
+  if (!declaration) {
+    const { kind, wrapper } = options.standard || options.snapshot ? { kind: "standard" as const } : await rootRecipe(root);
+    if (kind === "legacy" && options.allowLegacy === false) {
+      throw Error("This folder has a custom root build script. Move its package.json, package-lock.json and build files to app/build/ and list them in app/build.json, or run konae dev for native development.");
+    }
+    return {
+      kind,
+      producers: { pages: kind === "legacy" ? "recipe" : "konae", server: wrapper ? "recipe" : "konae", types: wrapper ? "recipe" : "konae" },
+      projection: [],
+    };
+  }
+  const projection = buildProjectEntries(source, declaration);
+  const pkg: RootPackage = JSON.parse(source.files["build/package.json"]);
+  const authored = projection.find(entry => entry.path === "scripts/build.mjs");
+  const wrapper = pkg.scripts?.build === generatedBuildCommand
+    && (!authored || authored.contents === generatedBuildScript());
+  const nativeInstall = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies, pkg.peerDependencies]
+    .some(dependencies => dependencies && Object.keys(dependencies).length);
+  return {
+    kind: "declared", version: declaration.version, projection, nativeInstall,
+    producers: { pages: "recipe", server: wrapper || declaration.version === 2 ? "recipe" : "konae", types: wrapper ? "recipe" : "konae" },
+  };
+}
+
+export function buildDependencyRoots(source: SourceFiles, projection: readonly FolderEntry[]) {
+  const app = (path: string) => Object.hasOwn(source.files, path) ? sourceContents(source, path) : undefined;
+  const root = (path: string) => projection.find(entry => entry.path === path)?.contents;
+  const inputs = [
+    { dir: "app" as const, manifest: app("package.json"), lock: app("package-lock.json") },
+    { dir: "." as const, manifest: root("package.json"), lock: root("package-lock.json") },
+  ];
+  return inputs.flatMap(({ dir, manifest, lock }) => {
+    if (manifest === undefined && lock === undefined) return [];
+    if (typeof manifest !== "string" || (lock !== undefined && typeof lock !== "string")) {
+      throw Error(`The npm manifest and lock for ${dir} must be UTF-8 text with a package.json.`);
+    }
+    return [{ dir, manifest, lock }];
+  });
+}

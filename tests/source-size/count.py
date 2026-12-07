@@ -5,11 +5,11 @@ import sys
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
-BASE = "d374e322d63340e31109f50f5be06476d03d7980"
+BASE = "783e3e58ad6df237ce7145069e4d9b3929167a32"
 COUNTER = Path(__file__).parent / "target/debug/konae-source-size"
 SOURCE_TYPES = {
     ".bash", ".c", ".cjs", ".conf", ".css", ".go", ".h", ".html", ".js", ".json", ".jsx", ".mjs",
-    ".mts", ".py", ".rs", ".sh", ".sql", ".template", ".toml", ".ts", ".tsx", ".tsv", ".wit",
+    ".mts", ".py", ".rs", ".service", ".sh", ".sql", ".template", ".toml", ".ts", ".tsx", ".tsv", ".wit",
     ".yaml", ".yml",
 }
 EXCLUDED_PATHS = {"vendor", "target", "node_modules", "dist", "fixtures", "test-fixtures", "test", "tests"}

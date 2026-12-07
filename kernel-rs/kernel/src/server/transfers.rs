@@ -182,6 +182,16 @@ pub async fn download(
     bytes: &[u8],
     project: Option<&str>,
 ) -> Result<Value> {
+    download_bytes(state, principal, bytes, project, false).await
+}
+
+pub async fn build_download(state: &AppState, principal: &str, bytes: &[u8], project: &str) -> Result<Value> {
+    download_bytes(state, principal, bytes, Some(project), true).await
+}
+
+async fn download_bytes(
+    state: &AppState, principal: &str, bytes: &[u8], project: Option<&str>, build: bool,
+) -> Result<Value> {
     anyhow::ensure!(
         bytes.len() <= MAX_TRANSFER,
         "Download exceeds transfer limit."
@@ -191,7 +201,7 @@ pub async fn download(
     file.flush().await?;
     drop(file);
     publish_download(state, principal, json!({
-        "size":bytes.len(),"sha256":digest(bytes),"projectId":project
+        "size":bytes.len(),"sha256":digest(bytes),"projectId":project,"buildDownload":build
     }), scratch.path()).await
 }
 
@@ -275,6 +285,9 @@ pub async fn transfer_call(
         );
         let direct = runtime && a["name"].is_string();
         let mut body = json!({"direction":"upload","size":size,"sha256":hash,"complete":false,"projectId":a["projectId"]});
+        if !runtime && let Some(conversation) = a["agentBuildConversation"].as_str() {
+            body["agentBuildConversation"] = json!(conversation);
+        }
         if direct {
             body["directUpload"] = json!(true);
             body["name"] = a["name"].clone();
