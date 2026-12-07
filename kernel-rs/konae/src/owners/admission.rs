@@ -297,13 +297,11 @@ fn create(root: &Path, note: &str, ttl: i64, now: i64) -> Result<(String, String
 
 fn list(root: &Path, now: i64) -> Result<Vec<CodeRow>> {
     let connection = open_store(root)?;
-    let mut statement = connection.prepare(
+    Ok(kernel::query_rows(&connection,
         "SELECT c.id, c.note, c.created_at, c.expires_at, c.revoked_at, c.used_at, u.email, u.state
          FROM creator_codes c LEFT JOIN app_users u ON u.id = c.creator_id
          ORDER BY c.created_at, c.id",
-    )?;
-    let rows = statement
-        .query_map([], |row| {
+        [], |row| {
             let revoked: Option<i64> = row.get(4)?;
             let used: Option<i64> = row.get(5)?;
             let expires_at: i64 = row.get(3)?;
@@ -325,9 +323,7 @@ fn list(root: &Path, now: i64) -> Result<Vec<CodeRow>> {
                 },
                 creator: email.zip(account_state),
             })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+        })?)
 }
 
 fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {

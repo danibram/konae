@@ -737,19 +737,17 @@ fn migrate_legacy_calls(data_root: &Path, deployments: &[Deployment]) -> Result<
     let legacy = legacy_connection(data_root)?;
     let mut moved = 0;
     for deployment in deployments {
-        let mut query = legacy.prepare(
+        let rows = crate::query_rows(&legacy,
             "SELECT id, action, input, state, attempts, next_attempt_at, leased_until, method, url, status, error, answer,
                     then_action, then_state, then_message, execution_mode, request_body, request_headers, response_body, created_at, updated_at, traceparent
              FROM calls WHERE deployment = ?1 ORDER BY created_at, rowid",
-        )?;
-        let rows = query.query_map([&deployment.id], |row| Ok((
+            [&deployment.id], |row| Ok((
             row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?,
             row.get::<_, i64>(4)?, row.get::<_, i64>(5)?, row.get::<_, Option<i64>>(6)?, row.get::<_, Option<String>>(7)?,
             row.get::<_, Option<String>>(8)?, row.get::<_, Option<i64>>(9)?, row.get::<_, Option<String>>(10)?, row.get::<_, Option<String>>(11)?,
             row.get::<_, Option<String>>(12)?, row.get::<_, Option<String>>(13)?, row.get::<_, Option<String>>(14)?, row.get::<_, String>(15)?,
             row.get::<_, Option<String>>(16)?, row.get::<_, Option<String>>(17)?, row.get::<_, Option<Vec<u8>>>(18)?, row.get::<_, i64>(19)?, row.get::<_, i64>(20)?, row.get::<_, Option<String>>(21)?,
-        )))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        drop(query);
+        )))?;
         let source: Value = serde_json::from_str(&deployment.actions)?;
         for row in rows {
             let (id, action, input, old_state, attempts, next_at, leased, method, url, status, error, answer, old_then_action, then_state,
@@ -786,9 +784,8 @@ pub(crate) fn preflight_legacy_calls(data_root: &Path, deployment: &Deployment) 
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let exists: bool = crate::exact_table_exists(&db, "calls")?;
     if !exists { return Ok(()); }
-    let mut stmt = db.prepare("SELECT id, action FROM calls WHERE deployment=?1 AND state='pending' ORDER BY created_at, rowid")?;
-    let rows = stmt.query_map([&deployment.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = crate::query_rows(&db, "SELECT id, action FROM calls WHERE deployment=?1 AND state='pending' ORDER BY created_at, rowid",
+        [&deployment.id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
     let actions: Value = serde_json::from_str(&deployment.actions)?;
     for (id, name) in rows {
         let raw = actions["actions"].get(&name).cloned();
