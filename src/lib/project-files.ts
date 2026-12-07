@@ -93,13 +93,20 @@ export function createFile(tree: ProjectTree, input: string, content = ""): Proj
   };
 }
 
+export function pathContains(root: string, path: string): boolean {
+  return path === root || path.startsWith(`${root}/`);
+}
+
+export function renamedPath(path: string, from: string, to: string): string {
+  return pathContains(from, path) ? `${to}${path.slice(from.length)}` : path;
+}
+
 export function removePath(tree: ProjectTree, input: string): ProjectTree {
   const path = requirePath(input);
-  const prefix = `${path}/`;
-  const files = Object.fromEntries(Object.entries(tree.files).filter(([name]) => name !== path && !name.startsWith(prefix)));
+  const files = Object.fromEntries(Object.entries(tree.files).filter(([name]) => !pathContains(path, name)));
   return {
     files,
-    directories: tree.directories.filter((name) => name !== path && !name.startsWith(prefix)).sort(),
+    directories: tree.directories.filter((name) => !pathContains(path, name)).sort(),
     encodings: keptEncodings(tree.encodings, files),
   };
 }
@@ -124,8 +131,8 @@ export function requireNoFileAncestor(files: Record<string, string>, path: strin
 
 export const invalidPathMessage = "Use a relative project path, without \".\" or \"..\" segments.";
 
-function requirePath(input: string): string {
+export function requirePath(input: string, message = invalidPathMessage): string {
   const path = normalizeProjectPath(input);
-  if (!path) throw new Error(invalidPathMessage);
+  if (!path) throw new Error(message);
   return path;
 }

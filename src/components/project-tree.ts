@@ -1,5 +1,5 @@
 import { keptEncodings } from "../lib/source-files";
-import { ancestorsOf, directoriesForFiles, existingDirectory, invalidPathMessage, normalizeProjectPath, protectedProjectPaths, requireHeldPath, requireNoFile, requireNoFileAncestor, requireUnreservedPath, type ProjectTree } from "../lib/project-files";
+import { ancestorsOf, directoriesForFiles, existingDirectory, pathContains, protectedProjectPaths, renamedPath, requirePath, requireHeldPath, requireNoFile, requireNoFileAncestor, requireUnreservedPath, type ProjectTree } from "../lib/project-files";
 
 export type TreeNode =
   | { kind: "directory"; path: string; name: string; children: TreeNode[] }
@@ -42,16 +42,14 @@ export function parentOf(path: string): string {
 export { ancestorsOf };
 
 export function filesUnder(files: Record<string, string>, path: string): string[] {
-  return Object.keys(files).filter((name) => name === path || name.startsWith(`${path}/`));
+  return Object.keys(files).filter((name) => pathContains(path, name));
 }
 
 export function renamePath(tree: ProjectTree, fromInput: string, toInput: string): ProjectTree {
-  const from = normalizeProjectPath(fromInput);
-  const to = normalizeProjectPath(toInput);
-  if (!from) throw new Error("Choose a file or folder to rename.");
-  if (!to) throw new Error(invalidPathMessage);
+  const from = requirePath(fromInput, "Choose a file or folder to rename.");
+  const to = requirePath(toInput);
   if (from === to) return tree;
-  const reservedSource = [...protectedProjectPaths].find((reserved) => from === reserved || from.startsWith(`${reserved}/`));
+  const reservedSource = [...protectedProjectPaths].find((reserved) => pathContains(reserved, from));
   if (reservedSource) throw new Error(`${reservedSource} is a reserved project file and cannot be renamed or moved.`);
   requireUnreservedPath(to);
   requireHeldPath(to);
@@ -61,7 +59,7 @@ export function renamePath(tree: ProjectTree, fromInput: string, toInput: string
   if (!isFile && !isDirectory) throw new Error(`Nothing exists at ${from}.`);
   if (isDirectory && to.startsWith(`${from}/`)) throw new Error("A folder cannot move inside itself.");
 
-  const moved = (name: string) => name === from ? to : name.startsWith(`${from}/`) ? `${to}${name.slice(from.length)}` : name;
+  const moved = (name: string) => renamedPath(name, from, to);
   const staying = Object.keys(tree.files).filter((name) => moved(name) === name);
   const remaining = Object.fromEntries(staying.map((name) => [name, tree.files[name]]));
   const stayingDirectories = new Set([
