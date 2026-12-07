@@ -226,10 +226,8 @@ fn client(state: &AppState, app_id: &str, client_id: &str) -> Option<ClientRegis
 }
 
 fn read_client(state: &AppState, app_id: &str, client_id: &str) -> anyhow::Result<Option<ClientRegistration>> {
-    let bytes = match std::fs::read(state.data_root.join(CLIENTS)) {
-        Ok(bytes) => bytes,
-        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(failure) => return Err(failure.into()),
+    let Some(bytes) = crate::optional_file(std::fs::read(state.data_root.join(CLIENTS)))? else {
+        return Ok(None);
     };
     let parsed: ClientFile = serde_json::from_slice(&bytes)?;
     anyhow::ensure!(parsed.version == 1, "Unsupported app OAuth client registry version.");

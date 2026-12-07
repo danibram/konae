@@ -83,11 +83,7 @@ fn save_hold(data_root: &Path, reason: &str, key_check: Option<&str>) -> Result<
 }
 
 fn clear_hold(data_root: &Path) -> Result<()> {
-    match std::fs::remove_file(data_root.join(HOLD_FILE)) {
-        Ok(()) => {}
-        Err(error_value) if error_value.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error_value) => return Err(error_value.into()),
-    }
+    crate::optional_file(std::fs::remove_file(data_root.join(HOLD_FILE)))?;
     HOLDS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&data_root.join(HOLD_FILE));
     Ok(())
 }

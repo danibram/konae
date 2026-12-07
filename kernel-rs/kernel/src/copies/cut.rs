@@ -356,11 +356,7 @@ impl Index {
         if !regular(path)? {
             return Ok(None);
         }
-        let mut file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
+        let Some(mut file) = crate::optional_file(File::open(path))? else { return Ok(None); };
         let metadata = file.metadata()?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
@@ -772,11 +768,7 @@ fn install_durable_history(
         if target_payload.exists() {
             fs::remove_dir_all(&target_payload)?;
         }
-        match fs::remove_file(&target_record) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        crate::optional_file(fs::remove_file(&target_record))?;
         fs::rename(source_payload, target_payload)?;
         fs::rename(source_record, target_record)?;
     }

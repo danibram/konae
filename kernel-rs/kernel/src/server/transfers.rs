@@ -312,11 +312,7 @@ pub async fn transfer_call(
         if owned_transfer(state, principal, a)?.is_none() {
             return Ok(json!({"ok":true}));
         }
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => {}
-            Err(error_value) if error_value.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error_value) => return Err(error_value.into()),
-        }
+        crate::optional_file(tokio::fs::remove_file(&path).await)?;
         store(state)?.execute(
             "DELETE FROM transfers WHERE id=?1 AND principal=?2",
             params![id, principal],

@@ -470,11 +470,7 @@ struct TreeSwap {
 
 impl TreeSwap {
     async fn restore(&self) -> std::io::Result<()> {
-        match tokio::fs::remove_dir_all(&self.live).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        crate::optional_file(tokio::fs::remove_dir_all(&self.live).await)?;
         if let Some(retired) = &self.retired {
             tokio::fs::rename(retired, &self.live).await?;
         }
