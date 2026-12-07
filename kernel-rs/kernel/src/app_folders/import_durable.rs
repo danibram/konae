@@ -317,41 +317,34 @@ async fn replace_configured(
     let prepared=async {
         stage_current(state,id,&stage).await?;
         let main=layout::database(&stage,id);
-        if let Some(source)=&incoming.database { fs::copy(source,&main)?; }
-        let change=match (&incoming.database,schema,release.as_ref()) {
-            (Some(_),Some((target,confirmation)),None)=>schema_change::apply_target(&main,target.schema(),Mode::Apply(confirmation))?,
-            (Some(_), None, None) => {
-                crate::app_data::search::restore_projection(&main, deployment)?;
-                Change::default()
-            }
-            _=>Change::default(),
-        };
+        let keep_publication = release.is_none();
+        let (_, change) = stage_database(
+            incoming.database.as_deref(), main.clone(),
+            schema.filter(|_| keep_publication), keep_publication.then_some(deployment),
+        )?;
         if incoming.database.is_some() {
             crate::modules::resume_imported_work(&main, id)?;
         }
-        if let Some(source)=&incoming.identity {
-            let identity=layout::identity(&stage,id);
-            fs::copy(source,&identity)?;
+        if let Some(identity) = copy_component(incoming.identity.as_deref(), layout::identity(&stage, id))? {
             AuthService::open(&identity)?;
-            carry_access(&identity,&layout::identity(&state.data_root,id))?;
+            carry_access(&identity, &layout::identity(&state.data_root, id))?;
         }
-        let usage=layout::usage(&stage,id);
-        if let Some(source)=&incoming.usage {
+        let usage = layout::usage(&stage, id);
+        if incoming.usage.is_some() || keep_publication || incoming.database.is_some() || incoming.files.is_some() || incoming.identity.is_some() {
             remove_database(&usage);
-            fs::copy(source,&usage)?;
-        } else if release.is_none() || incoming.database.is_some() || incoming.files.is_some() || incoming.identity.is_some() {
-            remove_database(&usage);
-            Connection::open(&usage)?.execute_batch("VACUUM;")?;
+            if copy_component(incoming.usage.as_deref(), usage.clone())?.is_none() {
+                Connection::open(&usage)?.execute_batch("VACUUM;")?;
+            }
         }
         if let Some(archive)=&incoming.files {
-            let accounts=crate::app_db::read_optional(&layout::identity(&stage,id))?;
-            let files=layout::files(&stage,id);
-            let local=Arc::new(file_store::LocalFolder::new(&stage));
-            let references=package::references_for_archive(archive,Some(&main),&stage)?;
-            let (archive,limits)=(archive.clone(),state.files.limits);
-            file_store::BlockingFiles::run(local, id, move |blobs| {
-                package::unpack_files_with_references(&archive, accounts.as_deref(), Some((&files, &blobs)), &limits, &references)
-            }).await??;
+            FileImport {
+                identity: &layout::identity(&stage, id),
+                database: &main,
+                scratch: &stage,
+                destination: layout::files(&stage, id),
+            }.stage(
+                state, id, archive, Arc::new(file_store::LocalFolder::new(&stage)), RestorePurpose::Requested,
+            ).await?;
         }
         fill_missing_blobs(state,id,&stage).await?;
         let (release, prepared_functions) = match release {
