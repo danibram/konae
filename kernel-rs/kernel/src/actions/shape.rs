@@ -10,6 +10,12 @@ const MAX_STATEMENT_BYTES: usize = 20_000;
 const MAX_BINDINGS: usize = 100;
 const MAX_STRING_LENGTH: usize = 100_000;
 
+pub(crate) fn action_entries(source: &[u8]) -> Option<serde_json::Map<String, Value>> {
+    let Value::Object(mut program) = serde_json::from_slice(source).ok()? else { return None; };
+    let Value::Object(actions) = program.remove("actions")? else { return None; };
+    Some(actions)
+}
+
 pub fn read(source: &str) -> anyhow::Result<ActionProgram> {
     let value: Value = serde_json::from_str(source).map_err(|error_value| anyhow::anyhow!("Invalid actions.json: {error_value}"))?;
     if value["version"] == 1 {
