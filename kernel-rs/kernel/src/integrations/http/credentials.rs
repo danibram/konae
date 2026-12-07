@@ -1,7 +1,8 @@
 use crate::*;
 use crate::refusal::refuse;
 
-use super::{HttpBinding, binding, valid_secret_name};
+use super::{HttpBinding, binding};
+use crate::integrations::valid_secret_name;
 
 const MAX_LIVE_KEYS: i64 = 50;
 const SECRETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS secrets(name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL, use TEXT NOT NULL)";

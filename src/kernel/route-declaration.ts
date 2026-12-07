@@ -1,4 +1,5 @@
 import signaturePresets from "../../kernel-rs/kernel/src/signature-presets.json";
+import { isSecretName, isSignatureHeader } from "./signature-fields";
 import { joinRefusals, refusal, type RefusalError } from "./refusal";
 
 export type SignatureScheme = "konae" | "hmac-body" | "timestamped" | "svix";
@@ -21,9 +22,6 @@ const SCHEME_KEYS: Record<SignatureScheme, readonly string[]> = {
   timestamped: ["scheme", "header", "secret", "prefix", "tag", "window"],
   svix: ["scheme", "secret"],
 };
-const SIGNATURE_HEADER = /^[A-Za-z0-9-]{1,64}$/;
-const UNSIGNABLE_HEADERS = new Set(["authorization", "cookie", "host", "content-type", "content-length"]);
-const SECRET_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 const BODY_PREFIX = /^[A-Za-z0-9=\-_.:]{1,32}$/;
 const FIELD_PREFIX = /^[A-Za-z0-9_-]{1,15}=$/;
 const MAX_WINDOW = 3600;
@@ -73,11 +71,11 @@ function parseLongForm(name: string, method: "GET" | "POST", record: Record<stri
   const header =
     scheme === "svix"
       ? "svix-signature"
-      : typeof record.header === "string" && SIGNATURE_HEADER.test(record.header) && !UNSIGNABLE_HEADERS.has(record.header.toLowerCase())
+      : isSignatureHeader(record.header)
         ? record.header
         : undefined;
   if (header === undefined) problems.push(refusal("signature.header-invalid", `Action ${name} has an invalid signature header.`));
-  const secret = typeof record.secret === "string" && SECRET_NAME.test(record.secret) ? record.secret : undefined;
+  const secret = isSecretName(record.secret) ? record.secret : undefined;
   if (secret === undefined) problems.push(refusal("signature.secret-invalid", `Action ${name} names an invalid signature secret. Use lowercase letters, digits and "_", starting with a letter.`));
   let settings: Omit<RouteSignature, "header" | "secret"> = {};
   if (scheme === "hmac-body") {
