@@ -1237,12 +1237,7 @@ impl Repository {
 
     async fn replace_head(&self, proposed: &Head, etag: Option<&str>) -> Result<VersionedHead> {
         let request = self.prepare_put("head", serde_json::to_vec(proposed)?)?;
-        let result = match etag {
-            Some(version) => request.if_match(version),
-            None => request.if_none_match("*"),
-        }
-        .send()
-        .await;
+        let result = crate::put_if_current(request, etag).send().await;
         if let Ok(response) = &result {
             if let Some(etag) = response.e_tag() {
                 return Ok(VersionedHead {

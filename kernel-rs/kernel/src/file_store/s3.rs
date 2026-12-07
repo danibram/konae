@@ -348,12 +348,9 @@ impl FileStore for S3Store {
                 .body(body);
             if self.loaded_layout().path(deployment, file).is_some() {
                 request = request.metadata(FILE_ID, file);
-                request = match self.mapped_head(deployment, file).await? {
-                    Some(head) => {
-                        request.if_match(head.e_tag().context("Mapped S3 object lacks an ETag.")?)
-                    }
-                    None => request.if_none_match("*"),
-                };
+                let head = self.mapped_head(deployment, file).await?;
+                let etag = head.as_ref().map(|head| head.e_tag().context("Mapped S3 object lacks an ETag.")).transpose()?;
+                request = konae_backup::put_if_current(request, etag);
             }
             request.send().await.with_context(|| {
                 format!(
