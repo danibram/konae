@@ -1,4 +1,5 @@
 use super::*;
+use kernel::{agent_sql_is_bounded_read, agent_sql_is_read_only};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -6,27 +7,19 @@ pub(super) async fn list_effects(
     State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     OwnerProject { owner, db }: OwnerProject,
-) -> Response {
-    let active = match running_effects() {
-        Ok(value) => value,
-        Err(_) => {
-            return fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Project effect registry is unavailable.",
-            );
-        }
-    };
+) -> Result<Response, Response> {
+    let active = readable_effects()?;
     let sql = "SELECT call_id,executor_id,generation,tool,effect_class,state,observation_call_id,created_at,updated_at,intent,refusal FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at DESC,call_id DESC LIMIT 50";
-    match query_rows(&db, sql, params![owner, project, conversation], |r| {
+    Ok(match query_rows(&db, sql, params![owner, project, conversation], |r| {
         let call_id: String = r.get(0)?;
         let intent: Option<String> = r.get(9)?;
         let stored_state: String = r.get(5)?;
-        let visible_state = if stored_state == "running" && !active.contains(&EffectKey::new(&state, &owner, &project, &call_id)) { "unknown" } else { &stored_state };
+        let visible_state = visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
         Ok(json!({"callId":call_id,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)? ,"tool":r.get::<_,String>(3)? ,"effectClass":r.get::<_,String>(4)? ,"state":visible_state,"observationCallId":r.get::<_,Option<String>>(6)? ,"createdAt":r.get::<_,i64>(7)? ,"updatedAt":r.get::<_,i64>(8)? ,"intent":intent.and_then(|value|serde_json::from_str::<Value>(&value).ok()),"refusal":r.get::<_,Option<String>>(10)?}))
     }) {
         Ok(items) => json_response(json!({"items":items,"limit":50})),
         Err(error) => internal(error),
-    }
+    })
 }
 
 #[derive(Deserialize)]
@@ -42,21 +35,16 @@ pub(super) async fn read_effect(
     State(state): State<Konae>,
     AxumPath((project, conversation, call_id)): AxumPath<(String, String, String)>,
     OwnerProject { owner, db }: OwnerProject,
-) -> Response {
-    let active = match running_effects() {
-        Ok(value) => value,
-        Err(_) => {
-            return fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Project effect registry is unavailable.",
-            );
-        }
-    };
-    match db.query_row("SELECT tool,effect_class,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4",params![owner,project,conversation,call_id],|r|{
+) -> Result<Response, Response> {
+    let active = readable_effects()?;
+    Ok(match db.query_row("SELECT tool,effect_class,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4",params![owner,project,conversation,call_id],|r|{
         let stored_state: String = r.get(2)?;
-        let visible_state = if stored_state == "running" && !active.contains(&EffectKey::new(&state, &owner, &project, &call_id)) { "unknown" } else { &stored_state };
+        let visible_state = visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
         Ok(json!({"callId":call_id,"tool":r.get::<_,String>(0)? ,"effectClass":r.get::<_,String>(1)? ,"state":visible_state,"result":r.get::<_,Option<String>>(3)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(4)? ,"observationCallId":r.get::<_,Option<String>>(5)? ,"createdAt":r.get::<_,i64>(6)? ,"updatedAt":r.get::<_,i64>(7)?}))
-    }) { Ok(v)=>json_response(v),Err(_)=>fail(StatusCode::NOT_FOUND,"Effect receipt is not available.") }
+    }) {
+        Ok(value) => json_response(value),
+        Err(_) => fail(StatusCode::NOT_FOUND, "Effect receipt is not available."),
+    })
 }
 pub(super) async fn settle_effect(
     State(state): State<Konae>,
@@ -405,6 +393,14 @@ fn running_effects() -> Result<MutexGuard<'static, HashSet<EffectKey>>, String> 
         .map_err(|_| "Agent effect registry is unavailable.".to_owned())
 }
 
+fn readable_effects() -> Result<MutexGuard<'static, HashSet<EffectKey>>, Response> {
+    running_effects().map_err(|_| fail(StatusCode::SERVICE_UNAVAILABLE, "Project effect registry is unavailable."))
+}
+
+fn visible_effect_state<'a>(active: &HashSet<EffectKey>, stored: &'a str, state: &Konae, owner: &str, project: &str, call_id: &str) -> &'a str {
+    if stored == "running" && !active.contains(&EffectKey::new(state, owner, project, call_id)) { "unknown" } else { stored }
+}
+
 struct RunningEffect {
     key: EffectKey,
 }
@@ -536,7 +532,7 @@ fn project_build_transfer(
 fn agent_tool_writes(tool: &str, args: &Value) -> bool {
     if tool == "database_execute" {
         let operation = args["operation"].as_str().unwrap_or("");
-        if matches!(operation, "inspect" | "browse" | "list-backups") {
+        if crate::mcp::database_read_operation(operation) {
             return false;
         }
         if operation == "sql" {
@@ -570,41 +566,6 @@ fn agent_tool_writes(tool: &str, args: &Value) -> bool {
                 | "app_invitations_list"
                 | "hostname_read"
         )
-}
-
-fn agent_sql_is_read_only(sql: &str) -> bool {
-    let statement = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
-    let lower = statement.to_ascii_lowercase();
-    let select = lower
-        .strip_prefix("select")
-        .and_then(|rest| rest.chars().next())
-        .is_some_and(char::is_whitespace);
-    select && !statement.contains(';')
-}
-
-fn agent_sql_is_bounded_read(sql: &str) -> bool {
-    if !agent_sql_is_read_only(sql) {
-        return false;
-    }
-    let statement = sql.trim().strip_suffix(';').unwrap_or(sql.trim()).trim();
-    let tokens = sql_tokens(statement);
-    let top: Vec<&SqlTok> = tokens.iter().filter(|token| token.depth == 0).collect();
-    let Some(index) = limit_index(&top) else {
-        return false;
-    };
-    let is_integer = |token: &SqlTok| {
-        token.kind == SqlTokKind::Symbol && token.text.bytes().all(|byte| byte.is_ascii_digit())
-    };
-    let limit = match &top[index + 1..] {
-        [limit] => limit,
-        [limit, offset, rows] if offset.is_word("OFFSET") && is_integer(rows) => limit,
-        _ => return false,
-    };
-    is_integer(limit)
-        && limit
-            .text
-            .parse::<u32>()
-            .is_ok_and(|rows| (1..=1000).contains(&rows))
 }
 
 #[cfg(test)]

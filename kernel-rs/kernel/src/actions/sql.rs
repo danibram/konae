@@ -38,6 +38,36 @@ pub fn limit_index(top: &[&SqlTok]) -> Option<usize> {
     })
 }
 
+fn agent_select(sql: &str) -> Option<&str> {
+    let source = sql.trim();
+    let statement = source.strip_suffix(';').unwrap_or(source).trim();
+    let select = statement.as_bytes().get(..6).is_some_and(|start| start.eq_ignore_ascii_case(b"select"));
+    (select && statement[6..].starts_with(char::is_whitespace) && !statement.contains(';')).then_some(statement)
+}
+
+pub fn agent_sql_is_read_only(sql: &str) -> bool {
+    agent_select(sql).is_some()
+}
+
+pub fn agent_sql_is_bounded_read(sql: &str) -> bool {
+    agent_select(sql).is_some_and(agent_sql_has_bounded_limit)
+}
+
+pub fn agent_sql_has_bounded_limit(statement: &str) -> bool {
+    let tokens = sql_tokens(statement);
+    let top: Vec<&SqlTok> = tokens.iter().filter(|token| token.depth == 0).collect();
+    let Some(index) = limit_index(&top) else { return false; };
+    let integer = |token: &SqlTok| {
+        token.kind == SqlTokKind::Symbol && token.text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let limit = match &top[index + 1..] {
+        [limit] => limit,
+        [limit, offset, rows] if offset.is_word("OFFSET") && integer(rows) => limit,
+        _ => return false,
+    };
+    integer(limit) && limit.text.parse::<u32>().is_ok_and(|rows| (1..=1000).contains(&rows))
+}
+
 pub fn aggregate_select_list(mut list: &[&SqlTok]) -> bool {
     if list.first().is_some_and(|token| token.is_any(&["ALL", "DISTINCT"])) { list = &list[1..]; }
     !list.is_empty() && split_expressions(list, 0).all(|mut expression| {

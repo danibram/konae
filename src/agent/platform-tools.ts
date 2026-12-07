@@ -1,7 +1,6 @@
 import type { AgentTool } from "./contracts";
 import { sdkContract, type SdkModuleOption } from "../sdk/contract";
-import { locateTopLevelLimit } from "../lib/query-bound";
-import type { SqlToken } from "../lib/sql-tokens";
+import { agentSqlHasBoundedLimit } from "../lib/sql-checks";
 
 export type McpToolDefinition = {
   name: string;
@@ -79,14 +78,7 @@ export function isReadOnlySelect(sql: string): boolean {
 }
 
 export function isBoundedReadOnlySelect(sql: string): boolean {
-  if (!isReadOnlySelect(sql)) return false;
-  const statement = sql.trim().replace(/;\s*$/, "");
-  const { tokens: top, index } = locateTopLevelLimit(statement);
-  if (index < 0) return false;
-  const [limit, offset, rows, ...extra] = top.slice(index + 1);
-  const integer = (token: SqlToken | undefined) => token?.kind === "symbol" && /^\d+$/.test(token.text);
-  if (limit?.kind !== "symbol" || !integer(limit) || Number(limit.text) < 1 || Number(limit.text) > 1000) return false;
-  return !offset || (offset.kind === "word" && offset.text.toUpperCase() === "OFFSET" && integer(rows) && extra.length === 0);
+  return isReadOnlySelect(sql) && agentSqlHasBoundedLimit(sql.trim().replace(/;\s*$/, ""));
 }
 
 function needsConfirmation(name: string, args: Record<string, unknown>): boolean {

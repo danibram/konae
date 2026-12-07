@@ -82,7 +82,7 @@ const TOOLS_ALLOWED_DURING_MAINTENANCE: [&str; 2] = ["maintenance_set", "project
 const READ_TOOLS_SUFFIX: [&str; 2] = ["_list", "_read"];
 
 
-fn database_read_operation(operation: &str) -> bool {
+pub(super) fn database_read_operation(operation: &str) -> bool {
     matches!(operation, "inspect" | "browse" | "list-backups")
 }
 
