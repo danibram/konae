@@ -14,10 +14,9 @@ mod starling;
 
 use anyhow::{Result, bail};
 use bridge::{Bridge, Request};
-use konae_functions_executor::{
-    self as executor, WorkerError,
-    protocol::{self, ChildMessage, ParentMessage},
-};
+#[cfg(feature = "quickjs-runner")]
+use konae_functions_executor::WorkerError;
+use konae_functions_executor::protocol::{self, ChildMessage, ParentMessage};
 #[cfg(feature = "quickjs-runner")]
 use runtime::{Compiler, Invocation};
 #[cfg(feature = "starling-runner")]
@@ -291,17 +290,7 @@ fn worker() -> Result<()> {
             }
         })();
         let capability = request.capability.clone();
-        let response = match result {
-            Ok(output) => ChildMessage::Reply { capability, output },
-            Err(error) => {
-                let code = worker_error_code(&error);
-                ChildMessage::Failure {
-                    capability: Some(capability),
-                    code: code.into(),
-                    detail: executor::error_detail(&error).map(str::to_owned),
-                }
-            }
-        };
+        let response = ChildMessage::from_invocation(capability, result, None, "worker_execution_failed");
         send(&response)?;
         drop(instance);
     }
@@ -310,13 +299,6 @@ fn worker() -> Result<()> {
 
 fn send(message: &ChildMessage) -> io::Result<()> {
     protocol::write(&mut io::stdout(), message)
-}
-
-fn worker_error_code(error: &anyhow::Error) -> &str {
-    error
-        .downcast_ref::<WorkerError>()
-        .map(WorkerError::code)
-        .unwrap_or("worker_execution_failed")
 }
 
 #[cfg(feature = "quickjs-runner")]

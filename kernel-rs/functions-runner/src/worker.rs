@@ -21,10 +21,6 @@ use std::{
 
 const CANCEL_GRACE: Duration = Duration::from_millis(10);
 
-pub fn error_code(error: &anyhow::Error) -> &str {
-    executor::error_code(error)
-}
-
 enum Watchdog {
     Empty,
     Registered(v8::IsolateHandle),
@@ -486,24 +482,7 @@ fn send_invocation_result(
     capability: Capability,
     result: Result<Output>,
 ) -> Result<()> {
-    let reply = match result {
-        Ok(output) if bridge.error().is_none() => ChildMessage::Reply { capability, output },
-        Err(error) => ChildMessage::Failure {
-            capability: Some(capability),
-            code: bridge
-                .error()
-                .unwrap_or_else(|| error_code(&error).to_owned()),
-            detail: executor::error_detail(&error).map(str::to_owned),
-        },
-        _ => ChildMessage::Failure {
-            capability: Some(capability),
-            code: bridge
-                .error()
-                .unwrap_or_else(|| "worker_execution_failed".into()),
-            detail: None,
-        },
-    };
-    bridge.send(&reply)?;
+    bridge.send(&ChildMessage::from_invocation(capability, result, bridge.error(), "worker_failed"))?;
     Ok(())
 }
 
