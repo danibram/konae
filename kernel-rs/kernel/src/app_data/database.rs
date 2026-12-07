@@ -15,17 +15,7 @@ pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<
     Ok(())
 }
 
-pub const DENIED_FUNCTIONS: &[&str] = &[
-    "load_extension",
-    "readfile",
-    "writefile",
-    "edit",
-    "fts3_tokenizer",
-];
-
-pub fn denied_function(name: &str) -> bool {
-    DENIED_FUNCTIONS.contains(&name.to_ascii_lowercase().as_str())
-}
+pub use crate::actions::sql_policy::{denied_function, DENIED_FUNCTIONS};
 
 pub fn restrict_database(db: &Connection) -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
