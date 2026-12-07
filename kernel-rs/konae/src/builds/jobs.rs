@@ -168,17 +168,30 @@ pub(crate) fn forget_project(tx: &Transaction<'_>, owner: &str, project: &str) -
     Ok(())
 }
 
+fn read_retained<T>(
+    db: &Connection,
+    owner: &str,
+    project: &str,
+    id: &str,
+    columns: &'static str,
+    decode: impl FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<T> {
+    let sql = format!(
+        "SELECT {columns} FROM build_jobs WHERE owner=?1 AND project=?2 AND id=?3 AND forgotten=0
+           AND (expires_at IS NULL OR expires_at>?4)"
+    );
+    db.query_row(&sql, params![owner, project, id, now_ms()], decode)
+        .optional()?
+        .context(NOT_FOUND)
+}
+
 fn lookup(db: &Connection, owner: &str, project: &str, id: &str) -> Result<Job> {
-    db.query_row(
-        "SELECT id, project, candidate_digest, input_digest, state, base_revision,
-                operation, cancel_requested, last_seq, result
-         FROM build_jobs WHERE owner=?1 AND project=?2 AND id=?3 AND forgotten=0
-           AND (expires_at IS NULL OR expires_at>?4)",
-        params![owner, project, id, now_ms()],
+    read_retained(
+        db, owner, project, id,
+        "id, project, candidate_digest, input_digest, state, base_revision,
+         operation, cancel_requested, last_seq, result",
         Job::from_row,
     )
-    .optional()?
-    .context(NOT_FOUND)
 }
 
 pub(crate) fn replay(
@@ -361,15 +374,7 @@ pub(crate) fn find_by_request(
 }
 
 pub(crate) fn snapshot(db: &Connection, owner: &str, project: &str, id: &str) -> Result<Value> {
-    let snapshot: String = db
-        .query_row(
-            "SELECT snapshot FROM build_jobs WHERE owner=?1 AND project=?2 AND id=?3 AND forgotten=0
-               AND (expires_at IS NULL OR expires_at>?4)",
-            params![owner, project, id, now_ms()],
-            |row| row.get(0),
-        )
-        .optional()?
-        .context(NOT_FOUND)?;
+    let snapshot: String = read_retained(db, owner, project, id, "snapshot", |row| row.get(0))?;
     Ok(serde_json::from_str(&snapshot)?)
 }
 
@@ -379,16 +384,7 @@ pub(crate) fn dependency_diff(
     project: &str,
     id: &str,
 ) -> Result<Vec<u8>> {
-    let diff: Option<Vec<u8>> = db
-        .query_row(
-            "SELECT dependency_diff FROM build_jobs
-             WHERE owner=?1 AND project=?2 AND id=?3 AND forgotten=0
-               AND (expires_at IS NULL OR expires_at>?4)",
-            params![owner, project, id, now_ms()],
-            |row| row.get(0),
-        )
-        .optional()?
-        .context(NOT_FOUND)?;
+    let diff: Option<Vec<u8>> = read_retained(db, owner, project, id, "dependency_diff", |row| row.get(0))?;
     diff.context("This job has no dependency diff.")
 }
 
