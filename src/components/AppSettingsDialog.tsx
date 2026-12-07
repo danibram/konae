@@ -1,5 +1,5 @@
 import { Check, Copy, Download, ExternalLink, Globe2 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { clearDomain, domainTrafficTarget, readDomain, setDomain, type DomainView } from "../deployments/domains";
 import { hostnameLabel, readGeneratedAddress, setHostname, type HostnameMove } from "../deployments/hostnames";
 import { isSharedOriginRefusal, pathAddressLabel, pathNeedsDomain, readPath, setPath, type PathChange, type PathView } from "../deployments/paths";
@@ -11,7 +11,7 @@ import { AppContactEmail } from "./AppContactEmail";
 import { AppImport } from "./AppImport";
 import { AppMaintenance } from "./AppMaintenance";
 import { ModulesSettings } from "./ModulesSettings";
-import { useLoadingHold } from "./loading-hold";
+import { usePublishedSetting } from "./use-published-setting";
 import { isSignedOutError } from "./owner-session";
 import { Badge, Button, Dialog, Field, Input, LoadingBlock, Switch, TabBar } from "./ui";
 import "./app-settings.css";
@@ -48,93 +48,49 @@ export type AppSettingsSection = Section;
 
 export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, search, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
   const initialModules = modules ?? Object.fromEntries(sdkContract.modules.filter((module) => module.switch).map((module) => [module.name, { on: false, ...Object.fromEntries(module.options.map((option) => [option.key, option.default])) }]));
-  const [view, setView] = useState<DomainView | null>(null);
   const [hostname, setHostname] = useState("");
-  const [reading, setLoading] = useState(Boolean(deploymentId));
-
-  const loading = useLoadingHold(reading);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [inputError, setInputError] = useState("");
   const [notice, setNotice] = useState("");
   const [signedOut, setSignedOut] = useState(false);
-  const [reload, setReload] = useState(0);
   const [confirmation, setConfirmation] = useState<{ kind: "replace" | "remove"; hostname: string } | null>(null);
   const confirmationRef = useRef<HTMLElement>(null);
-  const errorRef = useRef<HTMLParagraphElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const signedOutOfDomain = useCallback(() => { setSignedOut(true); onSignedOut(); }, [onSignedOut]);
+  const syncHostname = useCallback((value: DomainView | null, source: "load" | "write") => {
+    if (value) setHostname(value.hostname ?? "");
+    if (source === "write") setConfirmation(null);
+  }, []);
+  const { state: view, setState: setView, busy, pending: loading, error, errorRef, save, setError, retry } =
+    usePublishedSetting(deploymentId, readDomain, signedOutOfDomain, { onRead: syncHostname, holdWhileReading: true });
   useEffect(() => { if (confirmation) confirmationRef.current?.focus(); }, [confirmation]);
-  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   useEffect(() => { if (notice) noticeRef.current?.focus(); }, [notice]);
   useEffect(() => { if (inputError) inputRef.current?.focus(); }, [inputError]);
-  useEffect(() => {
-    if (!deploymentId) return;
-    let current = true;
-    setLoading(true);
-    setError("");
-    readDomain(deploymentId).then((value) => {
-      if (!current) return;
-      setView(value);
-      setHostname(value.hostname ?? "");
-    }, (cause) => {
-      if (!current) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
-    }).finally(() => { if (current) setLoading(false); });
-    return () => { current = false; };
-  }, [deploymentId, reload, onSignedOut]);
 
-  const perform = async (operation: "set" | "remove", nextHostname: string) => {
+  const perform = (operation: "set" | "remove", nextHostname: string) => {
     if (!deploymentId || busy) return;
-    setBusy(true);
-    setError("");
     setNotice("");
-    let awaitingObservation = false;
-    try {
-      let written: DomainView | null = null;
-      if (operation === "remove") await clearDomain(deploymentId, view?.hostname ?? null);
-      else written = await setDomain(deploymentId, nextHostname, view?.hostname ?? null);
-      awaitingObservation = true;
-      const observed = await readDomain(deploymentId);
-      if (!alive.current) return;
-      if (observed.deploymentId !== deploymentId) {
-        throw new Error("The domain does not show the change yet. Reload the app settings and check it again.");
-      }
-      awaitingObservation = false;
-      const dns = written?.hostname === observed.hostname && written?.record?.name === observed.record?.name
-        && written?.record?.value === observed.record?.value && written?.status === observed.status ? written?.dns : undefined;
-      setView(dns ? { ...observed, dns } : observed);
-      setHostname(observed.hostname ?? "");
-      setConfirmation(null);
-      if (observed.hostname !== (written?.hostname ?? null)) {
-        throw new Error("The domain does not show the change yet. Reload the app settings and check it again.");
-      }
-      setNotice(operation === "remove"
-        ? "Domain removed. The generated address still works."
-        : observed.status === "active"
-          ? "Ownership verified. Your hosting provider must also connect traffic and HTTPS."
-          : "Ownership is still pending. Check the TXT record below and try again.");
-    } catch (cause) {
-      if (!alive.current) return;
-      if (awaitingObservation) { setView(null); setConfirmation(null); }
-      if (isSettingChanged(cause)) {
-        try {
-          const current = await readDomain(deploymentId);
-          if (alive.current) { setView(current); setHostname(current.hostname ?? ""); setConfirmation(null); }
-        } catch (readError) {
-          if (alive.current) {
-            setView(null);
-            setConfirmation(null);
-            if (isSignedOutError(readError)) { setSignedOut(true); onSignedOut(); }
-          }
-        }
-      }
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
-    } finally { if (alive.current) setBusy(false); }
+    const notObserved = "The domain does not show the change yet. Reload the app settings and check it again.";
+    return save(async () => {
+      if (operation === "set") return setDomain(deploymentId, nextHostname, view?.hostname ?? null);
+      await clearDomain(deploymentId, view?.hostname ?? null);
+      return null;
+    }, {
+      prepare(observed, written) {
+        if (observed.deploymentId !== deploymentId) throw new Error(notObserved);
+        const dns = written?.hostname === observed.hostname && written?.record?.name === observed.record?.name
+          && written?.record?.value === observed.record?.value && written?.status === observed.status ? written?.dns : undefined;
+        return dns ? { ...observed, dns } : observed;
+      },
+      confirm(observed, written) {
+        if (observed.hostname !== (written?.hostname ?? null)) throw new Error(notObserved);
+        setNotice(operation === "remove"
+          ? "Domain removed. The generated address still works."
+          : observed.status === "active"
+            ? "Ownership verified. Your hosting provider must also connect traffic and HTTPS."
+            : "Ownership is still pending. Check the TXT record below and try again.");
+      },
+    });
   };
 
   const submit = (event: FormEvent) => {
@@ -169,7 +125,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
         {loading && <LoadingBlock label="Reading domain settings" rows={2} />}
         {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
         {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
-        {!loading && !view && !signedOut && <Button onClick={() => setReload((value) => value + 1)}>Retry loading</Button>}
+        {!loading && !view && !signedOut && <Button onClick={retry}>Retry loading</Button>}
         {!loading && view && <>
           <section className="domain-step" aria-label="Generated address">
             <h4>Generated address</h4>
@@ -311,86 +267,45 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
 type PathConfirmation = { kind: "accept"; change: PathChange; message: string } | { kind: "remove-name" };
 
 function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: string; signInHref: string; onSignedOut: () => void }) {
-  const [view, setView] = useState<PathView | null>(null);
-  const [reading, setLoading] = useState(true);
-  const loading = useLoadingHold(reading);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [signedOut, setSignedOut] = useState(false);
-  const [reload, setReload] = useState(0);
   const [name, setName] = useState("");
   const [confirmation, setConfirmation] = useState<PathConfirmation | null>(null);
   const confirmationRef = useRef<HTMLElement>(null);
-  const errorRef = useRef<HTMLParagraphElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const signedOutOfPath = useCallback(() => { setSignedOut(true); onSignedOut(); }, [onSignedOut]);
+  const syncName = useCallback((value: PathView | null, source: "load" | "write") => {
+    if (value) setName(value.name ?? "");
+    if (source === "write") setConfirmation(null);
+  }, []);
+  const { state: view, busy, pending: loading, error, errorRef, save, setError, retry } =
+    usePublishedSetting(deploymentId, readPath, signedOutOfPath, { onRead: syncName, holdWhileReading: true });
   useEffect(() => { if (confirmation) confirmationRef.current?.focus(); }, [confirmation]);
-  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   useEffect(() => { if (notice) noticeRef.current?.focus(); }, [notice]);
-  useEffect(() => {
-    let current = true;
-    setLoading(true);
-    setError("");
-    readPath(deploymentId).then((value) => {
-      if (!current) return;
-      setView(value);
-      setName(value.name ?? "");
-    }, (cause) => {
-      if (!current) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
-    }).finally(() => { if (current) setLoading(false); });
-    return () => { current = false; };
-  }, [deploymentId, reload, onSignedOut]);
 
-  const apply = async (next: PathChange) => {
+  const apply = (next: PathChange) => {
     if (!view || busy) return;
-    setBusy(true);
-    setError("");
     setNotice("");
-    let awaitingObservation = false;
-    try {
-      await setPath(deploymentId, next, { enabled: view.enabled, name: view.name, acceptSharedOrigin: view.acceptSharedOrigin });
-      awaitingObservation = true;
-      const readBack = await readPath(deploymentId);
-      if (!alive.current) return;
-      if (readBack.deploymentId !== deploymentId) {
-        throw new Error("The path address does not show the change yet. Reload the app settings and check it again.");
-      }
-      awaitingObservation = false;
-      setView(readBack);
-      setName(readBack.name ?? "");
-      setConfirmation(null);
-      if (readBack.enabled !== next.enabled
-        || (next.name !== undefined && readBack.name !== next.name)
-        || (next.acceptSharedOrigin !== undefined && readBack.acceptSharedOrigin !== next.acceptSharedOrigin)) {
-        throw new Error("The path address does not show the change yet. Reload the app settings and check it again.");
-      }
-      setNotice(next.name === null ? "Name removed. The id address keeps answering." : next.name !== undefined ? "Name saved." : readBack.enabled ? "Path address on." : "Path address off. Its name is free for another app.");
-    } catch (cause) {
-      if (!alive.current) return;
-      if (awaitingObservation) { setView(null); setConfirmation(null); }
-      if (isSharedOriginRefusal(cause)) {
-        setConfirmation({ kind: "accept", change: next, message: cause instanceof Error ? cause.message : String(cause) });
-      } else {
-        if (isSettingChanged(cause)) {
-          try {
-            const readBack = await readPath(deploymentId);
-            if (alive.current) { setView(readBack); setName(readBack.name ?? ""); setConfirmation(null); }
-          } catch (readError) {
-            if (alive.current) {
-              setView(null);
-              setConfirmation(null);
-              if (isSignedOutError(readError)) { setSignedOut(true); onSignedOut(); }
-            }
-          }
+    const notObserved = "The path address does not show the change yet. Reload the app settings and check it again.";
+    return save(() => setPath(deploymentId, next, { enabled: view.enabled, name: view.name, acceptSharedOrigin: view.acceptSharedOrigin }), {
+      prepare(readBack) {
+        if (readBack.deploymentId !== deploymentId) throw new Error(notObserved);
+        return readBack;
+      },
+      confirm(readBack) {
+        if (readBack.enabled !== next.enabled
+          || (next.name !== undefined && readBack.name !== next.name)
+          || (next.acceptSharedOrigin !== undefined && readBack.acceptSharedOrigin !== next.acceptSharedOrigin)) {
+          throw new Error(notObserved);
         }
-        setError(cause instanceof Error ? cause.message : String(cause));
-      }
-      if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
-    } finally { if (alive.current) setBusy(false); }
+        setNotice(next.name === null ? "Name removed. The id address keeps answering." : next.name !== undefined ? "Name saved." : readBack.enabled ? "Path address on." : "Path address off. Its name is free for another app.");
+      },
+      handleRefusal(cause) {
+        if (!isSharedOriginRefusal(cause)) return false;
+        setConfirmation({ kind: "accept", change: next, message: cause instanceof Error ? cause.message : String(cause) });
+        return true;
+      },
+    });
   };
 
   const checked = name.trim() ? checkPathName(name) : null;
@@ -408,7 +323,7 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
     {loading && <LoadingBlock label="Reading path address" rows={2} />}
     {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
     {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
-    {!loading && !view && !signedOut && <Button onClick={() => setReload((value) => value + 1)}>Retry loading</Button>}
+    {!loading && !view && !signedOut && <Button onClick={retry}>Retry loading</Button>}
     {!loading && view && pathNeedsDomain(view) && <p className="domain-notice" role="status">This installation has no short links. Its operator turns them on.</p>}
     {!loading && view && !pathNeedsDomain(view) && <>
       <p>Answers on the installation's domain, under /p/. Other apps on that domain share its origin.</p>
