@@ -1,7 +1,7 @@
 
 use axum::{http::Method, middleware::Next};
 
-use crate::*;
+use crate::{*, own_page::escape};
 
 pub const MARKER_FILE: &str = "maintenance.json";
 
@@ -122,10 +122,6 @@ pub fn holds_mail(data_root: &Path, scope: &str) -> bool {
         || scope.strip_prefix("deployment:").is_some_and(|id| {
             marker(data_root, id).is_some() || crate::import::local_import_in_progress(data_root, id)
         })
-}
-
-fn escape(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
 }
 
 fn maintenance_page(name: &str, message: &str) -> Response {

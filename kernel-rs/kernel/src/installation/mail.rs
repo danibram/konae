@@ -215,20 +215,7 @@ pub fn one_line(value: &str, max: usize) -> String {
         .collect()
 }
 
-pub fn escape_html(value: &str) -> String {
-    let mut escaped = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&#39;"),
-            c => escaped.push(c),
-        }
-    }
-    escaped
-}
+pub use crate::own_page::escape as escape_html;
 
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
