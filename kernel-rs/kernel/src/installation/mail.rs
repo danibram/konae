@@ -428,45 +428,41 @@ impl MailQueue {
         if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
             return Ok(NoticeOutcome::Refused(kind));
         }
-        let ready = self.preflight().state == "ready";
+        let error_kind = (self.preflight().state != "ready").then_some("sender-not-ready");
         let id = Uuid::new_v4().to_string();
+        self.insert_notice_job(&transaction, notice, &id, at, error_kind)?;
+        transaction.commit()?;
+        if let Some(kind) = error_kind {
+            Ok(NoticeOutcome::Refused(kind))
+        } else {
+            self.wake();
+            Ok(NoticeOutcome::Queued)
+        }
+    }
+
+    fn insert_notice_job(
+        &self, transaction: &rusqlite::Transaction<'_>, notice: &Notice<'_>,
+        id: &str, at: i64, error_kind: Option<&str>,
+    ) -> Result<()> {
         let sealed = serde_json::to_string(&SealedNotice {
             subject: notice.subject.to_owned(),
             text: notice.text.to_owned(),
             html: notice.html.to_owned(),
         })?;
-        let (nonce, sealed) = if ready {
-            let (nonce, sealed) = self.key.seal(&id, &sealed).map_err(|_| anyhow::anyhow!("The notice could not be sealed."))?;
-            (Some(nonce), Some(sealed))
+        let (state, nonce, sealed) = if error_kind.is_none() {
+            let (nonce, sealed) = self.key.seal(id, &sealed).map_err(|_| anyhow::anyhow!("The notice could not be sealed."))?;
+            ("pending", Some(nonce), Some(sealed))
         } else {
-            (None, None)
+            ("failed", None, None)
         };
         transaction.execute(
             "INSERT INTO jobs (id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce, link_sealed,
                link_expires_at, state, attempts, next_attempt_at, error_kind, created_at, updated_at, action)
              VALUES (?1, 'notify', ?2, ?3, ?4, ?5, '', ?6, ?7, ?8, ?9, 0, ?10, ?11, ?10, ?10, ?12)",
-            params![
-                id,
-                notice.recipient,
-                notice.scope,
-                notice.creator,
-                notice.app_name,
-                nonce,
-                sealed,
-                (at + NOTICE_TTL_MS) / 1000,
-                if ready { "pending" } else { "failed" },
-                at,
-                if ready { None } else { Some("sender-not-ready") },
-                notice.action,
-            ],
+            params![id, notice.recipient, notice.scope, notice.creator, notice.app_name, nonce, sealed,
+                (at + NOTICE_TTL_MS) / 1000, state, at, error_kind, notice.action],
         )?;
-        transaction.commit()?;
-        if ready {
-            self.wake();
-            Ok(NoticeOutcome::Queued)
-        } else {
-            Ok(NoticeOutcome::Refused("sender-not-ready"))
-        }
+        Ok(())
     }
 
     pub fn record_notice_intent(&self, notice: &Notice<'_>) -> Result<NoticeOutcome> {
@@ -483,38 +479,23 @@ impl MailQueue {
         }
         let at = now();
         let job_id = hex::encode(sha2::Sha256::digest(format!("notify:{intent_id}:{}", notice.recipient).as_bytes()));
-        let outcome = if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
-            NoticeOutcome::Refused(kind)
+        let (outcome, receipt_job, receipt_kind) = if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
+            (NoticeOutcome::Refused(kind), None, kind)
         } else {
-            let sealed = serde_json::to_string(&SealedNotice {
-                subject: notice.subject.to_owned(), text: notice.text.to_owned(), html: notice.html.to_owned(),
-            })?;
-            let (nonce, sealed) = self.key.seal(&job_id, &sealed).map_err(|_| anyhow::anyhow!("The notice could not be sealed."))?;
-            transaction.execute(
-                "INSERT INTO jobs (id, purpose, recipient, scope, creator, app_name, token_hash, link_nonce, link_sealed,
-                   link_expires_at, state, attempts, next_attempt_at, created_at, updated_at, action)
-                 VALUES (?1, 'notify', ?2, ?3, ?4, ?5, '', ?6, ?7, ?8, 'pending', 0, ?9, ?9, ?9, ?10)",
-                params![job_id, notice.recipient, notice.scope, notice.creator, notice.app_name, nonce, sealed,
-                    (at + NOTICE_TTL_MS) / 1000, at, notice.action],
-            )?;
-            transaction.execute(
-                "INSERT INTO notice_receipts (intent_id, recipient, job_id, account_id, outcome, created_at)
-                 VALUES (?1, ?2, ?3, ?4, 'queued', ?5)",
-                params![intent_id, notice.recipient, job_id, notice.account_id, at],
-            )?;
-            NoticeOutcome::Queued
+            self.insert_notice_job(&transaction, notice, &job_id, at, None)?;
+            (NoticeOutcome::Queued, Some(job_id.as_str()), "queued")
         };
-        if let NoticeOutcome::Refused(kind) = &outcome {
-            transaction.execute(
-                "INSERT INTO notice_receipts (intent_id, recipient, job_id, account_id, outcome, created_at)
-                 VALUES (?1, ?2, NULL, ?3, ?4, ?5)",
-                params![intent_id, notice.recipient, notice.account_id, kind, at],
-            )?;
-        }
+        transaction.execute(
+            "INSERT INTO notice_receipts (intent_id, recipient, job_id, account_id, outcome, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![intent_id, notice.recipient, receipt_job, notice.account_id, receipt_kind, at],
+        )?;
         transaction.commit()?;
         drop(connection);
-        if outcome == NoticeOutcome::Queued { self.wake(); }
-        if outcome == NoticeOutcome::Queued { self.sync_notice_result(&job_id, "queued")?; }
+        if outcome == NoticeOutcome::Queued {
+            self.wake();
+            self.sync_notice_result(&job_id, "queued")?;
+        }
         Ok(outcome)
     }
 
