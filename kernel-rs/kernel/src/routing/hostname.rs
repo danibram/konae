@@ -230,14 +230,8 @@ async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&V
 }
 
 
-fn request_host(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let host = host.split(':').next()?.trim_end_matches('.');
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
-}
-
 pub async fn redirect(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let Some(host) = request_host(request.headers()) else { return next.run(request).await };
+    let Some(host) = super::address::request_dns_host(request.headers()) else { return next.run(request).await };
     if state.deployments.read().await.contains_key(&host) {
         return next.run(request).await;
     }
