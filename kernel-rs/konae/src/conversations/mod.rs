@@ -304,21 +304,11 @@ fn begin_write(db: &mut Connection) -> Result<rusqlite::Transaction<'_>, Respons
 }
 
 fn json_response(value: Value) -> Response {
-    let mut response = Json(value).into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    response
+    kernel::security::no_store(Json(value))
 }
+
 fn raw_response(body: String) -> Response {
-    let mut response = body.into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-    response
+    kernel::security::no_store(([(header::CONTENT_TYPE, "application/json")], body))
 }
 
 fn serialized_response(value: &impl Serialize) -> Response {
@@ -1028,15 +1018,31 @@ async fn records(
     }
     let before = page.before.unwrap_or(MAX_SAFE_INTEGER);
     let ids_only = page.ids_only.unwrap_or(false);
-    let sql = if ids_only {
-        "SELECT r.seq,r.ordinal,r.record_id,r.record_type,r.format_version,r.payload FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0 AND r.record_type='entry' AND (r.seq<?4 OR (r.seq=?4 AND r.ordinal<COALESCE(?5,9223372036854775807))) ORDER BY r.seq DESC,r.ordinal DESC LIMIT ?6"
-    } else {
-        "SELECT r.seq,r.ordinal,r.record_id,r.record_type,r.format_version,r.payload FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0 AND r.record_type='entry' AND COALESCE(json_extract(r.payload,'$.value.kind'),'') NOT IN ('pi.tool','pi.generation','pi.document.change','pi.system','pi.live','pi.inbox','pi.usage','pi.provider') AND (r.seq<?4 OR (r.seq=?4 AND r.ordinal<COALESCE(?5,9223372036854775807))) ORDER BY r.seq DESC,r.ordinal DESC LIMIT ?6"
-    };
-    let rows = query_rows(&db, sql, params![conversation, owner, project, before, page.before_ordinal, limit as i64], |r| {
-        let record_id:Option<i64>=r.get(2)?;let record_type:String=r.get(3)?;let payload:String=r.get(5)?;
-        Ok(if ids_only { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)?}) } else { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)? ,"summary":timeline_summary(&payload)}) })
-    }).map_err(internal)?;
+    let rows = query_rows(&db,
+        "SELECT r.seq,r.ordinal,r.record_id,r.record_type,r.format_version,r.payload
+        FROM conversation_records r JOIN conversations c ON c.id=r.conversation
+        WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3
+          AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3)
+          AND c.deleted=0 AND r.record_type='entry'
+          AND CASE WHEN ?7 THEN 1 ELSE COALESCE(json_extract(r.payload,'$.value.kind'),'') NOT IN
+              ('pi.tool','pi.generation','pi.document.change','pi.system','pi.live','pi.inbox','pi.usage','pi.provider') END
+          AND (r.seq<?4 OR (r.seq=?4 AND r.ordinal<COALESCE(?5,9223372036854775807)))
+        ORDER BY r.seq DESC,r.ordinal DESC LIMIT ?6",
+        params![conversation, owner, project, before, page.before_ordinal, limit as i64, ids_only], |r| {
+            let payload: String = r.get(5)?;
+            let mut item = json!({
+                "sequence":r.get::<_,i64>(0)?,
+                "ordinal":r.get::<_,i64>(1)?,
+                "id":r.get::<_,Option<i64>>(2)?,
+                "type":r.get::<_,String>(3)?,
+                "formatVersion":r.get::<_,i64>(4)?
+            });
+            if !ids_only {
+                item["summary"] = timeline_summary(&payload);
+            }
+            Ok(item)
+        },
+    ).map_err(internal)?;
     let next = if rows.len() == limit {
         rows.last()
             .map(|r| json!({"before":r["sequence"],"beforeOrdinal":r["ordinal"]}))
@@ -1411,10 +1417,7 @@ async fn blob(
     let bytes:Option<Vec<u8>>=db.query_row("SELECT b.bytes FROM conversation_blobs b JOIN conversation_blob_refs r ON r.digest=b.digest JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND r.digest=?2 AND c.owner=?3 AND c.project=?4 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?3 AND project=?4)",params![conversation,digest,owner,project],|r|r.get(0)).optional().unwrap_or(None);
     match bytes {
         Some(bytes) => {
-            let mut response = bytes.into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            let mut response = kernel::security::no_store(bytes);
             response.headers_mut().insert(
                 header::CONTENT_TYPE,
                 "application/octet-stream".parse().unwrap(),

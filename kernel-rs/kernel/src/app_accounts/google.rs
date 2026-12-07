@@ -238,8 +238,7 @@ async fn start(State(state): State<AppState>, request: Request) -> Response {
         (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
     };
     response.headers_mut().insert(header::SET_COOKIE, cookie);
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    crate::security::no_store(response)
 }
 
 async fn begin(
@@ -356,7 +355,7 @@ async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query
     }
     let mut response = callback_in(&state, &deployment, &headers, query).await;
     response.headers_mut().append(header::SET_COOKIE, browser_cookie(&state, &deployment, &headers, "", 0));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response = crate::security::no_store(response);
     response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
@@ -476,7 +475,7 @@ const PAGE_HEAD: &str = crate::own_page::inline_stylesheet!(
 fn html(status: StatusCode, body: String) -> Response {
     let mut response = (status, body).into_response();
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response = crate::security::no_store(response);
     response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     response
 }

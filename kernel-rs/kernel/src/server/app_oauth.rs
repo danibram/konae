@@ -408,10 +408,7 @@ async fn sign_in(
             .headers_mut()
             .insert(header::SET_COOKIE, cookie.clone());
     }
-    redirect
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    redirect
+    crate::security::no_store(redirect)
 }
 
 async fn consent(
@@ -723,16 +720,11 @@ fn hidden_request(request: &AuthorizeRequest) -> String {
 }
 
 fn page(body: String) -> Response {
-    let mut response = (
+    crate::security::no_store((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         body,
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    ))
 }
 
 fn sign_in_page(state: &AppState, headers: &HeaderMap, request: &AuthorizeRequest) -> Response {

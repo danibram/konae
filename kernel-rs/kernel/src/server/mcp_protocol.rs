@@ -3,7 +3,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::Request,
-    http::{HeaderValue, StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -75,14 +75,11 @@ pub fn tool_result(result: Result<Value>) -> Value {
 }
 
 pub fn answer(id: Value, result: Result<Value>) -> Response {
-    let mut response = match result {
+    let response = match result {
         Ok(result) => Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response(),
         Err(e) => rpc_error(id, -32603, &e.to_string()),
     };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    crate::security::no_store(response)
 }
 
 pub fn tool(

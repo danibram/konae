@@ -260,10 +260,7 @@ pub(crate) fn rate_limited(wait: std::time::Duration) -> Response {
 }
 
 fn refusal(status: StatusCode, message: &str) -> Response {
-    let mut response = error(status, message);
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let mut response = crate::security::no_store(error(status, message));
     if status == StatusCode::UNAUTHORIZED {
         response
             .headers_mut()
@@ -639,12 +636,7 @@ pub(crate) async fn serve_page_path(
     {
         Ok(result) => result,
         Err(_) => {
-            let mut response =
-                (StatusCode::INTERNAL_SERVER_ERROR, "The page query failed.").into_response();
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            return Some(response);
+            return Some(crate::security::no_store((StatusCode::INTERNAL_SERVER_ERROR, "The page query failed.")));
         }
     };
     let Some(rows) = result.answer.as_array() else {
@@ -1217,11 +1209,7 @@ async fn run_verified(
                     }
                     if ran.notify_intent.is_some() { crate::notify::wake_for_commit(state, &deployment.id); }
                 }
-                let mut response = Json(json!({"result": ran.answer})).into_response();
-                response
-                    .headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
+                crate::security::no_store(Json(json!({"result": ran.answer})))
             }
             Err(error_value) => {
                 if counted {

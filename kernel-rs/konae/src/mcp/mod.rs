@@ -1576,9 +1576,7 @@ pub(super) async fn owner_session(State(state): State<Konae>, headers: HeaderMap
         Some(owner) => json!({"signedIn": true, "ownerId": owner.id, "displayName": owner.display}),
         None => json!({"signedIn": false}),
     };
-    let mut response = Json(body).into_response();
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    kernel::security::no_store(Json(body))
 }
 
 async fn owner_clerk(State(state): State<Konae>, request: Request) -> Response {
@@ -1607,8 +1605,7 @@ async fn owner_clerk(State(state): State<Konae>, request: Request) -> Response {
     let secure = if cookie_name.starts_with("__Host-") { "; Secure" } else { "" };
     let mut response = Json(json!({"result":{"user":session.user,"expiresAt":session.expires_at}})).into_response();
     response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&format!("{cookie_name}={}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600{secure}", session.token)).unwrap());
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    kernel::security::no_store(response)
 }
 
 pub(super) async fn owner_login(State(state): State<Konae>, request: Request) -> Response {
@@ -1748,10 +1745,7 @@ pub(super) fn owner_session_response(state: &Konae, session: auth::AuthSession) 
         ))
         .unwrap(),
     );
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    kernel::security::no_store(response)
 }
 
 async fn owner_logout(State(state): State<Konae>, headers: HeaderMap) -> Response {
@@ -1774,8 +1768,7 @@ async fn owner_logout(State(state): State<Konae>, headers: HeaderMap) -> Respons
     response.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&format!(
         "{cookie_name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{secure}"
     )).unwrap());
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    kernel::security::no_store(response)
 }
 
 async fn owner_page(State(state): State<Konae>, headers: HeaderMap) -> Response {

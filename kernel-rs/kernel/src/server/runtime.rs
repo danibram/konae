@@ -176,7 +176,7 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
                 |row| row.get::<_, bool>(0),
             ).unwrap_or(false)
         });
-    let mut response = if direct {
+    let response = if direct {
         let result = receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id, &headers, request.into_body()).await;
         match result {
             Ok(value) => Json(json!({"result": value})).into_response(),
@@ -188,8 +188,7 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
             Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
         }
     };
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    crate::security::no_store(response)
 }
 
 async fn receive_direct_upload(
