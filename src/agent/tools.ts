@@ -23,7 +23,6 @@ import type {
   ValidationResult,
 } from "./contracts";
 import type { ReleaseFacts } from "./release-check";
-import type { ValidationFacts } from "./contracts";
 import type { SourceFiles } from "../lib/source-files";
 import { materializeScratch } from "./apply";
 import { hintForCode, refusalOf } from "../kernel/refusal";
@@ -432,13 +431,6 @@ export async function readReleaseFacts(hooks: CapsuleToolHooks): Promise<Release
   } catch {
     return {};
   }
-}
-
-export async function readValidationFacts(hooks: CapsuleToolHooks): Promise<ValidationFacts> {
-  return {
-    ...await readReleaseFacts(hooks),
-    ...(hooks.sourceFiles ? { sourceFiles: hooks.sourceFiles() } : {}),
-  };
 }
 
 function defineTool<T extends TSchema, D>(definition: AgentTool<T, D>): AgentTool<any> {
