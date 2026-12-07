@@ -155,7 +155,19 @@ pub struct StatementPermit {
     _installation: OwnedSemaphorePermit,
 }
 
+pub(crate) fn action_principal(app: &str, user: &str) -> String {
+    format!("runtime:{app}:{user}")
+}
+
 impl Guards {
+    pub(crate) fn check_action(
+        &self, app: &str, user: Option<&str>, client: impl FnOnce() -> IpAddr,
+    ) -> Result<(), Duration> {
+        match user {
+            Some(user) => self.signed_in_actions.check(&action_principal(app, user)),
+            None => self.anonymous_actions.check(&format!("{app}|{}", client_key(client()))),
+        }
+    }
     pub fn new(trusted_proxies: Vec<IpAddr>) -> Self {
         Self {
             action_commits: Default::default(),

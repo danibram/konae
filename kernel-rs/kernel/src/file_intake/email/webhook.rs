@@ -97,8 +97,7 @@ async fn receive(
     let mut credentials = request.headers().get_all(header::AUTHORIZATION).iter();
     let token = credentials
         .next()
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(crate::runtime::bearer_value)
         .filter(|value| config::valid_token(value) && credentials.next().is_none());
     let Some(endpoint) = endpoint.zip(token).and_then(|(endpoint, token)| {
         let supplied: [u8; 32] = Sha256::digest(token.as_bytes()).into();

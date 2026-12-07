@@ -205,13 +205,6 @@ enum Caller {
     Visitor,
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-}
-
 fn own_origin(headers: &HeaderMap) -> bool {
     let site = headers
         .get("sec-fetch-site")
@@ -225,7 +218,7 @@ async fn resolve_caller(
     headers: &HeaderMap,
     client: std::net::IpAddr,
 ) -> Result<Caller, Response> {
-    if let Some(token) = bearer(headers).filter(|token| token.starts_with(KEY_PREFIX)) {
+    if let Some(token) = crate::runtime::bearer(headers).filter(|token| token.starts_with(KEY_PREFIX)) {
         if let Err(wait) = state.guards.key_attempt(&deployment.id, client) {
             return Err(rate_limited(wait));
         }
@@ -967,15 +960,8 @@ async fn run_route(
         _ => {}
     }
     let limited = match &caller {
-        Caller::Visitor => state.guards.anonymous_actions.check(&format!(
-            "{}|{}",
-            deployment.id,
-            limits::client_key(client)
-        )),
-        Caller::Person(user) => state
-            .guards
-            .signed_in_actions
-            .check(&format!("runtime:{}:{}", deployment.id, user.user_id)),
+        Caller::Visitor => state.guards.check_action(&deployment.id, None, || client),
+        Caller::Person(user) => state.guards.check_action(&deployment.id, Some(&user.user_id), || client),
         Caller::Key(key) => state
             .guards
             .signed_in_actions
