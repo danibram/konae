@@ -11,8 +11,8 @@ import { kernelTarget } from "../../../scripts/conform";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { generateActionContract } from "../../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../../src/lib/action-conformance";
+import { buildKernel, ownerSession, repo, spawnKernel, waitForKernel } from "../replay-support";
 
-const repo = path.resolve(import.meta.dir, "../../..");
 const source = import.meta.dir;
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
 assert(Number.isInteger(port) && port >= 1024 && port <= 65535, "Set KONAE_SHOWCASE_PORT to a free local port.");
@@ -40,36 +40,15 @@ async function refusal(promise: Promise<unknown>): Promise<string> {
 const utcDay = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
 
 try {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { cwd: repo, stdout: "ignore", stderr: "inherit" });
-  assert.equal(await build.exited, 0, "The Kernel must compile.");
+  await buildKernel();
   const taken = await fetch(`${url}/_konae/health`).then(() => true, () => false);
   assert(!taken, `Port ${port} already answers. Set KONAE_SHOWCASE_PORT to a free port.`);
-  kernel = Bun.spawn([path.join(repo, "kernel-rs/target/debug/konae")], {
-    cwd: repo,
-    env: {
-      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))),
-      KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
-      KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: path.join(scratch, "data"),
-      KONAE_SETUP_KEY: setupKey, KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
-      KONAE_SCHEDULE_MIN_SECONDS: "2",
-    },
-    stdout: "ignore", stderr: "inherit",
-  });
-  let ready = false;
-  for (let attempt = 0; attempt < 100 && !ready; attempt++) {
-    assert.equal(kernel.exitCode, null, "The Kernel stopped before startup. Is the port taken?");
-    try { ready = (await fetch(`${url}/_konae/health`)).ok; } catch { await Bun.sleep(100); }
-  }
-  assert(ready, "The Kernel did not start.");
+  kernel = spawnKernel(url, path.join(scratch, "data"), setupKey, { KONAE_SCHEDULE_MIN_SECONDS: "2" });
+  await waitForKernel(kernel, url, 100);
   await Bun.sleep(200);
   assert.equal(kernel.exitCode, null, "The Kernel exited after startup. Another process may hold the port.");
 
-  const ownerSignup = await fetch(`${url}/_konae/owner/signup`, {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "owner@office.example", password, setupKey }),
-  });
-  assert.equal(ownerSignup.status, 200, await ownerSignup.clone().text());
-  ownerCookie = ownerSignup.headers.get("set-cookie")!.split(";")[0];
+  ownerCookie = await ownerSession(url, "owner@office.example", password, setupKey);
   const owner = new McpClient(`${url}/mcp`, { fetch: ownerFetch });
 
   const capsule = { ...(await buildLocal(await copyOf("gate"))).files };
