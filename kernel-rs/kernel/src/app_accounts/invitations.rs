@@ -1,5 +1,6 @@
 
 use crate::*;
+use super::identity::writable_identity_deployment;
 use accounts::app_store;
 use auth::{AuthSession, IssuedChallenge, NewPassword, Purpose};
 use rusqlite::params;
@@ -149,29 +150,19 @@ struct TokenInput {
     token: String,
 }
 
-async fn inspect_route(State(state): State<AppState>, request: Request) -> Response {
-    let Some(deployment) = deployment_for(&state, request.headers()).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "read app invitation challenges") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let input: TokenInput = match accounts::read_body(&state, request, &deployment.id, |_| "account-link".into()).await {
-        Ok((input, _client)) => input,
-        Err(response) => return response,
-    };
-    match inspect(&state, &deployment, &input.token).await {
-        Ok(value) => {
-            crate::security::no_store(Json(json!({"result": value})))
-        }
-        Err(error_value) => auth_error(error_value),
-    }
+async fn inspect_route(State(state): State<AppState>, request: Request) -> Result<Response, Response> {
+    let deployment = writable_identity_deployment(
+        &state, request.headers(), "Deployment not found.", "read app invitation challenges",
+    ).await?;
+    let (input, _): (TokenInput, _) = accounts::read_body(&state, request, &deployment.id, |_| "account-link".into()).await?;
+    inspect(&state, &deployment, &input.token).await
+        .map(|value| crate::security::no_store(Json(json!({"result": value})))).map_err(auth_error)
 }
 
 async fn accept_route(State(state): State<AppState>, request: Request) -> Response {
     accounts::password_challenge(&state, request, "accept an app invitation", async |state, deployment, answer| {
         accept(state, deployment, &answer.token, &answer.password).await
-    }).await
+    }).await.into_response()
 }
 
 async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> Response {
