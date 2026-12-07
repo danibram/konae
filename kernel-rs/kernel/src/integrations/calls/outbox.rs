@@ -195,37 +195,29 @@ pub(super) fn read_outbox(data_root: &Path, deployment: &str, before: i64) -> Re
     let Some(db) = crate::app_db::read_optional(&crate::layout::database(data_root, deployment))? else {
         return Ok(json!({"calls": [], "nextCursor": null}));
     };
-    let mut query = db.prepare(
+    Ok(crate::row_page::read(
+        &db,
         "SELECT rowid, id, action, state, attempts, method, url, status, error, answer, then_action, then_state, then_message,
                 created_at, updated_at, next_attempt_at
-         FROM __konae_calls WHERE deployment = ?1 AND rowid < ?2 ORDER BY rowid DESC LIMIT ?3",
-    )?;
-    let rows = query
-        .query_map(rusqlite::params![deployment, before, OUTBOX_PAGE + 1], |row| {
+         FROM __konae_calls WHERE deployment = ?2 AND rowid < ?1 ORDER BY rowid DESC LIMIT ?3",
+        before, deployment, OUTBOX_PAGE, "calls", |row| {
             let state: String = row.get(3)?;
             let then_action: Option<String> = row.get(10)?;
-            Ok((
-                row.get::<_, i64>(0)?,
-                json!({
-                    "callId": row.get::<_, String>(1)?,
-                    "action": row.get::<_, String>(2)?,
-                    "state": state,
-                    "attempts": row.get::<_, i64>(4)?,
-                    "method": row.get::<_, Option<String>>(5)?,
-                    "url": row.get::<_, Option<String>>(6)?,
-                    "status": row.get::<_, Option<i64>>(7)?,
-                    "error": row.get::<_, Option<String>>(8)?,
-                    "answer": row.get::<_, Option<String>>(9)?,
-                    "then": then_action.map(|action| json!({"action": action, "state": row.get::<_, Option<String>>(11).ok().flatten(), "message": row.get::<_, Option<String>>(12).ok().flatten()})),
-                    "createdAt": row.get::<_, i64>(13)?,
-                    "updatedAt": row.get::<_, i64>(14)?,
-                    "nextAttemptAt": if state == "pending" { Some(row.get::<_, i64>(15)?) } else { None },
-                }),
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let more = rows.len() as i64 > OUTBOX_PAGE;
-    let page: Vec<_> = rows.into_iter().take(OUTBOX_PAGE as usize).collect();
-    let next = if more { page.last().map(|(rowid, _)| rowid.to_string()) } else { None };
-    Ok(json!({"calls": page.into_iter().map(|(_, call)| call).collect::<Vec<_>>(), "nextCursor": next}))
+            Ok(json!({
+                "callId": row.get::<_, String>(1)?,
+                "action": row.get::<_, String>(2)?,
+                "state": state,
+                "attempts": row.get::<_, i64>(4)?,
+                "method": row.get::<_, Option<String>>(5)?,
+                "url": row.get::<_, Option<String>>(6)?,
+                "status": row.get::<_, Option<i64>>(7)?,
+                "error": row.get::<_, Option<String>>(8)?,
+                "answer": row.get::<_, Option<String>>(9)?,
+                "then": then_action.map(|action| json!({"action": action, "state": row.get::<_, Option<String>>(11).ok().flatten(), "message": row.get::<_, Option<String>>(12).ok().flatten()})),
+                "createdAt": row.get::<_, i64>(13)?,
+                "updatedAt": row.get::<_, i64>(14)?,
+                "nextAttemptAt": if state == "pending" { Some(row.get::<_, i64>(15)?) } else { None },
+            }))
+        },
+    )?)
 }
