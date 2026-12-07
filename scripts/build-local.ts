@@ -1,3 +1,5 @@
+import { withScratchDirectory } from "./build-scratch";
+import { ignoreMissingFile } from "./optional-file";
 import { spawn } from "node:child_process";
 import { constants, type Dirent } from "node:fs";
 import { cp, lstat, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises";
@@ -19,7 +21,7 @@ import { readSourceTree } from "./source-tree";
 import { readJson, resolveBuildRecipe } from "./build-recipe";
 import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candidate";
 import {
-  buildDirectoryExists, buildPageEntries, buildServerEntries, isMissingBuildFile, prepareBuildTypes,
+  buildDirectoryExists, buildPageEntries, buildServerEntries, prepareBuildTypes,
   stageBuildSources, writeBuildEntries, writeBuildTypes,
 } from "./standard-build";
 
@@ -193,16 +195,13 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
       return collectBuildPages(root, source);
     });
     if ("source" in prepared) return prepared;
-    const scratch = await mkdtemp(path.join(tmpdir(), "konae-prepared-build-"));
-    try {
+    return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-prepared-build-")), async (scratch) => {
       await stageBuildSources(root, scratch, source, settings);
       const { tsconfig } = await prepareBuildTypes(scratch, source, functions, tools, host.typeScriptLibs, root);
       await writeBuildEntries(scratch, prepared.entries);
       await buildServer(scratch, scratch, undefined, tsconfig);
       return await read(scratch);
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
-    }
+    });
   }
 
   async function buildServer(work: string, output: string, onExternalInput?: () => void, tsconfig?: string, manifest = functions) {
@@ -245,9 +244,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
     if (producers.server === "recipe") {
       if (producers.types === "konae") await finishRecipeServer(output, manifest);
     } else {
-      const recipeServer = await lstat(path.join(output, "server")).catch((error: unknown) => {
-        if (!isMissingBuildFile(error)) throw error;
-      });
+      const recipeServer = await lstat(path.join(output, "server")).catch(ignoreMissingFile);
       if (recipeServer && declared) {
         throw Error('Build recipe v1 wrote server/. Use version 2 with "server": "recipe" to provide Function bundles.');
       }
@@ -269,8 +266,7 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
     }, released);
   }
   const legacy = kind === "legacy";
-  const scratch = legacy ? await scratchForLegacyDev(root) : await mkdtemp(path.join(tmpdir(), "konae-native-build-"));
-  try {
+  return withScratchDirectory(legacy ? scratchForLegacyDev(root) : mkdtemp(path.join(tmpdir(), "konae-native-build-")), async (scratch) => {
     await stageBuildSources(root, scratch, source, settings);
     if (legacy) {
       await stageLegacyRoot(root, scratch);
@@ -288,7 +284,5 @@ export async function buildLocal(root: string, options: LocalBuildOptions, host:
       ...(externalInputs || legacy ? { externalInputs: true } : {}),
     }, released);
     return result;
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+  });
 }

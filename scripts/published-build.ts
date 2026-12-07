@@ -1,3 +1,4 @@
+import { ignoreMissingFile } from "./optional-file";
 import { createHash } from "node:crypto";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
@@ -7,12 +8,6 @@ import { releasedBuildIdentity } from "./folder-build-candidate";
 import { settingsDigest } from "./settings-digest";
 
 export type ReleasedBuild = NonNullable<AppSettings["released"]>;
-
-async function lstatIfPresent(file: string) {
-  return lstat(file).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-}
 
 async function readArtifactTrees(root: string) {
   const entries: { path: string; contents: Buffer }[] = [];
@@ -25,12 +20,12 @@ async function readArtifactTrees(root: string) {
     } else throw Error(`Expected a regular app folder file at ${file}.`);
   }
   await visit("dist");
-  if (await lstatIfPresent(path.join(root, "server"))) await visit("server");
+  if (await lstat(path.join(root, "server")).catch(ignoreMissingFile)) await visit("server");
   return entries;
 }
 
 async function matchingArtifact(root: string, released: ReleasedBuild, legacy: boolean) {
-  if (!(await lstatIfPresent(path.join(root, "dist/index.html")))?.isFile()) return;
+  if (!(await lstat(path.join(root, "dist/index.html")).catch(ignoreMissingFile))?.isFile()) return;
   const entries = await readArtifactTrees(root);
   if (legacy && !released.artifactDigest) return entries;
 
@@ -54,17 +49,13 @@ export async function capturePublishedBuild(root: string, released: ReleasedBuil
   const pulled = path.join(root, ".konae/pull");
   const file = path.join(pulled, "konae.json");
   const readPulledSettings = async () => {
-    const raw = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    });
+    const raw = await readFile(file, "utf8").catch(ignoreMissingFile);
     return raw === undefined ? undefined : (JSON.parse(raw) as AppSettings).released;
   };
   const expected = releasedBuildIdentity(released);
   const pulledRelease = await readPulledSettings();
   if (pulledRelease && releasedBuildIdentity(pulledRelease) === expected) {
-    const entries = await matchingArtifact(pulled, released, false).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
-    });
+    const entries = await matchingArtifact(pulled, released, false).catch(ignoreMissingFile);
     const latest = await readPulledSettings();
     if (entries && latest && releasedBuildIdentity(latest) === expected) return entries;
   }
