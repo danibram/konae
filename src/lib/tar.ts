@@ -24,6 +24,10 @@ export function createTar(entries: readonly TarEntry[]): Uint8Array {
   return concatenateBytes(chunks);
 }
 
+export function archiveEntriesUnder<T extends { path: string }>(entries: readonly T[], prefix: string): T[] {
+  return entries.filter(entry => entry.path.startsWith(prefix)).map(entry => ({ ...entry, path: entry.path.slice(prefix.length) }));
+}
+
 export function normalizeArchivePath(value: string): string {
   const path = value.replaceAll("\\", "/");
   if (!isRelativePath(path) || /[\0-\x1f]/.test(path) || /^[A-Za-z]:/.test(path)) {
