@@ -140,7 +140,7 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
         (None, Some(grant)) => RuntimeCredential::AppMcp(grant),
         (None, None) => RuntimeCredential::Visitor,
     };
-    let principal = credential.actor().map(|user| format!("runtime:{}:{}", deployment.id, user.user_id))
+    let principal = credential.actor().map(|user| limits::action_principal(&deployment.id, &user.user_id))
         .unwrap_or_else(visitor);
     let (mut tools, app_tools) = match &credential {
         RuntimeCredential::Session(_) => (runtime_tools(), full_app_tools),
@@ -316,13 +316,9 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
             }
             let published_action_tool = name.contains('.') && app_tools.iter().any(|tool| tool["name"] == name);
             if name == "actions_invoke" || published_action_tool {
-                let limited = if anonymous {
-                    let client = limits::client_key(state.guards.client_ip(peer, &headers));
-                    let key = format!("{app}|{client}");
-                    state.guards.anonymous_actions.check(&key)
-                } else {
-                    state.guards.signed_in_actions.check(&principal)
-                };
+                let limited = state.guards.check_action(&app, actor.map(|user| user.user_id.as_str()), || {
+                    state.guards.client_ip(peer, &headers)
+                });
                 if let Err(wait) = limited {
                     return rate_limited_tool(&id, wait);
                 }
@@ -423,11 +419,11 @@ pub const API_KEY_ON_RUNTIME: &str =
     "An API key works only on the app's HTTP routes and its file read path. The runtime endpoint takes an app session.";
 
 pub fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
+    bearer_value(headers.get(header::AUTHORIZATION)?)
+}
+
+pub(crate) fn bearer_value(value: &axum::http::HeaderValue) -> Option<&str> {
+    value.to_str().ok()?.strip_prefix("Bearer ")
 }
 
 

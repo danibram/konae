@@ -660,17 +660,7 @@ async fn http_actor(
         ));
     }
     let client = state.guards.client_ip(peer, headers);
-    let limited = match &actor {
-        Some(user) => state
-            .guards
-            .signed_in_actions
-            .check(&format!("runtime:{}:{}", deployment.id, user.user_id)),
-        None => state.guards.anonymous_actions.check(&format!(
-            "{}|{}",
-            deployment.id,
-            crate::limits::client_key(client)
-        )),
-    };
+    let limited = state.guards.check_action(&deployment.id, actor.as_ref().map(|user| user.user_id.as_str()), || client);
     limited.map_err(crate::http::rate_limited)?;
     Ok(actor.map(|user| user.user_id))
 }

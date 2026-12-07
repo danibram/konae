@@ -634,11 +634,7 @@ pub async fn authenticate(
     headers: &HeaderMap,
     full_catalog: &[Value],
 ) -> Result<Option<OAuthCaller>, ()> {
-    let Some(token) = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-    else {
+    let Some(token) = crate::runtime::bearer(headers) else {
         return Ok(None);
     };
     if !is_app_token(token) {
