@@ -11,7 +11,7 @@ import { kernelTarget } from "../../../scripts/conform";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { generateActionContract } from "../../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../../src/lib/action-conformance";
-import { buildKernel, ownerSession, repo, setSignupPolicy, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, ownerSession, runCli, setSignupPolicy, spawnKernel, waitForKernel } from "../../replay-support";
 
 const source = import.meta.dir;
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 19470);
@@ -313,8 +313,7 @@ try {
 
   const contractDir = await copyOf("contract");
   const cli = async (args: string[]) => {
-    const child = Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
-    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const [code, out, err] = await runCli(args);
     return { code, out, err };
   };
   const written = await cli(["contract", "--dir", contractDir]);

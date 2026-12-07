@@ -8,7 +8,7 @@ import { McpClient, type Transfer } from "../../../src/mcp/client";
 import { appDir, buildLocal } from "../../../scripts/konae";
 import { createCapsuleValidator } from "../../../src/agent/gate";
 import { signRoute } from "../../../src/lib/route-signature";
-import { buildKernel, clientWithHeaders, png, readMailbox, repo, spawnKernel, waitForKernel } from "../../replay-support";
+import { buildKernel, clientWithHeaders, png, readMailbox, runCliWithoutKonaeEnv as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
 const capsuleFiles = ["index.html", "styles.css", "app.js", "favicon.svg", "schema.sql", "actions.json"];
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 23450);
@@ -165,13 +165,6 @@ async function upload(caller: McpClient, bytes: Uint8Array, name: string, type: 
   finally { await caller.cancel(transfer.transferId).catch(() => {}); }
 }
 
-function cli(args: string[], env: Record<string, string> = {}) {
-  const child = Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], {
-    cwd: repo, stdout: "pipe", stderr: "pipe",
-    env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KONAE_"))), ...env },
-  });
-  return Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-}
 
 const anaAvatar = new Uint8Array(png(64, 64, (x, y) => ((x >> 3) + (y >> 3)) % 2 ? [200, 243, 74] : [32, 35, 28]));
 

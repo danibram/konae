@@ -8,6 +8,20 @@ import type { SignupPolicy } from "../src/deployments/client";
 export const repo = path.resolve(import.meta.dir, "..");
 export const kernelBinary = path.join(repo, "kernel-rs/target/debug/konae");
 
+export function spawnCli(args: string[], env?: NodeJS.ProcessEnv) {
+  return Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], { cwd: repo, stdout: "pipe", stderr: "pipe", env });
+}
+
+export function runCli(args: string[], env?: NodeJS.ProcessEnv) {
+  const child = spawnCli(args, env);
+  return Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+}
+
+export function runCliWithoutKonaeEnv(args: string[], overrides: NodeJS.ProcessEnv = {}) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KONAE_")));
+  return runCli(args, { ...env, ...overrides });
+}
+
 export async function buildKernel() {
   const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], {
     cwd: repo, stdout: "ignore", stderr: "inherit",

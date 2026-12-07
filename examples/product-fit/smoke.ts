@@ -9,7 +9,7 @@ import { appDir, buildLocal, publishLocal } from "../../scripts/konae";
 import { kernelTarget } from "../../scripts/conform";
 import { generateActionContract } from "../../src/lib/action-contract";
 import { formatConformanceReport, runConformance } from "../../src/lib/action-conformance";
-import { buildKernel, clientWithHeaders, ownerSession, repo, setSignupPolicy, spawnKernel, waitForKernel } from "../replay-support";
+import { buildKernel, clientWithHeaders, ownerSession, spawnCli as cli, setSignupPolicy, spawnKernel, waitForKernel } from "../replay-support";
 
 const scratch = await mkdtemp(path.join(tmpdir(), "konae-product-fit-"));
 const port = Number(process.env.KONAE_PRODUCT_FIT_PORT ?? 19410);
@@ -327,7 +327,6 @@ try {
   }
   const contractDir = path.join(scratch, "contract-launch");
   await cp(path.join(import.meta.dir, "launch"), appDir(contractDir), { recursive: true });
-  const cli = (args: string[]) => Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], { cwd: repo, stdout: "pipe", stderr: "pipe" });
   const written = cli(["contract", "--dir", contractDir]);
   assert.equal(await written.exited, 0, await new Response(written.stderr).text());
   const conformCli = cli(["conform", "--url", receipts.launch.url, "--contract", path.join(contractDir, "action-contract.json")]);
