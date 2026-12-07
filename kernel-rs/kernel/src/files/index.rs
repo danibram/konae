@@ -258,8 +258,7 @@ impl<'a> WritableFileIndex<'a> {
 pub(crate) async fn apply_placement_folders(
     state: &AppState, app: &str, paths: &std::collections::BTreeMap<String, String>,
 ) -> anyhow::Result<usize> {
-    let deployment = state.deployments.read().await.values().find(|value| value.id == app)
-        .cloned().ok_or_else(|| anyhow::anyhow!("Deployment does not exist."))?;
+    let deployment = crate::deployment_by_id(state, app).await.ok_or_else(|| anyhow::anyhow!("Deployment does not exist."))?;
     let mut index = WritableFileIndex::open(state, &deployment).await
         .map_err(|response| anyhow::anyhow!("Opening the Files index returned HTTP {}.", response.status()))?;
     let mut changed = 0;

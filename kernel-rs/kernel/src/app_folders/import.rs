@@ -416,8 +416,7 @@ pub async fn import_publication(
     } else {
         durable::replace_with_release(state, deployment, incoming, release).await?;
     }
-    let published = state.deployments.read().await.values()
-        .find(|app| app.id == deployment.id).cloned().context("Imported deployment is missing.")?;
+    let published = crate::deployment_by_id(state, &deployment.id).await.context("Imported deployment is missing.")?;
     crate::modules::wake_durable_work(state, &deployment.id);
     Ok(ImportPublication::Imported { backup: backup.view(), deployment: published })
 }

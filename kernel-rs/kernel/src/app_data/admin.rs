@@ -17,13 +17,7 @@ use crate::{
 use super::{backups::{BackupRestore, create_backup_held}, locks::lock_admin_database};
 
 pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response {
-    let Some(deployment) = state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|d| d.id == id)
-        .cloned()
+    let Some(deployment) = crate::deployment_by_id(state, id).await
     else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };

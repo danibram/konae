@@ -47,7 +47,7 @@ pub async fn open_all(state: &AppState, confirmation: Option<&str>) -> Result<Ve
 pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Result<Deployment> {
     if state.app_recovery.protects("installation") {
         state.app_recovery.verify_available(id).await?;
-        return state.deployments.read().await.values().find(|app| app.id == id).cloned()
+        return crate::deployment_by_id(state, id).await
             .context("This app has no confirmed, rebuilt publication. Publish or rebuild it before serving.");
     }
     let _release_guard = crate::named_lock(state, &format!("publish:{id}"), true).await;

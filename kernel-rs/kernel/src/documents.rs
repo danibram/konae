@@ -124,13 +124,7 @@ async fn download(
         return (StatusCode::NOT_FOUND, "Deployment not found.").into_response();
     };
     let app_lock = crate::action_lock(&state, &deployment.id, "query").await;
-    let deployment = match state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|current| current.id == deployment.id)
-        .cloned()
+    let deployment = match crate::deployment_by_id(&state, &deployment.id).await
     {
         Some(current) => current,
         None => return (StatusCode::NOT_FOUND, "Deployment not found.").into_response(),
@@ -560,13 +554,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
     tokio::spawn(async move {
         let mut timers = AppTimers::default();
         let mut renders = JoinSet::new();
-        let apps = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .map(|deployment| deployment.id.clone())
-            .collect::<Vec<_>>();
+        let apps = crate::deployments::deployment_ids(&state).await;
         for app in apps {
             let database = crate::layout::database(&state.data_root, &app);
             if database.is_file()

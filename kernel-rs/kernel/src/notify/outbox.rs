@@ -499,13 +499,7 @@ pub fn spawn_worker(state: AppState) {
 }
 
 pub(crate) async fn wake_pending(state: &AppState) {
-    let apps: Vec<String> = state
-        .deployments
-        .read()
-        .await
-        .values()
-        .map(|deployment| deployment.id.clone())
-        .collect();
+    let apps = crate::deployments::deployment_ids(state).await;
     for app in apps {
         if state
             .app_recovery
