@@ -7,7 +7,7 @@ import { checkPackageManifest, packageComponentFiles, type PackageComponentName,
 import { dataEntries, SETTINGS_FILE } from "../src/lib/app-folder";
 import { downloadToFile, writeFolderEntries } from "./package-files";
 import { verifyServerFolder } from "../src/kernel/functions";
-import { readTar } from "../src/lib/tar";
+import { archiveEntriesUnder, readTar } from "../src/lib/tar";
 import { directoriesForFiles } from "../src/lib/project-files";
 import { sourcePathHeld } from "../src/lib/source-rules";
 import { settingsDigest, settingsMatchAfterLocalModuleDecision } from "./settings-digest";
@@ -70,13 +70,13 @@ async function writePackageData(directory: string, files: readonly { name: Packa
 
 export async function pullLocal(root: string, client: McpClient, from: string, projectId: string, options: { rename?: typeof fsRename; dataOnly?: boolean } = {}): Promise<Pulled> {
   const rename = options.rename ?? fsRename;
-  if (options.dataOnly) return pullDataOnly(root, client, from, projectId, rename);
   const remote = await client.call<{ deployment?: { id: string } | null }>("project_inspect", { projectId });
   if (!remote.deployment) throw Error("This project has no Deployment to pull from. Publish it first.");
   await mkdir(path.join(root, ".konae"), { recursive: true });
-  const scratch = await mkdtemp(path.join(root, ".konae/pull-"));
+  const scratch = await mkdtemp(path.join(root, options.dataOnly ? ".konae/pull-data-" : ".konae/pull-"));
   try {
-    const downloaded = await downloadPackage(client, remote.deployment.id, scratch);
+    const downloaded = await downloadPackage(client, remote.deployment.id, scratch, !options.dataOnly);
+    if (options.dataOnly) return await installDataOnlyPull(root, from, rename, scratch, downloaded);
     const manifest = downloaded.manifest;
     if (!downloaded.folderFile) throw new Error("The export has no app folder download.");
     const sourceMetadata = await client.call<{ revision: number; project?: { id: string; name: string; slug: string; manifest: Record<string, unknown>; directories?: unknown } | null }>("project_sources_read", { projectId, metadataOnly: true });
@@ -99,13 +99,9 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
     const remoteSettingsBytes = new TextEncoder().encode(JSON.stringify(remoteSettings, null, 2) + "\n");
     const remoteSettingsDigest = settingsDigest(remoteSettings);
     await writeFile(path.join(scratch, SETTINGS_FILE), remoteSettingsBytes);
-    const sourceEntries = folderEntries
-      .filter((entry) => entry.path.startsWith("app/"))
-      .map((entry) => ({ path: entry.path.slice(4), contents: entry.contents }));
-    const artifactEntries = folderEntries
-      .filter((entry) => entry.path.startsWith("dist/"))
-      .map((entry) => ({ path: entry.path.slice(5), contents: entry.contents }));
-    const serverEntries = folderEntries.filter((entry) => entry.path.startsWith("server/")).map((entry) => ({ path: entry.path.slice(7), contents: entry.contents }));
+    const sourceEntries = archiveEntriesUnder(folderEntries, "app/");
+    const artifactEntries = archiveEntriesUnder(folderEntries, "dist/");
+    const serverEntries = archiveEntriesUnder(folderEntries, "server/");
     await verifyServerFolder(Object.fromEntries(serverEntries.map((entry) => [entry.path, entry.contents])));
     await writeFolderEntries(path.join(scratch, "server"), serverEntries, "server folder");
     const stagedApp = path.join(scratch, "app");
@@ -181,55 +177,48 @@ export async function pullLocal(root: string, client: McpClient, from: string, p
       await installPull(rename, [pullSwap]);
     }
     return pulled;
-  } catch (error) {
-    await rm(scratch, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-async function pullDataOnly(root: string, client: McpClient, from: string, projectId: string, rename: typeof fsRename): Promise<Pulled> {
-  const remote = await client.call<{ deployment?: { id: string } | null }>("project_inspect", { projectId });
-  if (!remote.deployment) throw Error("This project has no Deployment to pull from. Publish it first.");
-  await mkdir(path.join(root, ".konae"), { recursive: true });
-  const scratch = await mkdtemp(path.join(root, ".konae/pull-data-"));
-  try {
-    const { manifest, files } = await downloadPackage(client, remote.deployment.id, scratch, false);
-    await mkdir(path.join(scratch, "data"), { recursive: true });
-    await writePackageData(scratch, files);
-    const previous = await readPulled(root);
-    const sourceBaseline = previous?.sourceBaseline ?? (previous ? {
-      packageId: previous.manifest.packageId,
-      sourcesRevision: previous.sourcesRevision ?? previous.manifest.sourcesRevision ?? undefined,
-      sourceDigest: previous.sourceDigest,
-      capturedAt: previous.at,
-    } : undefined);
-    const pulled: Pulled = { manifest, from, at: Date.now(), snapshotId: randomUUID(), dataOnly: true, ...(sourceBaseline ? { sourceBaseline } : {}) };
-    const target = path.join(root, PULL_DIRECTORY);
-    const merged = path.join(root, `.konae-pull-data-staged-${randomUUID()}`);
-    const retired = path.join(root, `.konae-pull-data-retired-${randomUUID()}`);
-    const record = path.join(scratch, RECORD);
-    await writeFile(record, JSON.stringify(pulled, null, 2), { mode: 0o600 });
-    try {
-      if (await exists(target)) await cp(target, merged, { recursive: true, errorOnExist: true });
-      await rm(path.join(merged, "data"), { recursive: true, force: true });
-      await renameDirectory(path.join(scratch, "data"), path.join(merged, "data"));
-      for (const file of Object.values(packageComponentFiles)) await rm(path.join(merged, file), { force: true });
-      for (const { name, file } of files) await cp(file, path.join(merged, packageComponentFiles[name]));
-      const stagedFolder = path.join(merged, "folder.tar");
-      const oldBaseline = path.join(merged, "folder-baseline.tar");
-      if (await exists(stagedFolder)) {
-        if (!await exists(oldBaseline)) await fsRename(stagedFolder, oldBaseline);
-        else await rm(stagedFolder, { force: true });
-      }
-      await cp(record, path.join(merged, RECORD));
-      await installPull(rename, [{ staged: merged, target, retired, directory: true }]);
-    } finally {
-      await rm(merged, { recursive: true, force: true });
-    }
-    return pulled;
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+}
+
+async function installDataOnlyPull(
+  root: string, from: string, rename: typeof fsRename, scratch: string,
+  { manifest, files }: Awaited<ReturnType<typeof downloadPackage>>,
+): Promise<Pulled> {
+  await mkdir(path.join(scratch, "data"), { recursive: true });
+  await writePackageData(scratch, files);
+  const previous = await readPulled(root);
+  const sourceBaseline = previous?.sourceBaseline ?? (previous ? {
+    packageId: previous.manifest.packageId,
+    sourcesRevision: previous.sourcesRevision ?? previous.manifest.sourcesRevision ?? undefined,
+    sourceDigest: previous.sourceDigest,
+    capturedAt: previous.at,
+  } : undefined);
+  const pulled: Pulled = { manifest, from, at: Date.now(), snapshotId: randomUUID(), dataOnly: true, ...(sourceBaseline ? { sourceBaseline } : {}) };
+  const target = path.join(root, PULL_DIRECTORY);
+  const merged = path.join(root, `.konae-pull-data-staged-${randomUUID()}`);
+  const retired = path.join(root, `.konae-pull-data-retired-${randomUUID()}`);
+  const record = path.join(scratch, RECORD);
+  await writeFile(record, JSON.stringify(pulled, null, 2), { mode: 0o600 });
+  try {
+    if (await exists(target)) await cp(target, merged, { recursive: true, errorOnExist: true });
+    await rm(path.join(merged, "data"), { recursive: true, force: true });
+    await renameDirectory(path.join(scratch, "data"), path.join(merged, "data"));
+    for (const file of Object.values(packageComponentFiles)) await rm(path.join(merged, file), { force: true });
+    for (const { name, file } of files) await cp(file, path.join(merged, packageComponentFiles[name]));
+    const stagedFolder = path.join(merged, "folder.tar");
+    const oldBaseline = path.join(merged, "folder-baseline.tar");
+    if (await exists(stagedFolder)) {
+      if (!await exists(oldBaseline)) await fsRename(stagedFolder, oldBaseline);
+      else await rm(stagedFolder, { force: true });
+    }
+    await cp(record, path.join(merged, RECORD));
+    await installPull(rename, [{ staged: merged, target, retired, directory: true }]);
+  } finally {
+    await rm(merged, { recursive: true, force: true });
+  }
+  return pulled;
 }
 
 type PullSwap = { staged: string; target: string; retired: string; directory?: true };
