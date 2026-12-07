@@ -1,3 +1,4 @@
+import { isReservedActionSegment } from "./route-declaration";
 
 import { refusal } from "./refusal";
 import { isSecretName, isSignatureHeader } from "./signature-fields";
@@ -28,7 +29,6 @@ const MAX_HEADERS = 8;
 const MAX_POINTER_CHARS = 200;
 const MAX_CONSTANT_CHARS = 1000;
 const MAX_THEN_INPUTS = 100;
-const RESERVED_SEGMENTS = new Set(["_konae", "oauth", ".well-known", "mcp"]);
 const ANSWER_ROOTS = new Set(["ok", "status", "error", "body", "input"]);
 const LOCAL_NAMES = new Set(["localhost", "metadata", "instance-data"]);
 const ALLOWED_CALL_HEADER = "Idempotency-Key";
@@ -87,7 +87,7 @@ function staticUrl(name: string, value: unknown): string {
   if (LOCAL_NAMES.has(bare) || bare.endsWith(".internal")) {
     throw refusal("call.host-local", `Action ${name} calls ${host}, which names this machine or a cloud metadata service.`);
   }
-  if (RESERVED_SEGMENTS.has((url.pathname.split("/")[1] ?? "").toLowerCase())) {
+  if (isReservedActionSegment(url.pathname.split("/")[1] ?? "")) {
     throw refusal("call.path-reserved", `Action ${name} calls a path under /_konae, /oauth, /.well-known or /mcp, which belong to the Kernel.`);
   }
   return value;

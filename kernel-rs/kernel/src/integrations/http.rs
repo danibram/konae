@@ -35,7 +35,6 @@ pub struct HttpBinding {
     pub fields: Option<Vec<(String, Vec<crate::provider::Step>)>>,
 }
 
-const RESERVED_SEGMENTS: [&str; 4] = ["_konae", "oauth", ".well-known", "mcp"];
 const ROUTE_CALLERS: [&str; 3] = ["signature", "key", "session"];
 
 pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBinding>, Refusal> {
@@ -86,7 +85,7 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
             ),
         ));
     }
-    if !valid_path(path) {
+    if !crate::routing::valid_action_path(path, false) {
         return Err(refuse(
             "route.path-invalid",
             format!(
@@ -94,12 +93,7 @@ pub fn binding(name: &str, action: &ActionDefinition) -> Result<Option<HttpBindi
             ),
         ));
     }
-    let first = path[1..]
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if RESERVED_SEGMENTS.contains(&first.as_str()) {
+    if crate::routing::is_reserved_action_segment(path[1..].split('/').next().unwrap_or("")) {
         return Err(refuse(
             "route.path-reserved",
             format!(
@@ -182,19 +176,6 @@ pub fn route_callers(http: &HttpBinding, private: bool) -> Option<Vec<String>> {
 pub fn route_only(name: &str, action: &ActionDefinition, private: bool) -> Option<String> {
     let http = binding(name, action).ok().flatten()?;
     route_callers(&http, private).map(|_| format!("{} {}", http.method, http.path))
-}
-
-fn valid_path(path: &str) -> bool {
-    path.len() <= 200
-        && path.starts_with('/')
-        && path[1..].split('/').all(|segment| {
-            !segment.is_empty()
-                && segment != "."
-                && segment != ".."
-                && segment
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte))
-        })
 }
 
 pub fn validate_routes(program: &ActionProgram) -> Result<(), Refusal> {
@@ -794,23 +775,31 @@ async fn page_not_found(state: &AppState, deployment: &Deployment) -> Response {
 }
 
 fn match_page(pattern: &str, path: &str) -> Option<serde_json::Map<String, Value>> {
-    let pattern = pattern
-        .trim_start_matches('/')
-        .split('/')
-        .collect::<Vec<_>>();
-    let path = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
-    if pattern.len() != path.len() {
-        return None;
-    }
+    let mut segments = path.trim_start_matches('/').split('/');
     let mut params = serde_json::Map::new();
-    for (pattern, value) in pattern.iter().zip(path) {
+    for pattern in pattern.trim_start_matches('/').split('/') {
+        let value = segments.next()?;
         if let Some(key) = pattern.strip_prefix(':') {
-            params.insert(key.to_owned(), Value::String((*value).to_owned()));
-        } else if *pattern != value {
+            params.insert(key.to_owned(), Value::String(value.to_owned()));
+        } else if pattern != value {
             return None;
         }
     }
-    Some(params)
+    segments.next().is_none().then_some(params)
+}
+
+fn typed_route_input(kind: Option<&str>, text: &str) -> Option<Value> {
+    match kind {
+        Some("number") => text.parse::<i64>().map(Value::from).ok().or_else(|| {
+            text.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(Value::Number)
+        }),
+        Some("boolean") => match text {
+            "true" => Some(Value::Bool(true)),
+            "false" => Some(Value::Bool(false)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 fn page_query_input(
@@ -818,32 +807,10 @@ fn page_query_input(
     params: &serde_json::Map<String, Value>,
 ) -> serde_json::Map<String, Value> {
     let mut input = params.clone();
-    for binding in &action.bindings {
-        if binding.source != "input" {
-            continue;
-        }
-        let Some(key) = binding.key.as_deref() else {
-            continue;
-        };
-        let Some(Value::String(value)) = params.get(key) else {
-            continue;
-        };
-        let typed = match binding.value_type.as_deref() {
-            Some("number") => value.parse::<i64>().map(Value::from).ok().or_else(|| {
-                value
-                    .parse::<f64>()
-                    .ok()
-                    .and_then(serde_json::Number::from_f64)
-                    .map(Value::Number)
-            }),
-            Some("boolean") => match value.as_str() {
-                "true" => Some(Value::Bool(true)),
-                "false" => Some(Value::Bool(false)),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(typed) = typed {
+    for binding in action.bindings.iter().filter(|binding| binding.source == "input") {
+        let Some(key) = binding.key.as_deref() else { continue; };
+        let Some(Value::String(value)) = params.get(key) else { continue; };
+        if let Some(typed) = typed_route_input(binding.value_type.as_deref(), value) {
             input.insert(key.to_owned(), typed);
         }
     }
@@ -964,24 +931,8 @@ fn query_input(program: &ActionProgram, name: &str, query: &str) -> Result<Value
                 binding.source == "input" && binding.key.as_deref() == Some(key.as_str())
             })
             .and_then(|binding| binding.value_type.as_deref());
-        let value = match declared {
-            Some("number") => text
-                .parse::<i64>()
-                .map(Value::from)
-                .ok()
-                .or_else(|| {
-                    text.parse::<f64>()
-                        .ok()
-                        .and_then(|n| serde_json::Number::from_f64(n).map(Value::Number))
-                })
-                .unwrap_or_else(|| Value::String(text.into_owned())),
-            Some("boolean") => match text.as_ref() {
-                "true" => Value::Bool(true),
-                "false" => Value::Bool(false),
-                _ => Value::String(text.into_owned()),
-            },
-            _ => Value::String(text.into_owned()),
-        };
+        let value = typed_route_input(declared, &text)
+            .unwrap_or_else(|| Value::String(text.into_owned()));
         input.insert(key, value);
     }
     Ok(Value::Object(input))
