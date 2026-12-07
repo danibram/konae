@@ -345,26 +345,16 @@ impl Invocation {
         let started = std::time::Instant::now();
         let trace_start_us = trace.map(TraceBuffer::elapsed_us);
         let resolved = self.context.operation(name).is_some();
-        let span_index = trace.map(|trace| {
-            trace.push(TraceRecord {
-                parent: Some(0),
-                name: "konae.action",
-                start_us: trace_start_us.unwrap_or_default(),
-                duration_us: 0,
-                action_name: Some(if resolved { name } else { "<unknown>" }),
-                origin: Some("function"),
-                sequence: Some(sequence),
-                rows_read: None,
-                rows_written: None,
-                reply_bytes: None,
-                sqlite_us: None,
-                error_code: None,
-            })
-        });
-        let result = self.action_inner(name, input, trace, sequence, span_index.flatten());
+        let span = TraceRecord::action(
+            if resolved { name } else { "<unknown>" },
+            sequence,
+            trace_start_us.unwrap_or_default(),
+        );
+        let span_index = trace.and_then(|trace| trace.push(span));
+        let result = self.action_inner(name, input, trace, sequence, span_index);
         if let Some(trace) = trace {
-            let (rows_read, rows_written, reply_bytes) =
-                result.as_ref().ok().map_or((None, None, None), |answer| {
+            let (rows_read, rows_written) =
+                result.as_ref().ok().map_or((None, None), |answer| {
                     let read = answer
                         .as_array()
                         .map(|rows| rows.len().min(u32::MAX as usize) as u32);
@@ -372,7 +362,7 @@ impl Invocation {
                         .get("changes")
                         .and_then(Value::as_u64)
                         .map(|n| n.min(u32::MAX as u64) as u32);
-                    (read, written, None)
+                    (read, written)
                 });
             let code = result.as_ref().err().map(|error| match error.code {
                 "function.invocation-closed" => "function.invocation-closed",
@@ -386,22 +376,15 @@ impl Invocation {
                 _ => "function.action-failed",
             });
             let duration_us = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
-            if let Some(index) = span_index.flatten() {
+            if let Some(index) = span_index {
                 trace.update(
                     index,
                     TraceRecord {
-                        parent: Some(0),
-                        name: "konae.action",
-                        start_us: trace_start_us.unwrap_or_default(),
                         duration_us,
-                        action_name: Some(if resolved { name } else { "<unknown>" }),
-                        origin: Some("function"),
-                        sequence: Some(sequence),
                         rows_read,
                         rows_written,
-                        reply_bytes,
-                        sqlite_us: None,
                         error_code: code,
+                        ..span
                     },
                 );
             }
@@ -485,14 +468,10 @@ impl Invocation {
                 name: "konae.sqlite",
                 start_us: trace.elapsed_us().saturating_sub(sqlite_us),
                 duration_us: sqlite_us,
-                action_name: None,
-                origin: None,
                 sequence: Some(sequence),
-                rows_read: None,
-                rows_written: None,
-                reply_bytes: None,
                 sqlite_us: Some(sqlite_us),
                 error_code: result.as_ref().err().map(|_| "function.action-failed"),
+                ..TraceRecord::default()
             });
         }
         self.budget.check()?;
@@ -624,13 +603,8 @@ impl Invocation {
                 start_us: trace.elapsed_us().saturating_sub(duration_us),
                 duration_us,
                 action_name: Some(outcome),
-                origin: None,
-                sequence: None,
-                rows_read: None,
-                rows_written: None,
-                reply_bytes: None,
-                sqlite_us: None,
                 error_code,
+                ..TraceRecord::default()
             });
         }
         self.transaction_recorded = true;
