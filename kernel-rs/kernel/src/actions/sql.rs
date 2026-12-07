@@ -133,59 +133,82 @@ impl SqlTok {
 
 pub fn sql_tokens(sql: &str) -> Vec<SqlTok> {
     let chars: Vec<char> = sql.chars().collect();
+    scan_tokens(WordRules::Action, chars.len(), |index| chars[index], SqlTok::new)
+}
+
+fn is_schema_word(char: char) -> bool {
+    char.is_alphanumeric() || matches!(char, '_' | '$')
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WordRules {
+    Action,
+    Schema,
+}
+
+pub(crate) fn scan_tokens<T>(
+    rules: WordRules,
+    length: usize,
+    char_at: impl Fn(usize) -> char,
+    emit: impl Fn(SqlTokKind, String, i32, std::ops::Range<usize>, usize) -> T,
+) -> Vec<T> {
+    let schema = rules == WordRules::Schema;
+    let at = |index| (index < length).then(|| char_at(index));
     let mut tokens = Vec::new();
     let mut depth = 0i32;
     let mut index = 0;
-    while index < chars.len() {
-        let char = chars[index];
-        let next = chars.get(index + 1).copied();
+    while index < length {
+        let char = char_at(index);
+        let next = at(index + 1);
+        if schema && char.is_whitespace() {
+            index += 1;
+            continue;
+        }
         if char == '-' && next == Some('-') {
             index += 2;
-            while index < chars.len() && chars[index] != '\n' { index += 1; }
-            if index < chars.len() { index += 1; }
+            while index < length && char_at(index) != '\n' { index += 1; }
+            if index < length { index += 1; }
             continue;
         }
         if char == '/' && next == Some('*') {
             index += 2;
-            while index + 1 < chars.len() && !(chars[index] == '*' && chars[index + 1] == '/') { index += 1; }
-            index = (index + 2).min(chars.len());
+            while index + 1 < length && !(char_at(index) == '*' && char_at(index + 1) == '/') { index += 1; }
+            index = (index + 2).min(length);
             continue;
         }
         if char == '\'' || char == '"' || char == '`' || char == '[' {
             let close = if char == '[' { ']' } else { char };
             let mut end = index + 1;
             let mut text = String::new();
-            while end < chars.len() {
-                if chars[end] == close {
-                    if close != ']' && chars.get(end + 1) == Some(&close) {
+            while end < length {
+                if char_at(end) == close {
+                    if close != ']' && at(end + 1) == Some(close) {
                         text.push(close);
                         end += 2;
                         continue;
                     }
                     break;
                 }
-                text.push(chars[end]);
+                text.push(char_at(end));
                 end += 1;
             }
-            let span_end = (end + 1).min(chars.len());
+            let span_end = (end + 1).min(length);
             let kind = if char == '\'' { SqlTokKind::String } else { SqlTokKind::Ident };
-            tokens.push(SqlTok::new(kind, text, depth, index..span_end, end));
+            tokens.push(emit(kind, text, depth, index..span_end, end));
             index = span_end;
             continue;
         }
-        if is_sql_word_start(char) {
+        let word = if schema { is_schema_word(char) } else { is_sql_word_start(char) };
+        if word || char.is_ascii_digit() {
+            let continues = |char: char| {
+                if schema { is_schema_word(char) || char == '.' }
+                else if word { is_sql_word_cont(char) }
+                else { char.is_ascii_alphanumeric() || matches!(char, '.' | '_') }
+            };
             let mut end = index + 1;
-            while end < chars.len() && is_sql_word_cont(chars[end]) { end += 1; }
-            tokens.push(SqlTok::new(SqlTokKind::Word, chars[index..end].iter().collect(), depth, index..end, end));
-            index = end;
-            continue;
-        }
-        if char.is_ascii_digit() {
-            let mut end = index + 1;
-            while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '.' || chars[end] == '_') {
-                end += 1;
-            }
-            tokens.push(SqlTok::new(SqlTokKind::Symbol, chars[index..end].iter().collect(), depth, index..end, end));
+            while end < length && continues(char_at(end)) { end += 1; }
+            let kind = if word { SqlTokKind::Word } else { SqlTokKind::Symbol };
+            tokens.push(emit(kind, (index..end).map(&char_at).collect(), depth, index..end, end));
             index = end;
             continue;
         }
@@ -194,7 +217,7 @@ pub fn sql_tokens(sql: &str) -> Vec<SqlTok> {
             continue;
         }
         if char == ')' { depth = (depth - 1).max(0); }
-        tokens.push(SqlTok::new(SqlTokKind::Symbol, char.to_string(), depth, index..index + 1, index + 1));
+        tokens.push(emit(SqlTokKind::Symbol, char.to_string(), depth, index..index + 1, index + 1));
         if char == '(' { depth += 1; }
         index += 1;
     }
