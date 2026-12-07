@@ -1,3 +1,4 @@
+import { isRelativePath } from "../lib/relative-path";
 import type { RuntimeActionAccess, RuntimeActionDeclaration } from "../deployments/manifest";
 import { unboundedQueryReason } from "../lib/query-bound";
 import { assertRuntimeSql, validateRuntimeParams } from "../runtime/security";
@@ -247,7 +248,7 @@ function parseIssue(name: string, kind: string, access: RuntimeActionAccess, bin
   }
   const resources = issue.resources ?? {};
   if (!resources || typeof resources !== "object" || Array.isArray(resources) || Object.entries(resources).some(([path, content]) =>
-    !path || path.length > 200 || path.startsWith("/") || path.split(/[\\/]/).some((part) => part === "" || part === "." || part === "..") || typeof content !== "string"
+    path.length > 200 || !isRelativePath(path.replaceAll("\\", "/")) || typeof content !== "string"
     || (content.startsWith("base64:") ? !validDocumentBase64(content.slice(7)) : new TextEncoder().encode(content).length > 256 * 1024))) {
     throw refusal("documents.resources-invalid", `Action ${name} issue.resources must use relative paths and values up to 256 KiB.`);
   }
@@ -279,7 +280,7 @@ function parsePageBinding(name: string, kind: string, access: string, value: unk
   if (new Set(params).size !== params.length || [...params].sort().join("\0") !== [...inputs].sort().join("\0")) {
     throw refusal("page.bindings", `Action ${name} declares page parameters that do not match its input bindings.`);
   }
-  if (record.file.startsWith("/") || record.file.includes("\\") || record.file.split("/").some((part) => !part || part === "." || part === "..")) throw refusal("page.invalid", invalid);
+  if (!isRelativePath(record.file)) throw refusal("page.invalid", invalid);
   if (record.list !== undefined && (typeof record.list !== "string" || !DOTTED_NAME.test(record.list))) throw refusal("page.list-invalid", `Action ${name} has an invalid page list. Name an anonymous query with no input bindings.`);
   return { path, file: record.file, ...(typeof record.list === "string" ? { list: record.list } : {}) };
 }

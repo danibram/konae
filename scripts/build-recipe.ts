@@ -33,10 +33,17 @@ const previousGeneratedWrappers = new Set([
   "f2a67c881262818cf390ad01b704e49ab5232f4e8c546af78db20cec80351b16", // v0.6.0 and v0.7.0
 ]);
 
-function isGeneratedWrapper(source: FolderEntry["contents"] | undefined) {
+const previousManagedWrappers = new Set([
+  "ac23b8ffe1ddf4374033d4ee2031a6a82ce6fdc5b1e9d5c12df77174d0dd394d",
+  "cf61d49306e95fe3b192ba73ab33ba06fd1e06bf282b27c1e6393c348765dada",
+]);
+
+function isGeneratedWrapper(source: FolderEntry["contents"] | undefined, includeLegacy = false) {
   if (typeof source !== "string") return false;
   const text = source.replaceAll("\r\n", "\n");
-  return text === generatedBuildScript() || previousGeneratedWrappers.has(createHash("sha256").update(text).digest("hex"));
+  if (text === generatedBuildScript()) return true;
+  const digest = createHash("sha256").update(text).digest("hex");
+  return previousManagedWrappers.has(digest) || includeLegacy && previousGeneratedWrappers.has(digest);
 }
 
 export async function readJson<T>(file: string): Promise<T | undefined> {
@@ -54,7 +61,7 @@ async function rootRecipe(root: string): Promise<{ kind: RootRecipe; wrapper?: b
   const script = await readFile(path.join(root, "scripts/build.mjs"), "utf8").catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
-  const wrapper = isGeneratedWrapper(script);
+  const wrapper = isGeneratedWrapper(script, true);
   return wrapper && !hasHooks ? { kind: "generated" } : { kind: "legacy", wrapper };
 }
 
@@ -78,7 +85,7 @@ export async function resolveBuildRecipe(root: string, source: SourceFiles, opti
   const pkg: RootPackage = JSON.parse(source.files["build/package.json"]);
   const authored = projection.find(entry => entry.path === "scripts/build.mjs");
   const wrapper = pkg.scripts?.build === generatedBuildCommand
-    && (!authored || authored.contents === generatedBuildScript());
+    && (!authored || isGeneratedWrapper(authored.contents));
   const nativeInstall = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies, pkg.peerDependencies]
     .some(dependencies => dependencies && Object.keys(dependencies).length);
   return {

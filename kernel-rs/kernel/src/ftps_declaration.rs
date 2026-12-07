@@ -121,9 +121,7 @@ fn normalize_folder(id: &str, folder: &str) -> Result<()> {
         "FTPS destination {id} folder must be a normalized relative path of at most 1024 bytes."
     );
     ensure!(
-        folder
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != ".."),
+        crate::safe_relative_path(folder),
         "FTPS destination {id} folder must not contain empty, '.' or '..' components."
     );
     Ok(())
