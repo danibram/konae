@@ -1,4 +1,7 @@
 #[allow(dead_code)]
+#[path = "../kernel-rs/kernel/src/schedule/grammar.rs"]
+mod calendar_syntax;
+#[allow(dead_code)]
 #[path = "../kernel-rs/kernel/src/actions/sql.rs"]
 mod sql;
 #[path = "../kernel-rs/kernel/src/actions/sql_policy.rs"]
@@ -72,34 +75,26 @@ unsafe extern "C" fn release_tokens(ptr: *mut TokenRecord, count: usize) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn check_schema(ptr: *mut u8, len: usize) -> usize {
-    let input = unsafe { std::slice::from_raw_parts(ptr.add(HEADER), len) };
-    let source = std::str::from_utf8(input).expect("TextEncoder emits UTF-8");
-    let Some(refusal) = sql_policy::schema_refusal(source) else {
-        return 0;
+unsafe extern "C" fn check_text(ptr: *mut u8, len: usize, mode: u32) -> usize {
+    let source = unsafe { std::slice::from_raw_parts(ptr.add(HEADER), len) };
+    let text = std::str::from_utf8(source).expect("TextEncoder emits UTF-8");
+    let result = match mode {
+        0 => sql_policy::schema_refusal(text),
+        1 | 2 => {
+            let kind = if mode == 2 { "mutation" } else { "query" };
+            sql_policy::check_statement("", kind, text).err().map(|(code, message)| format!("{code}\n{message}"))
+        }
+        3 => sql_policy::check_transform_words(text.split('\0').map(str::to_owned).collect()).err().map(str::to_owned),
+        4 => calendar_syntax::CronFields::parse(text).map(|cron| cron.text),
+        5 | 6 => calendar_syntax::schedule(if mode == 5 { "every" } else { "daily" }, text)
+            .err()
+            .map(|error| {
+                let (code, message) = error.diagnostic("", text);
+                format!("{code}\n{message}")
+            }),
+        _ => None,
     };
-    unsafe { write_result(ptr, refusal) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn check_action(ptr: *mut u8, len: usize, mutation: u32) -> usize {
-    let input = unsafe { std::slice::from_raw_parts(ptr.add(HEADER), len) };
-    let source = std::str::from_utf8(input).expect("TextEncoder emits UTF-8");
-    let kind = if mutation != 0 { "mutation" } else { "query" };
-    match sql_policy::check_statement("", kind, source) {
-        Ok(()) => 0,
-        Err((code, message)) => unsafe { write_result(ptr, format!("{code}\n{message}")) },
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn check_transform(ptr: *mut u8, len: usize) -> usize {
-    let input = unsafe { std::slice::from_raw_parts(ptr.add(HEADER), len) };
-    let source = std::str::from_utf8(input).expect("TextEncoder emits UTF-8");
-    match sql_policy::check_transform_words(source.split('\0').map(str::to_owned).collect()) {
-        Ok(()) => 0,
-        Err(message) => unsafe { write_result(ptr, message.to_owned()) },
-    }
+    result.map_or(0, |text| unsafe { write_result(ptr, text) })
 }
 
 unsafe fn write_result(input: *mut u8, result: String) -> usize {

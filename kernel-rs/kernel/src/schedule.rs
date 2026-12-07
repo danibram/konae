@@ -10,18 +10,13 @@ use std::time::Duration;
 use crate::functions::cron;
 use crate::actions::SqlExecution;
 
-pub const MIN_MINUTES: u64 = 5;
-pub const MAX_MINUTES: u64 = 24 * 60;
+pub(crate) mod grammar;
+pub use grammar::{MAX_MINUTES, MIN_MINUTES, Schedule};
+use grammar::ScheduleError;
 const DAY_MS: u64 = 86_400_000;
 const TICK: Duration = Duration::from_secs(60);
 const TEST_CLOCK: &str = "KONAE_SCHEDULE_MIN_SECONDS";
 const MAX_TEST_SECONDS: u64 = 300;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Schedule {
-    Every { minutes: u64 },
-    Daily { minute_of_day: u64 },
-}
 
 impl Schedule {
     pub fn key(&self) -> String {
@@ -90,50 +85,15 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Sched
             "Action {name} declares a schedule, so it cannot take input. A scheduled run has no caller to supply it; bind only actor, kernel and literal values."
         )));
     }
-    let invalid = || {
-        refuse("schedule.invalid", format!(r#"Action {name} has an invalid schedule. Declare "every" with minutes or hours, such as "15m" or "6h", or "daily" with a UTC time, such as "02:00"."#))
+    let refused = |error: ScheduleError, text| {
+        let (code, message) = error.diagnostic(name, text);
+        refuse(code, message)
     };
+    let invalid = || refused(ScheduleError::Invalid, "");
     let record = value.as_object().filter(|record| record.len() == 1).ok_or_else(invalid)?;
     let (key, text) = record.iter().next().map(|(key, text)| (key.as_str(), text.as_str())).ok_or_else(invalid)?;
     let text = text.ok_or_else(invalid)?;
-    match key {
-        "every" => {
-            let (digits, multiplier) = if let Some(digits) = text.strip_suffix('m') {
-                (digits, 1)
-            } else if let Some(digits) = text.strip_suffix('h') {
-                (digits, 60)
-            } else {
-                return Err(invalid());
-            };
-            let well_formed = (1..=5).contains(&digits.len())
-                && !digits.starts_with('0')
-                && digits.bytes().all(|byte| byte.is_ascii_digit());
-            if !well_formed {
-                return Err(invalid());
-            }
-            let minutes = digits.parse::<u64>().map_err(|_| invalid())? * multiplier;
-            if minutes < MIN_MINUTES {
-                return Err(refuse("schedule.too-often", format!(r#"Action {name} runs every {text}, more often than every 5 minutes. Use "5m" or longer."#)));
-            }
-            if minutes > MAX_MINUTES {
-                return Err(refuse("schedule.too-rare", format!(r#"Action {name} runs every {text}, less often than once a day. Use "daily" or a period of 24 hours or less."#)));
-            }
-            Ok(Some(Schedule::Every { minutes }))
-        }
-        "daily" => {
-            let bytes = text.as_bytes();
-            let digit = |index: usize| bytes.get(index).filter(|byte| byte.is_ascii_digit()).map(|byte| u64::from(byte - b'0'));
-            let time = match (bytes.len(), bytes.get(2), digit(0), digit(1), digit(3), digit(4)) {
-                (5, Some(b':'), Some(h1), Some(h2), Some(m1), Some(m2)) => Some((h1 * 10 + h2, m1 * 10 + m2)),
-                _ => None,
-            };
-            match time {
-                Some((hour, minute)) if hour < 24 && minute < 60 => Ok(Some(Schedule::Daily { minute_of_day: hour * 60 + minute })),
-                _ => Err(refuse("schedule.daily-invalid", format!("Action {name} has an invalid daily time. Use HH:MM in UTC, from 00:00 to 23:59."))),
-            }
-        }
-        _ => Err(invalid()),
-    }
+    grammar::schedule(key, text).map(Some).map_err(|error| refused(error, text))
 }
 
 pub fn spawn(state: AppState, clock: Clock) {

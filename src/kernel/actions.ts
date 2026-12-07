@@ -1,3 +1,4 @@
+import { readActionDiagnostic, readCheckedText } from "../lib/sql-checks";
 import { isRecord } from "../lib/records";
 import { isRelativePath } from "../lib/relative-path";
 import type { RuntimeActionAccess, RuntimeActionDeclaration } from "../deployments/manifest";
@@ -339,9 +340,6 @@ function assertNoReservedKernelTable(name: string, statement: string) {
   }
 }
 
-const MIN_SCHEDULE_MINUTES = 5;
-const MAX_SCHEDULE_MINUTES = 24 * 60;
-
 function assertNoSubscribe(name: string, candidate: Record<string, unknown>) {
   if (candidate.subscribe !== undefined) {
     throw refusal("action.subscribe-unsupported", `Action ${name} declares subscribe, but the Kernel pushes no updates to a page. Poll a query that reads rows after a cursor instead.`);
@@ -357,21 +355,10 @@ function parseSchedule(name: string, kind: "query" | "mutation" | "signal", bind
   const invalid = `Action ${name} has an invalid schedule. Declare "every" with minutes or hours, such as "15m" or "6h", or "daily" with a UTC time, such as "02:00".`;
   if (!isRecord(value) || Object.keys(value).length !== 1) throw refusal("schedule.invalid", invalid);
   const [key, text] = Object.entries(value)[0];
-  if (typeof text !== "string") throw refusal("schedule.invalid", invalid);
-  if (key === "every") {
-    const match = /^([1-9][0-9]{0,4})([mh])$/.exec(text);
-    if (!match) throw refusal("schedule.invalid", invalid);
-    const minutes = Number(match[1]) * (match[2] === "h" ? 60 : 1);
-    if (minutes < MIN_SCHEDULE_MINUTES) throw refusal("schedule.too-often", `Action ${name} runs every ${text}, more often than every 5 minutes. Use "5m" or longer.`);
-    if (minutes > MAX_SCHEDULE_MINUTES) throw refusal("schedule.too-rare", `Action ${name} runs every ${text}, less often than once a day. Use "daily" or a period of 24 hours or less.`);
-    return { every: text };
-  }
-  if (key === "daily") {
-    const match = /^([0-9]{2}):([0-9]{2})$/.exec(text);
-    if (!match || Number(match[1]) > 23 || Number(match[2]) > 59) throw refusal("schedule.daily-invalid", `Action ${name} has an invalid daily time. Use HH:MM in UTC, from 00:00 to 23:59.`);
-    return { daily: text };
-  }
-  throw refusal("schedule.invalid", invalid);
+  if (typeof text !== "string" || (key !== "every" && key !== "daily")) throw refusal("schedule.invalid", invalid);
+  const diagnostic = readActionDiagnostic(readCheckedText(text, key), name);
+  if (diagnostic) throw refusal(diagnostic.code, diagnostic.message);
+  return key === "every" ? { every: text } : { daily: text };
 }
 
 const MAX_GUARD_LENGTH = 200;
