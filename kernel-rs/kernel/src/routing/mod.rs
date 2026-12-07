@@ -10,6 +10,7 @@ pub mod seo;
 mod serving;
 mod deployment_host;
 mod address;
+mod records;
 
 pub use serving::{serve_root, login_page, serve_artifact, serve_key, count_page_view, read_artifact, private_login_page, ArtifactCache, etag_matches, artifact_response};
 pub use deployment_host::{deployment_for, deployment_for_host, deployment_for_request};

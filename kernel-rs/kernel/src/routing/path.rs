@@ -1,11 +1,11 @@
 
 use crate::path_name::check_name;
+use super::records;
 use crate::refusal::{refuse, Refusal};
 use crate::*;
 use anyhow::{bail, Context};
 use axum::http::Uri;
 use axum::middleware::Next;
-use std::sync::{Mutex, OnceLock};
 
 pub const RESOLVED_HEADER: &str = "x-konae-path-deployment";
 pub const PREFIX_HEADER: &str = "x-konae-path-prefix";
@@ -49,26 +49,15 @@ pub struct Carried {
 
 
 type Index = HashMap<String, String>;
-static INDEXES: OnceLock<Mutex<HashMap<PathBuf, Index>>> = OnceLock::new();
-
-fn with_index<T>(state: &AppState, f: impl FnOnce(&mut Index) -> T) -> T {
-    let mut indexes = INDEXES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let index = indexes.entry(state.data_root.clone()).or_insert_with(|| load_index(&state.data_root));
-    f(index)
-}
+static RECORDS: records::Store<Index> = records::Store::new(RECORD_FILE, load_index);
 
 pub fn load(state: &AppState) {
-    with_index(state, |_| ());
+    RECORDS.with_index(state, |_| ());
 }
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) else { return index };
-    for entry in entries.flatten() {
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        let Some(record) = std::fs::read(crate::layout::private(root, &id).join(RECORD_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()) else {
-            continue;
-        };
+    for (id, record) in RECORDS.installed::<Record>(root) {
         if record.enabled {
             index.entry(id.clone()).or_insert_with(|| id.clone());
             if let Some(name) = record.name {
@@ -80,7 +69,7 @@ fn load_index(root: &Path) -> Index {
 }
 
 pub fn deployment_for_segment(state: &AppState, segment: &str) -> Option<String> {
-    with_index(state, |index| index.get(segment).cloned())
+    RECORDS.with_index(state, |index| index.get(segment).cloned())
 }
 
 pub const HOME_NAME: &str = "konae-home";
@@ -185,21 +174,13 @@ pub fn foreign_referer(state: &AppState, headers: &HeaderMap, deployment_id: &st
 
 
 pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
-    let bytes = std::fs::read(crate::layout::private(&state.data_root, id).join(RECORD_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    RECORDS.read(&state.data_root, id)
 }
 
 async fn write_record(state: &AppState, id: &str, record: Option<&Record>) -> Result<()> {
-    let path = crate::layout::private(&state.data_root, id).join(RECORD_FILE);
     let previous = read_record(state, id);
-    match record {
-        Some(record) => write_atomic(&path, &serde_json::to_vec_pretty(record)?).await?,
-        None => match tokio::fs::remove_file(&path).await {
-            Err(error_value) if error_value.kind() != std::io::ErrorKind::NotFound => return Err(error_value.into()),
-            _ => {}
-        },
-    }
-    with_index(state, |index| {
+    RECORDS.write(&state.data_root, id, record).await?;
+    RECORDS.with_index(state, |index| {
         let previous_name = previous.as_ref().and_then(|record| record.name.clone());
         for key in std::iter::once(id.to_owned()).chain(previous_name) {
             if index.get(&key).is_some_and(|holder| holder == id) {
@@ -258,7 +239,7 @@ fn domain_of(origin: &str) -> String {
 }
 
 async fn ensure_free(state: &AppState, id: &str, name: &str) -> std::result::Result<(), Refusal> {
-    let holder = with_index(state, |index| index.get(name).filter(|holder| holder.as_str() != id).cloned());
+    let holder = RECORDS.with_index(state, |index| index.get(name).filter(|holder| holder.as_str() != id).cloned());
     match holder {
         Some(holder) if state.deployments.read().await.values().any(|d| d.id == holder) => Err(taken(name)),
         _ => Ok(()),
@@ -294,24 +275,13 @@ fn view(state: &AppState, id: &str, record: Option<Record>) -> Value {
 }
 
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
-    if name.ends_with("_read") || !state.app_recovery.protects(&deployment.id) {
-        return admin_call_inner(state, deployment, name, a).await;
-    }
     let id = &deployment.id;
-    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
-    let _switch = crate::app_data::lock_release_switch(state, id).await;
-    state.app_recovery.ensure_available(id)?;
-    let previous = read_record(state, id);
-    let result = async {
-        let answer = admin_call_inner(state, deployment, name, a).await?;
-        state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
-        Ok(answer)
-    }.await;
-    if result.is_err() {
-        state.app_recovery.mark_unavailable(id);
-        write_record(state, id, previous.as_ref()).await?;
-    }
-    result
+    records::with_recovery(
+        state, id, name,
+        || read_record(state, id),
+        admin_call_inner(state, deployment, name, a),
+        async |previous: Option<Record>| write_record(state, id, previous.as_ref()).await,
+    ).await
 }
 
 async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
