@@ -1,3 +1,4 @@
+import { concatenateBytes } from "./bytes";
 import { isRelativePath } from "./relative-path";
 
 export type TarEntry = {
@@ -20,7 +21,7 @@ export function createTar(entries: readonly TarEntry[]): Uint8Array {
     chunks.push(header, contents, new Uint8Array(tarPadding(contents.length)));
   }
   chunks.push(new Uint8Array(blockSize * 2));
-  return concatenate(chunks);
+  return concatenateBytes(chunks);
 }
 
 export function normalizeArchivePath(value: string): string {
@@ -39,7 +40,7 @@ export function tarHeader(path: string, size: number, mode: number): Uint8Array 
   let length = bytes + 1;
   while (length !== bytes + String(length).length) length = bytes + String(length).length;
   const record = encoder.encode(String(length) + field);
-  return concatenate([
+  return concatenateBytes([
     header({ name: "PaxHeaders/path" }, record.length, 0o644, paxHeader),
     record,
     new Uint8Array(tarPadding(record.length)),
@@ -89,16 +90,6 @@ function writeOctal(target: Uint8Array, offset: number, width: number, value: nu
 
 export function tarPadding(size: number) {
   return (blockSize - (size % blockSize)) % blockSize;
-}
-
-function concatenate(chunks: readonly Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
 }
 
 export function readTar(archive: Uint8Array): { path: string; contents: Uint8Array }[] {
