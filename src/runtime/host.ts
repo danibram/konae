@@ -534,6 +534,11 @@ export class MiniAppRuntimeHost {
     };
   }
 
+  private saveFiles(files: StoredFile[]) {
+    this.storage.setItem(this.filesKey, JSON.stringify(files));
+    this.notifyFiles();
+  }
+
   private notifyFiles() {
     const files = this.getFiles();
     for (const listener of this.fileListeners) listener(files);
@@ -740,7 +745,7 @@ export class MiniAppRuntimeHost {
     const url = String(candidate.dataUrl ?? "");
     const size = Number(candidate.size ?? 0);
     if (!url.startsWith("data:")) throw new Error("Only local data URLs are supported in this prototype.");
-    const visibility = this.checkFileVisibility(candidate.visibility, true);
+    const visibility = this.checkFileVisibility(candidate.visibility);
     const folder = readFileFolder(candidate.folder);
     if (!(size >= 1 && size <= 2 * 1024 * 1024)) throw new Error("Files must be between 1 byte and 2 MiB.");
     const file: StoredFile = {
@@ -754,9 +759,7 @@ export class MiniAppRuntimeHost {
       ...(folder ? { folder } : {}),
       ownerId: `${this.previewActor}_${this.actorAppId}`,
     };
-    const files = this.readFiles();
-    this.storage.setItem(this.filesKey, JSON.stringify([file, ...files]));
-    this.notifyFiles();
+    this.saveFiles([file, ...this.readFiles()]);
     return file;
   }
 
@@ -768,12 +771,9 @@ export class MiniAppRuntimeHost {
       if (this.fileAccess === "app-users") visibility = "app-users";
       const readable = visibility === "public" || (actor !== null && (visibility === "app-users" || file.ownerId === actor));
       if (!readable || (folder !== undefined && (file.folder ?? "") !== folder)) return [];
-      if (file.ownerId !== actor) {
-        const rest = { ...file };
-        delete rest.ownerId;
-        return [{ ...rest, visibility }];
-      }
-      return [{ ...file, visibility }];
+      const listed = { ...file, visibility };
+      if (file.ownerId !== actor) delete listed.ownerId;
+      return [listed];
     });
   }
 
@@ -798,25 +798,20 @@ export class MiniAppRuntimeHost {
     const visibility = (payload as { visibility?: unknown } | null)?.visibility;
     if (visibility !== "private" && visibility !== "public" && visibility !== "app-users") throw new Error(badFileVisibility);
     const { files, index } = this.ownedFile(payload);
-    this.checkFileVisibility(visibility, false);
-    if (this.fileAccess === "app-users") {
-      const { url: _url, ...file } = files[index];
-      return { ...file, visibility: "app-users" };
+    const effectiveVisibility = this.checkFileVisibility(visibility);
+    if (this.fileAccess !== "app-users") {
+      files[index] = { ...files[index], visibility: effectiveVisibility };
+      this.saveFiles(files);
     }
-    files[index] = { ...files[index], visibility };
-    this.storage.setItem(this.filesKey, JSON.stringify(files));
-    this.notifyFiles();
     const { url: _url, ...file } = files[index];
-    return file;
+    return { ...file, visibility: effectiveVisibility };
   }
 
-  private checkFileVisibility(value: unknown, upload: boolean): "private" | "public" | "app-users" {
+  private checkFileVisibility(visibility: unknown = this.fileAccess ?? "private"): "private" | "public" | "app-users" {
     if (this.fileAccess === "app-users") {
-      if (value !== undefined && value !== "app-users") throw new Error("File visibility is fixed to app-users by this app.");
-      if (!upload && value === undefined) throw new Error(badFileVisibility);
-      return "app-users";
+      if (visibility !== "app-users") throw new Error("File visibility is fixed to app-users by this app.");
+      return visibility;
     }
-    const visibility = upload && value === undefined ? "private" : value;
     if (visibility !== "private" && visibility !== "public") throw new Error(badFileVisibility);
     return visibility;
   }
@@ -824,8 +819,7 @@ export class MiniAppRuntimeHost {
   private deleteFile(payload: unknown) {
     const { files, index } = this.ownedFile(payload);
     const [removed] = files.splice(index, 1);
-    this.storage.setItem(this.filesKey, JSON.stringify(files));
-    this.notifyFiles();
+    this.saveFiles(files);
     return { id: removed.id, deleted: true };
   }
 
