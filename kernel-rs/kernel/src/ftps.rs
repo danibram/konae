@@ -32,7 +32,6 @@ const SETTINGS_FILE: &str = "ftp.json";
 const DEFAULT_MAX_UPLOAD_BYTES: u64 = 16 * 1024 * 1024;
 const STAGING_DIR: &str = "transfers/ftps";
 const MAX_SESSIONS: usize = 32;
-const MAX_RELATIVE_PATH_BYTES: usize = 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -183,7 +182,7 @@ fn normalize_device_path(path: &FtpPath) -> std::result::Result<String, FsError>
         return Err(FsError::NameNotAllowed);
     }
     let relative = components.join("/");
-    if relative.len() > MAX_RELATIVE_PATH_BYTES {
+    if relative.len() > crate::MAX_INTAKE_PATH_BYTES {
         return Err(FsError::NameNotAllowed);
     }
     Ok(relative)
