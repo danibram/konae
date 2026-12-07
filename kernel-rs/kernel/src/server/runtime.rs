@@ -5,7 +5,7 @@ use rusqlite::params;
 
 pub use super::mcp_protocol::{
     MCP_BODY_BYTES, MCP_BODY_REFUSED, VERSION, answer, parse_call, read_body_up_to, read_call,
-    read_call_up_to, rpc_error, tool, tool_error, tool_result, validate_arguments, without_id,
+    read_call_up_to, rpc_error, tool, tool_error, tool_result, validate_arguments, without_id, initialize, tool_arguments,
 };
 
 pub const INSTRUCTIONS: &str = "This is one app's runtime endpoint. It acts as the visitor or the app account whose session the request carries. actions_invoke runs the app's Server Actions by name; tools/list names the actions and file tools this session may call. auth_session says who is signed in.";
@@ -290,29 +290,23 @@ pub async fn runtime(State(state): State<AppState>, request: Request) -> Respons
     let mut read_response = false;
     let mut session_cookie: Option<HeaderValue> = None;
     let result = match method {
-        "initialize" => Ok(
-            json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"konae","version":env!("CARGO_PKG_VERSION")},"instructions":INSTRUCTIONS}),
-        ),
+        "initialize" => Ok(initialize(env!("CARGO_PKG_VERSION"), INSTRUCTIONS)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools":tools})),
         "tools/call" => {
             let Some(name) = call["params"]["name"].as_str() else {
                 return rpc_error(id, -32602, "Tool name is required.");
             };
-            if !tools.iter().any(|t| t["name"] == name) {
+            let Some(definition) = tools.iter().find(|t| t["name"] == name) else {
                 if runtime_tools().iter().any(|t| t["name"] == name) {
                     return Json(json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"authentication-required"}],"isError":true}})).into_response();
                 }
                 return rpc_error(id, -32602, "Unknown tool or insufficient permission.");
-            }
-            let definition = tools.iter().find(|t| t["name"] == name).unwrap();
-            let arguments = call["params"]
-                .get("arguments")
-                .cloned()
-                .unwrap_or(json!({}));
-            if let Err(e) = validate_arguments(&arguments, &definition["inputSchema"]) {
-                return rpc_error(id, -32602, &e.to_string());
-            }
+            };
+            let arguments = match tool_arguments(&call, definition) {
+                Ok(arguments) => arguments,
+                Err(error) => return rpc_error(id, -32602, &error.to_string()),
+            };
             let published_action_tool = name.contains('.') && app_tools.iter().any(|tool| tool["name"] == name);
             if name == "actions_invoke" || published_action_tool {
                 let limited = state.guards.check_action(&app, actor.map(|user| user.user_id.as_str()), || {

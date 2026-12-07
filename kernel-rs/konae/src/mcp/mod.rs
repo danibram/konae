@@ -81,10 +81,14 @@ const TOOLS_ALLOWED_DURING_MAINTENANCE: [&str; 2] = ["maintenance_set", "project
 const READ_TOOLS_SUFFIX: [&str; 2] = ["_list", "_read"];
 
 
+fn database_read_operation(operation: &str) -> bool {
+    matches!(operation, "inspect" | "browse" | "list-backups")
+}
+
 async fn admin_guard(state: &Konae, name: &str, a: &Value) -> Result<()> {
     if TOOLS_ALLOWED_WITHOUT_DEPLOYMENT_WRITES.contains(&name)
         || READ_TOOLS_SUFFIX.iter().any(|suffix| name.ends_with(suffix))
-        || (name == "database_execute" && ["inspect", "browse", "list-backups"].contains(&a["operation"].as_str().unwrap_or("")))
+        || (name == "database_execute" && database_read_operation(a["operation"].as_str().unwrap_or("")))
     {
         return Ok(());
     }
@@ -578,7 +582,7 @@ fn build_owner_tool_catalogue() -> Vec<OwnerToolGroup> {
     groups.push((Scope("publish"), publish_tools));
     groups.push((BrowserSession, vec![
         tool("tokens_list", "List active delegated credentials without exposing their secrets.", json!({}), &[], true),
-        tool("token_create", "Issue a revocable agent credential with selected scopes and project grants.", json!({"scopes":{"type":"array","items":{"type":"string","enum":["read","write","publish","manage_users","export_data"]},"minItems":1},"projectIds":{"type":"array","items":text},"ttlSeconds":{"type":"integer","minimum":60,"maximum":2592000}}), &["scopes"], false),
+        tool("token_create", "Issue a revocable agent credential with selected scopes and project grants.", json!({"scopes":{"type":"array","items":{"type":"string","enum":super::guide::SCOPES},"minItems":1},"projectIds":{"type":"array","items":text},"ttlSeconds":{"type":"integer","minimum":60,"maximum":2592000}}), &["scopes"], false),
         tool("token_revoke", "Revoke an agent credential using its returned ID.", json!({"tokenId":text}), &["tokenId"], false),
     ]));
     groups.extend(builds::definitions());
@@ -763,9 +767,7 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
         return without_id(method);
     }
     let result = match method {
-        "initialize" => Ok(
-            json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"konae","version":env!("CARGO_PKG_VERSION")},"instructions":OWNER_INITIALIZE_INSTRUCTIONS}),
-        ),
+        "initialize" => Ok(initialize(env!("CARGO_PKG_VERSION"), OWNER_INITIALIZE_INSTRUCTIONS)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools":admin_tools(&owner)})),
         "tools/call" => {
@@ -778,13 +780,10 @@ async fn admin(State(state): State<Konae>, request: Request) -> Response {
                 let hint = super::guide::unlisted_tool_hint(name, tool.map(|(access, _)| access), module);
                 return rpc_error(id, -32602, &hint.map_or("Unknown tool or insufficient permission.".to_owned(), |hint| format!("Unknown tool or insufficient permission. {hint}")));
             };
-            let mut arguments = call["params"]
-                .get("arguments")
-                .cloned()
-                .unwrap_or(json!({}));
-            if let Err(e) = validate_arguments(&arguments, &definition["inputSchema"]) {
-                return rpc_error(id, -32602, &e.to_string());
-            }
+            let mut arguments = match tool_arguments(&call, definition) {
+                Ok(arguments) => arguments,
+                Err(error) => return rpc_error(id, -32602, &error.to_string()),
+            };
             let execution_headers = [
                 "x-konae-execution-project",
                 "x-konae-execution-conversation",
@@ -1358,11 +1357,7 @@ async fn admin_call(
         "database_execute" => {
             let id = a["projectId"].as_str().unwrap();
             let op = a["operation"].as_str().unwrap();
-            let scope = if ["inspect", "browse", "list-backups"].contains(&op) {
-                "read"
-            } else {
-                "write"
-            };
+            let scope = if database_read_operation(op) { "read" } else { "write" };
             let deployment = owned_deployment(state, owner, id, scope).await?;
             let mut input = a.get("input").cloned().unwrap_or(json!({}));
             anyhow::ensure!(input.is_object(), "Input must be an object.");
@@ -1469,7 +1464,7 @@ fn protected_write(name: &str, a: &Value) -> Option<(&'static str, ProtectedWrit
         "project_sources_save" | "project_delete" => ("write", Available),
         "project_create" => ("write", if a["sourcesTransferId"].is_null() { Available } else { Cut }),
         "database_execute" => match a["operation"].as_str() {
-            Some("inspect" | "browse" | "list-backups") => return None,
+            Some(operation) if database_read_operation(operation) => return None,
             Some("sql" | "update-cell" | "insert-row" | "delete-row" | "create-backup" | "restore-backup") => ("write", Store),
             _ => ("write", Cut),
         },
