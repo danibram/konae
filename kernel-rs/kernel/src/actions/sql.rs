@@ -115,11 +115,15 @@ impl SqlTok {
     }
 
     pub fn is_word(&self, word: &str) -> bool {
-        self.kind == SqlTokKind::Word && self.text.eq_ignore_ascii_case(word)
+        self.kind == SqlTokKind::Word && if cfg!(target_arch = "wasm32") && !self.text.is_ascii() {
+            self.text.to_uppercase() == word
+        } else {
+            self.text.eq_ignore_ascii_case(word)
+        }
     }
 
     pub fn is_any(&self, words: &[&str]) -> bool {
-        self.kind == SqlTokKind::Word && words.iter().any(|word| self.text.eq_ignore_ascii_case(word))
+        words.iter().any(|word| self.is_word(word))
     }
 
     pub fn is_symbol(&self, text: &str) -> bool {
@@ -203,15 +207,4 @@ pub fn is_sql_word_start(char: char) -> bool {
 
 pub fn is_sql_word_cont(char: char) -> bool {
     char.is_ascii_alphanumeric() || char == '_' || char == '$' || (char as u32) >= 0x80
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn editor_query_reason(source: &str) -> Option<&'static str> {
-    let mut tokens = sql_tokens(source);
-    for token in &mut tokens {
-        if token.kind == SqlTokKind::Word && !token.text.is_ascii() {
-            token.text = token.text.to_uppercase();
-        }
-    }
-    query_reason(&tokens)
 }

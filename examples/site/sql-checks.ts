@@ -14,8 +14,9 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const headerSize = Uint32Array.BYTES_PER_ELEMENT;
 const recordSize = 5;
+const statementEnd = 4;
 
-function readSql<T>(sql: string, operation: (input: number, length: number) => number, read: (pointer: number, length: number) => T): T {
+export function readSql<T>(sql: string, operation: (input: number, length: number) => number, read: (pointer: number, length: number) => T): T {
   const bytes = encoder.encode(sql);
   const input = allocate(bytes.length);
   try {
@@ -33,7 +34,15 @@ export function unboundedQueryReason(sql: string): string | null {
 }
 
 export function sqlTokens(sql: string): SqlToken[] {
-  return readSql(sql, scan, (pointer, count) => {
+  return readTokens(sql, false)[0] ?? [];
+}
+
+export function sqlStatementTokens(sql: string): SqlToken[][] {
+  return readTokens(sql, true);
+}
+
+function readTokens(sql: string, groupStatements: boolean): SqlToken[][] {
+  return readSql(sql, (input, length) => scan(input, length, Number(groupStatements)), (pointer, count) => {
     try {
       const records = new Uint32Array(memory.buffer, pointer, count * recordSize);
       // Rust counts Unicode scalars. Editor selections use UTF-16 offsets.
@@ -43,12 +52,16 @@ export function sqlTokens(sql: string): SqlToken[] {
         cursor += point.length;
         offsets.push(cursor);
       }
-      const tokens: SqlToken[] = [];
+      const statements: SqlToken[][] = [];
+      let tokens: SqlToken[] = [];
       for (let offset = 0; offset < records.length; offset += recordSize) {
         const [kind, depth, from, to, bodyEnd] = records.subarray(offset, offset + recordSize);
         const start = offsets[from];
         const end = offsets[to];
-        if (kind === 2) {
+        if (kind === statementEnd) {
+          statements.push(tokens);
+          tokens = [];
+        } else if (kind === 2) {
           tokens.push({ kind: "string", depth, start, end });
         } else if (kind === 1) {
           const quote = sql[start];
@@ -59,7 +72,8 @@ export function sqlTokens(sql: string): SqlToken[] {
           tokens.push({ kind: kind === 0 ? "word" : "symbol", text: sql.slice(start, end), depth, start, end });
         }
       }
-      return tokens;
+      if (tokens.length > 0) statements.push(tokens);
+      return statements;
     } finally {
       release_tokens(pointer, count);
     }
