@@ -308,31 +308,27 @@ pub async fn transfer_call(
     let id = a["transferId"].as_str().unwrap();
     let path = transfer_path(state, id)?;
     let _guard = database_lock(state, &format!("transfer:{id}")).await;
-    if name == "transfer_cancel" && !principal.starts_with("runtime:") {
-        if owned_transfer(state, principal, a)?.is_none() {
-            return Ok(json!({"ok":true}));
-        }
-        crate::optional_file(tokio::fs::remove_file(&path).await)?;
-        store(state)?.execute(
-            "DELETE FROM transfers WHERE id=?1 AND principal=?2",
-            params![id, principal],
-        )?;
-        return Ok(json!({"ok":true}));
-    }
-    let t = transfer(state, principal, a)?;
-    anyhow::ensure!(
-        t["directUpload"] != true || name == "transfer_cancel",
-        "This upload uses its temporary PUT URL."
-    );
-    match name {
-        "transfer_cancel" => {
+    if name == "transfer_cancel" {
+        let delete_record = || -> Result<()> {
             store(state)?.execute(
                 "DELETE FROM transfers WHERE id=?1 AND principal=?2",
                 params![id, principal],
             )?;
+            Ok(())
+        };
+        if principal.starts_with("runtime:") {
+            transfer(state, principal, a)?;
+            delete_record()?;
             let _ = tokio::fs::remove_file(path).await;
-            Ok(json!({"ok":true}))
+        } else if owned_transfer(state, principal, a)?.is_some() {
+            crate::optional_file(tokio::fs::remove_file(path).await)?;
+            delete_record()?;
         }
+        return Ok(json!({"ok":true}));
+    }
+    let t = transfer(state, principal, a)?;
+    anyhow::ensure!(t["directUpload"] != true, "This upload uses its temporary PUT URL.");
+    match name {
         "transfer_status" => Ok(
             json!({"transferId":id,"offset":tokio::fs::metadata(path).await?.len(),"complete":t["complete"],"size":t["size"],"sha256":t["sha256"]}),
         ),
