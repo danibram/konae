@@ -3,7 +3,8 @@ use anyhow::{Context, Result, bail, ensure};
 use konae_functions_executor::{
     WorkerError,
     protocol::{
-        BODY_CHUNK_BYTES, Input, MAX_OPERATION_BYTES, Output, ResourceRequest, WorkerLimits,
+        ALLOWED_COMPONENT_IMPORTS, BODY_CHUNK_BYTES, Input, MAX_OPERATION_BYTES, Output,
+        ResourceRequest, WorkerLimits,
     },
 };
 use serde_json::Value;
@@ -24,24 +25,6 @@ use wasmtime::{
 
 const MAX_COMPONENT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_RANDOM_BYTES: u64 = 1 << 20;
-const ALLOWED_COMPONENT_IMPORTS: [&str; 16] = [
-    "konae:worker/host",
-    "konae:worker/crypto",
-    "wasi:cli/stderr@0.2.10",
-    "wasi:cli/stderr@0.2.12",
-    "wasi:clocks/monotonic-clock@0.2.10",
-    "wasi:clocks/monotonic-clock@0.2.12",
-    "wasi:clocks/wall-clock@0.2.10",
-    "wasi:clocks/wall-clock@0.2.12",
-    "wasi:io/error@0.2.10",
-    "wasi:io/error@0.2.12",
-    "wasi:io/poll@0.2.10",
-    "wasi:io/poll@0.2.12",
-    "wasi:io/streams@0.2.10",
-    "wasi:io/streams@0.2.12",
-    "wasi:random/random@0.2.10",
-    "wasi:random/random@0.2.12",
-];
 static TEST_RANDOM_SEED_INDEX: AtomicU64 = AtomicU64::new(0);
 
 pub struct Compiler {
