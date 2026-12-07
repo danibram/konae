@@ -34,8 +34,14 @@ fn fields(row: &Row<'_>) -> rusqlite::Result<BackupFields> {
     Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
 }
 
-fn read_backups<T: Default>(path: &Path, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-    let db = crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+fn open_backups(path: &Path) -> Result<crate::app_recovery::ProtectedConnection> {
+    Ok(crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)
+}
+
+fn read_backups<T: Default>(
+    db: crate::app_recovery::ProtectedConnection,
+    read: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
     let result = if crate::table_exists(&db, "installation_app_import_backups")? {
         read(&db)?
     } else {
@@ -45,18 +51,25 @@ fn read_backups<T: Default>(path: &Path, read: impl FnOnce(&Connection) -> Resul
 }
 
 pub(crate) fn catalogue(root: &Path) -> Result<Vec<DurableBackup>> {
+    read_catalogue(root, open_backups)
+}
+
+fn read_catalogue(
+    root: &Path,
+    open: impl FnOnce(&Path) -> Result<crate::app_recovery::ProtectedConnection>,
+) -> Result<Vec<DurableBackup>> {
     let path = crate::installation::database::path(root);
     if !path.exists() {
         return Ok(Vec::new());
     }
     let sql = "SELECT app_id, backup_id, record, package FROM installation_app_import_backups ORDER BY app_id, backup_id";
-    let rows = read_backups(&path, |db| Ok(crate::query_rows(db, sql, [], fields)?))?;
+    let rows = read_backups(open(&path)?, |db| Ok(crate::query_rows(db, sql, [], fields)?))?;
     rows.into_iter().map(decode).collect()
 }
 
 pub(crate) fn reference(root: &Path, app: &str, id: &str) -> Result<Option<DurableBackup>> {
     let sql = "SELECT app_id, backup_id, record, package FROM installation_app_import_backups WHERE app_id=?1 AND backup_id=?2";
-    read_backups(&crate::installation::database::path(root), |db| {
+    read_backups(open_backups(&crate::installation::database::path(root))?, |db| {
         Ok(db.query_row(sql, params![app, id], fields).optional()?)
     })?.map(decode).transpose()
 }
@@ -107,7 +120,7 @@ pub(crate) async fn prepare_for_copy(
 }
 
 pub(crate) fn references_match(state: &AppState, expected: &[DurableBackup]) -> Result<bool> {
-    let current = catalogue(&state.data_root)?
+    let current = read_catalogue(&state.data_root, crate::app_recovery::open_read_for_copy)?
         .into_iter()
         .filter(|entry| state.app_recovery.protects(&entry.app))
         .collect::<Vec<_>>();

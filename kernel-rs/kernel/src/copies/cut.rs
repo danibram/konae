@@ -1,5 +1,9 @@
 use super::{history, DEPLOYMENT_DATABASES};
-use crate::{file_store::Blob, layout, AppState};
+use crate::{
+    app_recovery::{CopyReadFence, ProtectedConnection, open_read_for_copy, open_read_for_response},
+    file_store::Blob,
+    layout, AppState,
+};
 use anyhow::{ensure, Context, Result};
 use futures_util::{stream, StreamExt, TryStreamExt};
 use konae_backup::SqliteSnapshot;
@@ -145,6 +149,7 @@ impl PinnedAttachment {
 struct Cut {
     budget: Budget,
     images: Vec<Image>,
+    fences: Vec<CopyReadFence>,
     pinned_blobs: Vec<PinnedAttachment>,
     checked_blobs: Vec<CheckedFile>,
     durable: Vec<crate::import::DurableBackup>,
@@ -152,11 +157,10 @@ struct Cut {
 
 impl Cut {
     fn database(&mut self, source: &Path, target: PathBuf) -> Result<()> {
-        let protected = crate::app_recovery::open_read_only(source)?;
-        let pin = SqliteSnapshot::pin(source)
+        self.budget.check()?;
+        let (pin, fence) = crate::app_recovery::pin_for_copy(source)
             .with_context(|| format!("Could not pin {}", source.display()))?;
-        protected.verify_read()?;
-        drop(protected);
+        self.fences.extend(fence);
         self.budget.reserve(pin.bytes.saturating_mul(2))?;
         let raw = target.with_extension("copy-image");
         let wal = if pin.wal {
@@ -278,7 +282,7 @@ impl Cut {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"[]".to_vec(),
             Err(error) => return Err(error.into()),
         };
-        let references = crate::modules::blob_references(&state.data_root, app)?;
+        let references = crate::modules::blob_references_for_copy(&state.data_root, app, open_read_for_copy)?;
         if !references.is_empty() {
             fs::create_dir_all(layout::files(staging, app))?;
         }
@@ -382,7 +386,11 @@ impl Index {
     }
 }
 
-fn indexes(root: &Path, mut visit: impl FnMut(String, AppInventory) -> Result<()>) -> Result<()> {
+fn indexes(
+    root: &Path,
+    open: fn(&Path) -> Result<ProtectedConnection>,
+    mut visit: impl FnMut(String, AppInventory) -> Result<()>,
+) -> Result<()> {
     for entry in fs::read_dir(layout::apps(root))? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
@@ -393,7 +401,7 @@ fn indexes(root: &Path, mut visit: impl FnMut(String, AppInventory) -> Result<()
             .into_string()
             .map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
         let index = Index::open(&layout::files(root, &app).join("index.json"))?;
-        let references = crate::modules::blob_references(root, &app)?;
+        let references = crate::modules::blob_references_for_copy(root, &app, open)?;
         if index.is_some() || !references.is_empty() {
             visit(app, AppInventory { index, references })?;
         }
@@ -527,7 +535,7 @@ impl Prepared {
         let staging = &scratch.0;
         fs::create_dir_all(layout::apps(staging))?;
         let mut captured = HashMap::new();
-        indexes(&state.data_root, |app, inventory| {
+        indexes(&state.data_root, open_read_for_response, |app, inventory| {
             captured.insert(app, inventory);
             Ok(())
         })?;
@@ -587,7 +595,7 @@ impl Prepared {
     fn matches(&self, root: &Path, deadline: Instant) -> Result<bool> {
         let mut count = 0;
         let mut matches = true;
-        indexes(root, |app, current| {
+        indexes(root, open_read_for_copy, |app, current| {
             ensure!(
                 Instant::now() < deadline,
                 "The copy exceeded its staging pause."
@@ -626,6 +634,7 @@ async fn volume(root: &Path) -> Result<File> {
 struct Views {
     at: u64,
     images: PinnedImages,
+    fences: Vec<CopyReadFence>,
     pinned_blobs: Vec<PinnedAttachment>,
     checked_blobs: Vec<CheckedFile>,
 }
@@ -692,6 +701,7 @@ async fn pin(
             readers,
         },
         images: vec![],
+        fences: Vec::new(),
         pinned_blobs: Vec::new(),
         checked_blobs: blobs,
         durable,
@@ -740,6 +750,7 @@ async fn pin(
     Ok(Some(Views {
         at,
         images: PinnedImages { images: cut.images, _imports: imports, _generations: generations },
+        fences: cut.fences,
         pinned_blobs: cut.pinned_blobs,
         checked_blobs: cut.checked_blobs,
     }))
@@ -804,11 +815,17 @@ impl PinnedImages {
 
 impl Views {
     async fn write(self, staging: &Path) -> Result<Vec<CheckedFile>> {
-        let Self { images, pinned_blobs, mut checked_blobs, .. } = self;
+        let Self { images, fences, pinned_blobs, mut checked_blobs, .. } = self;
         let (cancel, stopped) = tokio::sync::oneshot::channel::<()>();
         let compact = tokio::task::spawn_blocking(move || images.materialize_until_cancelled(stopped))
             .await??;
         drop(cancel);
+        // The WAL readers and generation locks close before remote lease verification.
+        stream::iter(fences)
+            .map(CopyReadFence::verify)
+            .buffer_unordered(8)
+            .try_for_each(|()| async { Ok(()) })
+            .await?;
         for (raw, target) in compact {
             tokio::task::spawn_blocking(move || -> Result<()> {
                 konae_backup::vacuum_into(&raw, &target)?;
@@ -906,6 +923,7 @@ pub(super) fn test_deployment(source: &Path, target: &Path) -> Result<()> {
     Cut {
         budget,
         images: vec![],
+        fences: Vec::new(),
         pinned_blobs: vec![],
         checked_blobs: vec![],
         durable: vec![],
