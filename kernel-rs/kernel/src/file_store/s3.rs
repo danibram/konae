@@ -34,9 +34,10 @@ pub struct S3Settings {
     pub path_style: bool,
 }
 
-fn path_style(get: Vars<'_>, name: &str) -> Result<bool> {
+pub(crate) fn parse_flag(get: Vars<'_>, name: &str, default: bool) -> Result<bool> {
     match get(name).as_deref() {
-        None | Some("1") | Some("true") => Ok(true),
+        None => Ok(default),
+        Some("1" | "true") => Ok(true),
         Some("0") | Some("false") => Ok(false),
         Some(_) => bail!("{name} must be 1 or 0."),
     }
@@ -56,6 +57,15 @@ impl S3Settings {
 
     pub fn copies(get: Vars<'_>) -> Result<Option<Self>> {
         const PREFIX: &str = "KONAE_COPY_S3";
+        if !Self::configured(get, PREFIX) {
+            return Self::files(get);
+        }
+        let bucket = get("KONAE_COPY_S3_BUCKET")
+            .context("KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.")?;
+        Self::read_bucket(get, PREFIX, bucket).map(Some)
+    }
+
+    pub(crate) fn configured(get: Vars<'_>, prefix: &str) -> bool {
         const FIELDS: [&str; 6] = [
             "BUCKET",
             "ENDPOINT",
@@ -64,29 +74,38 @@ impl S3Settings {
             "SECRET_KEY",
             "PATH_STYLE",
         ];
-        if !FIELDS
-            .iter()
-            .any(|field| get(&format!("{PREFIX}_{field}")).is_some())
-        {
-            return Self::files(get);
-        }
-        let bucket = get("KONAE_COPY_S3_BUCKET")
-            .context("KONAE_COPY_S3_BUCKET is required when any KONAE_COPY_S3_* setting is set.")?;
-        Self::read_bucket(get, PREFIX, bucket).map(Some)
+        FIELDS.iter().any(|field| get(&format!("{prefix}_{field}")).is_some())
+    }
+
+    pub(crate) fn durability(get: Vars<'_>, prefix: &str, purpose: &str) -> Result<Self> {
+        let required = |name: &str| {
+            get(name).filter(|value| !value.trim().is_empty())
+                .with_context(|| format!("{name} is required for {purpose}."))
+        };
+        let bucket = required(&format!("{prefix}_BUCKET"))?;
+        Self::read_fields(get, prefix, bucket, required)
     }
 
     fn read_bucket(get: Vars<'_>, prefix: &str, bucket: String) -> Result<Self> {
-        let required = |field: &str| {
-            let name = format!("{prefix}_{field}");
-            get(&name).with_context(|| format!("{prefix}_BUCKET is set, so {name} is required."))
-        };
+        Self::read_fields(get, prefix, bucket, |name| {
+            get(name).with_context(|| format!("{prefix}_BUCKET is set, so {name} is required."))
+        })
+    }
+
+    fn read_fields(
+        get: Vars<'_>,
+        prefix: &str,
+        bucket: String,
+        required: impl Fn(&str) -> Result<String>,
+    ) -> Result<Self> {
+        let name = |field: &str| format!("{prefix}_{field}");
         Ok(Self {
-            endpoint: required("ENDPOINT")?,
-            region: get(&format!("{prefix}_REGION")).unwrap_or_else(|| "us-east-1".into()),
+            endpoint: required(&name("ENDPOINT"))?,
+            region: get(&name("REGION")).unwrap_or_else(|| "us-east-1".into()),
             bucket,
-            access_key: required("ACCESS_KEY")?,
-            secret_key: required("SECRET_KEY")?,
-            path_style: path_style(get, &format!("{prefix}_PATH_STYLE"))?,
+            access_key: required(&name("ACCESS_KEY"))?,
+            secret_key: required(&name("SECRET_KEY"))?,
+            path_style: parse_flag(get, &name("PATH_STYLE"), true)?,
         })
     }
 }
