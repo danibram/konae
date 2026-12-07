@@ -933,6 +933,36 @@ test("settings use the observed contact email and maintenance state after a writ
   expect(calls.filter((tool) => tool.startsWith("maintenance")).slice(-3)).toEqual(["maintenance_set", "maintenance_read", "maintenance_read"]);
 });
 
+test("the path address waits for shared origin confirmation and reads back the result", async ({ page }) => {
+  await createProject(page, "Path address confirmation", "notes");
+  await page.getByRole("banner").getByRole("button", { name: "Deploy", exact: true }).click();
+  await page.getByRole("radiogroup", { name: "Deployment visibility" }).getByText("Private", { exact: true }).click();
+  await page.getByRole("button", { name: "Deploy private", exact: true }).click();
+  await expect(page.locator("a.published-url")).toBeVisible();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await fromMore(page, "App settings");
+
+  const settings = page.getByRole("dialog", { name: "App settings", exact: true });
+  const path = settings.getByRole("region", { name: "Path address", exact: true });
+  const enable = path.getByRole("switch", { name: "Answer on the path", exact: true });
+  await expect(enable).toHaveAttribute("aria-checked", "false");
+  const calls: string[] = [];
+  await page.route("**/mcp", async route => {
+    const tool = route.request().postDataJSON()?.params?.name;
+    if (tool === "path_set" || tool === "path_read") calls.push(tool);
+    await route.continue();
+  });
+  await enable.click();
+  const confirmation = path.getByRole("region", { name: "Confirm path address", exact: true });
+  await expect(confirmation).toBeVisible();
+  await expect(path.getByRole("alert")).toHaveCount(0);
+  await expect(enable).toHaveAttribute("aria-checked", "false");
+  await confirmation.getByRole("button", { name: "Accept and turn on", exact: true }).click();
+  await expect(path.getByRole("status")).toHaveText("Path address on.");
+  await expect(enable).toHaveAttribute("aria-checked", "true");
+  expect(calls.slice(-3)).toEqual(["path_set", "path_set", "path_read"]);
+});
+
 test("a generated address move retries the inspection without writing twice", async ({ page }) => {
   await page.setViewportSize({ width: 1300, height: 900 });
   await createProject(page, "Observed address");
