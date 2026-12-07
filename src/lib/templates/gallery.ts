@@ -1,5 +1,5 @@
 import { templateCatalog } from "./catalog";
-import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus } from "./shared";
+import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSession, templateSignIn, templateStart, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS photos (
@@ -76,10 +76,7 @@ async function load() {
 }
 
 async function start() {
-  const session = await miniapp.auth.session();
-  const signedIn = session.role !== 'anonymous';
-  $('#identity').textContent = signedIn ? session.name : '';
-  $('#sign-in').hidden = signedIn;
+${templateSession}
   $('#upload-form').hidden = !signedIn;
   mine = new Set(signedIn ? (await miniapp.actions.call('photos.mine')).map(photo => photo.file_id) : []);
   await load();
