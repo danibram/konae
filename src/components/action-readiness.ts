@@ -1,7 +1,7 @@
 import { parseServerActionSource, routeCallers, type HttpBinding, type RouteCaller } from "../kernel/actions";
 import { releaseRefusal, type ReleaseFacts } from "../agent/release-check";
 import { ownerFixes } from "../kernel/refusal";
-import { limitIndex, unboundedQueryReason } from "../lib/query-bound";
+import { locateTopLevelLimit, unboundedQueryReason } from "../lib/query-bound";
 import { sqlTokens, type SqlToken } from "../lib/sql-tokens";
 import type { RuntimeActionAccess } from "../deployments/manifest";
 
@@ -67,10 +67,10 @@ export function actionSentence(action: DescribedAction, visibility: Visibility):
 
 function queryRows(statement: string | undefined): string {
   if (statement === undefined) return "It returns at most 1000 rows.";
-  const limit = topLevelLimit(statement);
+  const { tokens: top, index } = locateTopLevelLimit(statement);
+  const limit = displayLimit(top, index);
   if (limit !== null) return `The list stops at ${limit} row${limit === 1 ? "" : "s"}.`;
-  const top = sqlTokens(statement).filter((token) => token.depth === 0);
-  if (limitIndex(top) === -1 && unboundedQueryReason(statement) === null) {
+  if (index === -1 && unboundedQueryReason(statement) === null) {
     const words = top.map((token) => token.kind === "word" ? token.text.toUpperCase() : "");
     if (!words.includes("FROM")) return "It returns one row.";
     const select = words.indexOf("SELECT");
@@ -175,9 +175,12 @@ function callerWords(callers: RouteCaller[]): string {
 }
 
 export function topLevelLimit(statement: string): number | null {
-  const top = sqlTokens(statement).filter((token) => token.depth === 0);
-  const at = limitIndex(top);
-  const value = at === -1 ? undefined : top[at + 1];
+  const { tokens, index } = locateTopLevelLimit(statement);
+  return displayLimit(tokens, index);
+}
+
+function displayLimit(top: SqlToken[], index: number) {
+  const value = index === -1 ? undefined : top[index + 1];
   return value && value.kind !== "string" && /^\d+$/.test(value.text) ? Number(value.text) : null;
 }
 
