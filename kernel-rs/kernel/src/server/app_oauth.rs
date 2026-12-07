@@ -4,7 +4,7 @@ use std::{
 };
 
 use axum::{
-    Form, Json, Router,
+    Extension, Form, Json, Router,
     extract::{Path as AxumPath, Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
@@ -94,11 +94,11 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route(
             "/.well-known/oauth-protected-resource/{*resource}",
-            get(protected_resource),
+            get(metadata).layer(Extension(Metadata::ProtectedResource)),
         )
         .route(
             "/.well-known/oauth-authorization-server/{*issuer}",
-            get(server_metadata),
+            get(metadata).layer(Extension(Metadata::AuthorizationServer)),
         )
         .route("/_konae/mcp/oauth/authorize", get(authorize).post(consent))
         .route("/_konae/mcp/oauth/signin", post(sign_in))
@@ -297,43 +297,42 @@ fn validate_request(
         scopes(&request.scope).ok_or("Request at least one published MCP tool scope.")?;
     let tools = crate::server::runtime::published_mcp_tools(deployment);
     if requested.iter().any(|scope| {
-        !tools
-            .iter()
-            .any(|tool| tool["name"].as_str() == Some(scope))
+        !tool_names(&tools).any(|name| name == scope)
     }) {
         return Err("A requested scope is not a published MCP tool.");
     }
     Ok((registration, requested))
 }
 
-async fn protected_resource(
+#[derive(Clone, Copy)]
+enum Metadata {
+    ProtectedResource,
+    AuthorizationServer,
+}
+
+async fn metadata(
     State(state): State<AppState>,
-    AxumPath(resource): AxumPath<String>,
+    AxumPath(path): AxumPath<String>,
+    Extension(kind): Extension<Metadata>,
     headers: HeaderMap,
 ) -> Response {
     let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if resource != RESOURCE_PATH || !enabled(&deployment) {
+    if path != RESOURCE_PATH || !enabled(&deployment) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let resource = resource_url(&state, &headers);
-    Json(json!({"resource":resource,"authorization_servers":[resource],"scopes_supported":crate::server::runtime::published_mcp_tools(&deployment).iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>(),"bearer_methods_supported":["header"]})).into_response()
+    let tools = crate::server::runtime::published_mcp_tools(&deployment);
+    let scopes = tool_names(&tools).collect::<Vec<_>>();
+    Json(match kind {
+        Metadata::ProtectedResource => json!({"resource":resource,"authorization_servers":[resource],"scopes_supported":scopes,"bearer_methods_supported":["header"]}),
+        Metadata::AuthorizationServer => json!({"issuer":resource,"authorization_endpoint":format!("{resource}/oauth/authorize"),"token_endpoint":format!("{resource}/oauth/token"),"revocation_endpoint":format!("{resource}/oauth/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"scopes_supported":scopes,"authorization_response_iss_parameter_supported":true}),
+    }).into_response()
 }
 
-async fn server_metadata(
-    State(state): State<AppState>,
-    AxumPath(issuer_path): AxumPath<String>,
-    headers: HeaderMap,
-) -> Response {
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if issuer_path != RESOURCE_PATH || !enabled(&deployment) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let issuer = resource_url(&state, &headers);
-    Json(json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/oauth/authorize"),"token_endpoint":format!("{issuer}/oauth/token"),"revocation_endpoint":format!("{issuer}/oauth/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none"],"scopes_supported":crate::server::runtime::published_mcp_tools(&deployment).iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>(),"authorization_response_iss_parameter_supported":true})).into_response()
+fn tool_names(tools: &[Value]) -> impl Iterator<Item = &str> {
+    tools.iter().filter_map(|tool| tool["name"].as_str())
 }
 
 fn allow_grant_change(state: &AppState, deployment: &Deployment) -> Result<(), Response> {
@@ -341,20 +340,27 @@ fn allow_grant_change(state: &AppState, deployment: &Deployment) -> Result<(), R
         .map_err(|failure| error(StatusCode::CONFLICT, &failure.to_string()))
 }
 
+async fn admit_authorization(
+    state: &AppState,
+    headers: &HeaderMap,
+    request: &AuthorizeRequest,
+) -> Result<(Deployment, crate::NamedLockGuard, ClientRegistration, Vec<String>), Response> {
+    let (deployment, release) = locked_deployment(state, headers).await
+        .ok_or_else(|| StatusCode::NOT_FOUND.into_response())?;
+    allow_grant_change(state, &deployment)?;
+    let (registration, requested) = validate_request(state, headers, &deployment, request)
+        .map_err(|message| oauth_error(StatusCode::BAD_REQUEST, "invalid_request", message))?;
+    Ok((deployment, release, registration, requested))
+}
+
 async fn authorize(
     State(state): State<AppState>,
     Query(request): Query<AuthorizeRequest>,
     headers: HeaderMap,
 ) -> Response {
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if let Err(response) = allow_grant_change(&state, &deployment) {
-        return response;
-    }
-    let (_, requested) = match validate_request(&state, &headers, &deployment, &request) {
-        Ok(value) => value,
-        Err(message) => return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", message),
+    let (deployment, _release, _, requested) = match admit_authorization(&state, &headers, &request).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
     match crate::authenticate_deployment(&state, &deployment, &headers).await {
         Ok(Some(user)) => consent_page(&state, &headers, &deployment, &request, &user, &requested),
@@ -417,19 +423,10 @@ async fn consent(
     if !crate::same_origin(&headers) {
         return error(StatusCode::FORBIDDEN, "Cross-origin authorization refused.");
     }
-    let Some((deployment, _release)) = locked_deployment(&state, &headers).await else {
-        return StatusCode::NOT_FOUND.into_response();
+    let (deployment, _release, registration, requested) = match admit_authorization(&state, &headers, &form.request).await {
+        Ok(admitted) => admitted,
+        Err(response) => return response,
     };
-    if let Err(response) = allow_grant_change(&state, &deployment) {
-        return response;
-    }
-    let (registration, requested) =
-        match validate_request(&state, &headers, &deployment, &form.request) {
-            Ok(value) => value,
-            Err(message) => {
-                return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", message);
-            }
-        };
     let user = match crate::authenticate_deployment(&state, &deployment, &headers).await {
         Ok(Some(user)) => user,
         _ => {
@@ -534,10 +531,8 @@ async fn token(
     let path = store_path(&state);
     let identity_path = crate::layout::identity(&state.data_root, &deployment.id);
     let code_hash = crate::digest(form.code.as_bytes());
-    let current_tools = crate::server::runtime::published_mcp_tools(&deployment)
-        .iter()
-        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
-        .collect::<HashSet<_>>();
+    let current_tools = tool_names(&crate::server::runtime::published_mcp_tools(&deployment))
+        .map(str::to_owned).collect::<HashSet<_>>();
     let (app_id, client_id, redirect_uri, resource) = (
         deployment.id.clone(),
         form.client_id.clone(),
