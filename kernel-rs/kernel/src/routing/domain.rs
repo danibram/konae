@@ -1,9 +1,9 @@
 
+use super::records;
 use crate::refusal::{refuse, Refusal};
 use crate::*;
 use std::net::{IpAddr, SocketAddr};
 use anyhow::{bail, ensure, Context};
-use std::sync::OnceLock;
 
 pub const RECORD_FILE: &str = "domain.json";
 pub const TXT_LABEL: &str = "_konae";
@@ -56,13 +56,7 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
         return Err(refuse("domain.too-long", "A hostname has at most 253 characters."));
     }
     let labels: Vec<&str> = hostname.split('.').collect();
-    let valid_label = |label: &&str| {
-        (1..=63).contains(&label.len())
-            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-    };
-    if !labels.iter().all(valid_label) {
+    if !labels.iter().all(|label| super::address::is_dns_label(label)) {
         return Err(refuse("domain.name-invalid", format!(
             "{hostname} is not a valid DNS name. Use labels of letters, digits and hyphens, 1 to 63 characters each, that do not start or end with a hyphen."
         )));
@@ -90,24 +84,13 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
 
 
 type Index = HashMap<String, (String, bool)>;
-static INDEXES: OnceLock<std::sync::Mutex<HashMap<PathBuf, Index>>> = OnceLock::new();
-
-fn with_index<T>(state: &AppState, f: impl FnOnce(&mut Index) -> T) -> T {
-    let mut indexes = INDEXES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let index = indexes.entry(state.data_root.clone()).or_insert_with(|| load_index(&state.data_root));
-    f(index)
-}
+static RECORDS: records::Store<Index> = records::Store::new(RECORD_FILE, load_index);
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) else { return index };
-    for entry in entries.flatten() {
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        if let Some(record) = std::fs::read(crate::layout::private(root, &id).join(RECORD_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()) {
-            let keep = index.get(&record.hostname).is_none_or(|(_, verified)| !verified && record.verified);
-            if keep {
-                index.insert(record.hostname, (id, record.verified));
-            }
+    for (id, record) in RECORDS.installed::<Record>(root) {
+        if index.get(&record.hostname).is_none_or(|(_, verified)| !verified && record.verified) {
+            index.insert(record.hostname, (id, record.verified));
         }
     }
     index
@@ -119,21 +102,13 @@ pub async fn forget(state: &AppState, id: &str) -> Result<()> {
 }
 
 pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
-    let bytes = std::fs::read(crate::layout::private(&state.data_root, id).join(RECORD_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    RECORDS.read(&state.data_root, id)
 }
 
 async fn write_record(state: &AppState, id: &str, record: Option<&Record>) -> Result<()> {
-    let path = crate::layout::private(&state.data_root, id).join(RECORD_FILE);
     let previous = read_record(state, id);
-    match record {
-        Some(record) => write_atomic(&path, &serde_json::to_vec_pretty(record)?).await?,
-        None => match tokio::fs::remove_file(&path).await {
-            Err(error_value) if error_value.kind() != std::io::ErrorKind::NotFound => return Err(error_value.into()),
-            _ => {}
-        },
-    }
-    with_index(state, |index| {
+    RECORDS.write(&state.data_root, id, record).await?;
+    RECORDS.with_index(state, |index| {
         if let Some(previous) = previous {
             if index.get(&previous.hostname).is_some_and(|(holder, _)| holder == id) {
                 index.remove(&previous.hostname);
@@ -154,11 +129,11 @@ fn request_host(headers: &HeaderMap) -> Option<String> {
 
 pub fn serving(state: &AppState, host: &str) -> Option<String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    with_index(state, |index| index.get(&host).filter(|(_, verified)| *verified).map(|(id, _)| id.clone()))
+    RECORDS.with_index(state, |index| index.get(&host).filter(|(_, verified)| *verified).map(|(id, _)| id.clone()))
 }
 
 pub fn claimed(state: &AppState, host: &str) -> bool {
-    with_index(state, |index| index.contains_key(host))
+    RECORDS.with_index(state, |index| index.contains_key(host))
 }
 
 pub fn is_alias_request(state: &AppState, headers: &HeaderMap) -> bool {
@@ -173,7 +148,7 @@ pub fn app_url(state: &AppState, deployment: &Deployment) -> String {
 }
 
 async fn ensure_free(state: &AppState, id: &str, hostname: &str) -> Result<()> {
-    let holder = with_index(state, |index| index.get(hostname).filter(|(holder, verified)| *verified && holder != id).map(|(holder, _)| holder.clone()));
+    let holder = RECORDS.with_index(state, |index| index.get(hostname).filter(|(holder, verified)| *verified && holder != id).map(|(holder, _)| holder.clone()));
     if let Some(holder) = holder {
         if state.deployments.read().await.values().any(|d| d.id == holder) {
             bail!("{hostname} already serves another Deployment on this installation. Clear it there with domain_clear first.");
@@ -323,24 +298,13 @@ fn view(state: &AppState, deployment: &Deployment, record: Option<&Record>, dns:
 }
 
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
-    if name.ends_with("_read") || !state.app_recovery.protects(&deployment.id) {
-        return admin_call_inner(state, deployment, name, a).await;
-    }
     let id = &deployment.id;
-    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
-    let _switch = crate::app_data::lock_release_switch(state, id).await;
-    state.app_recovery.ensure_available(id)?;
-    let previous = read_record(state, id);
-    let result = async {
-        let answer = admin_call_inner(state, deployment, name, a).await?;
-        state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
-        Ok(answer)
-    }.await;
-    if result.is_err() {
-        state.app_recovery.mark_unavailable(id);
-        write_record(state, id, previous.as_ref()).await?;
-    }
-    result
+    records::with_recovery(
+        state, id, name,
+        || read_record(state, id),
+        admin_call_inner(state, deployment, name, a),
+        async |previous: Option<Record>| write_record(state, id, previous.as_ref()).await,
+    ).await
 }
 
 async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
