@@ -1109,6 +1109,12 @@ pub async fn member_upload_status(
     Ok(json!({"uploadId": upload_id, "status": status}))
 }
 
+enum CredentialChange<'a> {
+    Create { destination: &'a str, label: &'a str, endpoint: CredentialEndpoint },
+    Rotate { id: &'a str, endpoint: CredentialEndpoint },
+    Revoke { id: &'a str },
+}
+
 pub async fn owner_credentials_call(
     state: &AppState,
     deployment: &Deployment,
@@ -1120,88 +1126,52 @@ pub async fn owner_credentials_call(
         input.get("projectId").and_then(Value::as_str) == Some(deployment.project_id.as_str()),
         "Project not found or access denied."
     );
-    match tool {
-        "ftps_credentials_list" => owner_list(state, &active_deployment(state, deployment).await?),
+    let credential_id = || input["credentialId"].as_str().context("credentialId is required.");
+    let change = match tool {
+        "ftps_credentials_list" => return owner_list(state, &active_deployment(state, deployment).await?),
         "ftps_device_create" => {
-            let destination = input["destination"]
-                .as_str()
-                .context("destination is required.")?;
+            let destination = input["destination"].as_str().context("destination is required.")?;
             let label = input["label"].as_str().context("label is required.")?;
-            ensure!(
-                !label.trim().is_empty() && label.len() <= 80,
-                "FTPS device label must contain 1 to 80 bytes."
-            );
-            let endpoint = endpoint_for_credentials(&state.data_root)?;
-            let _lock = crate::database_lock(state, &deployment.id).await;
-            let active = active_deployment(state, deployment).await?;
+            ensure!(!label.trim().is_empty() && label.len() <= 80, "FTPS device label must contain 1 to 80 bytes.");
+            CredentialChange::Create { destination, label, endpoint: endpoint_for_credentials(&state.data_root)? }
+        }
+        "ftps_device_rotate" => CredentialChange::Rotate {
+            id: credential_id()?, endpoint: endpoint_for_credentials(&state.data_root)?,
+        },
+        "ftps_credential_revoke" => CredentialChange::Revoke { id: credential_id()? },
+        _ => anyhow::bail!("Unknown FTPS credential operation."),
+    };
+    let _lock = crate::database_lock(state, &deployment.id).await;
+    let active = active_deployment(state, deployment).await?;
+    let (response, id, expected_listed) = match change {
+        CredentialChange::Create { destination, label, endpoint } => {
             let target = crate::ftps_declaration::published_destination(&active, destination)
                 .context("FTPS destination not found.")?;
-            ensure!(
-                matches!(
-                    target.kind,
-                    crate::ftps_declaration::DestinationKind::Device
-                ),
-                "FTPS destination requires an app account."
-            );
-            let issued = credentials::create_device(
-                &state.data_root,
-                &active.id,
-                &active.id,
-                destination,
-                label,
-            )?;
+            ensure!(matches!(target.kind, crate::ftps_declaration::DestinationKind::Device),
+                "FTPS destination requires an app account.");
+            let issued = credentials::create_device(&state.data_root, &active.id, &active.id, destination, label)?;
             let response = credential_result(issued, &endpoint, &active);
-            ensure!(
-                owner_list(state, &active)?["credentials"]
-                    .as_array()
-                    .is_some_and(|items| items
-                        .iter()
-                        .any(|item| item["credentialId"] == response["credentialId"])),
-                "FTPS credential read-back failed."
-            );
-            state.app_recovery.publish_app_cut(&state.data_root, &active.id, state.files.store.as_ref()).await?;
-            Ok(response)
+            let id = response["credentialId"].clone();
+            (response, id, true)
         }
-        "ftps_device_rotate" => {
-            let id = input["credentialId"]
-                .as_str()
-                .context("credentialId is required.")?;
-            let endpoint = endpoint_for_credentials(&state.data_root)?;
-            let _lock = crate::database_lock(state, &deployment.id).await;
-            let active = active_deployment(state, deployment).await?;
+        CredentialChange::Rotate { id, endpoint } => {
             let issued = credentials::rotate_device(&state.data_root, &active.id, &active.id, id)?;
-            let response = credential_result(issued, &endpoint, &active);
-            ensure!(
-                owner_list(state, &active)?["credentials"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|item| item["credentialId"] == id)),
-                "FTPS credential read-back failed."
-            );
-            state.app_recovery.publish_app_cut(&state.data_root, &active.id, state.files.store.as_ref()).await?;
-            Ok(response)
+            (credential_result(issued, &endpoint, &active), json!(id), true)
         }
-        "ftps_credential_revoke" => {
-            let id = input["credentialId"]
-                .as_str()
-                .context("credentialId is required.")?;
-            let _lock = crate::database_lock(state, &deployment.id).await;
-            let active = active_deployment(state, deployment).await?;
-            ensure!(
-                credentials::revoke(&state.data_root, &active.id, id)?,
-                "FTPS credential not found."
-            );
-            let readback = owner_list(state, &active)?;
-            ensure!(
-                !readback["credentials"]
-                    .as_array()
-                    .is_some_and(|items| items.iter().any(|item| item["credentialId"] == id)),
-                "FTPS credential revocation did not persist."
-            );
-            state.app_recovery.publish_app_cut(&state.data_root, &active.id, state.files.store.as_ref()).await?;
-            Ok(json!({"credentialId": id, "revoked": true}))
+        CredentialChange::Revoke { id } => {
+            ensure!(credentials::revoke(&state.data_root, &active.id, id)?, "FTPS credential not found.");
+            (json!({"credentialId": id, "revoked": true}), json!(id), false)
         }
-        _ => anyhow::bail!("Unknown FTPS credential operation."),
-    }
+    };
+    let listed = owner_list(state, &active)?["credentials"].as_array()
+        .is_some_and(|items| items.iter().any(|item| item["credentialId"] == id));
+    ensure!(listed == expected_listed, if expected_listed {
+        "FTPS credential read-back failed."
+    } else {
+        "FTPS credential revocation did not persist."
+    });
+    state.app_recovery.publish_app_cut(&state.data_root, &active.id, state.files.store.as_ref()).await?;
+    Ok(response)
 }
 
 #[cfg(test)]
