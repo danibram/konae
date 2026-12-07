@@ -1027,17 +1027,7 @@ fn owner_list(state: &AppState, deployment: &Deployment) -> Result<Value> {
 }
 
 async fn active_deployment(state: &AppState, observed: &Deployment) -> Result<Deployment> {
-    state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|current| {
-            current.id == observed.id
-                && current.project_id == observed.project_id
-                && current.artifact_version == observed.artifact_version
-        })
-        .cloned()
+    crate::deployments::deployment_at_release(state, observed).await
         .context("Deployment changed or stopped while handling FTPS credentials.")
 }
 
