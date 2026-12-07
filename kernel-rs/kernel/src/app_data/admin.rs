@@ -302,89 +302,52 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
 pub fn admin_update_cell(path: &Path, body: &Value) -> Response {
     mutate_row(path, body, |db, table, columns| {
         let column = body.get("columnName").and_then(Value::as_str).unwrap_or("");
-        if !columns.iter().any(|c| c["name"].as_str() == Some(column)) {
-            anyhow::bail!("Unknown column.");
-        }
-        let sql = format!(
-            "UPDATE {} SET {}=?1 WHERE rowid=?2",
-            quote_identifier(table),
-            quote_identifier(column)
-        );
-        db.execute(
-            &sql,
-            (
-                value_to_sql(body.get("value"))?,
-                value_to_sql(body.get("rowId"))?,
-            ),
-        )?;
-        Ok(())
+        require_columns(columns, [column])?;
+        let sql = format!("UPDATE {table} SET {}=?1 WHERE rowid=?2", quote_identifier(column));
+        let value = value_to_sql(body.get("value"))?;
+        let row_id = value_to_sql(body.get("rowId"))?;
+        Ok(db.execute(&sql, (value, row_id))?)
     })
 }
 
 pub fn admin_insert_row(path: &Path, body: &Value) -> Response {
     mutate_row(path, body, |db, table, columns| {
-        let values = body
-            .get("values")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let names = values.keys().cloned().collect::<Vec<_>>();
-        if names
-            .iter()
-            .any(|n| !columns.iter().any(|c| c["name"].as_str() == Some(n)))
-        {
-            anyhow::bail!("Unknown column.");
-        }
-        if names.is_empty() {
-            db.execute(
-                &format!("INSERT INTO {} DEFAULT VALUES", quote_identifier(table)),
-                [],
-            )?;
-        } else {
-            let sql = format!(
-                "INSERT INTO {} ({}) VALUES ({})",
-                quote_identifier(table),
-                names
-                    .iter()
-                    .map(|n| quote_identifier(n))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                (1..=names.len())
-                    .map(|i| format!("?{i}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
-            let params = names
-                .iter()
-                .map(|n| value_to_sql(values.get(n)))
-                .collect::<Result<Vec<_>>>()?;
-            db.execute(&sql, params_from_iter(params))?;
-        }
-        Ok(())
+        let Some(values) = body.get("values").and_then(Value::as_object).filter(|values| !values.is_empty()) else {
+            return Ok(db.execute(&format!("INSERT INTO {table} DEFAULT VALUES"), [])?);
+        };
+        require_columns(columns, values.keys().map(String::as_str))?;
+        let names = values.keys().map(|name| quote_identifier(name)).collect::<Vec<_>>().join(",");
+        let bindings = (1..=values.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
+        let sql = format!("INSERT INTO {table} ({names}) VALUES ({bindings})");
+        let params = values.values().map(|value| value_to_sql(Some(value))).collect::<Result<Vec<_>>>()?;
+        Ok(db.execute(&sql, params_from_iter(params))?)
     })
 }
 
 pub fn admin_delete_row(path: &Path, body: &Value) -> Response {
     mutate_row(path, body, |db, table, _| {
-        db.execute(
-            &format!("DELETE FROM {} WHERE rowid=?1", quote_identifier(table)),
-            [value_to_sql(body.get("rowId"))?],
-        )?;
-        Ok(())
+        let row_id = value_to_sql(body.get("rowId"))?;
+        Ok(db.execute(&format!("DELETE FROM {table} WHERE rowid=?1"), [row_id])?)
     })
+}
+
+fn require_columns<'a>(columns: &[Value], names: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let known = |name| columns.iter().any(|column| column["name"].as_str() == Some(name));
+    anyhow::ensure!(names.into_iter().all(known), "Unknown column.");
+    Ok(())
 }
 
 fn mutate_row(
     path: &Path,
     body: &Value,
-    write: impl FnOnce(&Connection, &str, &[Value]) -> Result<()>,
+    write: impl FnOnce(&Connection, &str, &[Value]) -> Result<usize>,
 ) -> Response {
     let result = (|| -> Result<Value> {
         let db = crate::app_recovery::open_read_write(path)?;
         limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
         let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
         let columns = table_columns(&db, table)?;
-        write(&db, table, &columns)?;
+        write(&db, &quote_identifier(table), &columns)?;
         Ok(json!({"ok": true}))
     })();
     database_result(result, StatusCode::BAD_REQUEST)
