@@ -822,8 +822,7 @@ impl Worker {
         });
         let mut can_resynchronize = false;
         let result = (|| {
-            self.send(&message, budget)?;
-            can_resynchronize = true;
+            self.send_at_frame_boundary(&message, budget, &mut can_resynchronize)?;
             let mut sequence = 0u64;
             let mut body_sequence = 0u64;
             let mut native_error: Option<String> = None;
@@ -857,19 +856,15 @@ impl Worker {
                             match operation.as_str() {
                                 "action" => callback(&operation, args),
                                 protocol::OCR_SCAN if ocr_scan => callback(&operation, args),
-                                protocol::DOCUMENTS_RENDER if documents_render => {
-                                    callback(&operation, args).and_then(|value| {
-                                        streams.opened(&value)?;
-                                        Ok(value)
-                                    })
-                                }
-                                protocol::FILES_OPEN if files_open => callback(&operation, args)
-                                    .and_then(|value| {
-                                        if !value.is_null() {
+                                operation if (operation == protocol::FILES_OPEN && files_open)
+                                    || (operation == protocol::DOCUMENTS_RENDER && documents_render) => {
+                                    callback(operation, args).and_then(|value| {
+                                        if operation == protocol::DOCUMENTS_RENDER || !value.is_null() {
                                             streams.opened(&value)?;
                                         }
                                         Ok(value)
-                                    }),
+                                    })
+                                }
                                 protocol::FILES_SAVE_BEGIN if files_save => {
                                     callback(&operation, args).and_then(|value| {
                                         streams.began(&value)?;
@@ -900,16 +895,12 @@ impl Worker {
                             sequence,
                             result: reply,
                         };
-                        let emergency = Until(Instant::now() + CANCEL_GRACE);
-                        if interrupted.is_some() {
-                            can_resynchronize = false;
-                            self.send(&response, &emergency)?;
-                            can_resynchronize = true;
-                            return Err(interrupted.unwrap());
+                        if let Some(error) = interrupted {
+                            let emergency = Until(Instant::now() + CANCEL_GRACE);
+                            self.send_at_frame_boundary(&response, &emergency, &mut can_resynchronize)?;
+                            return Err(error);
                         }
-                        can_resynchronize = false;
-                        self.send(&response, budget)?;
-                        can_resynchronize = true;
+                        self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
                     }
                     ChildMessage::BodyRead {
                         capability: received,
@@ -927,18 +918,14 @@ impl Worker {
                         body_sequence = seq;
                         remaining(budget)?;
                         let chunk = body.read_chunk(maximum).map_err(|code| fail(&code))?;
-                        can_resynchronize = false;
-                        self.send(
-                            &ParentMessage::BodyChunk {
-                                capability: capability.clone(),
-                                sequence: body_sequence,
-                                body_len: chunk.bytes.len(),
-                                done: chunk.done,
-                                bytes: chunk.bytes.clone(),
-                            },
-                            budget,
-                        )?;
-                        can_resynchronize = true;
+                        let response = ParentMessage::BodyChunk {
+                            capability: capability.clone(),
+                            sequence: body_sequence,
+                            body_len: chunk.bytes.len(),
+                            done: chunk.done,
+                            bytes: chunk.bytes,
+                        };
+                        self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
                     }
                     ChildMessage::Resource {
                         capability: received,
@@ -957,22 +944,17 @@ impl Worker {
                             return Err(fail(code));
                         }
                         remaining(budget)?;
-                        let mut chunk = streams
-                            .exchange(sequence, handle, request, &bytes)
+                        let chunk = streams.exchange(sequence, handle, request, &bytes)
                             .map_err(|code| fail(&code))?;
-                        can_resynchronize = false;
-                        self.send(
-                            &ParentMessage::ResourceChunk {
-                                capability: capability.clone(),
-                                sequence,
-                                handle,
-                                body_len: chunk.bytes.len(),
-                                done: chunk.done,
-                                bytes: std::mem::take(&mut chunk.bytes),
-                            },
-                            budget,
-                        )?;
-                        can_resynchronize = true;
+                        let response = ParentMessage::ResourceChunk {
+                            capability: capability.clone(),
+                            sequence,
+                            handle,
+                            body_len: chunk.bytes.len(),
+                            done: chunk.done,
+                            bytes: chunk.bytes,
+                        };
+                        self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
                     }
                     ChildMessage::Reply {
                         capability: received,
@@ -1028,6 +1010,17 @@ impl Worker {
         }
         self.busy = false;
         result
+    }
+    fn send_at_frame_boundary(
+        &mut self,
+        message: &ParentMessage,
+        budget: &impl ExecutionBudget,
+        can_resynchronize: &mut bool,
+    ) -> Result<()> {
+        *can_resynchronize = false;
+        self.send(message, budget)?;
+        *can_resynchronize = true;
+        Ok(())
     }
     fn cancel_and_resynchronize(&mut self, capability: Capability) -> bool {
         let grace = Until(Instant::now() + CANCEL_GRACE);
