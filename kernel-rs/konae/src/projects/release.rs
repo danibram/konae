@@ -166,18 +166,10 @@ async fn release_input(
         let project_id = payload["project"]["id"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Release has no project ID."))?;
-        let artifact_upload =
-            transfers::transfer(state, principal, &json!({"transferId": artifact_id}))?;
-        anyhow::ensure!(
-            artifact_upload["complete"] == true
-                && artifact_upload["direction"] == "upload"
-                && artifact_upload["projectId"] == project_id,
-            "Completed artifact upload for this project required."
-        );
-        sources::ensure_no_component(&artifact_upload)?;
-        payload["artifact"] = serde_json::from_slice(
-            &tokio::fs::read(transfers::transfer_path(state, artifact_id)?).await?,
-        )?;
+        let bytes = sources::read_project_upload(
+            state, principal, artifact_id, project_id, "Completed artifact upload for this project required.",
+        ).await?;
+        payload["artifact"] = serde_json::from_slice(&bytes)?;
     }
     let mut input: DeployInput = kernel::functions::parse_deploy_input(payload)?;
     anyhow::ensure!(
@@ -189,15 +181,9 @@ async fn release_input(
             input.project.files.is_empty() && input.project.encodings.is_empty(),
             "Send the files of app/ in sourcesTransferId or in project.files, not in both."
         );
-        let upload = transfers::transfer(state, principal, &json!({"transferId": sources_id}))?;
-        anyhow::ensure!(
-            upload["complete"] == true
-                && upload["direction"] == "upload"
-                && upload["projectId"] == input.project.id,
-            "Completed upload of the sources for this project required."
-        );
-        sources::ensure_no_component(&upload)?;
-        let bytes = tokio::fs::read(transfers::transfer_path(state, sources_id)?).await?;
+        let bytes = sources::read_project_upload(
+            state, principal, sources_id, &input.project.id, "Completed upload of the sources for this project required.",
+        ).await?;
         let sources: ReleaseSources = serde_json::from_slice(&bytes).map_err(|error_value| {
             anyhow::anyhow!(
                 "The sources upload must be the JSON {{ files, encodings }}: {error_value}"
