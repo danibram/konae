@@ -8,6 +8,7 @@ use konae_backup::{
 
 use super::AppRecovery;
 use crate::file_store::{S3Settings, Vars};
+use crate::temporary::TemporaryDirectory;
 
 pub const INSTALLATION_ID: &str = "installation";
 const MARKER: &str = ".s3-storage-enrollment";
@@ -232,13 +233,12 @@ async fn start_configured_installation(
 ) -> Result<()> {
     fs::create_dir_all(root)?;
     let repository = config.repository(INSTALLATION_ID)?;
-    let staging = root.join(format!(".s3-installation-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&staging)?;
-    let _cleanup = Staging(staging.clone());
+    let temporary = TemporaryDirectory::create(root, ".s3-installation-")?;
+    let staging = &temporary.0;
     let destination = root.join("konae.sqlite");
     let restored = staging.join("restored.sqlite");
     let mut recovery = if config.bootstrap {
-        seed_with_pending_enrollment(root, config, &repository, &staging, &destination, &restored)
+        seed_with_pending_enrollment(root, config, &repository, staging, &destination, &restored)
             .await?
     } else {
         repository.begin_recovery(&restored).await?
@@ -389,13 +389,6 @@ fn list_catalog(connection: &rusqlite::Connection, catalog: AppCatalog) -> Resul
     Ok(apps)
 }
 
-struct Staging(std::path::PathBuf);
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,7 +457,7 @@ mod tests {
     fn catalog_snapshot_keeps_an_app_visible_while_its_enrollment_is_confirmed() -> Result<()> {
         let root = std::env::temp_dir().join(format!("konae-storage-catalog-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Staging(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let database = crate::installation::database::path(&root);
         rusqlite::Connection::open(&database)?.execute_batch("PRAGMA journal_mode=WAL;")?;
         let app = "app_pending";
@@ -506,7 +499,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("konae-recover-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Staging(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let original = root.join("original");
         fs::create_dir(&original)?;
         let path = original.join("konae.sqlite");

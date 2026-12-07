@@ -139,7 +139,7 @@ mod tests {
     fn missing_backup_catalogue_is_empty() -> Result<()> {
         let root = std::env::temp_dir().join(format!("backup-catalogue-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root)?;
-        let _cleanup = super::super::Cleanup(root.clone());
+        let _cleanup = crate::temporary::TemporaryDirectory(root.clone());
         assert!(catalogue(&root)?.is_empty());
         rusqlite::Connection::open(crate::installation::database::path(&root))?;
         assert!(catalogue(&root)?.is_empty());
@@ -153,7 +153,7 @@ mod tests {
     fn changed_backup_references_invalidate_a_prepared_copy() -> Result<()> {
         let root = std::env::temp_dir().join(format!("backup-references-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root)?;
-        let _cleanup = super::super::Cleanup(root.clone());
+        let _cleanup = crate::temporary::TemporaryDirectory(root.clone());
         let app = "app_copy_fixture";
         let id = "00000000-0000-4000-8000-000000000001";
         let record = DatabaseBackup {

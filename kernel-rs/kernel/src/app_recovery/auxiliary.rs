@@ -2,6 +2,7 @@ use super::{AppRecovery, ProtectedConnection, StorageConfig};
 use anyhow::{Context, Result, ensure};
 use konae_backup::{SqliteSnapshot, database_log::Database};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use crate::temporary::TemporaryDirectory;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -248,9 +249,8 @@ async fn start_one(
     if state.is_none() {
         record(root, app_id, kind, "pending")?;
     }
-    let staging = root.join(format!(".s3-auxiliary-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&staging)?;
-    let _cleanup = Staging(staging.clone());
+    let temporary = TemporaryDirectory::create(root, ".s3-auxiliary-")?;
+    let staging = &temporary.0;
     let restored = staging.join("restored.sqlite");
     let mut recovery = if exists {
         repository.begin_recovery(&restored).await?
@@ -333,13 +333,6 @@ fn invalidate_recovered_credentials(root: &Path, app_id: &str, kind: Kind) -> Re
     connection.verify_read()
 }
 
-struct Staging(PathBuf);
-impl Drop for Staging {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,7 +373,7 @@ mod tests {
         };
         let root = std::env::temp_dir().join(format!("konae-aux-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Staging(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let original = root.join("original");
         let recovered = root.join("recovered");
         let old_cut = root.join("old-cut");
