@@ -726,14 +726,19 @@ fn read_tar_header(input: &mut impl Read) -> Result<Option<(String, u64)>> {
     Ok(Some((name, parse_octal(&header[124..136])?)))
 }
 
-pub(crate) fn files_index_from_archive(archive: &Path) -> Result<Vec<u8>> {
-    let mut input = std::io::BufReader::new(std::fs::File::open(archive)?);
-    let (name, size) = read_tar_header(&mut input)?.context("The files component is empty.")?;
+fn read_file_index(input: &mut impl Read) -> Result<Vec<u8>> {
+    let (name, size) = read_tar_header(input)?.context("The files component is empty.")?;
     ensure!(name == "index.json", "The files component must start with index.json.");
     ensure!(size <= MAX_FILE_INDEX_BYTES, "The file index exceeds {} MiB.", MAX_FILE_INDEX_BYTES / MIB);
-    let mut bytes = Vec::with_capacity(size as usize);
-    (&mut input).take(size).read_to_end(&mut bytes)?;
+    let mut bytes = Vec::new();
+    input.take(size).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 == size, "The files component ends early.");
+    Ok(bytes)
+}
+
+pub(crate) fn files_index_from_archive(archive: &Path) -> Result<Vec<u8>> {
+    let mut input = std::io::BufReader::new(std::fs::File::open(archive)?);
+    let bytes = read_file_index(&mut input)?;
     serde_json::from_slice::<Vec<Value>>(&bytes).context("The file index is not valid JSON.")?;
     Ok(bytes)
 }
@@ -866,23 +871,8 @@ fn materialize_files(
     policy: Option<ImportFiles<'_>>,
 ) -> Result<usize> {
     let mut input = std::io::BufReader::new(std::fs::File::open(archive)?);
-    let (name, size) = read_tar_header(&mut input)?.context("The files component is empty.")?;
-    ensure!(
-        name == "index.json",
-        "The files component must start with index.json."
-    );
-    ensure!(
-        size <= MAX_FILE_INDEX_BYTES,
-        "The file index exceeds {} MiB.",
-        MAX_FILE_INDEX_BYTES / MIB
-    );
-    let mut index_bytes = Vec::new();
-    (&mut input).take(size).read_to_end(&mut index_bytes)?;
-    ensure!(
-        index_bytes.len() as u64 == size,
-        "The files component ends early."
-    );
-    skip(&mut input, tar_padding(size) as u64)?;
+    let index_bytes = read_file_index(&mut input)?;
+    skip(&mut input, tar_padding(index_bytes.len() as u64) as u64)?;
     let index: Vec<Value> =
         serde_json::from_slice(&index_bytes).context("The file index is not valid JSON.")?;
     let mut expected: HashMap<String, u64> = HashMap::new();
