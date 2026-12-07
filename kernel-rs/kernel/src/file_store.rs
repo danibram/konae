@@ -183,10 +183,8 @@ impl FileStore for LocalFolder {
         }
 
         async fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> Result<Option<Blob>> {
-            let mut handle = match tokio::fs::File::open(self.path(deployment, file)).await {
-                Ok(handle) => handle,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error.into()),
+            let Some(mut handle) = crate::optional_file(tokio::fs::File::open(self.path(deployment, file)).await)? else {
+                return Ok(None);
             };
             let size = handle.metadata().await?.len();
             let range = range.unwrap_or(0..size);

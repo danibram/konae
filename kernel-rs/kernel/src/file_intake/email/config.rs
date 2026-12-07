@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs::OpenOptions,
-    io::{ErrorKind, Read},
+    io::{Read},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
 };
@@ -188,10 +188,9 @@ impl Config {
             use std::os::unix::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         }
-        let file = match options.open(root.join("email-intake.json")) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).context("Could not open private email-intake.json."),
+        let Some(file) = crate::optional_file(options.open(root.join("email-intake.json")))
+            .context("Could not open private email-intake.json.")? else {
+            return Ok(None);
         };
         let metadata = file.metadata()?;
         ensure!(
