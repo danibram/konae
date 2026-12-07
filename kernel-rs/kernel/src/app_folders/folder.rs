@@ -58,11 +58,10 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     decide_app_modules(root, id, ModuleSource::Folder).await?;
     settings = Settings::read(root, id)?;
     let sources = layout::sources(root, id);
-    let stored = match tokio::fs::read(layout::record(root, id)).await {
-        Ok(bytes) => Some(serde_json::from_slice::<Installed>(&bytes).with_context(|| format!("apps/{id}/.konae/deployment.json is malformed"))?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let stored = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
+        .map(|bytes| serde_json::from_slice::<Installed>(&bytes)
+            .with_context(|| format!("apps/{id}/.konae/deployment.json is malformed")))
+        .transpose()?;
     let released = if let Some(record) = stored.as_ref() {
         let recovered = crate::sources::capture_released_state(root, id, &settings, record)?;
         settings.released = Some(recovered.clone());
@@ -331,11 +330,7 @@ pub async fn decide_app_modules(root: &Path, id: &str, source: ModuleSource) -> 
 }
 
 async fn optional_text(path: &Path) -> Result<Option<String>> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    Ok(crate::optional_file(tokio::fs::read_to_string(path).await)?)
 }
 
 fn plan(state: &AppState, database: &Path, target: schema_change::TargetSchema<'_>) -> Result<schema_change::Change> {

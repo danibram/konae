@@ -158,11 +158,7 @@ pub async fn write_with_confirmation(
     let settings_path = layout::settings(root, id);
     let settings_before = tokio::fs::read(&settings_path).await?;
     let record_path = layout::record(root, id);
-    let record_before = match tokio::fs::read(&record_path).await {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let record_before = crate::optional_file(tokio::fs::read(&record_path).await)?;
     let mut record = match record_before.as_deref() {
         Some(bytes) => Some(crate::Installed::deserialize(&mut serde_json::Deserializer::from_slice(bytes))
             .context("The installed Deployment record is malformed.")?),
@@ -529,11 +525,9 @@ pub async fn read_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
 
 async fn read_legacy_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
     let path = layout::private(root, id).join("sources.json");
-    match tokio::fs::read(path).await {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).context("Saved source metadata is malformed.")?)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    crate::optional_file(tokio::fs::read(path).await)?
+        .map(|bytes| serde_json::from_slice(&bytes).context("Saved source metadata is malformed."))
+        .transpose()
 }
 
 #[derive(serde::Serialize)]

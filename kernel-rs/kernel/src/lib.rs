@@ -148,13 +148,18 @@ pub async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+pub(crate) fn optional_file<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) async fn write_optional(path: &Path, bytes: Option<&[u8]>) -> std::io::Result<()> {
     match bytes {
         Some(bytes) => write_atomic(path, bytes).await,
-        None => match tokio::fs::remove_file(path).await {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result,
-        },
+        None => optional_file(tokio::fs::remove_file(path).await).map(|_| ()),
     }
 }
 

@@ -293,11 +293,7 @@ async fn replace_configured(
     );
     let _identity = crate::AppLock::Identity.acquire(state, id, true).await;
     let marker = maintenance_path(&state.data_root, id);
-    let previous = match fs::read(&marker) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let previous = crate::optional_file(fs::read(&marker))?;
     crate::maintenance::set(&state.data_root, id, true)?;
     let stage = state
         .data_root

@@ -114,16 +114,8 @@ pub(super) async fn persist_release_at(root: &Path, deployment: &Deployment, art
 pub(crate) async fn persist_settings_and_record(root: &Path, deployment: &Deployment, settings: Settings, released: ReleasedSettings) -> Result<()> {
     let settings_path = layout::settings(root, &deployment.id);
     let record_path = layout::record(root, &deployment.id);
-    let settings_before = match tokio::fs::read(&settings_path).await {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let record_before = match tokio::fs::read(&record_path).await {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let settings_before = crate::optional_file(tokio::fs::read(&settings_path).await)?;
+    let record_before = crate::optional_file(tokio::fs::read(&record_path).await)?;
     let settings_bytes = settings.folder_bytes()?;
     let installed = Installed {
         hostname: deployment.hostname.clone(), created_at: deployment.created_at,

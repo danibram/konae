@@ -6,12 +6,9 @@ use serde_json::Value;
 use std::{collections::HashMap, fs, path::Path};
 
 fn optional_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)
-            .with_context(|| format!("Invalid {}", path.display()))?)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    crate::optional_file(fs::read(path))?
+        .map(|bytes| serde_json::from_slice(&bytes).with_context(|| format!("Invalid {}", path.display())))
+        .transpose()
 }
 
 fn claim(addresses: &mut HashMap<String, String>, key: String, id: &str) -> Result<()> {

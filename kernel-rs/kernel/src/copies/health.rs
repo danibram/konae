@@ -50,11 +50,9 @@ fn target_file(directory: &Path, target: &Target, endpoint: &str, bucket: &str) 
 }
 
 fn read_report<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    crate::optional_file(std::fs::read(path))?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+        .transpose()
 }
 
 #[derive(Default)]
