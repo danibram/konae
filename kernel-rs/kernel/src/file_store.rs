@@ -619,7 +619,7 @@ async fn measure_blob(mut blob: Blob, mut output: Option<tokio::fs::File>) -> Re
             output.write_all(bytes).await?;
         }
         hasher.update(bytes);
-        length += read as u64;
+        length = length.checked_add(read as u64).context("Restored Files size overflow.")?;
     }
     if let Some(output) = output {
         output.sync_all().await?;
