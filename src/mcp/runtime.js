@@ -5,6 +5,12 @@
   const functionClients = /* konae:function-clients */ {};
   let connected;
 
+  function responseError(response, body, fallback) {
+    const error = new Error(typeof body.error === 'string' ? body.error : fallback);
+    error.status = response.status;
+    return error;
+  }
+
   async function rpc(method, params, notification = false) {
     const id = crypto.randomUUID();
     const response = await fetch(endpoint, {
@@ -14,11 +20,7 @@
     });
     if (notification && response.status === 202) return;
     const body = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const error = new Error(typeof body.error === 'string' ? body.error : 'Runtime MCP request failed.');
-      error.status = response.status;
-      throw error;
-    }
+    if (!response.ok) throw responseError(response, body, 'Runtime MCP request failed.');
     if (body.jsonrpc !== '2.0' || body.id !== id) throw Error('Invalid MCP response.');
     if (body.error) throw Error(body.error.message);
     return body.result;
@@ -57,35 +59,23 @@
     return base + '/_konae/files/' + encodeURIComponent(fileId(id));
   }
 
-  async function sendWhole(transferId, bytes) {
-    const response = await fetch(base + '/_konae/transfers/' + encodeURIComponent(transferId), {
-      method: 'PUT', credentials: 'same-origin', headers: { 'content-type': 'application/octet-stream' }, body: bytes,
-    });
-    const body = await response.json().catch(() => ({}));
-    if (response.ok && body.result?.complete === true) return;
-    const error = new Error(typeof body.error === 'string' ? body.error : 'File upload failed.');
-    error.status = response.status;
-    throw error;
-  }
-
-  async function sendDirect(uploadUrl, bytes) {
+  async function putFileBytes(path, bytes, { direct = false } = {}) {
+    const attempts = direct ? 2 : 1;
     let response;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
-        response = await fetch(base + uploadUrl, {
+        response = await fetch(base + path, {
           method: 'PUT', credentials: 'same-origin',
           headers: { 'content-type': 'application/octet-stream' }, body: bytes,
         });
         break;
       } catch (error) {
-        if (attempt === 1) throw error;
+        if (attempt === attempts) throw error;
       }
     }
     const body = await response.json().catch(() => ({}));
-    if (response.ok && body.result?.id) return body.result;
-    const error = new Error(typeof body.error === 'string' ? body.error : 'File upload failed.');
-    error.status = response.status;
-    throw error;
+    if (response.ok && (direct ? body.result?.id : body.result?.complete === true)) return body.result;
+    throw responseError(response, body, 'File upload failed.');
   }
 
   async function upload(file, options) {
@@ -102,7 +92,7 @@
     });
     if (transfer.uploadUrl) {
       try {
-        const stored = await sendDirect(transfer.uploadUrl, bytes);
+        const stored = await putFileBytes(transfer.uploadUrl, bytes, { direct: true });
         return { ...stored, url: fileUrl(stored.id) };
       } catch (error) {
         await call('transfer_cancel', { transferId: transfer.transferId }).catch(() => {});
@@ -110,7 +100,7 @@
       }
     }
     try {
-      await sendWhole(transfer.transferId, bytes);
+      await putFileBytes('/_konae/transfers/' + encodeURIComponent(transfer.transferId), bytes);
       const stored = await call('files_upload', { transferId: transfer.transferId, ...metadata });
       return { ...stored, url: fileUrl(stored.id) };
     } finally { await call('transfer_cancel', { transferId: transfer.transferId }).catch(() => {}); }
