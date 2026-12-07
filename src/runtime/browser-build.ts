@@ -74,6 +74,11 @@ export async function compileProjectInBrowser(project: MiniAppProject): Promise<
   return { body: previewBody, ...(isDocument(body) ? { styles: "", script: "" } : await compile()) };
 }
 
+export async function buildPreviewProject(project: MiniAppProject): Promise<MiniAppProject> {
+  const { body, styles, script } = await compileProjectInBrowser(project);
+  return { ...project, files: { ...project.files, "index.html": body, "styles.css": styles, "app.js": script } };
+}
+
 async function bundleInBrowser(project: MiniAppProject, files: Record<string, string>, entrypoint: string, release = false, server = false, functionName = entrypoint, actionsSource?: string): Promise<{ script: string; styles: string }> {
   initialized ??= esbuild.initialize({ wasmURL: wasmUrl, worker: true }).catch((error) => {
     initialized = undefined;
