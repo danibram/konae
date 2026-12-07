@@ -1,7 +1,7 @@
 import type { AgentTool } from "./contracts";
 import { sdkContract, type SdkModuleOption } from "../sdk/contract";
-import { limitIndex } from "../lib/query-bound";
-import { sqlTokens, type SqlToken } from "../lib/sql-tokens";
+import { locateTopLevelLimit } from "../lib/query-bound";
+import type { SqlToken } from "../lib/sql-tokens";
 
 export type McpToolDefinition = {
   name: string;
@@ -81,8 +81,7 @@ export function isReadOnlySelect(sql: string): boolean {
 export function isBoundedReadOnlySelect(sql: string): boolean {
   if (!isReadOnlySelect(sql)) return false;
   const statement = sql.trim().replace(/;\s*$/, "");
-  const top = sqlTokens(statement).filter((token) => token.depth === 0);
-  const index = limitIndex(top);
+  const { tokens: top, index } = locateTopLevelLimit(statement);
   if (index < 0) return false;
   const [limit, offset, rows, ...extra] = top.slice(index + 1);
   const integer = (token: SqlToken | undefined) => token?.kind === "symbol" && /^\d+$/.test(token.text);

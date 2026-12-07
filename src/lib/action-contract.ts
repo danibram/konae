@@ -2,7 +2,7 @@ import { parseServerActionSource, type HttpBinding, type RouteCaller, type Serve
 import type { RouteSignature } from "../kernel/route-declaration";
 import { thenOf, type CallDeclaration } from "../kernel/calls";
 import { actionCallErrors, routeErrors, runtimeErrors } from "../sdk/contract";
-import { limitIndex } from "./query-bound";
+import { locateTopLevelLimit } from "./query-bound";
 import { splitTopLevelCommas, sqlStatementTokens, sqlTokens, type SqlToken } from "./sql-tokens";
 import {
   actionContractSchema, type ActionContract, type ContractAction, type ContractOutput, type JsonSchema,
@@ -317,10 +317,11 @@ function actionErrors(action: ServerActionDefinition, inputs: ContractInput[], a
 
 function actionLimits(action: ServerActionDefinition): ContractLimits {
   const query = action.kind === "query";
-  const bound: ContractLimits["bound"] = !query ? "none" : hasTopLevelLimit(action.statement) ? "limit" : "single-row";
+  const clause = query ? locateTopLevelLimit(action.statement) : null;
+  const hasLimit = clause !== null && clause.index >= 0;
   return {
-    limit: bound === "limit" ? topLevelLimit(action.statement) : null,
-    bound,
+    limit: hasLimit ? literalLimit(clause.tokens[clause.index + 1], clause.tokens[clause.index + 2]) : null,
+    bound: !query ? "none" : hasLimit ? "limit" : "single-row",
     maxRows: MAX_ROWS,
     maxResultBytes: MAX_RESULT_BYTES,
     statementSeconds: STATEMENT_SECONDS,
@@ -329,16 +330,7 @@ function actionLimits(action: ServerActionDefinition): ContractLimits {
   };
 }
 
-function hasTopLevelLimit(sql: string): boolean {
-  return limitIndex(sqlTokens(sql).filter((token) => token.depth === 0)) !== -1;
-}
-
-function topLevelLimit(sql: string): number | null {
-  const tokens = sqlTokens(sql).filter((token) => token.depth === 0);
-  const index = limitIndex(tokens);
-  if (index === -1) return null;
-  const next = tokens[index + 1];
-  const after = tokens[index + 2];
+function literalLimit(next?: SqlToken, after?: SqlToken): number | null {
   if (next?.kind !== "symbol" || !/^\d+$/.test(next.text)) return null;
   if (after && !(after.kind === "word" && after.text.toUpperCase() === "OFFSET") && !(after.kind === "symbol" && after.text === ";")) return null;
   return Number(next.text);
