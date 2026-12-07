@@ -1,8 +1,8 @@
 use super::*;
 use axum::{
     body::to_bytes,
-    extract::{Path as AxumPath, Query, Request, State},
-    http::{header, StatusCode},
+    extract::{FromRequestParts, Path as AxumPath, Query, Request, State},
+    http::{header, request::Parts, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -200,67 +200,81 @@ fn metadata_bytes(db: &Connection, owner: &str) -> rusqlite::Result<i64> {
     )
 }
 
-async fn owner_request(
-    state: &Konae,
-    headers: HeaderMap,
-    project: &str,
-) -> Result<(String, kernel::installation::database::ProtectedConnection), Response> {
-    if !kernel::same_origin(&headers)
-        || !kernel::runtime::valid_host(&state.kernel, &headers)
-        || super::security::from_app_origin(state, &headers).await
-        || !super::owners::oauth::valid_owner_host(&state, &headers).await
-    {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            "Cross-origin or app-origin conversation request rejected.",
-        ));
-    }
-    if headers.get(header::AUTHORIZATION).is_some() {
-        return Err(fail(
-            StatusCode::FORBIDDEN,
-            "Conversation history requires an owner browser session.",
-        ));
-    }
-    let owner = match super::mcp::authenticate_owner(state, &headers) {
-        Ok(Some(owner)) if owner.session => owner,
-        Ok(_) => {
-            return Err(fail(
-                StatusCode::UNAUTHORIZED,
-                "An owner browser session is required.",
-            ))
+struct OwnerProject {
+    owner: String,
+    db: kernel::installation::database::ProtectedConnection,
+}
+
+impl FromRequestParts<Konae> for OwnerProject {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Konae) -> Result<Self, Response> {
+        #[derive(Deserialize)]
+        struct ProjectPath {
+            project: String,
         }
-        Err(_) => {
+
+        let AxumPath(ProjectPath { project }) = AxumPath::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let headers = &parts.headers;
+        if !kernel::same_origin(headers)
+            || !kernel::runtime::valid_host(&state.kernel, headers)
+            || super::security::from_app_origin(state, headers).await
+            || !super::owners::oauth::valid_owner_host(state, headers).await
+        {
             return Err(fail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Owner identity is unavailable.",
-            ))
+                StatusCode::FORBIDDEN,
+                "Cross-origin or app-origin conversation request rejected.",
+            ));
         }
-    };
-    if headers
-        .get("x-konae-owner-id")
-        .is_some_and(|expected| expected.as_bytes() != owner.id.as_bytes())
-    {
-        return Err(fail(
-            StatusCode::CONFLICT,
-            "The signed-in owner changed. Reload before continuing.",
-        ));
+        if headers.get(header::AUTHORIZATION).is_some() {
+            return Err(fail(
+                StatusCode::FORBIDDEN,
+                "Conversation history requires an owner browser session.",
+            ));
+        }
+        let owner = match super::mcp::authenticate_owner(state, headers) {
+            Ok(Some(owner)) if owner.session => owner,
+            Ok(_) => {
+                return Err(fail(
+                    StatusCode::UNAUTHORIZED,
+                    "An owner browser session is required.",
+                ))
+            }
+            Err(_) => {
+                return Err(fail(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Owner identity is unavailable.",
+                ))
+            }
+        };
+        if headers
+            .get("x-konae-owner-id")
+            .is_some_and(|expected| expected.as_bytes() != owner.id.as_bytes())
+        {
+            return Err(fail(
+                StatusCode::CONFLICT,
+                "The signed-in owner changed. Reload before continuing.",
+            ));
+        }
+        let db = crate::database::store(state).map_err(internal)?;
+        schema(&db).map_err(internal)?;
+        let exists: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND owner=?2)",
+                params![project, owner.id],
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+        if !exists {
+            return Err(fail(
+                StatusCode::NOT_FOUND,
+                "Project is not available to this owner.",
+            ));
+        }
+        Ok(Self { owner: owner.id, db })
     }
-    let db = crate::database::store(state).map_err(internal)?;
-    schema(&db).map_err(internal)?;
-    let exists: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND owner=?2)",
-            params![project, owner.id],
-            |r| r.get(0),
-        )
-        .map_err(internal)?;
-    if !exists {
-        return Err(fail(
-            StatusCode::NOT_FOUND,
-            "Project is not available to this owner.",
-        ));
-    }
-    Ok((owner.id, db))
 }
 
 fn fail(status: StatusCode, message: &str) -> Response {
@@ -287,6 +301,19 @@ fn raw_response(body: String) -> Response {
     response
 }
 
+fn query_rows<T>(
+    db: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    db.prepare(sql)?.query_map(params, map)?.collect()
+}
+
+fn conversation_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({"id":r.get::<_,String>(0)?,"formatVersion":r.get::<_,i64>(1)?,"piVersion":r.get::<_,String>(2)?,"registryVersion":r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"createdAt":r.get::<_,i64>(5)?,"updatedAt":r.get::<_,i64>(6)?,"lastSeq":r.get::<_,i64>(7)?,"generation":r.get::<_,i64>(8)?}))
+}
+
 #[derive(Deserialize)]
 struct Page {
     before: Option<i64>,
@@ -295,14 +322,10 @@ struct Page {
 }
 
 async fn list(
-    State(state): State<Konae>,
     AxumPath(project): AxumPath<String>,
+    OwnerProject { owner, db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(value) => value,
-        Err(e) => return e,
-    };
     let page = Query::<Page>::try_from_uri(request.uri())
         .map(|q| q.0)
         .unwrap_or(Page {
@@ -318,15 +341,20 @@ async fn list(
         );
     }
     let before = page.before.unwrap_or(MAX_SAFE_INTEGER);
-    match db.prepare("SELECT id,format_version,pi_version,registry_version,title,created_at,updated_at,last_seq,current_generation FROM conversations WHERE owner=?1 AND project=?2 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?1 AND project=?2) AND deleted=0 AND (updated_at<?3 OR (updated_at=?3 AND id<?4)) ORDER BY updated_at DESC,id DESC LIMIT ?5") {
-        Ok(mut q) => match q.query_map(params![owner,project,before,page.before_id.unwrap_or_default(),limit as i64], |r| Ok(json!({"id":r.get::<_,String>(0)?,"formatVersion":r.get::<_,i64>(1)?,"piVersion":r.get::<_,String>(2)?,"registryVersion":r.get::<_,String>(3)?,"title":r.get::<_,String>(4)?,"createdAt":r.get::<_,i64>(5)?,"updatedAt":r.get::<_,i64>(6)?,"lastSeq":r.get::<_,i64>(7)?,"generation":r.get::<_,i64>(8)?}))) {
-            Ok(rows) => match rows.collect::<rusqlite::Result<Vec<_>>>() { Ok(items) => {
-                let next=if items.len()==limit {items.last().map(|v|json!({"before":v["updatedAt"],"beforeId":v["id"]}))}else{None};
-                json_response(json!({"items":items,"nextCursor":next}))
-            }, Err(e) => internal(e) },
-            Err(e) => internal(e),
-        }, Err(e) => internal(e)
-    }
+    let items = match query_rows(&db,
+        "SELECT id,format_version,pi_version,registry_version,title,created_at,updated_at,last_seq,current_generation FROM conversations WHERE owner=?1 AND project=?2 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?1 AND project=?2) AND deleted=0 AND (updated_at<?3 OR (updated_at=?3 AND id<?4)) ORDER BY updated_at DESC,id DESC LIMIT ?5",
+        params![owner, project, before, page.before_id.unwrap_or_default(), limit as i64],
+        conversation_json,
+    ) {
+        Ok(items) => items,
+        Err(error) => return internal(error),
+    };
+    let next = if items.len() == limit {
+        items.last().map(|item| json!({"before":item["updatedAt"],"beforeId":item["id"]}))
+    } else {
+        None
+    };
+    json_response(json!({"items":items,"nextCursor":next}))
 }
 
 #[derive(Deserialize)]
@@ -340,14 +368,10 @@ struct CreateConversation {
 }
 
 async fn create(
-    State(state): State<Konae>,
     AxumPath(project): AxumPath<String>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let bytes = match to_bytes(request.into_body(), 16 * 1024).await {
         Ok(v) => v,
         Err(_) => {
@@ -405,15 +429,13 @@ async fn create(
 }
 
 async fn read(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    match db.query_row("SELECT id,format_version,pi_version,registry_version,title,created_at,updated_at,last_seq,current_generation FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],|r|Ok(json!({"id":r.get::<_,String>(0)? ,"formatVersion":r.get::<_,i64>(1)? ,"piVersion":r.get::<_,String>(2)? ,"registryVersion":r.get::<_,String>(3)? ,"title":r.get::<_,String>(4)? ,"createdAt":r.get::<_,i64>(5)? ,"updatedAt":r.get::<_,i64>(6)? ,"lastSeq":r.get::<_,i64>(7)? ,"generation":r.get::<_,i64>(8)?}))) { Ok(v)=>json_response(v),Err(_)=>fail(StatusCode::NOT_FOUND,"Conversation is not available.") }
+    match db.query_row("SELECT id,format_version,pi_version,registry_version,title,created_at,updated_at,last_seq,current_generation FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],conversation_json) {
+        Ok(value) => json_response(value),
+        Err(_) => fail(StatusCode::NOT_FOUND, "Conversation is not available."),
+    }
 }
 
 #[derive(Deserialize)]
@@ -424,14 +446,10 @@ struct Claim {
     continue_explicitly: bool,
 }
 async fn claim(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let bytes = match to_bytes(request.into_body(), 4096).await {
         Ok(v) => v,
         Err(_) => {
@@ -537,21 +555,16 @@ struct LeaseIdentity {
 }
 
 async fn renew(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
+    authorized: OwnerProject,
     request: Request,
 ) -> Response {
-    lease_change(state, project, conversation, request, false).await
+    lease_change(authorized, project, conversation, request, false).await
 }
 async fn lease_status(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     if let Err(r) = require_conversation(&db, &owner, &project, &conversation) {
         return r;
     }
@@ -577,11 +590,11 @@ async fn lease_status(
     )
 }
 async fn release(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
+    authorized: OwnerProject,
     request: Request,
 ) -> Response {
-    lease_change(state, project, conversation, request, true).await
+    lease_change(authorized, project, conversation, request, true).await
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -590,14 +603,10 @@ struct StopRequest {
     generation: i64,
 }
 async fn request_stop(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     if let Err(r) = require_conversation(&db, &owner, &project, &conversation) {
         return r;
     }
@@ -633,16 +642,12 @@ async fn request_stop(
     )
 }
 async fn lease_change(
-    state: Konae,
+    OwnerProject { owner, mut db }: OwnerProject,
     project: String,
     conversation: String,
     request: Request,
     release: bool,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let bytes = match to_bytes(request.into_body(), 4096).await {
         Ok(v) => v,
         Err(_) => {
@@ -700,14 +705,10 @@ struct MintId {
     candidate: i64,
 }
 async fn mint_id(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let bytes = match to_bytes(request.into_body(), 4096).await {
         Ok(v) => v,
         Err(_) => return fail(StatusCode::PAYLOAD_TOO_LARGE, "ID request exceeds 4 KiB."),
@@ -790,14 +791,10 @@ struct BlobProjection {
 }
 
 async fn commit(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let bytes = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(v) => v,
         Err(_) => {
@@ -1140,15 +1137,10 @@ fn timeline_summary(payload: &str) -> Value {
 }
 
 async fn records(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     Query(page): Query<RecordPage>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
         return response;
     }
@@ -1197,14 +1189,9 @@ fn require_conversation(
 }
 
 async fn details(
-    State(state): State<Konae>,
     AxumPath((project, conversation, record)): AxumPath<(String, String, String)>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let id = match record.parse::<i64>() {
         Ok(v) if v >= 0 && v <= MAX_SAFE_INTEGER => v,
         _ => {
@@ -1273,15 +1260,10 @@ struct DownloadEnvelope {
     blobs: Vec<DownloadBlob>,
 }
 async fn batches(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     Query(page): Query<BatchPage>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
         return response;
     }
@@ -1359,14 +1341,9 @@ async fn batches(
 }
 
 async fn receipt(
-    State(state): State<Konae>,
     AxumPath((project, conversation, request_id)): AxumPath<(String, String, String)>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
         return response;
     }
@@ -1381,14 +1358,10 @@ struct CheckpointInput {
     payload: Box<RawValue>,
 }
 async fn checkpoint(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let bytes = match to_bytes(request.into_body(), 256 * 1024).await {
         Ok(v) => v,
         Err(_) => {
@@ -1491,15 +1464,10 @@ async fn checkpoint(
 #[derive(Deserialize)]
 struct CheckpointQuery { summary: Option<bool>, latest: Option<bool>, checkpoint_id: Option<String> }
 async fn checkpoints(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
     Query(query): Query<CheckpointQuery>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     if let Err(response) = require_conversation(&db, &owner, &project, &conversation) {
         return response;
     }
@@ -1528,8 +1496,7 @@ async fn checkpoints(
         items: Vec<Item>,
     }
     let single = query.latest.unwrap_or(false) || query.checkpoint_id.is_some();
-    let mut q=match db.prepare("SELECT p.checkpoint_id,p.seq,p.payload,p.created_at FROM conversation_checkpoints p JOIN conversations c ON c.id=p.conversation WHERE p.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND (?4 IS NULL OR p.checkpoint_id=?4) ORDER BY p.seq DESC,p.checkpoint_id DESC LIMIT CASE WHEN ?5 THEN 1 ELSE 50 END"){Ok(v)=>v,Err(e)=>return internal(e)};
-    let items = match q.query_map(params![conversation, owner, project, query.checkpoint_id.as_deref(), single], |r| {
+    let items = match query_rows(&db, "SELECT p.checkpoint_id,p.seq,p.payload,p.created_at FROM conversation_checkpoints p JOIN conversations c ON c.id=p.conversation WHERE p.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND (?4 IS NULL OR p.checkpoint_id=?4) ORDER BY p.seq DESC,p.checkpoint_id DESC LIMIT CASE WHEN ?5 THEN 1 ELSE 50 END", params![conversation, owner, project, query.checkpoint_id.as_deref(), single], |r| {
         let payload: String = r.get(2)?;
         let payload = RawValue::from_string(payload).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
@@ -1541,11 +1508,8 @@ async fn checkpoints(
             created_at: r.get(3)?,
         })
     }) {
-        Ok(rows) => match rows.collect::<rusqlite::Result<Vec<_>>>() {
-            Ok(v) => v,
-            Err(e) => return internal(e),
-        },
-        Err(e) => return internal(e),
+        Ok(values) => values,
+        Err(error) => return internal(error),
     };
     match serde_json::to_string(&Page { items }) {
         Ok(body) => raw_response(body),
@@ -1557,14 +1521,10 @@ fn is_digest(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 async fn put_blob(
-    State(state): State<Konae>,
     AxumPath((project, conversation, digest)): AxumPath<(String, String, String)>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     if !is_digest(&digest) {
         return fail(
             StatusCode::BAD_REQUEST,
@@ -1637,14 +1597,9 @@ async fn put_blob(
 }
 
 async fn blob(
-    State(state): State<Konae>,
     AxumPath((project, conversation, digest)): AxumPath<(String, String, String)>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let bytes:Option<Vec<u8>>=db.query_row("SELECT b.bytes FROM conversation_blobs b JOIN conversation_blob_refs r ON r.digest=b.digest JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND r.digest=?2 AND c.owner=?3 AND c.project=?4 AND c.deleted=0 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?3 AND project=?4)",params![conversation,digest,owner,project],|r|r.get(0)).optional().unwrap_or(None);
     match bytes {
         Some(bytes) => {
@@ -1666,68 +1621,45 @@ async fn blob(
 }
 
 async fn download(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let record:Option<(i64,String,String,String,String)>=db.query_row("SELECT format_version,pi_version,registry_version,title,project FROM conversations WHERE id=?1 AND owner=?2 AND project=?3 AND project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND deleted=0",params![conversation,owner,project],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().unwrap_or(None);
     let Some((format, pi, registry, title, project_id)) = record else {
         return fail(StatusCode::NOT_FOUND, "Conversation is not available.");
     };
-    let mut q = match db.prepare(
-        "SELECT payload FROM conversation_records WHERE conversation=?1 ORDER BY seq,ordinal",
-    ) {
-        Ok(v) => v,
-        Err(e) => return internal(e),
-    };
-    let records = match q.query_map([&conversation], |r| {
+    let records = match query_rows(&db, "SELECT payload FROM conversation_records WHERE conversation=?1 ORDER BY seq,ordinal", [&conversation], |r| {
         let payload: String = r.get(0)?;
         RawValue::from_string(payload).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
         })
     }) {
-        Ok(v) => match v.collect::<rusqlite::Result<Vec<_>>>() {
-            Ok(v) => v,
-            Err(e) => return internal(e),
-        },
-        Err(e) => return internal(e),
+        Ok(values) => values,
+        Err(error) => return internal(error),
     };
-    let mut q=match db.prepare("SELECT checkpoint_id,seq,payload,created_at FROM conversation_checkpoints WHERE conversation=?1 ORDER BY seq,checkpoint_id"){Ok(v)=>v,Err(e)=>return internal(e)};
-    let checkpoints = match q.query_map([&conversation], |r| {
+    let checkpoints = match query_rows(&db, "SELECT checkpoint_id,seq,payload,created_at FROM conversation_checkpoints WHERE conversation=?1 ORDER BY seq,checkpoint_id", [&conversation], |r| {
         let payload: String = r.get(2)?;
         let payload = RawValue::from_string(payload).map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
         })?;
         Ok(DownloadCheckpoint { checkpoint_id: r.get(0)?, sequence: r.get(1)?, payload, created_at: r.get(3)? })
     }) {
-        Ok(v) => match v.collect::<rusqlite::Result<Vec<_>>>() {
-            Ok(v) => v,
-            Err(e) => return internal(e),
-        },
-        Err(e) => return internal(e),
+        Ok(values) => values,
+        Err(error) => return internal(error),
     };
-    let mut q=match db.prepare("SELECT call_id,executor_id,generation,tool,effect_class,args_hash,intent,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at,call_id"){Ok(v)=>v,Err(e)=>return internal(e)};
-    let effects = match q.query_map(params![owner,project,conversation], |r| {
+    let effects = match query_rows(&db, "SELECT call_id,executor_id,generation,tool,effect_class,args_hash,intent,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at,call_id", params![owner,project,conversation], |r| {
         let intent: Option<String> = r.get(6)?;
         let result: Option<String> = r.get(8)?;
         Ok(json!({"callId":r.get::<_,String>(0)?,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)?,"tool":r.get::<_,String>(3)?,"effectClass":r.get::<_,String>(4)?,"argsHash":r.get::<_,String>(5)?,"intent":intent.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"state":r.get::<_,String>(7)?,"result":result.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(9)?,"observationCallId":r.get::<_,Option<String>>(10)?,"createdAt":r.get::<_,i64>(11)?,"updatedAt":r.get::<_,i64>(12)?}))
     }) {
-        Ok(v) => match v.collect::<rusqlite::Result<Vec<_>>>() { Ok(v) => v, Err(e) => return internal(e) },
-        Err(e) => return internal(e),
+        Ok(values) => values,
+        Err(error) => return internal(error),
     };
-    let mut q=match db.prepare("SELECT b.digest,b.bytes FROM conversation_blob_refs r JOIN conversation_blobs b ON b.digest=r.digest WHERE r.conversation=?1 ORDER BY b.digest"){Ok(v)=>v,Err(e)=>return internal(e)};
-    let file_values = match q.query_map([&conversation], |r| {
+    let file_values = match query_rows(&db, "SELECT b.digest,b.bytes FROM conversation_blob_refs r JOIN conversation_blobs b ON b.digest=r.digest WHERE r.conversation=?1 ORDER BY b.digest", [&conversation], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
     }) {
-        Ok(v) => match v.collect::<rusqlite::Result<Vec<_>>>() {
-            Ok(v) => v,
-            Err(e) => return internal(e),
-        },
-        Err(e) => return internal(e),
+        Ok(values) => values,
+        Err(error) => return internal(error),
     };
     let total: usize = file_values.iter().map(|(_, b)| b.len()).sum();
     if total > OWNER_BLOB_LIMIT as usize {
@@ -1770,14 +1702,9 @@ async fn download(
 }
 
 async fn remove(
-    State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
-    request: Request,
+    OwnerProject { owner, mut db }: OwnerProject,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
         Ok(v) => v,
         Err(e) => return internal(e),
