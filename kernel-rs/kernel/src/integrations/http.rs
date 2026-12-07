@@ -206,9 +206,7 @@ enum Caller {
 }
 
 fn own_origin(headers: &HeaderMap) -> bool {
-    let site = headers
-        .get("sec-fetch-site")
-        .and_then(|value| value.to_str().ok());
+    let site = crate::server::header_text(headers, "sec-fetch-site");
     same_origin(headers) && !matches!(site, Some("same-site" | "cross-site"))
 }
 
@@ -1022,9 +1020,7 @@ fn check_route_signature(
         };
     }
     let read = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
+        crate::server::header_text(headers, name)
             .map(str::to_owned)
     };
     match crate::provider::verify(

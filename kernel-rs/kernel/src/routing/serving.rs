@@ -167,7 +167,7 @@ pub(super) fn is_html_file(path: &str) -> bool {
 }
 
 fn is_document_navigation(headers: &HeaderMap) -> bool {
-    headers.get("sec-fetch-dest").and_then(|value| value.to_str().ok())
+    crate::server::header_text(headers, "sec-fetch-dest")
         .is_some_and(|value| value.eq_ignore_ascii_case("document"))
 }
 
@@ -175,7 +175,7 @@ pub async fn count_page_view(state: &AppState, deployment: &Deployment, headers:
     if !is_html_file(served_file) || !is_document_navigation(headers) {
         return;
     }
-    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let header = |name: &str| crate::server::header_text(headers, name).unwrap_or("");
     if header("sec-purpose").contains("prefetch") || header("purpose").contains("prefetch") {
         return;
     }
