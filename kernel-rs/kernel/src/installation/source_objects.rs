@@ -27,6 +27,12 @@ pub fn install(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn open_catalogue(root: &Path) -> Result<crate::app_recovery::ProtectedConnection> {
+    let db = database::open(root)?;
+    install(&db)?;
+    Ok(db)
+}
+
 pub(super) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     if crate::table_exists(db, "source_versions")? {
         db.execute("DELETE FROM source_versions WHERE project=?1", [app])?;
@@ -161,6 +167,14 @@ pub(crate) fn record_versions(
     Ok(())
 }
 
+fn confirm_versions(root: &Path, id: &str, draft: Option<&str>, released: Option<&str>) -> Result<()> {
+    let mut db = database::open(root)?;
+    let tx = db.transaction()?;
+    record_versions(&tx, id, draft, released)?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub(crate) async fn capture_configured(root: &Path, id: &str, config: &StorageConfig) -> Result<String> {
     let version = capture_version(root, id).await?;
     config.repository("installation")?.put_source_object(&serde_json::to_vec(&version)?).await
@@ -170,11 +184,7 @@ pub async fn preserve(root: &Path, id: &str) -> Result<()> {
     let Some(reference) = capture(root, id).await? else {
         return Ok(());
     };
-    let mut db = database::open(root)?;
-    let tx = db.transaction()?;
-    record_draft(&tx, Some(&reference))?;
-    tx.commit()?;
-    Ok(())
+    confirm_versions(root, &reference.app, Some(&reference.reference), None)
 }
 
 pub struct ConfigurationReferences {
@@ -232,11 +242,7 @@ pub fn confirm_configuration(
     let Some(references) = references else {
         return Ok(());
     };
-    let mut db = database::open(root)?;
-    let tx = db.transaction()?;
-    record_versions(&tx, id, Some(&references.draft), references.released.as_deref())?;
-    tx.commit()?;
-    Ok(())
+    confirm_versions(root, id, Some(&references.draft), references.released.as_deref())
 }
 
 async fn load(config: &StorageConfig, id: &str, reference: &str) -> Result<Version> {
@@ -379,8 +385,7 @@ pub async fn materialize(root: &Path, id: &str) -> Result<()> {
         return Ok(());
     };
     let saved = {
-        let db = database::open(root)?;
-        install(&db)?;
+        let db = open_catalogue(root)?;
         let saved = reference(&db, id, "draft")?;
         if saved.is_none() && crate::table_exists(&db, "projects")? {
             let project: bool = db.query_row(
@@ -406,8 +411,7 @@ pub async fn restore_all(root: &Path) -> Result<()> {
         return Ok(());
     };
     let entries = {
-        let db = database::open(root)?;
-        install(&db)?;
+        let db = open_catalogue(root)?;
         crate::query_rows(&db, "SELECT project,kind,reference FROM source_versions ORDER BY project,kind",
             [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
     };
@@ -435,8 +439,7 @@ async fn load_released(root: &Path, id: &str) -> Result<Option<Version>> {
         return Ok(None);
     };
     let saved = {
-        let db = database::open(root)?;
-        install(&db)?;
+        let db = open_catalogue(root)?;
         reference(&db, id, "released")?
     };
     match saved {
@@ -556,16 +559,11 @@ pub async fn bootstrap_all(root: &Path) -> Result<()> {
 pub(crate) async fn capture_conversion_draft(root: &Path, id: &str, config: &StorageConfig) -> Result<()> {
     if !layout::settings(root, id).is_file() { return Ok(()); }
     {
-        let db = database::open(root)?;
-        install(&db)?;
+        let db = open_catalogue(root)?;
         if reference(&db, id, "draft")?.is_some() { return Ok(()); }
     }
     let reference = capture_configured(root, id, config).await?;
-    let mut db = database::open(root)?;
-    let tx = db.transaction()?;
-    record_versions(&tx, id, Some(&reference), None)?;
-    tx.commit()?;
-    Ok(())
+    confirm_versions(root, id, Some(&reference), None)
 }
 
 fn configured_app(entry: std::fs::DirEntry) -> Result<Option<String>> {
@@ -603,8 +601,7 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
     for (id, published, bytes) in prepared {
         let released = repository.put_source_object(&bytes).await?;
         let previous_draft = if recovered_app == Some(id.as_str()) {
-            let db = database::open(root)?;
-            install(&db)?;
+            let db = open_catalogue(root)?;
             reference(&db, &id, "draft")?
         } else { None };
         let draft = match previous_draft {
@@ -618,10 +615,7 @@ pub(crate) async fn bootstrap_configured(root: &Path, config: &StorageConfig, re
             }
             None => released.clone(),
         };
-        let mut db = database::open(root)?;
-        let tx = db.transaction()?;
-        record_versions(&tx, &id, Some(&draft), published.then_some(released.as_str()))?;
-        tx.commit()?;
+        confirm_versions(root, &id, Some(&draft), published.then_some(released.as_str()))?;
     }
     Ok(())
 }
@@ -638,8 +632,7 @@ pub async fn preserve_historical(root: &Path) -> Result<()> {
     for entry in std::fs::read_dir(apps)? {
         let Some(id) = configured_app(entry?)? else { continue };
         let (draft, released) = {
-            let db = database::open(root)?;
-            install(&db)?;
+            let db = open_catalogue(root)?;
             (
                 reference(&db, &id, "draft")?,
                 reference(&db, &id, "released")?,
@@ -662,13 +655,10 @@ pub async fn preserve_historical(root: &Path) -> Result<()> {
         let reference = repository
             .put_source_object(&serde_json::to_vec(&version)?)
             .await?;
-        let mut db = database::open(root)?;
-        let tx = db.transaction()?;
-        record_versions(
-            &tx, &id, draft.is_none().then_some(reference.as_str()),
+        confirm_versions(
+            root, &id, draft.is_none().then_some(reference.as_str()),
             (published && released.is_none()).then_some(reference.as_str()),
         )?;
-        tx.commit()?;
     }
     Ok(())
 }
