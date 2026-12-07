@@ -330,13 +330,7 @@ struct Stage(PathBuf);
 impl Stage {
     fn create(root: &Path) -> Result<Self> {
         let path = root.join(format!("{STAGE_PREFIX}{}", Uuid::new_v4()));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&path)?;
+        crate::private_dir_builder().create(&path)?;
         Ok(Self(path))
     }
 }

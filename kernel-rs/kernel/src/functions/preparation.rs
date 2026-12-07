@@ -5,7 +5,7 @@ use std::{
     os::{
         fd::AsRawFd,
         unix::{
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+            fs::{MetadataExt, OpenOptionsExt},
             process::CommandExt,
         },
     },
@@ -1065,8 +1065,7 @@ struct Staging {
 impl Staging {
     fn new(cache: &Path) -> Result<Self> {
         let path = cache.join(format!(".prepare-{}", uuid::Uuid::new_v4()));
-        fs::DirBuilder::new()
-            .mode(0o700)
+        crate::private_dir_builder()
             .create(&path)
             .context("Create private Wasm preparation staging directory")?;
         Ok(Self { path })
