@@ -18,6 +18,7 @@ test("the browser SQL checker was generated from the current Rust source", () =>
   const sources = [
     "kernel-rs/kernel/src/actions/sql.rs",
     "kernel-rs/kernel/src/actions/sql_policy.rs",
+    "kernel-rs/kernel/src/schedule/grammar.rs",
     "scripts/sql-checks-browser.rs",
     "scripts/render-sql-checks.sh",
   ];

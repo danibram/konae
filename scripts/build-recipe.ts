@@ -34,6 +34,7 @@ const previousGeneratedWrappers = new Set([
 ]);
 
 const previousManagedWrappers = new Set([
+  "18fce8eee1090ba90d5132caaa6a3d744ae7c8efca0efcb1e6dfdb6b9f755c0c",
   "a83ef3485dcb3933c4a88d1e8dd3aaa374979ed14800bf2b5a67e5f323e2d27c",
   "2477d0950809ed0247b3341355cf502170ad1395ef7ff198e63f721930b6eb16",
   "57fe05878bac474e1511b48dec80cf843025ca3521b0e0692e6b28e873f5f1b1",

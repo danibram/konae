@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
+use crate::schedule::grammar::CronFields;
 use crate::{
     AppState, Deployment, Operation,
     refusal::{Refusal, refuse},
@@ -24,7 +25,6 @@ use super::{
 mod tests;
 
 pub const MINUTE_MS: u64 = 60_000;
-const FIELDS: [(u8, u8); 5] = [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)];
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -35,22 +35,18 @@ pub struct Cron {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(try_from = "String", into = "String")]
-pub struct Expression {
-    text: String,
-    masks: [u64; 5],
-    both_days_restricted: bool,
-}
+pub struct Expression(CronFields);
 
 impl Expression {
     pub fn text(&self) -> &str {
-        &self.text
+        &self.0.text
     }
 
     pub fn matches(&self, time: OffsetDateTime) -> bool {
-        let [minutes, hours, days, months, weekdays] = self.masks;
+        let [minutes, hours, days, months, weekdays] = self.0.masks;
         let day = days & (1 << time.day()) != 0;
         let weekday = weekdays & (1 << time.weekday().number_days_from_sunday()) != 0;
-        let calendar_day = if self.both_days_restricted {
+        let calendar_day = if self.0.both_days_restricted {
             day || weekday
         } else {
             day && weekday
@@ -66,69 +62,14 @@ impl TryFrom<String> for Expression {
     type Error = &'static str;
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
-        const INVALID: &str = "Invalid five-field cron expression.";
-        if text.len() > 128 || !text.is_ascii() {
-            return Err(INVALID);
-        }
-        let fields: Vec<_> = text.split_ascii_whitespace().collect();
-        if fields.len() != FIELDS.len() {
-            return Err(INVALID);
-        }
-        let mut masks = [0; 5];
-        for (index, (field, (min, max))) in fields.iter().zip(FIELDS).enumerate() {
-            masks[index] = field_mask(field, min, max).ok_or(INVALID)?;
-        }
-        let both_days_restricted = !fields[2].starts_with('*') && !fields[4].starts_with('*');
-        if masks[4] & (1 << 7) != 0 {
-            masks[4] |= 1;
-        }
-        Ok(Self {
-            text: fields.join(" "),
-            masks,
-            both_days_restricted,
-        })
+        CronFields::parse(&text).map(Self).ok_or("Invalid five-field cron expression.")
     }
 }
 
 impl From<Expression> for String {
     fn from(value: Expression) -> Self {
-        value.text
+        value.0.text
     }
-}
-
-fn number(value: &str) -> Option<u8> {
-    if !(1..=2).contains(&value.len()) || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    value.parse().ok()
-}
-
-fn field_mask(field: &str, min: u8, max: u8) -> Option<u64> {
-    let mut mask = 0;
-    for item in field.split(',') {
-        let (base, step) = match item.split_once('/') {
-            Some((base, step)) if base == "*" || base.contains('-') => (base, number(step)?),
-            Some(_) => return None,
-            None => (item, 1),
-        };
-        let (first, last) = match base {
-            "*" => (min, max),
-            _ => match base.split_once('-') {
-                Some((first, last)) => (number(first)?, number(last)?),
-                None => {
-                    let value = number(base)?;
-                    (value, value)
-                }
-            },
-        };
-        if first < min || last > max || first > last || step == 0 || step > max - min + 1 {
-            return None;
-        }
-        for value in (first..=last).step_by(usize::from(step)) {
-            mask |= 1 << value;
-        }
-    }
-    Some(mask)
 }
 
 type Declarations = BTreeMap<String, Cron>;

@@ -1,3 +1,4 @@
+import { readCheckedText } from "../lib/sql-checks";
 import { isRecord } from "../lib/records";
 import { refusal } from "./refusal";
 import { compareUtf8, sha256Hex } from "../lib/bytes";
@@ -255,25 +256,6 @@ function checkManifestSize(manifest: FunctionsManifest) {
   if (new TextEncoder().encode(serverManifestText(manifest, hashes)).length > 262144) throw refusal("function.manifest-size", "Server manifest exceeds 262144 UTF-8 bytes.");
 }
 
-function cronExpression(source: string): string | undefined {
-  if (source.length > 128 || /[^\x00-\x7f]/.test(source)) return undefined;
-  const fields = source.split(/[ \t\n\f\r]+/).filter(Boolean);
-  const limits = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 7]];
-  if (fields.length !== limits.length) return undefined;
-  const valid = fields.every((field, index) => {
-    const [min, max] = limits[index];
-    return field.split(",").every((item) => {
-      const match = /^(\*|([0-9]{1,2})(?:-([0-9]{1,2}))?)(?:\/([0-9]{1,2}))?$/.exec(item);
-      if (!match) return false;
-      const [, base, first, last, step] = match;
-      if (step !== undefined && (base !== "*" && last === undefined || Number(step) < 1 || Number(step) > max - min + 1)) return false;
-      if (base === "*") return true;
-      return Number(first) >= min && Number(last ?? first) <= max && Number(first) <= Number(last ?? first);
-    });
-  });
-  return valid ? fields.join(" ") : undefined;
-}
-
 function readCrons(value: unknown, manifest: FunctionsManifest | undefined): Record<string, CronDefinition> {
   if (!isRecord(value) || value.version !== 1 || !isRecord(value.crons) || Object.keys(value).length !== 2) {
     throw refusal("cron.invalid", "crons.json must be a JSON object with version 1 and a crons object.");
@@ -287,7 +269,7 @@ function readCrons(value: unknown, manifest: FunctionsManifest | undefined): Rec
     if (!isRecord(entry) || Object.keys(entry).length !== 2 || typeof entry.cron !== "string" || typeof entry.function !== "string") {
       throw refusal("cron.definition-invalid", `Cron ${id} must declare a cron string and a function name.`);
     }
-    const expression = cronExpression(entry.cron);
+    const expression = readCheckedText(entry.cron, "cron");
     if (!expression) throw refusal("cron.expression-invalid", `Cron ${id} must use a five-field UTC cron expression, such as "0 8 * * 1-5".`);
     if (!manifest || !Object.hasOwn(manifest.functions, entry.function) || manifest.functions[entry.function].access !== "scheduled") {
       throw refusal("cron.target-invalid", `Cron ${id} must name a Function with access scheduled in functions.json. Check ${entry.function}.`);
