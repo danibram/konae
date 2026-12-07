@@ -1,7 +1,7 @@
 use axum::http::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -343,6 +343,16 @@ struct Inner {
     hook: Mutex<Option<Box<dyn FnOnce(CompletedTrace) + Send>>>,
 }
 
+impl Inner {
+    fn records(&self) -> MutexGuard<'_, Recorder> {
+        self.records.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn completion(&self) -> MutexGuard<'_, CompletionState> {
+        self.completion.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
 #[derive(Default)]
 struct CompletionState {
     pending_native: usize,
@@ -403,45 +413,25 @@ impl TraceBuffer {
         });
     }
     pub fn set_root_error(&self, code: Option<&str>) {
-        let mut records = self
-            .0
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut records = self.0.records();
         if records.record_count > 0 {
             records.records[0].error_code = records.intern(code);
         }
     }
 
     pub(super) fn push(&self, record: TraceRecord<'_>) -> Option<u8> {
-        self.0
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(record)
+        self.0.records().push(record)
     }
 
     pub(super) fn update(&self, index: u8, record: TraceRecord<'_>) {
-        self.0
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .update(index, record);
+        self.0.records().update(index, record);
     }
 
     pub fn retain_native(&self) {
-        self.0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .pending_native += 1;
+        self.0.completion().pending_native += 1;
     }
     pub fn native_finished(&self) {
-        let mut state = self
-            .0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut state = self.0.completion();
         state.pending_native = state.pending_native.saturating_sub(1);
         drop(state);
         self.try_complete();
@@ -457,34 +447,22 @@ impl TraceBuffer {
     }
     pub fn finish(&self, status: u16, outcome: &'static str) {
         {
-            let mut records = self
-                .0
-                .records
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let mut records = self.0.records();
             if records.record_count > 0 {
                 records.records[0].duration_us = self.elapsed_us();
             }
         }
-        self.0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .http = Some((status, outcome));
+        self.0.completion().http = Some((status, outcome));
         self.try_complete();
     }
     fn try_complete(&self) {
-        let mut state = self
-            .0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut state = self.0.completion();
         if state.completed || state.pending_native != 0 {
             return;
         }
-        if state.http.is_none() {
+        let Some((status, outcome)) = state.http else {
             return;
-        }
+        };
         let exporter = self.0.exporter.clone();
         #[cfg(test)]
         let test_hook = self
@@ -502,7 +480,6 @@ impl TraceBuffer {
             }
             return;
         }
-        let (status, outcome) = state.http.expect("completed HTTP status");
         state.completed = true;
         drop(state);
         let completed = CompletedTrace {
@@ -522,11 +499,7 @@ impl TraceBuffer {
 
 impl TraceBuffer {
     pub(crate) fn completed(&self) -> Option<CompletedTrace> {
-        let state = self
-            .0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let state = self.0.completion();
         if !state.completed {
             return None;
         }
@@ -547,11 +520,7 @@ pub(crate) struct CompletedTrace {
 
 impl CompletedTrace {
     pub(crate) fn span_count(&self) -> usize {
-        self.inner
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .record_count
+        self.inner.records().record_count
     }
 
     pub(crate) fn queued_bytes(&self) -> usize {
@@ -560,11 +529,7 @@ impl CompletedTrace {
 
     pub(crate) fn otlp_spans(&self) -> Vec<Value> {
         use sha2::{Digest, Sha256};
-        let records = self
-            .inner
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let records = self.inner.records();
         let trace_id = hex(&self.inner.context.trace_id);
         let start = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -617,11 +582,7 @@ impl CompletedTrace {
     }
 
     pub(crate) fn local_json(&self, at: u64) -> Value {
-        let records = self
-            .inner
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let records = self.inner.records();
         let spans = records.records[..records.record_count]
             .iter()
             .map(|row| json!({
@@ -635,11 +596,7 @@ impl CompletedTrace {
     }
 
     pub(crate) fn action_timings(&self, version: &str) -> Vec<crate::usage::FunctionActionTiming> {
-        let storage = self
-            .inner
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let storage = self.inner.records();
         let records = &storage.records[..storage.record_count];
         let mut timings = Vec::new();
         for record in records
