@@ -862,17 +862,17 @@ pub enum SyntheticSubmission {
     Unchanged,
 }
 
-enum SyntheticProgress {
+enum RecordedSyntheticResponse {
     RetryScheduled,
-    Completed { attempt: i64, leased_until: i64 },
-}
-
-struct RecordedSyntheticResponse {
-    deployment: String,
-    input: Value,
-    continuation: Option<Value>,
-    revision: String,
-    progress: SyntheticProgress,
+    Completed {
+        deployment: String,
+        input: Value,
+        continuation: Option<Value>,
+        revision: String,
+        attempt: Attempt,
+        number: i64,
+        leased_until: i64,
+    },
 }
 
 pub async fn list_captured_requests(state: &AppState) -> Result<Vec<Value>> {
@@ -978,16 +978,15 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
         SyntheticOutcome::Http { status, body } => {
             anyhow::ensure!((100..=599).contains(&status), "HTTP status must be between 100 and 599.");
             anyhow::ensure!(body.len() <= MAX_ANSWER_BYTES, "Synthetic response exceeds 64 KiB.");
-            let retryable = matches!(status, 408 | 425 | 429) || status >= 500;
-            (Some(status), None, body, retryable)
+            (Some(status), None, body, false)
         }
         SyntheticOutcome::Network { error } => {
-            let kind = match error.as_str() {
-                "network" | "timeout" | "dns-failed" => error,
-                "address-refused" | "editor-host" | "app-not-found" | "secret-unset" | "secret-unavailable" | "answer-too-large" => error,
-                _ => anyhow::bail!("Unsupported network outcome."),
-            };
-            let retryable = matches!(kind.as_str(), "network" | "timeout" | "dns-failed" | "secret-unavailable");
+            let kind = stored_error(&error)
+                .filter(|kind| matches!(*kind, "network" | "timeout" | "dns-failed" |
+                    "address-refused" | "editor-host" | "app-not-found" |
+                    "secret-unset" | "secret-unavailable" | "answer-too-large"))
+                .context("Unsupported network outcome.")?;
+            let retryable = matches!(kind, "network" | "timeout" | "dns-failed" | "secret-unavailable");
             (None, Some(kind), Vec::new(), retryable)
         }
     };
@@ -995,8 +994,6 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
     let app_id = app_id.to_owned();
     let id = id.to_owned();
     let id_for_query = id.clone();
-    let error_for_then = error.clone();
-    let body_for_then = body.clone();
     let response = tokio::task::spawn_blocking(move || -> Result<Option<RecordedSyntheticResponse>> {
         let db = app_connection(&data_root, &app_id)?;
         let tx = db.unchecked_transaction()?;
@@ -1007,24 +1004,17 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
         ).optional()?;
         let Some((deployment, _action, input, attempts, method, url, continuation, revision)) = row else { return Ok(None) };
         if attempts + 1 != response_number { return Ok(None); }
-        let attempt = Attempt { method, url, status, error: error.as_deref().map(|s| match s { "network" => "network", "timeout" => "timeout", "dns-failed" => "dns-failed", "address-refused" => "address-refused", "editor-host" => "editor-host", "app-not-found" => "app-not-found", "secret-unset" => "secret-unset", "secret-unavailable" => "secret-unavailable", _ => "answer-too-large" }), answer: body.clone() };
+        let attempt = Attempt { method, url, status, error, answer: body };
         let next_attempt = attempts + 1;
-        if !attempt.ok() && attempt.retryable(retryable) && next_attempt < MAX_ATTEMPTS {
-            let backoff = FIRST_BACKOFF_MS << (next_attempt - 1).clamp(0, 10);
+        if let Some(backoff) = attempt.retry_delay(next_attempt, retryable) {
             let changed = tx.execute(
                 "UPDATE __konae_calls SET attempts = ?1, next_attempt_at = ?2, error = ?3, status = ?4, answer = ?5, response_body = ?6, updated_at = ?7
                  WHERE id = ?8 AND deployment = ?9 AND state = 'pending' AND execution_mode = 'test' AND error = 'awaiting-response'",
-            rusqlite::params![next_attempt, now() + backoff, attempt.error, attempt.status, attempt.excerpt(), body.clone(), now(), id_for_query, app_id],
+            rusqlite::params![next_attempt, now() + backoff, attempt.error, attempt.status, attempt.excerpt(), attempt.answer, now(), id_for_query, app_id],
             )?;
             if changed != 1 { return Ok(None); }
             tx.commit()?;
-            return Ok(Some(RecordedSyntheticResponse {
-                deployment,
-                input: serde_json::from_str(&input).unwrap_or(json!({})),
-                continuation: continuation.and_then(|value| serde_json::from_str(&value).ok()),
-                revision,
-                progress: SyntheticProgress::RetryScheduled,
-            }));
+            return Ok(Some(RecordedSyntheticResponse::RetryScheduled));
         }
         let final_state = if attempt.ok() { "delivered" } else { "failed" };
         let at = now();
@@ -1034,20 +1024,24 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
                status = ?3, error = ?4, answer = ?5, response_body = ?6,
                then_state = CASE WHEN then_action IS NULL THEN NULL ELSE 'processing' END, updated_at = ?8
              WHERE id = ?9 AND deployment = ?10 AND state = 'pending' AND execution_mode = 'test' AND error = 'awaiting-response'",
-            rusqlite::params![final_state, next_attempt, attempt.status, attempt.error, attempt.excerpt(), body.clone(), leased_until, at, id_for_query, app_id],
+            rusqlite::params![final_state, next_attempt, attempt.status, attempt.error, attempt.excerpt(), attempt.answer, leased_until, at, id_for_query, app_id],
         )?;
         if changed != 1 { return Ok(None); }
         tx.commit()?;
-        Ok(Some(RecordedSyntheticResponse {
+        Ok(Some(RecordedSyntheticResponse::Completed {
             deployment,
             input: serde_json::from_str(&input).unwrap_or(json!({})),
             continuation: continuation.and_then(|value| serde_json::from_str(&value).ok()),
             revision,
-            progress: SyntheticProgress::Completed { attempt: next_attempt, leased_until },
+            attempt,
+            number: next_attempt,
+            leased_until,
         }))
     }).await??;
-    let Some(RecordedSyntheticResponse { deployment: deployment_id, input, continuation, revision, progress }) = response else { return Ok(SyntheticSubmission::Unchanged) };
-    let SyntheticProgress::Completed { attempt: attempt_number, leased_until } = progress else { return Ok(SyntheticSubmission::Accepted) };
+    let Some(response) = response else { return Ok(SyntheticSubmission::Unchanged) };
+    let RecordedSyntheticResponse::Completed {
+        deployment: deployment_id, input, continuation, revision, attempt, number, leased_until,
+    } = response else { return Ok(SyntheticSubmission::Accepted) };
     let deployment = crate::deployment_by_id(state, &deployment_id).await;
     if let Some(mut deployment) = deployment {
         deployment.artifact_version = revision.clone();
@@ -1056,7 +1050,6 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
             let definition: ActionDefinition = serde_json::from_value(continuation["definition"].clone())?;
             let program = ActionProgram { version: 1, actions: [(action.clone(), definition)].into_iter().collect() };
             if let Ok(inputs) = serde_json::from_value::<Vec<(String, String)>>(continuation["inputs"].clone()) {
-                let attempt = Attempt { method: None, url: None, status, error: error_for_then.as_deref().map(|s| match s { "network" => "network", "timeout" => "timeout", "dns-failed" => "dns-failed", "address-refused" => "address-refused", "editor-host" => "editor-host", "app-not-found" => "app-not-found", "secret-unset" => "secret-unset", "secret-unavailable" => "secret-unavailable", _ => "answer-too-large" }), answer: body_for_then };
                 let then = Then { action: action.clone(), inputs };
                 run_then(
                     state,
@@ -1065,7 +1058,7 @@ pub async fn submit_synthetic_response(state: &AppState, app_id: &str, id: &str,
                     &then,
                     &input,
                     &attempt,
-                    ThenAttempt { call_id: &id, release: &revision, number: attempt_number, leased_until },
+                    ThenAttempt { call_id: &id, release: &revision, number, leased_until },
                 )
                 .await?;
             }
@@ -1214,6 +1207,11 @@ impl Attempt {
             Some(status) if self.error.is_none() => matches!(status, 408 | 425 | 429) || status >= 500,
             _ => retry,
         }
+    }
+
+    fn retry_delay(&self, number: i64, retry: bool) -> Option<i64> {
+        (!self.ok() && self.retryable(retry) && number < MAX_ATTEMPTS)
+            .then(|| FIRST_BACKOFF_MS << (number - 1).clamp(0, 10))
     }
 
     fn excerpt(&self) -> Option<String> {
@@ -1581,8 +1579,7 @@ async fn process(state: &AppState, mut job: Claimed) -> Result<()> {
             Ok((status, answer)) => { attempt.status = Some(status); attempt.answer = answer; }
             Err((kind, retryable)) => { attempt.error = Some(kind); retry = retryable; }
         }
-        if !attempt.ok() && attempt.retryable(retry) && job.attempts < MAX_ATTEMPTS {
-            let backoff = FIRST_BACKOFF_MS << (job.attempts - 1).clamp(0, 10);
+        if let Some(backoff) = attempt.retry_delay(job.attempts, retry) {
             return release(&data_root, &job, backoff, true, &attempt);
         }
         if call.then.is_some() && job.continuation.is_some() {
