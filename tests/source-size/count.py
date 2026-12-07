@@ -19,9 +19,19 @@ GENERATED = {
     "kernel-rs/kernel/src/modules.json",
     "kernel-rs/konae/src/project-templates.json",
     "kernel-rs/konae/src/sdk-guide.json",
+    "src/lib/node-compat-providers.js",
     "src/runtime/sqlite/sql-wasm.mjs",
 }
-EXAMPLE_CHECKS = {"examples/product-fit/smoke.ts", "examples/replay-support.ts"}
+VALIDATION_ONLY = {
+    "examples/product-fit/smoke.ts",
+    "examples/replay-support.ts",
+    "kernel-rs/kernel/src/copies/pilot.rs",
+    "kernel-rs/kernel/src/sqlite_bench.rs",
+    "scripts/durable-browser-smoke.mjs",
+    "scripts/durable-provider-smoke.mjs",
+    "scripts/test-exported-functions-compose.sh",
+    "src/kernel/refusal-cases.ts",
+}
 SHARED_FIXTURES = {"kernel-rs/kernel/src/build-identity-case.json"}
 
 def is_source(name):
@@ -30,7 +40,7 @@ def is_source(name):
         return False
     if name.startswith(("examples/probes/", "kernel-rs/functions-runner-wasm/measure/")):
         return False
-    if name in EXAMPLE_CHECKS | SHARED_FIXTURES or (name.startswith("examples/showcase/") and path.name in {"replay.ts", "replay-all.ts"}):
+    if name in VALIDATION_ONLY | SHARED_FIXTURES or (name.startswith("examples/showcase/") and path.name in {"replay.ts", "replay-all.ts"}):
         return False
     if path.name == "package-lock.json" or (path.suffix == ".py" and path.name.startswith("test_")):
         return False
