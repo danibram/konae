@@ -7,7 +7,7 @@ Export the app folder to move one app's accounts, data and rules to another mach
 | You want | Use | Why |
 | --- | --- | --- |
 | A copy of one app on another machine | Export and import of the app folder | It moves one Deployment's settings, sources, built files, database, accounts, files and, when present, Usage and Signals. |
-| To move a whole installation | Copy | A copy moves an installation, not one app. It is operator work, not an app feature. |
+| To move a whole installation | Copy | It moves every app and the installation's owner accounts. The operator restores it. |
 
 ```mermaid
 flowchart TB
@@ -30,20 +30,20 @@ An export never moves sessions, email links, live API keys or signing secrets. P
 
 - **The app's folder.** Its `konae.json` holds the `id` of the published app. The examples use `/tmp/my-app`.
 - **An empty folder.** The export writes into it. The examples use `/tmp/my-app-export`.
+- **The CLI.** [Install `konae` for your computer](./edit-files-with-the-cli.md#before-you-start).
 
 ## Steps
 
-1. **Log in with `export_data`.** Skip this when the login saved in the folder already has it. `tool session_inspect` shows it in the `can` map.
+1. **Log in with `export_data`.** Skip this when the login saved in the folder already has it. `tool session_inspect` shows it in the `can` map. Replace the example URL with your editor's address.
 
     ```sh
-    KONAE_EMAIL=you@example.com KONAE_PASSWORD=... \
-    bun run konae -- login --dir /tmp/my-app --url http://localhost:4173 --manage-users --export-data
+    konae login --browser --dir /tmp/my-app --url http://localhost:8787 --export-data
     ```
 
 2. **Export the folder with its data.** For a live move, verify the expected rows from Intake Functions before the final export. The export carries accepted messages and files but pauses pending Function attempts. [Pending work at cutover](../reference/export-and-import.md). This writes the folder, with the published app's data, into an empty folder.
 
     ```sh
-    bun run konae -- export --dir /tmp/my-app --out /tmp/my-app-export --with-data
+    konae export --dir /tmp/my-app --out /tmp/my-app-export --with-data
     ```
 
 3. **Verify the published app.** Start Compose or the standalone Kernel on the exported artifacts as described in [Run it without Konae](#run-it-without-konae). Open a published page or call a published Function and check its result. To test draft edits, make a separate copy for `konae dev`, which rebuilds from `app/`. To move into another Konae installation, follow [Import on the destination](#import-on-the-destination).
@@ -128,14 +128,15 @@ To try the saved draft, use a separate copy. `dev` rebuilds from `app/` and rest
 ```sh
 draft=$(mktemp -d)
 cp -R /tmp/my-app-export/. "$draft/"
-KONAE_KERNEL_BIN="$PWD/kernel-X.Y.Z-darwin-arm64" bun run konae -- dev --dir "$draft"
+KONAE_KERNEL_BIN="$PWD/kernel-X.Y.Z-darwin-arm64" konae dev --dir "$draft"
 ```
 
-A server that serves several app folders with one `kernel` needs the other layout. Put the folder at `apps/<id>/` of a data directory, where `<id>` is the `id` in its `konae.json`, and start the binary. It needs no checkout:
+To serve app folders with the standalone Kernel, put each folder under `apps/` in its data directory. Name the folder with the `id` from its `konae.json`. Replace `app_example` with that ID, then start the Kernel.
 
 ```sh
+app_id=app_example
 mkdir -p /tmp/kernel-data/apps
-cp -R /tmp/my-app-export "/tmp/kernel-data/apps/$(bun -e 'console.log(require("/tmp/my-app-export/konae.json").id)')"
+cp -R /tmp/my-app-export "/tmp/kernel-data/apps/$app_id"
 KONAE_DATA_DIR=/tmp/kernel-data KONAE_PUBLIC_ORIGIN=http://localhost:8787 ./kernel-X.Y.Z-darwin-arm64
 ```
 
@@ -210,7 +211,7 @@ The exported `AGENTS.md` lists every command with its options. An export carries
 
 ## Serve the app on its own domain
 
-An app on an installation can answer on a domain of its own. Give the Deployment a custom domain with `bun run konae -- domain --dir /tmp/my-app --set notes.example.org` or `domain_set`, add the TXT record it prints, and run it again. The installation's operator routes the name to the Kernel and terminates TLS for it. [Give the app an address](./give-the-app-an-address.md#add-a-custom-domain) has the steps.
+An app on an installation can answer on a domain of its own. Give the Deployment a custom domain with `konae domain --dir /tmp/my-app --set notes.example.org` or `domain_set`, add the TXT record it prints, and run it again. The installation's operator routes the name to the Kernel and terminates TLS for it. [Give the app an address](./give-the-app-an-address.md#add-a-custom-domain) has the steps.
 
 The page and its Server Actions answer from the same host. The SDK calls `/_konae/mcp` on the page's own host, and the Kernel refuses an `Origin` that is not the app's. You cannot serve the page from another host and call the Kernel across origins.
 
@@ -222,10 +223,10 @@ An export carries the custom hostname without its verification token, so the des
 
 **Into a new app over MCP.**
 
-1. **Create the project and set its secrets.** Run `project_create` with the same `projectId`. Then set every secret the app's routes sign with, one command each, because a release that signs with an unset secret is refused. The value takes 16 to 512 characters. `--stdin value` reads it from standard input, so it stays out of the shell history. Use a credential for the destination, in `KONAE_MCP_TOKEN` or in a folder's `.konae/` from `login` there.
+1. **Create the project and set its secrets.** Run `project_create` with the same `projectId`. Then set each signing secret the app uses before you publish. The value takes 16 to 512 characters. In the example, `DESTINATION_URL` is the destination editor's address and `DESTINATION_TOKEN` is a credential for that installation. Replace `app_...` with the project ID. The command reads the value in `SECRET` from standard input.
 
     ```sh
-    printf '%s' "$SECRET" | KONAE_MCP_TOKEN=<destination token> bun run konae -- tool secret_set '{"projectId":"app_...","name":"orders_hook"}' --stdin value --url <destination installation URL>
+    printf '%s' "$SECRET" | KONAE_MCP_TOKEN="$DESTINATION_TOKEN" konae tool secret_set '{"projectId":"app_...","name":"orders_hook"}' --stdin value --url "$DESTINATION_URL"
     ```
 
 2. **Upload each part of the data.** For each part the manifest lists, call `transfer_begin` with `size`, `sha256`, `projectId` and its name as `component`. Call `transfer_write` for each block, then `transfer_complete`.
