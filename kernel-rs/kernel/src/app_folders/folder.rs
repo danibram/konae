@@ -277,13 +277,6 @@ pub async fn decide_app_modules(root: &Path, id: &str, source: ModuleSource) -> 
     let mut changed = false;
     for module in crate::modules::defaults().keys() {
         match module.as_str() {
-            "auth" => {
-                if raw_settings["modules"]["auth"].is_null() {
-                    let used = crate::modules::uses_auth(root, id);
-                    settings.modules.get_mut("auth").expect("auth is switchable")["on"] = json!(used);
-                    changed = true;
-                }
-            }
             "files" => {
                 let legacy_file_access = raw_settings["released"]["manifest"]["fileAccess"].as_str();
                 let used = crate::modules::uses_files(root, id, &json!({"fileAccess": legacy_file_access}));
@@ -296,26 +289,20 @@ pub async fn decide_app_modules(root: &Path, id: &str, source: ModuleSource) -> 
                     changed = true;
                 }
             }
-            "actions" => {
-                if raw_settings["modules"]["actions"].is_null() {
-                    let used = match source { ModuleSource::Installed => crate::modules::uses_actions(root, id), ModuleSource::Folder => crate::modules::folder_uses_actions(root, id) };
-                    settings.modules.get_mut("actions").expect("actions is switchable")["on"] = json!(used);
-                    changed = true;
-                }
-            }
-            "http" => {
-                if raw_settings["modules"]["http"].is_null() {
-                    let used = match source { ModuleSource::Installed => crate::modules::uses_http(root, id), ModuleSource::Folder => crate::modules::folder_uses_http(root, id) };
-                    settings.modules.get_mut("http").expect("http is switchable")["on"] = json!(used);
-                    changed = true;
-                }
-            }
-            "calls" => {
-                if raw_settings["modules"]["calls"].is_null() {
-                    let used = match source { ModuleSource::Installed => crate::modules::uses_calls(root, id), ModuleSource::Folder => crate::modules::folder_uses_calls(root, id) };
-                    settings.modules.get_mut("calls").expect("calls is switchable")["on"] = json!(used);
-                    changed = true;
-                }
+            name if raw_settings["modules"][name].is_null() => {
+                let detect: fn(&Path, &str) -> bool = match (name, &source) {
+                    ("auth", _) => crate::modules::uses_auth,
+                    ("actions", ModuleSource::Installed) => crate::modules::uses_actions,
+                    ("actions", ModuleSource::Folder) => crate::modules::folder_uses_actions,
+                    ("http", ModuleSource::Installed) => crate::modules::uses_http,
+                    ("http", ModuleSource::Folder) => crate::modules::folder_uses_http,
+                    ("calls", ModuleSource::Installed) => crate::modules::uses_calls,
+                    ("calls", ModuleSource::Folder) => crate::modules::folder_uses_calls,
+                    _ => continue,
+                };
+                settings.modules.get_mut(name).expect("The inferred module is switchable")["on"] =
+                    json!(detect(root, id));
+                changed = true;
             }
             _ => {}
         }
