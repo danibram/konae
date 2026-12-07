@@ -392,6 +392,15 @@ pub struct RecoveryRequest {
     pub email: String,
 }
 
+pub(super) async fn read_account_json<T: serde::de::DeserializeOwned>(
+    request: Request, too_large: &str, malformed: &str,
+) -> std::result::Result<T, Response> {
+    let bytes = axum::body::to_bytes(request.into_body(), 4096)
+        .await
+        .map_err(|_| error(StatusCode::BAD_REQUEST, too_large))?;
+    serde_json::from_slice(&bytes).map_err(|_| error(StatusCode::BAD_REQUEST, malformed))
+}
+
 pub async fn read_body<T: serde::de::DeserializeOwned>(
     state: &AppState,
     request: Request,
@@ -402,15 +411,8 @@ pub async fn read_body<T: serde::de::DeserializeOwned>(
     if !same_origin(&headers) {
         return Err(error(StatusCode::FORBIDDEN, "Cross-origin account request rejected."));
     }
-    let peer = request
-        .extensions()
-        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
-        .map(|info| info.0);
-    let bytes = axum::body::to_bytes(request.into_body(), 4096)
-        .await
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Account request is too large."))?;
-    let body: T = serde_json::from_slice(&bytes)
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Account request is missing a field."))?;
+    let peer = crate::request_peer(&request);
+    let body = read_account_json(request, "Account request is too large.", "Account request is missing a field.").await?;
     let client = state.guards.client_ip(peer, &headers);
     state
         .guards

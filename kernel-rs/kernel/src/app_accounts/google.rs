@@ -208,7 +208,7 @@ async fn start(State(state): State<AppState>, request: Request) -> Response {
     if accepting_invite && !same_origin(&headers) {
         return error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected.");
     }
-    let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0);
+    let peer = crate::request_peer(&request);
     let Some(deployment) = deployment_for(&state, &headers).await else {
         let message = if accepting_invite { "Deployment not found." } else { "Konae deployment not found." };
         return error(StatusCode::NOT_FOUND, message);
@@ -217,11 +217,11 @@ async fn start(State(state): State<AppState>, request: Request) -> Response {
         return error(StatusCode::CONFLICT, &failure.to_string());
     }
     let intent = if accepting_invite {
-        let Ok(bytes) = axum::body::to_bytes(request.into_body(), 4096).await else {
-            return error(StatusCode::BAD_REQUEST, "Authentication request is too large.");
-        };
-        let Ok(input) = serde_json::from_slice::<InvitationStart>(&bytes) else {
-            return error(StatusCode::BAD_REQUEST, "Send the invitation token.");
+        let input: InvitationStart = match crate::accounts::read_account_json(
+            request, "Authentication request is too large.", "Send the invitation token.",
+        ).await {
+            Ok(input) => input,
+            Err(response) => return response,
         };
         IdentityIntent::Invitation { token_hash: auth::hash_token(&input.invitation) }
     } else {
