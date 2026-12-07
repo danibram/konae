@@ -5,9 +5,9 @@ import type { SearchDeclaration } from "../kernel/search";
 import { actionCallErrors, routeErrors, runtimeErrors } from "../sdk/contract";
 import { limitIndex } from "./query-bound";
 import { splitTopLevelCommas, sqlStatementTokens, sqlTokens, type SqlToken } from "./sql-tokens";
-import contractSchema from "./action-contract.schema.json";
+import { actionContractSchema, type JsonSchema } from "./action-contract-schema";
 
-export const actionContractSchema = contractSchema as unknown as JsonSchema;
+export { actionContractSchema };
 export const ACTION_CONTRACT_FILE = "action-contract.json";
 export const ACTION_CONTRACT_MARKDOWN = "action-contract.md";
 export const ACTION_CONTRACT_SCHEMA_FILE = "action-contract.schema.json";
@@ -850,23 +850,6 @@ export function serializeActionContract(contract: ActionContract): string {
 export function checkActionContract(value: unknown): string[] {
   return checkSchema(value, actionContractSchema, actionContractSchema, "$");
 }
-
-type JsonSchema = {
-  $ref?: string;
-  $defs?: Record<string, JsonSchema>;
-  type?: string | string[];
-  const?: unknown;
-  enum?: unknown[];
-  properties?: Record<string, JsonSchema>;
-  required?: string[];
-  additionalProperties?: boolean;
-  items?: JsonSchema;
-  minimum?: number;
-  minItems?: number;
-  maxItems?: number;
-  oneOf?: JsonSchema[];
-  [key: string]: unknown;
-};
 
 function checkSchema(value: unknown, schema: JsonSchema, root: JsonSchema, at: string): string[] {
   if (schema.$ref) {
