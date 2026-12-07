@@ -551,10 +551,8 @@ fn validate_closed_image(path: &Path) -> Result<()> {
     for sidecar in crate::sqlite_files::sidecars(path) {
         ensure!(!sidecar.try_exists()?, "Replacement SQLite image must be closed.");
     }
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let check: String = connection.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
     ensure!(
-        check == "ok",
+        crate::sqlite_files::check_image(path)?,
         "Replacement SQLite image failed its integrity check."
     );
     Ok(())

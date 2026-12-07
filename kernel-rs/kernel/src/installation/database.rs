@@ -98,7 +98,7 @@ pub fn migrate(root: &Path) -> Result<()> {
     for source in sources {
         copy_source(&transaction, &root.join(source)).with_context(|| format!("Cannot consolidate {source}. The original databases are unchanged."))?;
     }
-    let integrity: String = transaction.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let integrity = konae_backup::sqlite_files::integrity_check(&transaction)?;
     ensure!(integrity == "ok", "Consolidated installation failed integrity_check: {integrity}");
     ensure!(!transaction.prepare("PRAGMA foreign_key_check")?.query([])?.next()?.is_some(),
         "Consolidated installation has foreign key violations.");
@@ -114,7 +114,7 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
     let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     source.busy_timeout(std::time::Duration::from_secs(5))?;
     source.execute_batch("BEGIN")?;
-    let integrity: String = source.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let integrity = konae_backup::sqlite_files::integrity_check(&source)?;
     ensure!(integrity == "ok", "Source failed integrity_check: {integrity}");
     let version: i64 = source.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(version == 0, "Unsupported legacy schema version {version}.");

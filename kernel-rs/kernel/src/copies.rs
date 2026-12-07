@@ -727,7 +727,7 @@ fn sqlite_files(root: &Path, installation: &Installation) -> Result<Vec<PathBuf>
 fn check_databases(root: &Path, installation: &Installation) -> Result<()> {
     for path in sqlite_files(root, installation)? {
         let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let result: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let result = konae_backup::sqlite_files::integrity_check(&db)?;
         ensure!(result == "ok", "{} failed SQLite's integrity check.", path.display());
         ensure!(db.prepare("PRAGMA foreign_key_check")?.query([])?.next()?.is_none(), "{} has a broken foreign key.", path.display());
     }

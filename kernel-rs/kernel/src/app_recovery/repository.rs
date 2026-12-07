@@ -575,15 +575,16 @@ pub(crate) fn invalidate_ftps_tickets(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn check_integrity(db: &Connection, message: &str) -> Result<()> {
+    ensure!(konae_backup::sqlite_files::integrity_check(db)? == "ok", "{message}");
+    Ok(())
+}
+
 fn invalidate_sessions_and_links(path: &Path) -> Result<()> {
     let db = Connection::open(path)?;
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
     crate::app_data::clear_existing_tables(&db, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
-    let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    ensure!(
-        integrity == "ok",
-        "App identity snapshot failed SQLite integrity_check."
-    );
+    check_integrity(&db, "App identity snapshot failed SQLite integrity_check.")?;
     Ok(())
 }
 
@@ -785,11 +786,7 @@ fn validate_identity(identity: &Path, files_dir: &Path, required: bool) -> Resul
         return Ok(());
     }
     let db = Connection::open_with_flags(identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    ensure!(
-        integrity == "ok",
-        "Restored app identity failed SQLite integrity_check."
-    );
+    check_integrity(&db, "Restored app identity failed SQLite integrity_check.")?;
     let users = crate::table_exists(&db, "app_users")?;
     ensure!(
         !required || users,
@@ -824,11 +821,7 @@ fn validate_identity(identity: &Path, files_dir: &Path, required: bool) -> Resul
 fn validate_database(database: &Path, schema_sql: &str) -> Result<()> {
     ensure!(database.is_file(), "Replayed business database is missing.");
     let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    ensure!(
-        integrity == "ok",
-        "Replayed business database failed SQLite integrity_check."
-    );
+    check_integrity(&db, "Replayed business database failed SQLite integrity_check.")?;
     ensure!(
         crate::schema_transform::fingerprint(&db).map_err(anyhow::Error::new)?
             == crate::schema_transform::fingerprint_schema(schema_sql)
