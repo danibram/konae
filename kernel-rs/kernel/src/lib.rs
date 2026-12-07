@@ -140,15 +140,14 @@ pub async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
     let temp = path.with_file_name(format!(".{name}.tmp-{}", Uuid::new_v4()));
-    if let Err(error_value) = tokio::fs::write(&temp, bytes).await {
+    let result = async {
+        tokio::fs::write(&temp, bytes).await?;
+        tokio::fs::rename(&temp, path).await
+    }.await;
+    if result.is_err() {
         let _ = tokio::fs::remove_file(&temp).await;
-        return Err(error_value);
     }
-    if let Err(error_value) = tokio::fs::rename(&temp, path).await {
-        let _ = tokio::fs::remove_file(&temp).await;
-        return Err(error_value);
-    }
-    Ok(())
+    result
 }
 
 pub(crate) fn optional_file<T>(result: std::io::Result<T>) -> std::io::Result<Option<T>> {
@@ -157,6 +156,22 @@ pub(crate) fn optional_file<T>(result: std::io::Result<T>) -> std::io::Result<Op
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+pub(crate) fn optional_env(name: &str) -> std::result::Result<Option<String>, std::env::VarError> {
+    match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) async fn rename_existing(source: &Path, target: &Path) -> std::io::Result<bool> {
+    let exists = tokio::fs::try_exists(source).await?;
+    if exists {
+        tokio::fs::rename(source, target).await?;
+    }
+    Ok(exists)
 }
 
 pub(crate) async fn write_optional(path: &Path, bytes: Option<&[u8]>) -> std::io::Result<()> {
