@@ -420,39 +420,15 @@ enum BinaryKind {
 }
 
 pub fn encode_parent(message: &ParentMessage) -> io::Result<Vec<u8>> {
-    let (kind, capability, sequence, handle, body_len, bytes, done) = match message {
-        ParentMessage::BodyChunk {
-            capability,
-            sequence,
-            body_len,
-            bytes,
-            done,
-        } => (
-            BinaryKind::BodyChunk,
-            capability,
-            sequence,
-            None,
-            body_len,
-            bytes,
-            done,
-        ),
-        ParentMessage::ResourceChunk {
-            capability,
-            sequence,
-            handle,
-            body_len,
-            bytes,
-            done,
-        } => (
-            BinaryKind::ResourceChunk,
-            capability,
-            sequence,
-            Some(*handle),
-            body_len,
-            bytes,
-            done,
-        ),
+    let (capability, sequence, body_len, bytes, done) = match message {
+        ParentMessage::BodyChunk { capability, sequence, body_len, bytes, done }
+        | ParentMessage::ResourceChunk { capability, sequence, body_len, bytes, done, .. } =>
+            (capability, sequence, body_len, bytes, done),
         _ => return encode(message),
+    };
+    let (kind, handle) = match message {
+        ParentMessage::ResourceChunk { handle, .. } => (BinaryKind::ResourceChunk, Some(*handle)),
+        _ => (BinaryKind::BodyChunk, None),
     };
     encode_binary(
         BinaryHeader {
@@ -494,7 +470,7 @@ fn read_frame(reader: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut marker = [0];
     reader.read_exact(&mut marker)?;
     if marker[0] == 0xff && len > 5 + MAX_HEADER_BYTES + BODY_CHUNK_BYTES {
-        return Err(io::Error::other("invalid_binary_frame"));
+        return Err(invalid_binary_frame());
     }
     let mut bytes = vec![0; len];
     bytes[0] = marker[0];
@@ -510,81 +486,88 @@ pub fn read<R: Read, T: for<'de> Deserialize<'de>>(reader: &mut R) -> io::Result
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
+    read_message(
+        reader,
+        |message| matches!(message, ParentMessage::ResourceChunk { .. }),
+        |header, bytes| match (header.kind, header.handle, header.done) {
+            (BinaryKind::BodyChunk, None, Some(done)) if !done || bytes.is_empty() => {
+                Some(ParentMessage::BodyChunk {
+                    capability: header.capability,
+                    sequence: header.sequence,
+                    body_len: header.body_len,
+                    bytes,
+                    done,
+                })
+            }
+            (BinaryKind::ResourceChunk, Some(handle), Some(done)) if done || !bytes.is_empty() => {
+                Some(ParentMessage::ResourceChunk {
+                    capability: header.capability,
+                    sequence: header.sequence,
+                    handle,
+                    body_len: header.body_len,
+                    bytes,
+                    done,
+                })
+            }
+            _ => None,
+        },
+    )
+}
+
+fn read_message<Message: serde::de::DeserializeOwned>(
+    reader: &mut impl Read,
+    binary_only: impl FnOnce(&Message) -> bool,
+    from_binary: impl FnOnce(BinaryHeader<Capability>, Vec<u8>) -> Option<Message>,
+) -> io::Result<Message> {
     let frame = read_frame(reader)?;
-    if frame.first() != Some(&0xff) {
-        let message = serde_json::from_slice(&frame).map_err(io::Error::other)?;
-        return match message {
-            ParentMessage::ResourceChunk { .. } => Err(io::Error::other("invalid_binary_frame")),
-            _ => Ok(message),
-        };
+    if frame.first() == Some(&0xff) {
+        let (header, bytes) = decode_binary(frame)?;
+        return from_binary(header, bytes).ok_or_else(invalid_binary_frame);
     }
-    let (header, bytes) = decode_binary(frame)?;
-    match (header.kind, header.handle, header.done) {
-        (BinaryKind::BodyChunk, None, Some(done)) if !done || bytes.is_empty() => {
-            Ok(ParentMessage::BodyChunk {
-                capability: header.capability,
-                sequence: header.sequence,
-                body_len: header.body_len,
-                bytes,
-                done,
-            })
-        }
-        (BinaryKind::ResourceChunk, Some(handle), Some(done)) if done || !bytes.is_empty() => {
-            Ok(ParentMessage::ResourceChunk {
-                capability: header.capability,
-                sequence: header.sequence,
-                handle,
-                body_len: header.body_len,
-                bytes,
-                done,
-            })
-        }
-        _ => Err(io::Error::other("invalid_binary_frame")),
+    let message = serde_json::from_slice(&frame).map_err(io::Error::other)?;
+    if binary_only(&message) {
+        return Err(invalid_binary_frame());
     }
+    Ok(message)
+}
+
+fn invalid_binary_frame() -> io::Error {
+    io::Error::other("invalid_binary_frame")
 }
 
 fn decode_binary(mut frame: Vec<u8>) -> io::Result<(BinaryHeader<Capability>, Vec<u8>)> {
-    let invalid = || io::Error::other("invalid_binary_frame");
-    let length = frame.get(1..5).ok_or_else(invalid)?.try_into().unwrap();
+    let length = frame.get(1..5).ok_or_else(invalid_binary_frame)?.try_into().unwrap();
     let header_len = u32::from_be_bytes(length) as usize;
     if !(1..=MAX_HEADER_BYTES).contains(&header_len) || 5 + header_len > frame.len() {
-        return Err(invalid());
+        return Err(invalid_binary_frame());
     }
     let header_end = 5 + header_len;
     let header: BinaryHeader<Capability> =
         serde_json::from_slice(&frame[5..header_end]).map_err(io::Error::other)?;
     let bytes = frame.split_off(header_end);
     if header.body_len != bytes.len() || bytes.len() > BODY_CHUNK_BYTES {
-        return Err(invalid());
+        return Err(invalid_binary_frame());
     }
     Ok((header, bytes))
 }
 
 pub fn read_child(reader: &mut impl Read) -> io::Result<ChildMessage> {
-    let frame = read_frame(reader)?;
-    if frame.first() != Some(&0xff) {
-        let message = serde_json::from_slice(&frame).map_err(io::Error::other)?;
-        return match message {
-            ChildMessage::Resource {
-                request: ResourceRequest::Write,
-                ..
-            } => Err(io::Error::other("invalid_binary_frame")),
-            _ => Ok(message),
-        };
-    }
-    let (header, bytes) = decode_binary(frame)?;
-    match (header.kind, header.handle, header.done) {
-        (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => {
-            Ok(ChildMessage::Resource {
-                capability: header.capability,
-                sequence: header.sequence,
-                handle,
-                request: ResourceRequest::Write,
-                bytes,
-            })
-        }
-        _ => Err(io::Error::other("invalid_binary_frame")),
-    }
+    read_message(
+        reader,
+        |message| matches!(message, ChildMessage::Resource { request: ResourceRequest::Write, .. }),
+        |header, bytes| match (header.kind, header.handle, header.done) {
+            (BinaryKind::ResourceWrite, Some(handle), None) if !bytes.is_empty() => {
+                Some(ChildMessage::Resource {
+                    capability: header.capability,
+                    sequence: header.sequence,
+                    handle,
+                    request: ResourceRequest::Write,
+                    bytes,
+                })
+            }
+            _ => None,
+        },
+    )
 }
 
 pub fn write_child(writer: &mut impl Write, message: &ChildMessage) -> io::Result<()> {
@@ -597,7 +580,7 @@ pub fn write_child(writer: &mut impl Write, message: &ChildMessage) -> io::Resul
     } = message
     {
         if bytes.is_empty() {
-            return Err(io::Error::other("invalid_binary_frame"));
+            return Err(invalid_binary_frame());
         }
         let header = BinaryHeader {
             kind: BinaryKind::ResourceWrite,
