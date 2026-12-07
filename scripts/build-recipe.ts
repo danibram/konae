@@ -38,6 +38,7 @@ const previousManagedWrappers = new Set([
   "cf61d49306e95fe3b192ba73ab33ba06fd1e06bf282b27c1e6393c348765dada",
   "eb0f923447918e8d62655323be55d135cd5d59bf295e26a78df760b9669a8d47",
   "1bc250bd8471769aeac8c495e5ead223523ca3b8844f3ed56e7b7b939bcb6736",
+  "557479ecd0861216fedbb73cd1222c32fedd426c4286ed73aeee6c4a5b372a53",
 ]);
 
 function isGeneratedWrapper(source: FolderEntry["contents"] | undefined, includeLegacy = false) {

@@ -56,26 +56,25 @@ export class McpClient {
     return this.connecting;
   }
 
-  async call<T = unknown>(name: string, args: object = {}, signal?: AbortSignal): Promise<T> {
-    await this.connect();
-    const result = await this.request("tools/call", { name, arguments: args }, false, signal);
-    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
-    if (!result.structuredContent || typeof result.structuredContent !== "object" || !("result" in result.structuredContent)) {
-      throw new McpError("The MCP tool returned no structured result.");
-    }
-    return result.structuredContent.result as T;
+  call<T = unknown>(name: string, args: object = {}, signal?: AbortSignal): Promise<T> {
+    return this.callTool(name, args, signal);
   }
 
-  async callForAgent<T = unknown>(name: string, args: object, execution: AgentExecution, signal?: AbortSignal): Promise<T> {
+  callForAgent<T = unknown>(name: string, args: object, execution: AgentExecution, signal?: AbortSignal): Promise<T> {
+    return this.callTool(name, args, signal, execution);
+  }
+
+  private async callTool<T>(name: string, args: object, signal?: AbortSignal, execution?: AgentExecution): Promise<T> {
     await this.connect();
-    const result = await this.request("tools/call", { name, arguments: args }, false, signal, {
+    const headers: Record<string, string> = execution ? {
       "x-konae-execution-project": execution.projectId,
       "x-konae-execution-conversation": execution.conversationId,
       "x-konae-execution-id": execution.executorId,
       "x-konae-execution-generation": String(execution.generation),
       "x-konae-execution-call": execution.callId,
       ...(execution.observesCallId ? { "x-konae-execution-observes": execution.observesCallId } : {}),
-    });
+    } : {};
+    const result = await this.request("tools/call", { name, arguments: args }, false, signal, headers);
     if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
     if (!result.structuredContent || typeof result.structuredContent !== "object" || !("result" in result.structuredContent)) {
       throw new McpError("The MCP tool returned no structured result.");
