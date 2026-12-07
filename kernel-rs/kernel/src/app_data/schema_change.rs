@@ -1,7 +1,7 @@
 
 use super::{denied_function, limit_database_size, MAX_APP_DATABASE_BYTES};
 use super::database::MAX_SQLITE_VALUE_BYTES;
-use crate::{actions::ActionProgram, notify, refusal::refuse};
+use crate::{actions::{ActionProgram, SqlTokKind, WordRules, scan_tokens}, notify, refusal::refuse};
 use anyhow::Result;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OptionalExtension};
@@ -577,59 +577,17 @@ struct Token {
 
 fn tokens(sql: &str) -> Vec<Token> {
     let chars: Vec<(usize, char)> = sql.char_indices().collect();
-    let end_of = |index: usize| chars.get(index).map_or(sql.len(), |(offset, _)| *offset);
-    let mut tokens = Vec::new();
-    let mut index = 0;
-    while index < chars.len() {
-        let (start, char) = chars[index];
-        let next = chars.get(index + 1).map(|(_, char)| *char);
-        if char.is_whitespace() {
-            index += 1;
-        } else if char == '-' && next == Some('-') {
-            while index < chars.len() && chars[index].1 != '\n' { index += 1; }
-        } else if char == '/' && next == Some('*') {
-            index += 2;
-            while index < chars.len() && !(chars[index].1 == '*' && chars.get(index + 1).map(|(_, c)| *c) == Some('/')) { index += 1; }
-            index = (index + 2).min(chars.len());
-        } else if matches!(char, '\'' | '"' | '`' | '[') {
-            let close = if char == '[' { ']' } else { char };
-            let mut text = String::new();
-            index += 1;
-            while index < chars.len() {
-                if chars[index].1 == close {
-                    if close != ']' && chars.get(index + 1).map(|(_, c)| *c) == Some(close) {
-                        text.push(close);
-                        index += 2;
-                        continue;
-                    }
-                    break;
-                }
-                text.push(chars[index].1);
-                index += 1;
-            }
-            index = (index + 1).min(chars.len());
-            let text = if char == '\'' { format!("'{text}'") } else { text.to_lowercase() };
-            tokens.push(Token { text, quote: Some(char), start, end: end_of(index) });
-        } else if char.is_alphanumeric() || char == '_' || char == '$' {
-            let begin = index;
-            while index < chars.len() && (chars[index].1.is_alphanumeric() || chars[index].1 == '_' || chars[index].1 == '$' || chars[index].1 == '.' && index > begin) { index += 1; }
-            let text: String = chars[begin..index].iter().map(|(_, c)| *c).collect();
-            tokens.push(Token { text: text.to_lowercase(), quote: None, start, end: end_of(index) });
-        } else {
-            index += 1;
-            tokens.push(Token { text: char.to_string(), quote: None, start, end: end_of(index) });
-        }
-    }
-    tokens
+    let byte_offset = |index: usize| chars.get(index).map_or(sql.len(), |(offset, _)| *offset);
+    scan_tokens(WordRules::Schema, chars.len(), |index| chars[index].1, |kind, text, _, span, _| {
+        let quote = matches!(kind, SqlTokKind::String | SqlTokKind::Ident).then(|| chars[span.start].1);
+        let text = if quote == Some('\'') { format!("'{text}'") } else { text.to_lowercase() };
+        Token { text, quote, start: byte_offset(span.start), end: byte_offset(span.end) }
+    })
 }
 
 pub(crate) fn canonical_tokens(sql: &str) -> Vec<String> {
     let mut words: Vec<String> = tokens(sql).into_iter().map(|token| token.text).collect();
-    if let Some(at) = words.windows(3).position(|window| window == ["if", "not", "exists"]) {
-        if at <= 3 {
-            words.drain(at..at + 3);
-        }
-    }
+    remove_if_not_exists(&mut words);
     words
 }
 
@@ -638,10 +596,14 @@ pub(crate) fn fingerprint_tokens(sql: &str, identifiers: &std::collections::Hash
         let raw = &sql[token.start..token.end];
         if token.quote == Some('"') && (defaults.contains(raw) || !identifiers.contains(&token.text)) { raw.to_owned() } else { token.text }
     }).collect();
-    if let Some(at) = words.windows(3).position(|window| window == ["if", "not", "exists"]) {
-        if at <= 3 { words.drain(at..at + 3); }
-    }
+    remove_if_not_exists(&mut words);
     words
+}
+
+fn remove_if_not_exists(words: &mut Vec<String>) {
+    if let Some(at) = words.windows(3).take(4).position(|window| window == ["if", "not", "exists"]) {
+        words.drain(at..at + 3);
+    }
 }
 
 pub(crate) fn double_quoted_tokens(sql: &str) -> std::collections::HashSet<String> {
