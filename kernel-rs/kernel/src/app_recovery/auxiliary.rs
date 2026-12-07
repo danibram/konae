@@ -135,11 +135,7 @@ fn group(stores: &AppRecovery, app_id: &str) -> Result<()> {
         .into_iter()
         .map(|kind| identity(app_id, kind))
         .collect::<Result<Vec<_>>>()?;
-    stores
-        .auxiliaries
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(app_id.into(), identities);
+    stores.registry().auxiliaries.insert(app_id.into(), identities);
     Ok(())
 }
 
