@@ -399,8 +399,7 @@ fn remove_regenerable_files(root: &Path, targets: &[Target]) -> Result<()> {
         }
     }
     for name in database::LEGACY {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let path = root.join(format!("{name}{suffix}"));
+        for path in konae_backup::sqlite_files::paths(&root.join(name)) {
             if path.try_exists()? {
                 fs::remove_file(path)?;
             }
@@ -411,17 +410,7 @@ fn remove_regenerable_files(root: &Path, targets: &[Target]) -> Result<()> {
 
 fn close_image(path: &Path) -> Result<()> {
     let image = path.with_extension(format!("closed-{}", uuid::Uuid::new_v4()));
-    SqliteSnapshot::pin(path)?.materialize(&image, || Ok(()))?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut sidecar = path.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        let sidecar = PathBuf::from(sidecar);
-        if sidecar.try_exists()? {
-            fs::remove_file(sidecar)?;
-        }
-    }
-    fs::rename(image, path)?;
-    Ok(())
+    konae_backup::sqlite_files::close_image(path, &image)
 }
 
 async fn apply(

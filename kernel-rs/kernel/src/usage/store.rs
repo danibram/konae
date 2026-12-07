@@ -89,15 +89,8 @@ pub(crate) fn replace(path: &Path, staged: Option<&Path>) -> Result<()> {
     if let Some(staged) = staged {
         crate::replace_database_file(staged, path)?;
     } else {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut file = path.as_os_str().to_owned();
-            file.push(suffix);
-            match std::fs::remove_file(&file) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
+        for file in konae_backup::sqlite_files::paths(path) {
+            konae_backup::sqlite_files::remove_if_present(&file)?;
         }
     }
     Ok(())

@@ -1020,11 +1020,9 @@ impl Repository {
             !destination.try_exists()?,
             "Durable recovery needs an empty destination file."
         );
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut path = destination.as_os_str().to_os_string();
-            path.push(suffix);
+        for sidecar in crate::sqlite_files::sidecars(destination) {
             ensure!(
-                !PathBuf::from(path).try_exists()?,
+                !sidecar.try_exists()?,
                 "Durable recovery needs an empty SQLite destination."
             );
         }
@@ -1152,8 +1150,7 @@ impl Repository {
         at: u64,
         mut lease: Option<&mut Lease>,
     ) -> Result<Snapshot> {
-        let mut wal = path.as_os_str().to_os_string();
-        wal.push("-wal");
+        let wal = crate::sqlite_files::with_suffix(path, "-wal");
         if let Ok(metadata) = std::fs::metadata(wal) {
             ensure!(
                 metadata.len() == 0,

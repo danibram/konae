@@ -5,6 +5,7 @@ mod crypto;
 mod reader;
 mod writer;
 mod snapshot;
+pub mod sqlite_files;
 pub use snapshot::SqliteSnapshot;
 #[cfg(feature = "s3")]
 mod s3;

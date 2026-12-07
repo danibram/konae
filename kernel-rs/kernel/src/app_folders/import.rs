@@ -240,8 +240,8 @@ pub fn live_schema(path: &Path) -> Result<String> {
 }
 
 fn remove_database(path: &Path) {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+    for file in konae_backup::sqlite_files::paths(path) {
+        let _ = std::fs::remove_file(file);
     }
 }
 

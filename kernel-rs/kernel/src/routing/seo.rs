@@ -336,7 +336,7 @@ pub fn sitemap_response(
     let root = state.data_root.clone();
     let id = deployment.id.clone();
     let db = crate::layout::database(&root, &id);
-    let row_version = format!("{}-{}", metadata_version(&db).await, metadata_version(&database_sidecar(&db, "-wal")).await);
+    let row_version = format!("{}-{}", metadata_version(&db).await, metadata_version(&konae_backup::sqlite_files::with_suffix(&db, "-wal")).await);
     let options = serde_json::to_string(&deployment.modules["seo"]).unwrap_or_default();
     let key = format!("{}|{}|{}|{}|{}", deployment.artifact_version, address.url, options, row_version, candidate);
     let body = if let Some((_, body)) = sitemap_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&deployment.id).filter(|(cached, _)| cached == &key).cloned() {
@@ -375,12 +375,6 @@ pub fn sitemap_response(
     let tagged = cache.for_document(deployment, digest);
     Some(tagged.respond(headers, body, candidate))
     }
-}
-
-fn database_sidecar(path: &Path, suffix: &str) -> std::path::PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    name.into()
 }
 
 async fn metadata_version(path: &Path) -> String {

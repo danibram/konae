@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use konae_backup::sqlite_files::{paths as sqlite_paths, remove_if_present as remove_file};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -393,26 +394,12 @@ fn sync_tree(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sqlite_paths(base: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    ["", "-wal", "-shm", "-journal"]
-        .into_iter()
-        .map(move |suffix| {
-            let mut path = base.as_os_str().to_owned();
-            path.push(suffix);
-            path.into()
-        })
-}
-
 fn remove_database(base: &Path) -> io::Result<()> {
     crate::app_db::forget(base);
     for path in sqlite_paths(base) {
         remove_file(&path)?;
     }
     Ok(())
-}
-
-fn remove_file(path: &Path) -> io::Result<()> {
-    fs::remove_file(path).or_else(allow_missing)
 }
 
 fn allow_missing(error: io::Error) -> io::Result<()> {
