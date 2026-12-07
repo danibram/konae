@@ -183,3 +183,175 @@ fn is_trigger(tokens: &[SqlTok]) -> bool {
     let words: Vec<&SqlTok> = tokens.iter().filter(|token| token.kind == SqlTokKind::Word).collect();
     words.first().is_some_and(|word| word.is_word("CREATE")) && words.iter().skip(1).take(3).any(|word| word.is_word("TRIGGER"))
 }
+
+const TRANSFORM_STATEMENTS: &str = "Write one supported SQL statement without a second statement.";
+const TRANSFORM_ROLLBACK: &str =
+    "ROLLBACK conflict policies are refused because they can end the caller's transaction.";
+
+pub fn check_transform_words(mut words: Vec<String>) -> Result<(), &'static str> {
+    if words.last().is_some_and(|word| word == ";") {
+        words.pop();
+    }
+    if words.is_empty() || (!cfg!(target_arch = "wasm32") && words.iter().any(|word| word == ";")) {
+        return Err(TRANSFORM_STATEMENTS);
+    }
+    if words.windows(3).any(|triple| triple == ["on", "conflict", "rollback"]) {
+        return Err(TRANSFORM_ROLLBACK);
+    }
+    match words[0].as_str() {
+        "create" => validate_create(&words)?,
+        "alter" => validate_alter(&words)?,
+        "insert" => validate_insert(&words)?,
+        "update" => validate_update(&words)?,
+        _ => return Err("Use CREATE TABLE/INDEX, ALTER TABLE RENAME/ADD COLUMN, INSERT or UPDATE."),
+    }
+    if words.iter().any(|word| is_forbidden_object(word)) {
+        return Err("A transition cannot access SQLite schema tables or Konae's reserved metadata tables.");
+    }
+    if words.windows(2).any(|pair| pair[1] == "(" && transform_function_denied(&pair[0])) {
+        return Err("Filesystem, network and extension functions are refused in transitions.");
+    }
+    Ok(())
+}
+
+pub fn transform_function_denied(name: &str) -> bool {
+    denied_function(name) || matches!(
+        name.to_ascii_lowercase().as_str(),
+        "http_get" | "http_post" | "http_request" | "curl" | "fetch"
+    )
+}
+
+fn transform_name(words: &[String], at: usize) -> Option<&str> {
+    let name = words.get(at)?.as_str();
+    if cfg!(target_arch = "wasm32") && name.is_empty() {
+        return None;
+    }
+    Some(name)
+}
+
+fn validate_create(words: &[String]) -> Result<(), &'static str> {
+    let (is_table, name_at) = match words.get(1).map(String::as_str) {
+        Some("table") => (true, 2),
+        Some("index") => (false, 2),
+        Some("unique") if words.get(2).is_some_and(|word| word == "index") => (false, 3),
+        _ => return Err("CREATE is limited to TABLE and INDEX."),
+    };
+    let name_at = optional_if_not_exists(words, name_at);
+    let missing_name = if is_table {
+        "CREATE table needs a name."
+    } else {
+        "CREATE index needs a name."
+    };
+    let name = transform_name(words, name_at).ok_or(missing_name)?;
+    if is_qualified(name) || name == "temp" || name == "temporary" {
+        return Err("Use an unqualified app table or index name.");
+    }
+    if is_table
+        && words.get(name_at + 1).is_some_and(|word| word == "as")
+        && words.get(name_at + 2).is_some_and(|word| word == "select")
+    {
+        return Err(
+            "CREATE TABLE AS SELECT is refused. Use CREATE TABLE and a bounded INSERT SELECT.",
+        );
+    }
+    if !is_table && !words.iter().any(|word| word == "on") {
+        return Err("CREATE INDEX must name its table with ON.");
+    }
+    Ok(())
+}
+
+fn optional_if_not_exists(words: &[String], at: usize) -> usize {
+    match words.get(at..at + 3) {
+        Some(clause) if clause == ["if", "not", "exists"] => at + 3,
+        _ => at,
+    }
+}
+
+fn validate_alter(words: &[String]) -> Result<(), &'static str> {
+    if words.get(1).is_none_or(|word| word != "table") || words.len() < 6 {
+        return Err("ALTER is limited to ALTER TABLE RENAME or ADD COLUMN.");
+    }
+    let table_at = 2;
+    if is_qualified(&words[table_at]) {
+        return Err("ALTER TABLE must name an unqualified app table.");
+    }
+    match (
+        words.get(3).map(String::as_str),
+        words.get(4).map(String::as_str),
+    ) {
+        (Some("rename"), Some("to")) if words.len() == 6 => Ok(()),
+        (Some("rename"), Some("column")) if words.len() == 8 && words[6] == "to" => Ok(()),
+        (Some("add"), Some("column")) if words.len() >= 7 => Ok(()),
+        _ => Err("ALTER TABLE supports only RENAME TO, RENAME COLUMN, or ADD COLUMN."),
+    }
+}
+
+fn validate_insert(words: &[String]) -> Result<(), &'static str> {
+    if words.iter().any(|word| word == "replace") {
+        return Err("INSERT OR REPLACE and REPLACE are refused.");
+    }
+    if words.windows(2).any(|pair| pair == ["or", "rollback"]) {
+        return Err(TRANSFORM_ROLLBACK);
+    }
+    let into = words
+        .iter()
+        .position(|word| word == "into")
+        .ok_or("INSERT must use INTO.")?;
+    let table_at = into + 1;
+    let Some(table) = transform_name(words, table_at) else {
+        return Err("INSERT INTO needs an app table.");
+    };
+    if is_qualified(table) {
+        return Err("INSERT INTO must name an unqualified app table.");
+    }
+    if !words
+        .iter()
+        .any(|word| matches!(word.as_str(), "values" | "select" | "default"))
+    {
+        return Err("INSERT must provide VALUES, SELECT, or DEFAULT VALUES.");
+    }
+    Ok(())
+}
+
+fn validate_update(words: &[String]) -> Result<(), &'static str> {
+    let mut table_at = 1;
+    if words.get(table_at).is_some_and(|word| word == "or") {
+        if words
+            .get(table_at + 1)
+            .is_some_and(|word| word == "rollback")
+        {
+            return Err(TRANSFORM_ROLLBACK);
+        }
+        if !words
+            .get(table_at + 1)
+            .is_some_and(|word| matches!(word.as_str(), "abort" | "fail" | "ignore"))
+        {
+            return Err("UPDATE OR supports ABORT, FAIL or IGNORE.");
+        }
+        table_at += 2;
+    }
+    let Some(table) = transform_name(words, table_at) else {
+        return Err("UPDATE needs an app table.");
+    };
+    if is_qualified(table) || !words.iter().skip(table_at + 1).any(|word| word == "set") {
+        return Err("UPDATE must name an unqualified app table and SET columns.");
+    }
+    Ok(())
+}
+
+fn is_qualified(name: &str) -> bool {
+    name.contains('.')
+}
+
+fn is_forbidden_object(name: &str) -> bool {
+    let name = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "sqlite_master"
+            | "sqlite_schema"
+            | "sqlite_temp_master"
+            | "sqlite_temp_schema"
+            | "__konae_schema_state"
+            | "__konae_schema_history"
+    )
+}

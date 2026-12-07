@@ -1,4 +1,4 @@
-import { check_action, check_schema, memory, release_text } from "./sql-checks.generated.mjs";
+import { check_action, check_schema, check_transform, memory, release_text } from "./sql-checks.generated.mjs";
 import { readSql } from "./sql-checks";
 import type { RefusalCode } from "../kernel/refusal";
 
@@ -34,4 +34,9 @@ export function checkSchemaSql(source: string): string | null {
   const diagnostic = readSql(encoded, check_schema, readDiagnostic);
   return diagnostic?.replaceAll(/\ue000(\ue001|\d{5})/g, (_, value) =>
     value === escaped ? marker : String.fromCharCode(Number(value))) ?? null;
+}
+
+export function checkTransformWords(words: string[]): string | null {
+  // NUL separates the words. A NUL inside a word cannot match a SQL keyword.
+  return readSql(words.map(word => word.replaceAll("\0", "\ufffd")).join("\0"), check_transform, readDiagnostic);
 }

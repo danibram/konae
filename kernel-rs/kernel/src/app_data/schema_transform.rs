@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    app_data::{denied_function, schema_change},
+    actions::sql_policy::{check_transform_words, transform_function_denied},
+    app_data::schema_change,
     refusal::{Refusal, refuse},
 };
 
@@ -215,208 +216,8 @@ fn valid_fingerprint(value: &str) -> bool {
     })
 }
 
-fn validate_statement(statement: &str) -> Result<(), String> {
-    let mut words = schema_change::canonical_tokens(statement);
-    if words.last().is_some_and(|word| word == ";") {
-        words.pop();
-    }
-    if words.is_empty() || words.contains(&";".to_owned()) {
-        return Err("Write one supported SQL statement without a second statement.".into());
-    }
-    if words
-        .windows(3)
-        .any(|triple| triple == ["on", "conflict", "rollback"])
-    {
-        return Err(
-            "ROLLBACK conflict policies are refused because they can end the caller's transaction."
-                .into(),
-        );
-    }
-    let first = words[0].as_str();
-    let table_at = match first {
-        "create" => validate_create(&words)?,
-        "alter" => validate_alter(&words)?,
-        "insert" => validate_insert(&words)?,
-        "update" => validate_update(&words)?,
-        _ => {
-            return Err(
-                "Use CREATE TABLE/INDEX, ALTER TABLE RENAME/ADD COLUMN, INSERT or UPDATE.".into(),
-            );
-        }
-    };
-    if table_at.is_some_and(|at| words.get(at).is_some_and(|name| is_forbidden_object(name))) {
-        return Err(
-            "A transition cannot access SQLite schema tables or Konae's reserved metadata tables."
-                .into(),
-        );
-    }
-    if words.iter().any(|word| is_forbidden_object(word)) {
-        return Err(
-            "A transition cannot access SQLite schema tables or Konae's reserved metadata tables."
-                .into(),
-        );
-    }
-    if words
-        .windows(2)
-        .any(|pair| pair[1] == "(" && (denied_function(&pair[0]) || external_function(&pair[0])))
-    {
-        return Err(
-            "Filesystem, network and extension functions are refused in transitions.".into(),
-        );
-    }
-    Ok(())
-}
-
-fn validate_create(words: &[String]) -> Result<Option<usize>, String> {
-    let (object, name_at) = if words.get(1).is_some_and(|word| word == "table") {
-        ("table", 2)
-    } else if words.get(1).is_some_and(|word| word == "index") {
-        ("index", 2)
-    } else if words.get(1).is_some_and(|word| word == "unique")
-        && words.get(2).is_some_and(|word| word == "index")
-    {
-        ("index", 3)
-    } else {
-        return Err("CREATE is limited to TABLE and INDEX.".into());
-    };
-    let name_at = optional_if_not_exists(words, name_at);
-    let Some(name) = words.get(name_at) else {
-        return Err(format!("CREATE {object} needs a name."));
-    };
-    if is_qualified(name) || name == "temp" || name == "temporary" {
-        return Err("Use an unqualified app table or index name.".into());
-    }
-    if object == "table"
-        && words.get(name_at + 1).is_some_and(|word| word == "as")
-        && words.get(name_at + 2).is_some_and(|word| word == "select")
-    {
-        return Err(
-            "CREATE TABLE AS SELECT is refused. Use CREATE TABLE and a bounded INSERT SELECT."
-                .into(),
-        );
-    }
-    if object == "index" && !words.iter().any(|word| word == "on") {
-        return Err("CREATE INDEX must name its table with ON.".into());
-    }
-    Ok(Some(name_at))
-}
-
-fn optional_if_not_exists(words: &[String], at: usize) -> usize {
-    if words.get(at).is_some_and(|word| word == "if")
-        && words.get(at + 1).is_some_and(|word| word == "not")
-        && words.get(at + 2).is_some_and(|word| word == "exists")
-    {
-        at + 3
-    } else {
-        at
-    }
-}
-
-fn validate_alter(words: &[String]) -> Result<Option<usize>, String> {
-    if words.get(1).is_none_or(|word| word != "table") || words.len() < 6 {
-        return Err("ALTER is limited to ALTER TABLE RENAME or ADD COLUMN.".into());
-    }
-    let table_at = 2;
-    if is_qualified(&words[table_at]) {
-        return Err("ALTER TABLE must name an unqualified app table.".into());
-    }
-    match (
-        words.get(3).map(String::as_str),
-        words.get(4).map(String::as_str),
-    ) {
-        (Some("rename"), Some("to")) if words.len() == 6 => Ok(Some(table_at)),
-        (Some("rename"), Some("column")) if words.len() == 8 && words[6] == "to" => {
-            Ok(Some(table_at))
-        }
-        (Some("add"), Some("column")) if words.len() >= 7 => Ok(Some(table_at)),
-        _ => Err("ALTER TABLE supports only RENAME TO, RENAME COLUMN, or ADD COLUMN.".into()),
-    }
-}
-
-fn validate_insert(words: &[String]) -> Result<Option<usize>, String> {
-    if words.iter().any(|word| word == "replace") {
-        return Err("INSERT OR REPLACE and REPLACE are refused.".into());
-    }
-    if words.windows(2).any(|pair| pair == ["or", "rollback"])
-        || words
-            .windows(3)
-            .any(|triple| triple == ["on", "conflict", "rollback"])
-    {
-        return Err(
-            "ROLLBACK conflict policies are refused because they can end the caller's transaction."
-                .into(),
-        );
-    }
-    let into = words
-        .iter()
-        .position(|word| word == "into")
-        .ok_or("INSERT must use INTO.")?;
-    let table_at = into + 1;
-    let Some(table) = words.get(table_at) else {
-        return Err("INSERT INTO needs an app table.".into());
-    };
-    if is_qualified(table) {
-        return Err("INSERT INTO must name an unqualified app table.".into());
-    }
-    if !words
-        .iter()
-        .any(|word| matches!(word.as_str(), "values" | "select" | "default"))
-    {
-        return Err("INSERT must provide VALUES, SELECT, or DEFAULT VALUES.".into());
-    }
-    Ok(Some(table_at))
-}
-
-fn validate_update(words: &[String]) -> Result<Option<usize>, String> {
-    let mut table_at = 1;
-    if words.get(table_at).is_some_and(|word| word == "or") {
-        if words
-            .get(table_at + 1)
-            .is_some_and(|word| word == "rollback")
-        {
-            return Err("ROLLBACK conflict policies are refused because they can end the caller's transaction.".into());
-        }
-        if !words
-            .get(table_at + 1)
-            .is_some_and(|word| matches!(word.as_str(), "abort" | "fail" | "ignore"))
-        {
-            return Err("UPDATE OR supports ABORT, FAIL or IGNORE.".into());
-        }
-        table_at += 2;
-    }
-    let Some(table) = words.get(table_at) else {
-        return Err("UPDATE needs an app table.".into());
-    };
-    if is_qualified(table) || !words.iter().skip(table_at + 1).any(|word| word == "set") {
-        return Err("UPDATE must name an unqualified app table and SET columns.".into());
-    }
-    if words
-        .windows(3)
-        .any(|triple| triple == ["on", "conflict", "rollback"])
-    {
-        return Err(
-            "ROLLBACK conflict policies are refused because they can end the caller's transaction."
-                .into(),
-        );
-    }
-    Ok(Some(table_at))
-}
-
-fn is_qualified(name: &str) -> bool {
-    name.contains('.')
-}
-
-fn is_forbidden_object(name: &str) -> bool {
-    let name = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "sqlite_master"
-            | "sqlite_schema"
-            | "sqlite_temp_master"
-            | "sqlite_temp_schema"
-            | STATE_TABLE
-            | HISTORY_TABLE
-    )
+fn validate_statement(statement: &str) -> Result<(), &'static str> {
+    check_transform_words(schema_change::canonical_tokens(statement))
 }
 
 pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
@@ -1061,7 +862,7 @@ fn transform_authorizer(context: AuthContext<'_>) -> Authorization {
         | AuthAction::Transaction { .. }
         | AuthAction::Savepoint { .. } => Authorization::Deny,
         AuthAction::Function { function_name }
-            if denied_function(function_name) || external_function(function_name) =>
+            if transform_function_denied(function_name) =>
         {
             Authorization::Deny
         }
@@ -1096,13 +897,6 @@ fn transform_authorizer(context: AuthContext<'_>) -> Authorization {
         | AuthAction::Reindex { .. } => Authorization::Allow,
         _ => Authorization::Deny,
     }
-}
-
-fn external_function(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "http_get" | "http_post" | "http_request" | "curl" | "fetch"
-    )
 }
 
 #[cfg(test)]
