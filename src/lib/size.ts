@@ -75,3 +75,14 @@ export function checkRelease(bytes: Uint8Array): void {
 export function checkSourceUpload(bytes: number): void {
   if (bytes > UPLOAD_BYTES) throw new Error(uploadRefused(bytes));
 }
+
+export function boundedTail<T>(items: readonly T[], maxSize: number, sizeOf: (item: T) => number, maxItems = Infinity): T[] {
+  let remaining = maxSize;
+  let start = items.length;
+  while (start > 0 && items.length - start < maxItems) {
+    remaining -= sizeOf(items[start - 1]!);
+    if (remaining < 0) break;
+    start--;
+  }
+  return items.slice(start);
+}

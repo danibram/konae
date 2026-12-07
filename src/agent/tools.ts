@@ -1,3 +1,4 @@
+import { boundedTail } from "../lib/size";
 import documentsGuide from "../../docs/documents.md?raw";
 import fileIntakeGuide from "../../docs/file-intake.md?raw";
 import ftpsGuide from "../../docs/ftps.md?raw";
@@ -158,18 +159,9 @@ function formatBuildResult(run: ProjectBuildRun): string {
   const json = (value: unknown) => JSON.stringify(value, (_key, item) => typeof item === "string"
     ? item.replace(/[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, (control) => "\\u" + control.charCodeAt(0).toString(16).padStart(4, "0"))
     : item);
-  const tail = <T>(items: T[], maxLength: number) => {
-    let remaining = maxLength;
-    let start = items.length;
-    while (start > 0) {
-      remaining -= json(items[start - 1]).length + 1;
-      if (remaining < 0) break;
-      start--;
-    }
-    return items.slice(start);
-  };
-  const diagnosticTail = tail(diagnostics, 5000);
-  const outputTail = tail(run.output, 12000);
+  const jsonLength = (item: unknown) => json(item).length + 1;
+  const diagnosticTail = boundedTail(diagnostics, 5000, jsonLength);
+  const outputTail = boundedTail(run.output, 12000, jsonLength);
   return json({
     buildId, candidateDigest, inputDigest, state, cancelRequested, phase, cursor, gaps,
     result: terminal && {
