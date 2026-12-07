@@ -126,17 +126,18 @@ export async function resolveScenarioPath(root: string, requested: string) {
 
 export async function runScenario(kernel: LocalTestRunner, scenarioFile: string) {
   const applied: Array<Record<string, unknown>> = [];
-  let pending: unknown[] = [];
+  let pending: Awaited<ReturnType<typeof testCalls>>["calls"] = [];
   const refuse = (reason: string): never => { throw new ScenarioRefusal({ refused: true, reason, applied, pending }); };
+  const refuseError = (error: unknown): never => refuse(error instanceof Error ? error.message : String(error));
+  const refreshPending = async () => { pending = (await testCalls(kernel).catch(refuseError)).calls; };
   let scenario: TestScenario;
   try {
     const parsed = object(parse(await readBoundedFile(scenarioFile, SCENARIO_MAX_BYTES), "Scenario"), "Scenario");
     exactKeys(parsed, ["version", "responses"], "Scenario");
     if (parsed.version !== 1 || !Array.isArray(parsed.responses) || !parsed.responses.length) throw Error("Scenario needs version 1 and a non-empty responses list.");
     scenario = parsed as unknown as TestScenario;
-  } catch (error) { refuse(error instanceof Error ? error.message : String(error)); }
-  try { pending = (await testCalls(kernel)).calls; }
-  catch (error) { refuse(error instanceof Error ? error.message : String(error)); }
+  } catch (error) { refuseError(error); }
+  await refreshPending();
   for (const rawStep of scenario.responses) {
     let step: TestScenario["responses"][number];
     try {
@@ -153,33 +154,27 @@ export async function runScenario(kernel: LocalTestRunner, scenarioFile: string)
         if (Object.hasOwn(parsedResponse, "error") || !Number.isInteger(parsedResponse.status) || Number(parsedResponse.status) < 100 || Number(parsedResponse.status) > 599 || !Object.hasOwn(parsedResponse, "body")) throw Error("Scenario response needs status from 100 to 599 and a body.");
       } else if (typeof parsedResponse.error !== "string" || !parsedResponse.error.length || Object.hasOwn(parsedResponse, "body")) throw Error("Scenario response needs either status with body or a non-empty error.");
       if (!Number.isInteger(responseValue.responseNumber) || Number(responseValue.responseNumber) < 1) throw Error("Scenario response needs a positive responseNumber.");
-    } catch (error) { refuse(error instanceof Error ? error.message : String(error)); }
-    const awaiting = pending.filter((call) => {
-      if (!call || typeof call !== "object") return false;
-      const value = call as Record<string, unknown>;
-      return Number.isInteger(value.responseNumber) && (typeof value.awaitingAt === "number" || (value.state === "pending" && value.error === "awaiting-response"));
-    });
-    const candidates = awaiting.filter((call) => (call as Record<string, unknown>).action === step!.action && isSubset(call, step!.match));
+    } catch (error) { refuseError(error); }
+    const matching = pending.filter((call) => call.action === step!.action);
+    const candidates = matching.filter((call) =>
+      (typeof call.awaitingAt === "number" || (call.state === "pending" && call.error === "awaiting-response")) && isSubset(call, step!.match),
+    );
     if (candidates.length !== 1) {
-      const retry = pending.filter((call) => call && typeof call === "object" && (call as Record<string, unknown>).action === step!.action)
-        .map((call) => (call as Record<string, unknown>).nextAttemptAt)
-        .find((at) => typeof at === "number" && at > Date.now());
+      const retry = matching.map((call) => call.nextAttemptAt).find((at) => typeof at === "number" && at > Date.now());
       if (candidates.length === 0 && typeof retry === "number") refuse(`Scenario retry for ${step!.action} is pending until ${new Date(retry).toISOString()}. No response is due yet.`);
       refuse(`Scenario step for ${step!.action} matched ${candidates.length} awaiting calls. Refusing to guess.`);
     }
-    const call = candidates[0] as Record<string, unknown> & { callId: string; action: string; responseNumber: number };
+    const call = candidates[0];
     if (call.responseNumber !== step!.response.responseNumber) refuse(`Scenario step for ${step!.action} expected response ${call.responseNumber}, got ${step!.response.responseNumber}.`);
     let result: { accepted: boolean } & Record<string, unknown>;
     try { result = await testReply(kernel, call.callId, JSON.stringify(step!.response)); }
-    catch (error) { refuse(error instanceof Error ? error.message : String(error)); }
+    catch (error) { refuseError(error); }
     if (!result!.accepted) {
-      try { pending = (await testCalls(kernel)).calls; }
-      catch (error) { refuse(error instanceof Error ? error.message : String(error)); }
+      await refreshPending();
       refuse(`Kernel refused the response for ${call.callId}.`);
     }
     applied.push({ callId: call.callId, action: call.action, responseNumber: call.responseNumber, result: result! });
-    try { pending = (await testCalls(kernel)).calls; }
-    catch (error) { refuse(error instanceof Error ? error.message : String(error)); }
+    await refreshPending();
   }
   return { applied, pending };
 }
