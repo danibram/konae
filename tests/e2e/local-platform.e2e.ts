@@ -1057,7 +1057,7 @@ test("Modules settings show auth and read back seo after reload", async ({ page 
   await expect(modulesTab).toHaveAttribute("aria-selected", "true");
   await expect(settings.locator("#app-settings-modules")).toBeVisible();
   await expect(settings.getByText("This project is not published yet.")).toHaveCount(0);
-  await expect(settings.locator(".module-settings-card")).toHaveCount(10);
+  await expect(settings.locator(".module-settings-card")).toHaveCount(12);
   await expect(settings.locator(".module-settings-card").filter({ hasText: "Data and actions" })).toContainText("actions");
   await expect(settings.locator(".module-settings-card").filter({ hasText: "File storage" })).toContainText("files");
   await expect(settings.locator(".module-settings-card").filter({ hasText: "App accounts" })).toContainText("auth");
