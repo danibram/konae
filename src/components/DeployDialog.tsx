@@ -1,3 +1,4 @@
+import { observeRequest } from "./access-requests";
 import { ExternalLink, KeyRound, Rocket, Send } from "lucide-react";
 import { Loader2 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
@@ -212,11 +213,9 @@ function useSelfInvite(deploymentId: string, isPrivate: boolean, ownerEmail: str
   const [state, setState] = useState<{ noAccounts: boolean; mail: MailStatus } | null>(null);
   useEffect(() => {
     if (!isPrivate || !ownerEmail) return;
-    let live = true;
-    Promise.all([listAppUsers(deploymentId, { limit: 1, state: "active" }), readMailStatus()]).then(([page, mail]) => {
-      if (live) setState({ noAccounts: page.users.length === 0, mail });
-    }, () => undefined);
-    return () => { live = false; };
+    return observeRequest(Promise.all([listAppUsers(deploymentId, { limit: 1, state: "active" }), readMailStatus()]), ([page, mail]) => {
+      setState({ noAccounts: page.users.length === 0, mail });
+    }, () => {});
   }, [deploymentId, isPrivate, ownerEmail]);
   return state;
 }
@@ -227,11 +226,7 @@ function PublishedState({ deployment, ownerEmail, busy, onClose, onOpenUsers, on
   const isPrivate = deployment.manifest.visibility === "private";
   const policy = usePublishedPolicy(deployment.id);
   const [contact, setContact] = useState<ContactEmailState | null>(null);
-  useEffect(() => {
-    let current = true;
-    readContactEmail(deployment.id).then((value) => { if (current) setContact(value); }, () => {});
-    return () => { current = false; };
-  }, [deployment.id]);
+  useEffect(() => observeRequest(readContactEmail(deployment.id), setContact, () => {}), [deployment.id]);
   const missingContact = missingContactSentence(contact);
   const selfInviteFacts = useSelfInvite(deployment.id, isPrivate, ownerEmail);
   const [invite, setInvite] = useState<SelfInvite>({ status: "idle" });
