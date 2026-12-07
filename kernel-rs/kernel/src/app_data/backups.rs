@@ -140,7 +140,7 @@ impl<'a> BackupRestore<'a> {
         let temp_path = database_path(state, id).with_extension("restore.sqlite");
         tokio::fs::write(&temp_path, &bytes).await?;
         let check = Connection::open(&temp_path)?;
-        let integrity: String = check.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let integrity = konae_backup::sqlite_files::integrity_check(&check)?;
         drop(check);
         if integrity != "ok" {
             let _ = tokio::fs::remove_file(&temp_path).await;

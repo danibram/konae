@@ -237,7 +237,7 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
     check_published_actions(&transaction, program)?;
     let violations: i64 = transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
     anyhow::ensure!(violations == 0, "schema transformations leave rows that do not match a foreign key.");
-    let integrity: String = transaction.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let integrity = konae_backup::sqlite_files::integrity_check(&transaction)?;
     anyhow::ensure!(integrity == "ok", "schema transformations fail SQLite integrity_check: {integrity}");
     match mode {
         Mode::Apply(confirmation) => {

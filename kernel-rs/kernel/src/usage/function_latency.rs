@@ -97,8 +97,7 @@ pub(super) fn clear_legacy_details(db: &Connection) -> Result<usize> {
     if !Samples::Function.exists(db)? {
         return Ok(0);
     }
-    let has_detail: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('function_latency') WHERE name='error_detail')", [], |row| row.get(0))?;
-    if !has_detail {
+    if !crate::table_has_column(db, "function_latency", "error_detail")? {
         return Ok(0);
     }
     Ok(db.execute(
