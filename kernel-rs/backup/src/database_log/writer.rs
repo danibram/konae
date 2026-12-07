@@ -214,13 +214,13 @@ impl Writer {
         &mut self,
         work: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
-        self.verify_reader().await?;
+        self.verify_live_lease().await?;
         let value = self.read(work)?;
-        self.verify_reader().await?;
+        self.verify_live_lease().await?;
         Ok(value)
     }
 
-    pub(super) async fn verify_reader(&mut self) -> Result<()> {
+    pub(super) async fn verify_live_lease(&mut self) -> Result<()> {
         self.require_ready()?;
         if let Err(failure) = self.repository.verify_lease(&mut self.lease).await {
             self.external.lost.store(true, Ordering::Release);
@@ -499,12 +499,7 @@ impl Writer {
     }
 
     pub async fn begin_external_commit(&mut self) -> Result<()> {
-        self.require_ready()?;
-        if let Err(failure) = self.repository.verify_lease(&mut self.lease).await {
-            self.external.lost.store(true, Ordering::Release);
-            return Err(failure);
-        }
-        self.external.update_deadline(self.lease.deadline());
+        self.verify_live_lease().await?;
         ensure!(
             !self.external.active.swap(true, Ordering::AcqRel),
             "An external SQLite transaction is already guarded."
