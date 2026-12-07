@@ -4,7 +4,6 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, ensure, Context, Result};
-use base64::Engine;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -149,7 +148,6 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     if let Some(object) = manifest.as_object_mut() {
         object.insert("visibility".into(), Value::String(visibility.to_owned()));
     }
-    let encode = |bytes: &Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
     let applied_name = released.as_ref().map(|snapshot| snapshot.name.as_str()).or_else(|| stored.as_ref().map(|_| settings.name.as_str())).unwrap_or(&settings.name);
     let applied_slug = released.as_ref().map(|snapshot| snapshot.slug.as_str()).or_else(|| stored.as_ref().map(|_| settings.slug.as_str())).unwrap_or(&settings.slug);
     let input = DeployInput {
@@ -186,12 +184,7 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
             manifest,
         },
         visibility: visibility.to_owned(),
-        artifact: BuildArtifact {
-            version: 1,
-            entrypoint: "index.html".into(),
-            encodings: dist.keys().map(|path| (path.clone(), "base64".to_owned())).collect(),
-            files: dist.iter().map(|(path, bytes)| (path.clone(), encode(bytes))).collect(),
-        },
+        artifact: BuildArtifact::from_dist(dist),
         server_artifact,
         initial_released: None,
         initial_signup_policy: None,
