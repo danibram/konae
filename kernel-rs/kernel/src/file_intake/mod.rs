@@ -29,11 +29,15 @@ pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String
     }
     let connection = crate::app_recovery::open_read_only(database)
         .with_context(|| format!("Could not read file intake references from {}.", database.display()))?;
-    let exists = crate::exact_table_exists(&connection, "__konae_intake_versions")?;
+    blob_references_from_view(&connection)
+}
+
+pub(crate) fn blob_references_from_view(connection: &rusqlite::Connection) -> anyhow::Result<Vec<(String, u64)>> {
+    let exists = crate::exact_table_exists(connection, "__konae_intake_versions")?;
     if !exists {
         return Ok(Vec::new());
     }
-    Ok(crate::query_rows(&connection, "SELECT id,size FROM __konae_intake_versions ORDER BY id",
+    Ok(crate::query_rows(connection, "SELECT id,size FROM __konae_intake_versions ORDER BY id",
         [], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 

@@ -543,12 +543,18 @@ pub(crate) fn file_index_references_in(directory: &Path) -> Result<Vec<(String, 
 }
 
 pub(crate) fn file_references_with_pending_uploads(directory: &Path, database: &Path) -> Result<Vec<(String, u64)>> {
+    let connection = crate::app_db::database_entry_present(database)?
+        .then(|| rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY))
+        .transpose()
+        .with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
+    file_references_from_view(directory, connection.as_ref())
+}
+
+pub(crate) fn file_references_from_view(directory: &Path, connection: Option<&rusqlite::Connection>) -> Result<Vec<(String, u64)>> {
     let mut references = file_index_references_in(directory)?;
-    if crate::app_db::database_entry_present(database)? {
-        let connection = rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
-        if crate::exact_table_exists(&connection, "__konae_ftps_uploads")? {
-            let pending = crate::query_rows(&connection,
+    if let Some(connection) = connection {
+        if crate::exact_table_exists(connection, "__konae_ftps_uploads")? {
+            let pending = crate::query_rows(connection,
                 "SELECT file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending'",
                 [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
             for (id, metadata) in pending {
