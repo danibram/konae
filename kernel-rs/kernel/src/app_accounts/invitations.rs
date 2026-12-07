@@ -178,15 +178,7 @@ async fn invitation_page(State(state): State<AppState>, headers: HeaderMap) -> R
     } else {
         INVITATION_PAGE.to_owned()
     };
-    (
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        page,
-    )
-        .into_response()
+    accounts::account_link_page(page)
 }
 
 const INVITATION_PAGE: &str = crate::own_page::inline_stylesheet!(

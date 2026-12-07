@@ -100,15 +100,7 @@ async fn entry_page(State(state): State<AppState>, headers: HeaderMap) -> Respon
     if deployment_for(&state, &headers).await.is_none() {
         return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
     }
-    (
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-            (header::REFERRER_POLICY, "no-referrer"),
-        ],
-        ENTRY_PAGE,
-    )
-        .into_response()
+    accounts::account_link_page(ENTRY_PAGE)
 }
 
 const ENTRY_PAGE: &str = crate::own_page::inline_stylesheet!(
