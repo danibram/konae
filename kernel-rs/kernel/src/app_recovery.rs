@@ -18,6 +18,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use konae_backup::database_log::{Database, ExternalCommitGuard};
 use rusqlite::{Connection, OpenFlags, config::DbConfig, ffi};
+use tokio::sync::OwnedRwLockReadGuard;
 
 #[derive(Clone, Default)]
 pub struct AppRecovery {
@@ -252,7 +253,11 @@ impl ProtectedConnection {
 
     pub(crate) fn read_revision(&self) -> Result<Option<(uuid::Uuid, konae_backup::database_log::ReadRevision)>> {
         let Some(app) = &self.protected_reader else { return Ok(None); };
-        ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
+        ensure!(
+            app.is_ready(),
+            "Database {} has no valid S3 writer lease.",
+            app.id
+        );
         let database = app.database.clone();
         let revision = blocking_runtime(app.runtime.clone(), async move { database.read_revision().await })?;
         Ok(Some((app.reader_generation, revision)))
@@ -309,6 +314,21 @@ impl Drop for ProtectedConnection {
 enum ReadVerification {
     Connection,
     Response,
+}
+
+pub(crate) struct CopyReadFence(Arc<ProtectedApp>);
+
+impl CopyReadFence {
+    pub(crate) async fn verify(self) -> Result<()> {
+        let app = self.0;
+        ensure!(app.is_ready(), "Database {} has no valid S3 writer lease.", app.id);
+        if let Err(failure) = app.database.verify_reader().await {
+            app.unavailable.store(true, Ordering::Release);
+            return Err(failure)
+                .with_context(|| format!("Could not verify the copied database {}.", app.id));
+        }
+        Ok(())
+    }
 }
 
 impl ReadVerification {
@@ -718,6 +738,53 @@ pub(crate) fn open_read_for_response(path: &Path) -> Result<ProtectedConnection>
     open_database_with_fence(path, OpenFlags::SQLITE_OPEN_READ_ONLY, ReadVerification::Response)
 }
 
+fn registered_database(path: &Path) -> Result<Option<Arc<ProtectedApp>>> {
+    let path = normalized_path(path)?;
+    Ok(protected_databases()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&path)
+        .and_then(Weak::upgrade))
+}
+
+fn copy_read_guard(path: &Path) -> Result<Option<(CopyReadFence, OwnedRwLockReadGuard<()>)>> {
+    registered_database(path)?
+        .map(|app| {
+            let guard = app.database.try_local_read().with_context(|| {
+                format!("Database {} still has a durable write in progress.", app.id)
+            })?;
+            ensure!(
+                app.is_ready(),
+                "Database {} has no valid S3 writer lease.",
+                app.id
+            );
+            Ok((CopyReadFence(app), guard))
+        })
+        .transpose()
+}
+
+pub(crate) fn open_read_for_copy(path: &Path) -> Result<ProtectedConnection> {
+    let local_read = copy_read_guard(path)?.map(|(_, guard)| guard);
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(std::time::Duration::ZERO)?;
+    Ok(ProtectedConnection {
+        connection: Some(connection),
+        guard: None,
+        read_fence: None,
+        _local_read: local_read,
+        protected_reader: None,
+    })
+}
+
+pub(crate) fn pin_for_copy(
+    path: &Path,
+) -> Result<(konae_backup::SqliteSnapshot, Option<CopyReadFence>)> {
+    let read = copy_read_guard(path)?;
+    let image = konae_backup::SqliteSnapshot::pin(path)?;
+    let fence = read.map(|(fence, _)| fence);
+    Ok((image, fence))
+}
+
 fn normalized_path(path: &Path) -> Result<PathBuf> {
     if path.exists() {
         return Ok(path.canonicalize()?);
@@ -742,12 +809,7 @@ fn open_database_with_fence(
             protected_reader: None,
         });
     }
-    let normalized = normalized_path(path)?;
-    let app = protected_databases()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&normalized)
-        .and_then(Weak::upgrade);
+    let app = registered_database(path)?;
     let flags = if app.is_some() {
         flags & !OpenFlags::SQLITE_OPEN_CREATE
     } else {

@@ -29,12 +29,20 @@ fn decode(app: String, id: String, json: String, package: String) -> Result<Dura
 }
 
 pub(crate) fn catalogue(root: &Path) -> Result<Vec<DurableBackup>> {
+    read_catalogue(root, |path| {
+        Ok(crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?)
+    })
+}
+
+fn read_catalogue(
+    root: &Path,
+    open: impl FnOnce(&Path) -> Result<crate::app_recovery::ProtectedConnection>,
+) -> Result<Vec<DurableBackup>> {
     let path = crate::installation::database::path(root);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let db =
-        crate::installation::database::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = open(&path)?;
     if !crate::table_exists(&db, "installation_app_import_backups")? {
         db.verify_read()?;
         return Ok(Vec::new());
@@ -124,7 +132,7 @@ pub(crate) async fn prepare_for_copy(
 }
 
 pub(crate) fn references_match(state: &AppState, expected: &[DurableBackup]) -> Result<bool> {
-    let current = catalogue(&state.data_root)?
+    let current = read_catalogue(&state.data_root, crate::app_recovery::open_read_for_copy)?
         .into_iter()
         .filter(|entry| state.app_recovery.protects(&entry.app))
         .collect::<Vec<_>>();

@@ -162,22 +162,46 @@ pub(crate) fn blob_references_with(
 }
 
 pub fn blob_references_in_data_dir(directory: &Path) -> Result<Vec<BlobReference>> {
+    read_data_inventories(|provider| match provider {
+        BlobInventoryProvider::FileIndex => crate::file_store::file_references_with_pending_uploads(
+            &directory.join("files"), &directory.join("database.sqlite"),
+        ),
+        BlobInventoryProvider::IntakeVersions => {
+            crate::file_intake::blob_references(&directory.join("database.sqlite"))
+        }
+        BlobInventoryProvider::Documents => crate::documents::blob_references_in(directory),
+    })
+}
+
+pub(crate) fn blob_references_for_copy(
+    root: &Path,
+    app: &str,
+    open: impl FnOnce(&Path) -> Result<crate::app_recovery::ProtectedConnection>,
+) -> Result<Vec<BlobReference>> {
+    let directory = crate::layout::data(root, app);
+    let database = directory.join("database.sqlite");
+    let connection = crate::app_db::database_entry_present(&database)?
+        .then(|| open(&database))
+        .transpose()?;
+    let connection = connection.as_deref();
+    read_data_inventories(|provider| match (provider, connection) {
+        (BlobInventoryProvider::FileIndex, _) => {
+            crate::file_store::file_references_from_view(&directory.join("files"), connection)
+        }
+        (BlobInventoryProvider::IntakeVersions, Some(db)) => crate::file_intake::blob_references_from_view(db),
+        (BlobInventoryProvider::Documents, Some(db)) => crate::documents::blob_references_from_view(db),
+        (_, None) => Ok(Vec::new()),
+    })
+}
+
+fn read_data_inventories(
+    read: impl FnMut(BlobInventoryProvider) -> Result<Vec<(String, u64)>>,
+) -> Result<Vec<BlobReference>> {
     collect_blob_references(
         data_registry()
             .iter()
             .filter_map(|(module, data)| data.objects.map(|provider| (module.as_str(), provider))),
-        |provider| match provider {
-            BlobInventoryProvider::FileIndex => {
-                crate::file_store::file_references_with_pending_uploads(
-                    &directory.join("files"),
-                    &directory.join("database.sqlite"),
-                )
-            }
-            BlobInventoryProvider::IntakeVersions => {
-                crate::file_intake::blob_references(&directory.join("database.sqlite"))
-            }
-            BlobInventoryProvider::Documents => crate::documents::blob_references_in(directory),
-        },
+        read,
     )
 }
 
