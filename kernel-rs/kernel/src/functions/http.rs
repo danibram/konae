@@ -313,6 +313,35 @@ async fn read_replay_body(body: Body, budget: &Budget) -> Result<(usize, [u8; 32
     }
     Ok((length, digest.finalize().into()))
 }
+struct Completion {
+    response: Response,
+    outcome: FunctionOutcome,
+    code: Option<String>,
+    detail: Option<String>,
+}
+
+impl Completion {
+    fn new(response: Response, outcome: FunctionOutcome) -> Self {
+        Self { response, outcome, code: None, detail: None }
+    }
+
+    fn failure(response: Response, code: &str, detail: Option<String>) -> Self {
+        Self { response, outcome: outcome(code), code: Some(code.to_owned()), detail }
+    }
+
+    fn native(error: function_data::Failure) -> Self {
+        Self::failure(failure(error.status, error.code, &error.message), error.code, Some(error.message))
+    }
+
+    fn worker(error: &anyhow::Error, native: Option<function_data::Failure>, budget: &Budget) -> Self {
+        if let Some(error) = native {
+            return Self::native(error);
+        }
+        let code = budget.failure_code().unwrap_or_else(|| executor_error_code(error));
+        Self::failure(executor_failure(code), code, konae_functions_executor::error_detail(error).map(str::to_owned))
+    }
+}
+
 impl Timed {
     fn refusal(response: Response, elapsed: Duration) -> Self {
         let error_code = response
@@ -1291,6 +1320,18 @@ pub(super) async fn invoke(
                 }
                 let _admission = lease.take_admission();
                 drop(lease);
+                let initialization = run.initialization;
+                let cold = run.cold;
+                let timed = |result: Completion| Timed {
+                    response: result.response,
+                    queue,
+                    initialization,
+                    execution: began.elapsed().saturating_sub(initialization),
+                    cold,
+                    outcome: result.outcome,
+                    error_code: result.code,
+                    error_detail: result.detail,
+                };
                 let ingress = body.drain().and_then(|()| {
                     if intake.as_ref().is_some_and(|event| body.summary() != event.request_body_summary()) {
                         Err("invalid_body".into())
@@ -1308,59 +1349,12 @@ pub(super) async fn invoke(
                     if let Some(mut invocation) = invocation.take() {
                         let _ = invocation.abort();
                     }
-                    return Timed {
-                        response: failure(status, &code, message),
-                        queue,
-                        initialization: run.initialization,
-                        execution: began.elapsed().saturating_sub(run.initialization),
-                        cold: run.cold,
-                        outcome: outcome(&code),
-                        error_code: Some(code.clone()),
-                        error_detail: None,
-                    };
+                    return timed(Completion::failure(failure(status, &code, message), &code, None));
                 }
-                if run.output.is_err() && invocation.is_none() && replayed.is_none() {
-                    let error_detail = native_failure
-                        .as_ref()
-                        .map(|error| error.message.clone())
-                        .or_else(|| {
-                            run.output
-                                .as_ref()
-                                .err()
-                                .and_then(konae_functions_executor::error_detail)
-                                .map(str::to_owned)
-                        });
-                    let error_code = native_failure
-                        .as_ref()
-                        .map(|error| error.code.to_owned())
-                        .or_else(|| {
-                            Some(budget.failure_code().map(str::to_owned).unwrap_or_else(|| {
-                                executor_error_code(run.output.as_ref().unwrap_err())
-                                .to_owned()
-                            }))
-                        });
-                    let (response, result_outcome) = if let Some(error) = native_failure {
-                        (
-                            failure(error.status, error.code, &error.message),
-                            outcome(error.code),
-                        )
-                    } else {
-                        let code = budget.failure_code().map(str::to_owned).unwrap_or_else(|| {
-                            executor_error_code(run.output.as_ref().unwrap_err())
-                                .to_owned()
-                        });
-                        (executor_failure(&code), outcome(&code))
-                    };
-                    return Timed {
-                        response,
-                        queue,
-                        initialization: run.initialization,
-                        execution: began.elapsed().saturating_sub(run.initialization),
-                        cold: run.cold,
-                        outcome: result_outcome,
-                        error_code,
-                        error_detail,
-                    };
+                if let Err(error) = &run.output {
+                    if invocation.is_none() && replayed.is_none() {
+                        return timed(Completion::worker(error, native_failure, &budget));
+                    }
                 }
                 if replayed.is_none() && invocation.is_none() {
                     let (body_len, body_digest) = if request_method == "POST" {
@@ -1420,73 +1414,28 @@ pub(super) async fn invoke(
                     }
                 }
                 if let Some(error) = replayed {
-                    return Timed {
-                        response: failure(error.status, error.code, &error.message),
-                        queue,
-                        initialization: run.initialization,
-                        execution: began.elapsed().saturating_sub(run.initialization),
-                        cold: run.cold,
-                        outcome: FunctionOutcome::Replayed,
-                        error_code: None,
-                        error_detail: None,
-                    };
+                    return timed(Completion::new(failure(error.status, error.code, &error.message), FunctionOutcome::Replayed));
                 }
                 let mut invocation = invocation.unwrap();
-                let mut failure_code = None;
-                let mut failure_detail = None;
-                let (response, result_outcome) = match run.output {
+                let result = match run.output {
                     Ok(output) => match invocation.finish(output) {
                         Ok(output) => {
-                            let outcome = if output.status >= 500 {
-                                FunctionOutcome::Failed
-                            } else if output.status >= 400 {
-                                FunctionOutcome::Refused
-                            } else {
-                                FunctionOutcome::Ok
+                            let outcome = match output.status {
+                                500.. => FunctionOutcome::Failed,
+                                400.. => FunctionOutcome::Refused,
+                                _ => FunctionOutcome::Ok,
                             };
-                            (respond(output), outcome)
+                            Completion::new(respond(output), outcome)
                         }
-                        Err(error) => {
-                            failure_code = Some(error.code.to_owned());
-                            failure_detail = Some(error.message.clone());
-                            (
-                                failure(error.status, error.code, &error.message),
-                                outcome(error.code),
-                            )
-                        }
+                        Err(error) => Completion::native(error),
                     },
                     Err(error) => {
                         let _ = invocation.abort();
-                        if let Some(error) = native_failure {
-                            failure_code = Some(error.code.to_owned());
-                            failure_detail = Some(error.message.clone());
-                            (
-                                failure(error.status, error.code, &error.message),
-                                outcome(error.code),
-                            )
-                        } else {
-                            let code =
-                                budget.failure_code().map(str::to_owned).unwrap_or_else(|| {
-                                    executor_error_code(&error).to_owned()
-                                });
-                            failure_code = Some(code.clone());
-                            failure_detail =
-                                konae_functions_executor::error_detail(&error).map(str::to_owned);
-                            (executor_failure(&code), outcome(&code))
-                        }
+                        Completion::worker(&error, native_failure, &budget)
                     }
                 };
                 drop(action_resources);
-                Timed {
-                    response,
-                    queue,
-                    initialization: run.initialization,
-                    execution: began.elapsed().saturating_sub(run.initialization),
-                    cold: run.cold,
-                    outcome: result_outcome,
-                    error_code: failure_code,
-                    error_detail: failure_detail,
-                }
+                timed(result)
             });
             match tokio::time::timeout_at(deadline, task).await {
                 Ok(Ok(timed)) if Instant::now() < budget.deadline() => timed,
