@@ -142,12 +142,7 @@ fn reusable_build(
         .as_ref()
         .context("Build cache has no digest.")?;
     let (files, encodings) = read_build_tree(&previous.join("dist"), None)?;
-    let files = artifact::decode(&crate::BuildArtifact {
-        version: 1,
-        entrypoint: "index.html".into(),
-        files,
-        encodings,
-    })
+    let files = artifact::decode(&crate::BuildArtifact::new(files, encodings))
     .map_err(anyhow::Error::msg)?;
     ensure!(
         files.contains_key("index.html") && crate::folder::version_of(&files) == *digest,
@@ -386,12 +381,7 @@ pub async fn rebuild_from_folder(state: &AppState, id: &str, folder: &Path) -> R
             manifest: settings.manifest,
         },
         visibility: settings.visibility,
-        artifact: crate::BuildArtifact {
-            version: 1,
-            entrypoint: "index.html".into(),
-            files: artifacts,
-            encodings: artifact_encodings,
-        },
+        artifact: crate::BuildArtifact::new(artifacts, artifact_encodings),
         server_artifact: functions::read_artifact(&folder.join("server"))?,
         initial_released: None,
         initial_signup_policy: None,

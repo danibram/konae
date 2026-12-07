@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use serde::Deserialize;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{ReleasedSettings, SignInMethod, SignupPolicy, functions, package, sources};
@@ -58,7 +59,7 @@ impl ProjectInput {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct BuildArtifact {
     pub version: u8,
     pub entrypoint: String,
@@ -66,4 +67,16 @@ pub struct BuildArtifact {
 
     #[serde(default)]
     pub encodings: HashMap<String, String>,
+}
+
+impl BuildArtifact {
+    pub(crate) fn new(files: HashMap<String, String>, encodings: HashMap<String, String>) -> Self {
+        Self { version: 1, entrypoint: "index.html".into(), files, encodings }
+    }
+
+    pub(crate) fn from_dist(dist: HashMap<String, Vec<u8>>) -> Self {
+        let encodings = dist.keys().map(|path| (path.clone(), "base64".to_owned())).collect();
+        let files = dist.into_iter().map(|(path, bytes)| (path, STANDARD.encode(bytes))).collect();
+        Self::new(files, encodings)
+    }
 }

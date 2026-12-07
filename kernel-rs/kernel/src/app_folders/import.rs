@@ -613,12 +613,11 @@ async fn capture_backup(
         if holds.contains(&HOLDS_SOURCES) {
             let saved = sources::read(&state.data_root, &deployment.id).await?;
             tokio::fs::write(folder.join(SOURCES_FILE), serde_json::to_vec(&saved.unwrap_or(Value::Null))?).await?;
-            let dist = crate::folder::read_dist(&layout::dist(&state.data_root, &deployment.id))?;
-            let files = dist.iter().map(|(path, bytes)| (path.clone(), base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes))).collect::<HashMap<_, _>>();
+            let artifact = BuildArtifact::from_dist(crate::folder::read_dist(&layout::dist(&state.data_root, &deployment.id))?);
             let server = crate::functions::read_artifact(&layout::server(&state.data_root, &deployment.id))?;
             let settings = Settings::read(&state.data_root, &deployment.id)?;
             let installed: Installed = serde_json::from_slice(&tokio::fs::read(layout::record(&state.data_root, &deployment.id)).await?)?;
-            let release = json!({"settings":settings,"installed":installed,"serverArtifact":server,"artifact":{"version":1,"entrypoint":"index.html","files":files,"encodings":dist.keys().map(|path| (path.clone(), "base64")).collect::<HashMap<_,_>>()}});
+            let release = json!({"settings":settings,"installed":installed,"serverArtifact":server,"artifact":artifact});
             tokio::fs::write(folder.join(RELEASE_FILE), serde_json::to_vec(&release)?).await?;
         }
         Ok::<_, anyhow::Error>(())
