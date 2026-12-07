@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "functions.json": "{\"functions\":{\"beta\":{\"access\":\"anonymous\",\"actions\":[],\"entry\":\"functions/beta.js\",\"methods\":[\"GET\"],\"mount\":\"/api/beta\"},\"alpha\":{\"methods\":[\"GET\",\"POST\"],\"actions\":[],\"mount\":\"/api/alpha\",\"entry\":\"functions/alpha.js\",\"access\":\"anonymous\"}},\"version\":1}",
+    "functions/alpha.js": "export function handle() { return new Response(\"primera 🌱\"); }\n",
+    "functions/beta.js": "export function handle() { return new Response(\"segunda\"); }\n"
+  },
+  "modules": {
+    "functions": {
+      "on": true
+    }
+  },
+  "outputs": {
+    "dist/index.html": "<p>hello</p>",
+    "server/alpha.mjs": "export function handle() { return new Response(\"primera 🌱\"); }\n",
+    "server/beta.mjs": "export function handle() { return new Response(\"segunda\"); }\n",
+    "server/manifest.json": "{\"hashes\":{\"beta\":\"aa300e9e46900322e20956f93aaf5a26908c2a7fc658d316c8aced288fdd8591\",\"alpha\":\"e98c260684ab5ed3c3fb28e2b857464e2ea4dc7e8444dd70eff7c91ae32ff229\"},\"manifest\":{\"functions\":{\"beta\":{\"access\":\"anonymous\",\"actions\":[],\"entry\":\"functions/beta.js\",\"methods\":[\"GET\"],\"mount\":\"/api/beta\"},\"alpha\":{\"methods\":[\"GET\",\"POST\"],\"actions\":[],\"mount\":\"/api/alpha\",\"entry\":\"functions/alpha.js\",\"access\":\"anonymous\"}},\"version\":1},\"abi\":\"konae-functions/1\",\"version\":1}"
+  },
+  "inventory": [
+    {
+      "path": "dist/index.html",
+      "sha256": "a5652be1ca864d36d25cfb54a41f384e2de1b3acf7513a925d72ed7258fdc0ae",
+      "size": 12
+    },
+    {
+      "path": "server/alpha.mjs",
+      "sha256": "e98c260684ab5ed3c3fb28e2b857464e2ea4dc7e8444dd70eff7c91ae32ff229",
+      "size": 66
+    },
+    {
+      "path": "server/beta.mjs",
+      "sha256": "aa300e9e46900322e20956f93aaf5a26908c2a7fc658d316c8aced288fdd8591",
+      "size": 61
+    },
+    {
+      "path": "server/manifest.json",
+      "sha256": "9019087f7fc5653d27c346feeb18f673b93074a7d0d78ed89dafa9eb3a851d8a",
+      "size": 699
+    }
+  ],
+  "artifactDigest": "eeb57b37d6a9f610311d2da9cf54f9ccf146ff8531642e63883e8fb687e95e8e"
+}

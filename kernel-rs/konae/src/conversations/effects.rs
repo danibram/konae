@@ -205,7 +205,8 @@ impl AgentExecution<'_> {
             );
         }
         let live:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_execution_leases WHERE owner=?1 AND project=?2 AND conversation=?3 AND executor_id=?4 AND generation=?5 AND expires_at>?6)",params![owner,project,conversation,executor,generation,now],|r|r.get(0)).unwrap_or(false);
-        let is_write = agent_tool_writes(tool, args);
+        let staging = project_build_transfer(&tx, owner, project, conversation, tool, args, now)?;
+        let is_write = !staging && agent_tool_writes(tool, args);
         let observed_write: Option<(String, String, Option<String>)> = if let Some(original) = observes {
             tx.query_row(
             "SELECT tool,state,intent FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4 AND state IN ('unknown','running')",
@@ -238,6 +239,19 @@ impl AgentExecution<'_> {
                     || args["planId"].as_str().is_none()
                 {
                     return Err("Release read-back must name the plan admitted by this effect.".into());
+                }
+            }
+            if tool == "project_build_read" {
+                let intent = intent.as_deref().and_then(|v| serde_json::from_str::<Value>(v).ok())
+                    .ok_or("Missing build read-back identity.")?;
+                let matches_job = if let Some(request) = intent["requestId"].as_str() {
+                    args["requestId"] == request || args["buildId"].as_str().is_some_and(|job|
+                        crate::builds::open(&state.data_root).and_then(|db| crate::builds::jobs::find_by_request(&db, owner, project, request)).is_ok_and(|id| id == job))
+                } else {
+                    intent["buildId"].is_string() && intent["buildId"] == args["buildId"]
+                };
+                if !matches_job {
+                    return Err("Build read-back must name the job admitted by this effect.".into());
                 }
             }
             if original_tool == "database_execute"
@@ -274,11 +288,13 @@ impl AgentExecution<'_> {
             }
             let canonical = serde_json::to_vec(args).map_err(|e| e.to_string())?;
             let hash = hex::encode(Sha256::digest(&canonical));
-            let intent = if tool == "release_apply" {
-                args["planId"].as_str().map(|plan| serde_json::json!({"planId": plan}).to_string())
-            } else {
-                None
+            let intent_field = match tool {
+                "release_apply" => Some("planId"),
+                "project_build" | "project_dependencies_edit" => Some("requestId"),
+                "project_build_cancel" => Some("buildId"),
+                _ => None,
             };
+            let intent = intent_field.and_then(|field| args[field].as_str().map(|id| json!({ (field): id }).to_string()));
             let inserted=tx.execute("INSERT INTO conversation_effects(owner,project,conversation,call_id,executor_id,generation,tool,effect_class,args_hash,intent,state,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'running',?11,?11)",params![owner,project,conversation,call_id,executor,generation,tool,if tool=="release_apply" {"publish"} else {"write"},hash,intent,now]).map_err(|e|e.to_string())?;
             if inserted != 1 {
                 return Err("Agent MCP call ID was already admitted; inspect its receipt before taking another action.".into());
@@ -490,6 +506,51 @@ fn read_back_tool(tool: &str) -> Option<&'static str> {
         .map(|(_, read)| *read)
 }
 
+fn project_build_transfer(
+    db: &Connection, owner: &str, project: &str, conversation: &str, tool: &str, args: &Value, now: i64,
+) -> Result<bool, String> {
+    let input = (tool == "project_build").then(|| args["sourcesTransferId"].as_str()).flatten();
+    if input.is_none() && !tool.starts_with("transfer_") {
+        return Ok(false);
+    }
+    if tool == "transfer_begin" {
+        return if args["projectId"] == project && args["component"].is_null()
+            && args["agentBuildConversation"] == conversation {
+            Ok(true)
+        } else {
+            Err("An agent build upload must name its leased project.".into())
+        };
+    }
+    let id = input.or_else(|| args["transferId"].as_str()).ok_or("Missing transfer ID.")?;
+    let body: Option<String> = db.query_row(
+        "SELECT body FROM transfers WHERE principal=?1 AND id=?2 AND expires>?3",
+        params![format!("owner:{owner}"),id,now], |row| row.get(0),
+    ).optional().map_err(|e| e.to_string())?;
+    if input.is_some() && body.is_none() {
+        // An idempotent retry may name the original upload after it expired.
+        // A new admission still requires a complete transfer when it freezes its input.
+        return Ok(false);
+    }
+    let Some(body) = body else {
+        return if tool == "transfer_cancel" { Ok(true) } else { Err("Transfer not found or expired.".into()) };
+    };
+    let receipt: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let staged = receipt["agentBuildConversation"] == conversation;
+    if input.is_some() {
+        return if staged && receipt["projectId"] == project {
+            Ok(false)
+        } else {
+            Err("The build source transfer must belong to this conversation and project.".into())
+        };
+    }
+    let download = receipt["buildDownload"] == true && matches!(tool, "transfer_read" | "transfer_status" | "transfer_cancel");
+    if receipt["projectId"] == project && (staged || download) {
+        Ok(true)
+    } else {
+        Err("Transfer does not belong to this agent build.".into())
+    }
+}
+
 fn agent_tool_writes(tool: &str, args: &Value) -> bool {
     if tool == "database_execute" {
         let operation = args["operation"].as_str().unwrap_or("");
@@ -516,6 +577,7 @@ fn agent_tool_writes(tool: &str, args: &Value) -> bool {
             "session_inspect"
                 | "platform_guide"
                 | "project_inspect"
+                | "project_build_review"
                 | "project_sources_read"
                 | "usage_summary"
                 | "notices_read"

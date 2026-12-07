@@ -36,7 +36,7 @@ import {
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { PROVIDERS, defaultSessionConfig } from "./agent/catalog";
-import { applyProposal } from "./agent/apply";
+import { applyProposal, materializeScratchProject } from "./agent/apply";
 import type { AgentProposal, AgentSessionConfig } from "./agent/contracts";
 import type { KonaeAgentHandle, KonaeAgentOptions, PlatformConfirmation, PublishOutcome } from "./agent/harness";
 import { createAgentKeyStore } from "./agent/key-store";
@@ -44,6 +44,11 @@ import { Alert, Button, Dialog, IconButton, LoadingBlock, Menu, TabBar, ToastReg
 import { AppStatus, UndeployedMarker } from "./components/AppStatus";
 import { accessNotDeployed, ownerStorage, releasedAt, sameAsDeployed } from "./deployments/deployed-changes";
 import { useSourceDigest } from "./deployments/source-digest";
+import { BuildConsole } from "./components/BuildConsole";
+import { InitialBuildSettings } from "./components/InitialBuildSettings";
+import type { CandidateProject } from "./deployments/source-digest-identity";
+import { freezeEditorCandidate, useProjectBuilds } from "./components/useProjectBuilds";
+import { buildAgentClient, observeBuildEffect } from "./mcp/build-agent-client";
 import { ProjectCrumb } from "./components/ProjectCrumb";
 import { switcherProjects } from "./components/project-list";
 import { suggestedChanges } from "./components/agent-suggestions";
@@ -59,7 +64,7 @@ import { panelIds, stack, stageLayout, type LayoutState, type PanelId } from "./
 import { inTextEntry, shortcutFor } from "./ui/shortcuts";
 import { DeployDialog } from "./components/DeployDialog";
 import { SchemaChangeDialog } from "./components/SchemaChangeDialog";
-import { readRelease, ReleaseOutcomeUnknown, SchemaChangeDeclined, type ReleasePlan, type SchemaChange } from "./deployments/release";
+import { isReviewedReleasePlan, publishReviewedProject, readRelease, readReviewedRelease, ReleaseOutcomeUnknown, SchemaChangeDeclined, type ReleasePlan, type SchemaChange } from "./deployments/release";
 import { ExplorerTree } from "./components/ExplorerTree";
 import { ActionContractView } from "./components/ActionContractView";
 import { useActionContract } from "./components/useActionContract";
@@ -71,7 +76,7 @@ import { usePreviewProblems } from "./components/usePreviewProblems";
 import { ProjectDashboard } from "./components/ProjectDashboard";
 import { NotFound } from "./components/NotFound";
 import { deployProject, HostedDatabaseClient, readModuleStates, type DeploymentReceipt, type SignupMode } from "./deployments/client";
-import { McpError, checksum, platformMcp, type AgentExecution } from "./mcp/client";
+import { McpError, platformMcp, type AgentExecution } from "./mcp/client";
 import { checkFunctionCandidate } from "./mcp/function-candidate";
 import type { DurableEffectReceipt } from "./agent/durable-storage";
 import { readReleaseFacts } from "./deployments/release-facts";
@@ -809,6 +814,26 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     return () => window.clearTimeout(timer);
   }, []);
 
+  const managedBuild = useProjectBuilds({
+    ownerId: ownerSession.ownerId,
+    projectId: project.id,
+    draft: project,
+    project: () => projectRef.current,
+    deploymentId: () => deploymentsRef.current[project.id]?.id,
+    sources,
+    active: screen === "editor" && route.projectId === project.id && sources.isLoaded(project.id) && !loadingProjectId,
+    onSaved(before, next) {
+      const snapshot = JSON.stringify(next);
+      serverSnapshots.current.set(next.id, snapshot);
+      synchronized.current.set(next.id, snapshot);
+      if (projectRef.current !== before) return;
+      projectRef.current = next;
+      setProject(next);
+      agentRef.current?.reseed(next.files, next.encodings);
+      toast("Dependency changes saved.");
+    },
+  });
+
   const durableRecoveryStaging = (import.meta.env.DEV || import.meta.env.VITE_KONAE_DURABLE_STAGING === "true")
     && new URLSearchParams(window.location.search).get("agent") === "durable-recovery";
 
@@ -871,10 +896,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             projectRef.current = observedAtOpen.project;
             selectedProject = observedAtOpen.project;
             let base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-            let committedScratch: Record<string, string> = textFiles(observedAtOpen.project);
-            let committedEncodings: Record<string, "base64"> | undefined = observedAtOpen.project.encodings;
-            let preserveBaseBinary = true;
-            let pendingScratch: Record<string, string> = { ...committedScratch };
+            let committedScratch = { ...base.files };
+            let committedEncodings = base.encodings ?? {};
+            let pendingScratch = { ...committedScratch };
+            let pendingEncodings = committedEncodings;
             let inspectedNativeSnapshot: import("./agent/durable-storage").NativeBatchSnapshot | undefined;
             const readNativePrefix = async (id: string, throughSequence: number) => {
               const history = await openDurableHistory(projectId, id, ownerSession.ownerId);
@@ -919,8 +944,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                       acceptedSavedApply = true;
                       durableSourceRevisionRef.current = observedAtOpen.revision;
                       base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-                      committedScratch = textFiles(observedAtOpen.project);
+                      committedScratch = { ...base.files };
+                      committedEncodings = base.encodings ?? {};
                       pendingScratch = { ...committedScratch };
+                      pendingEncodings = committedEncodings;
                     } else {
                       parentCheckpointId = latest.checkpointId;
                       const reason = "The interrupted Apply conflicts with current saved sources. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
@@ -943,13 +970,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                   }
                   if (info && !acceptedSavedApply) {
                     if (["working", "proposal", "applied-unsaved", "apply-unknown"].includes(recovered.status)) {
-                      recoveredEncodings = recovered.scratch.encodings;
+                      recoveredEncodings = recovered.scratch.encodings ?? {};
                       recoveredBinaryFiles = Object.fromEntries(Object.entries(recovered.scratch.files).filter(([path]) => recovered.scratch.encodings?.[path as never] === "base64"));
                       recoveredFiles = Object.fromEntries(Object.entries(recovered.scratch.files).filter(([path]) => recovered.scratch.encodings?.[path as never] !== "base64"));
-                      committedScratch = restoreProvenance ? { ...recovered.scratch.files } : { ...recoveredFiles };
+                      committedScratch = { ...recovered.scratch.files };
                       pendingScratch = { ...committedScratch };
-                      committedEncodings = restoreProvenance ? recovered.scratch.encodings : undefined;
-                      if (restoreProvenance) preserveBaseBinary = false;
+                      committedEncodings = recovered.scratch.encodings ?? {};
+                      pendingEncodings = committedEncodings;
                       checkpointStatus = recovered.status;
                       durableSourceRevisionRef.current = recovered.sourcesRevision;
                     }
@@ -990,11 +1017,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 if (restoreSeed) {
                   recoveredFiles = Object.fromEntries(Object.entries(restoreSeed.candidate).filter(([path]) => restoreSeed.encodings?.[path] !== "base64"));
                   recoveredBinaryFiles = Object.fromEntries(Object.entries(restoreSeed.candidate).filter(([path]) => restoreSeed.encodings?.[path] === "base64"));
-                  recoveredEncodings = restoreSeed.encodings;
+                  recoveredEncodings = restoreSeed.encodings ?? {};
                   committedScratch = { ...restoreSeed.candidate };
-                  committedEncodings = restoreSeed.encodings;
+                  committedEncodings = restoreSeed.encodings ?? {};
                   pendingScratch = { ...restoreSeed.candidate };
-                  preserveBaseBinary = false;
+                  pendingEncodings = committedEncodings;
                 }
                 durableSourceRevisionRef.current = savedRevision;
                 checkpointStatus = "working";
@@ -1026,8 +1053,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               setDurableApplyBlocked(false);
               durableSourceRevisionRef.current = savedRevision;
               base = { files: { ...observedAtOpen.project.files }, encodings: observedAtOpen.project.encodings };
-              committedScratch = textFiles(observedAtOpen.project);
+              committedScratch = { ...base.files };
+              committedEncodings = base.encodings ?? {};
               pendingScratch = { ...committedScratch };
+              pendingEncodings = committedEncodings;
               checkpointStatus = "working";
               if (parentCheckpointId) {
                 const updated = new URL(window.location.href);
@@ -1047,6 +1076,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               let lease = await durableStorage.readDurableLease(projectId, conversationId, ownerSession.ownerId);
               if (lease.live) throw new Error("Another device still holds this project's live execution lease. Ask it to stop and release before continuing.");
               if (lease.unresolvedEffects) {
+                const effects = await durableStorage.readDurableEffects(projectId, conversationId, ownerSession.ownerId);
+                for (const effect of effects) {
+                  if (effect.state !== "unknown" || (effect.tool !== "project_build" && effect.tool !== "project_build_cancel")) continue;
+                  const { run, baseRevision } = await observeBuildEffect(projectId, conversationId, effect);
+                  managedBuild.recoverBuild(run, baseRevision);
+                }
+                lease = await durableStorage.readDurableLease(projectId, conversationId, ownerSession.ownerId);
+              }
+              if (lease.unresolvedEffects) {
                 const pending = (await durableStorage.readDurableEffects(projectId, conversationId, ownerSession.ownerId)).find((effect) => effect.state === "unknown" && effect.tool === "project_sources_save");
                 if (!pending || !lateApplyCandidate) throw new Error("An admitted or ambiguous write needs its documented read-back and reconciliation before this project can continue.");
                 const observed = await sources.observeSaved(projectId, {
@@ -1062,8 +1100,10 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 durableSourceRevisionRef.current = observed.revision;
                 recoveredSavedReadback = { revision: observed.revision, project: observed.project };
                 base = { files: { ...observed.project.files }, encodings: observed.project.encodings };
-                committedScratch = textFiles(observed.project);
+                committedScratch = { ...base.files };
+                committedEncodings = base.encodings ?? {};
                 pendingScratch = { ...committedScratch };
+                pendingEncodings = committedEncodings;
                 lease = await durableStorage.readDurableLease(projectId, conversationId, ownerSession.ownerId);
               }
               if (lease.unresolvedEffects) throw new Error("An admitted or ambiguous write needs read-back and reconciliation before this project can continue.");
@@ -1079,14 +1119,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 checkpoint: async (writes, sequence) => {
                   const currentRevision = await sources.inspectRevision(projectId);
                   if (currentRevision !== (durableSourceRevisionRef.current ?? savedRevision)) throw new Error("Saved sources changed during this conversation. Start a linked attempt from the current revision before continuing.");
-                  if (writes.some((write: any) => write.type === "entry" && write.value?.kind === ToolResultEntry.kind)) committedScratch = { ...pendingScratch };
-                  const mergedScratch: Record<string, string> = Object.create(null);
-                  for (const [path, value] of Object.entries(committedScratch)) mergedScratch[path] = value;
-                  if (preserveBaseBinary) for (const [path, value] of Object.entries(base.files)) if (base.encodings?.[path as never] === "base64" && !Object.hasOwn(committedScratch, path)) mergedScratch[path] = value;
-                  const mergedEncodings = preserveBaseBinary
-                    ? Object.fromEntries(Object.entries(base.encodings ?? {}).filter(([path]) => !Object.hasOwn(committedScratch, path) && Object.hasOwn(mergedScratch, path)))
-                    : Object.fromEntries(Object.entries(committedEncodings ?? {}).filter(([path]) => Object.hasOwn(mergedScratch, path)));
-                  const committedFiles = { files: mergedScratch, ...(Object.keys(mergedEncodings).length ? { encodings: mergedEncodings } : {}) };
+                  if (writes.some((write: any) => write.type === "entry" && write.value?.kind === ToolResultEntry.kind)) {
+                    committedScratch = { ...pendingScratch };
+                    committedEncodings = pendingEncodings;
+                  }
+                  const committedFiles = { files: committedScratch, encodings: committedEncodings };
                   const input = await createCheckpointDraft({
                     projectId, sourcesRevision: durableSourceRevisionRef.current ?? savedRevision,
                     base, scratch: committedFiles,
@@ -1118,27 +1155,34 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               executionIdentity: () => activeGeneration !== null && activeExecutorId && activeConversationId
                 ? { projectId, conversationId: activeConversationId, executorId: activeExecutorId, generation: activeGeneration }
                 : null,
-              onMutation(files: Record<string, string>) { pendingScratch = { ...files }; },
+              onMutation(files: Record<string, string>, encodings?: MiniAppProject["encodings"]) {
+                pendingScratch = { ...files };
+                pendingEncodings = encodings ?? {};
+              },
               onValidation(result: import("./agent/contracts").ValidationResult) {
                 historicalGate = result;
                 checkpointStatus = result.ok ? "proposal" : "working";
                 if (result.ok) candidateId ??= crypto.randomUUID();
               },
-              onCheckpointStatus(status: import("./agent/durable-checkpoints").CheckpointStatus, files: Record<string, string>, saved?: { revision: number; project: MiniAppProject }) {
+              onCheckpointStatus(status: import("./agent/durable-checkpoints").CheckpointStatus, files: Record<string, string>, saved?: { revision: number; project: MiniAppProject }, encodings?: MiniAppProject["encodings"]) {
                 checkpointStatus = status;
                 if (status === "saved" && saved) {
                   durableSourceRevisionRef.current = saved.revision;
                   base = { files: { ...saved.project.files }, encodings: saved.project.encodings };
-                  committedScratch = textFiles(saved.project);
-                  committedEncodings = undefined;
-                  preserveBaseBinary = true;
-                } else committedScratch = { ...files };
+                  committedScratch = { ...base.files };
+                  committedEncodings = base.encodings ?? {};
+                } else {
+                  committedScratch = { ...files };
+                  committedEncodings = encodings ?? {};
+                }
                 pendingScratch = { ...committedScratch };
+                pendingEncodings = committedEncodings;
               },
               onSavedSourceReadback(revision: number, saved: MiniAppProject) {
                 durableSourceRevisionRef.current = revision;
                 base = { files: { ...saved.files }, encodings: saved.encodings };
                 committedScratch = { ...pendingScratch };
+                committedEncodings = pendingEncodings;
               },
             };
           }
@@ -1146,21 +1190,36 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             isCurrent: current,
             liveDatabase: () => hostLifecycleRef.current!.lifecycle.appliedHost.exportDatabase(),
             sourceFiles: () => projectRef.current,
-            functionPreparation: async (files) => {
-              const current = projectRef.current;
-              const candidate = { ...current, files: { ...current.files, ...files } };
+            managedBuild: async (request, signal, callId) => {
+              if (!current()) throw new Error("Open this project's conversation before building its candidate.");
+              if (!stagingRecovery) return managedBuild.agentBuild(projectRef.current, platformMcp, request, signal);
+              if (!callId || activeGeneration === null || !activeExecutorId || !activeConversationId) {
+                throw new Error("Shared build execution is unavailable. Continue the conversation to reclaim its lease.");
+              }
+              const client = buildAgentClient({ projectId, conversationId: activeConversationId, executorId: activeExecutorId, generation: activeGeneration, callId }, async () => {
+                if (!current() || !activeLeaseCheck) throw new Error("Shared build execution has stopped.");
+                await activeLeaseCheck();
+              });
+              return managedBuild.agentBuild(projectRef.current, client, request, signal, durableSourceRevisionRef.current ?? undefined);
+            },
+            functionPreparation: async (files, encodings) => {
+              const base = projectRef.current;
+              const candidate = materializeScratchProject(base, { files, encodings });
               const { buildProjectInBrowser } = await import("./runtime/browser-build");
               const built = await buildProjectInBrowser(candidate);
               if (!built.serverArtifact) return { status: "accepted" as const, scratchRevision: "no-functions", buildFingerprint: "no-functions" };
-              const orderedFiles = Object.fromEntries(Object.entries(files).sort(([left], [right]) => left.localeCompare(right)));
-              const scratchRevision = await checksum(new TextEncoder().encode(JSON.stringify(orderedFiles)));
-              return checkFunctionCandidate((name, args, signal) => platformMcp.call(name, args, signal), current.id, scratchRevision, built.serverArtifact);
+              const scratch = await freezeEditorCandidate(candidate, { ownerId: ownerSession.ownerId, baseRevision: sources.revision(base.id) ?? 0, deploymentId: deploymentsRef.current[base.id]?.id });
+              return checkFunctionCandidate((name, args, signal) => platformMcp.call(name, args, signal), base.id, scratch.candidateDigest, built.serverArtifact);
             },
-            previewTest: async (files, test, signal) => {
+            previewTest: async (files, test, signal, encodings) => {
               const { runPreviewTest } = await import("./agent/preview-test");
-              const current = projectRef.current;
-              const candidate = { ...current, files: { ...current.files, ...files } };
-              return runPreviewTest(candidate, hostLifecycleRef.current!.lifecycle.appliedHost, test, signal);
+              const candidate = materializeScratchProject(projectRef.current, { files, encodings });
+              const frozen = await freezeEditorCandidate(candidate, {
+                ownerId: ownerSession.ownerId, baseRevision: sources.revision(candidate.id) ?? 0,
+                deploymentId: deploymentsRef.current[candidate.id]?.id,
+              });
+              const report = await runPreviewTest(frozen.project, hostLifecycleRef.current!.lifecycle.appliedHost, test, signal);
+              return { ...report, revision: frozen.candidateDigest };
             },
             releaseFacts: async () => {
               const current = projectRef.current;
@@ -1223,6 +1282,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               previewErrors: options.previewErrors,
               sourceFiles: options.sourceFiles,
               functionPreparation: options.functionPreparation,
+              previewTest: options.previewTest,
+              managedBuild: options.managedBuild,
             })
             : createKonaeAgent(selectedProject, selectedConfig, keyStore, options);
           if (stagingRecovery) await handle.initialize?.();
@@ -1854,31 +1915,35 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setPublishing(true);
     setDeployError("");
     try {
-      synchronized.current.set(project.id, JSON.stringify(project));
+      const buildPolicy = await platformMcp.call<{ managedBuilds?: boolean; can?: { publish?: boolean } }>("session_inspect");
+      if (buildPolicy.can?.publish !== true) throw new Error("This session cannot publish the project.");
+      const reviewed = buildPolicy.managedBuilds ? managedBuild.reviewed : undefined;
+      if (buildPolicy.managedBuilds && !reviewed) throw new Error("Build the current candidate and open its review before publishing.");
       let observedSourcesRevision: number;
-      if (agentPublish) {
-        await agentRef.current?.assertExecution?.();
-        const permissionIdentity = agentRef.current?.execution?.(`${publishCallId}-permissions`);
-        if (!permissionIdentity) throw new Error("Shared execution identity is unavailable for publication.");
-        const session = await platformMcp.callForAgent<{ can?: Record<string, unknown> }>("session_inspect", {}, permissionIdentity);
-        if (session.can?.publish !== true || session.can?.write !== true) throw new Error("session_inspect.can.publish or session_inspect.can.write changed while Deploy was open. Nothing was published.");
-        const expected = sources.revision(project.id);
-        if (expected === undefined || !sourceSaveExecution) throw new Error("Shared execution identity is unavailable for the source save.");
-        observedSourcesRevision = await sources.saveExpected(project, expected, sourceSaveExecution);
-        if (observedSourcesRevision > expected) {
-          const saveReadback = agentRef.current?.execution?.(`${publishCallId}-sources-save-readback`, `${publishCallId}-sources`);
-          if (!saveReadback) throw new Error("The source save advanced but its documented project_sources_read read-back is unavailable. Publishing is stopped until the saved Project is observed.");
-          const observed = await sources.observeSaved(project.id, saveReadback);
-          if (!observed.project || observed.revision !== observedSourcesRevision || !sameProjectSourceFiles(project, observed.project)) throw new Error("The source save advanced, but project_sources_read did not confirm its exact files and revision. Publishing is stopped; keep the current proposal and reconcile saved sources.");
-        }
-      } else observedSourcesRevision = await sources.save(project);
-      serverSnapshots.current.set(project.id, JSON.stringify(project));
-      const deployment = deploymentsRef.current[project.id];
-      const buildProject = deployment
-        ? { ...project, modules: await readModuleStates(deployment.id) }
-        : project;
-      const artifact = await buildProjectInBrowser(buildProject);
-      const initialSignupPolicy = !activeDeployment && signupMode ? { mode: signupMode, allowlist: [] } : undefined;
+      if (reviewed) {
+        const observed = await managedBuild.readCurrent(project);
+        observedSourcesRevision = observed.observedSourcesRevision;
+      } else {
+        synchronized.current.set(project.id, JSON.stringify(project));
+
+        if (agentPublish) {
+          await agentRef.current?.assertExecution?.();
+          const permissionIdentity = agentRef.current?.execution?.(`${publishCallId}-permissions`);
+          if (!permissionIdentity) throw new Error("Shared execution identity is unavailable for publication.");
+          const session = await platformMcp.callForAgent<{ can?: Record<string, unknown> }>("session_inspect", {}, permissionIdentity);
+          if (session.can?.publish !== true || session.can?.write !== true) throw new Error("session_inspect.can.publish or session_inspect.can.write changed while Deploy was open. Nothing was published.");
+          const expected = sources.revision(project.id);
+          if (expected === undefined || !sourceSaveExecution) throw new Error("Shared execution identity is unavailable for the source save.");
+          observedSourcesRevision = await sources.saveExpected(project, expected, sourceSaveExecution);
+          if (observedSourcesRevision > expected) {
+            const saveReadback = agentRef.current?.execution?.(`${publishCallId}-sources-save-readback`, `${publishCallId}-sources`);
+            if (!saveReadback) throw new Error("The source save advanced but its documented project_sources_read read-back is unavailable. Publishing is stopped until the saved Project is observed.");
+            const observed = await sources.observeSaved(project.id, saveReadback);
+            if (!observed.project || observed.revision !== observedSourcesRevision || !sameProjectSourceFiles(project, observed.project)) throw new Error("The source save advanced, but project_sources_read did not confirm its exact files and revision. Publishing is stopped; keep the current proposal and reconcile saved sources.");
+          }
+        } else observedSourcesRevision = await sources.save(project);
+        serverSnapshots.current.set(project.id, JSON.stringify(project));
+      }
       const confirmSchema = (change: SchemaChange) => new Promise<boolean>((resolve) => setSchemaChange({ change, resolve }));
       let sharedReleaseExecution: AgentExecution | undefined;
       const fencedClient = agentPublish ? {
@@ -1902,7 +1967,20 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       let receipt: DeploymentReceipt | null;
       let confirmedSourcesRevision: number | null = null;
       try {
-        const published = await deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient);
+        let published;
+        if (reviewed) {
+          published = await publishReviewedProject(fencedClient ?? platformMcp, {
+            projectId: project.id, review: reviewed, readCurrent: () => managedBuild.readCurrent(project), confirm: confirmSchema,
+          });
+        } else {
+          const deployment = deploymentsRef.current[project.id];
+          const buildProject = deployment
+            ? { ...project, modules: await readModuleStates(deployment.id) }
+            : project;
+          const artifact = await buildProjectInBrowser(buildProject);
+          const initialSignupPolicy = !activeDeployment && signupMode ? { mode: signupMode, allowlist: [] } : undefined;
+          published = await deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient);
+        }
         plan = published.plan;
         receipt = published.receipt;
         confirmedSourcesRevision = published.sourcesRevision;
@@ -1931,7 +2009,9 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               }
               if (effect.state !== "observed" && fencedClient) client = fencedClient;
             }
-            const observed = await readRelease<DeploymentReceipt>(client, plan);
+            const observed = isReviewedReleasePlan(plan)
+              ? await readReviewedRelease(client, plan)
+              : await readRelease<DeploymentReceipt>(client, plan);
             if (!observed) throw new ReleaseOutcomeUnknown(plan, "Konae has no confirmed receipt for this plan yet.");
             if (readback.receipt && !matchesDeploymentReceipt(readback.receipt, observed.receipt)) {
               throw new Error("Published deployment did not match the release receipt.");
@@ -1942,12 +2022,19 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           }
           const record = readback.receipt;
           if (!record || confirmedSourcesRevision === null) throw new Error("The confirmed release receipt is missing.");
-          if (projectRef.current.id === project.id) setDeployment(record);
           const currentRelease = await platformMcp.call<{ deployment: DeploymentReceipt | null; sourcesRevision: number }>("project_inspect", { projectId: project.id });
           const live = currentRelease.deployment;
-          if (live) setDeployments((current) => ({ ...current, [project.id]: live }));
-          if (currentRelease.sourcesRevision !== confirmedSourcesRevision || !matchesDeploymentReceipt(record, currentRelease.deployment)) {
-            throw new Error("Project sources or the current Deployment advanced after this release. Reload the current Project before publishing again.");
+          setDeployments((current) => {
+            if (live) return { ...current, [project.id]: live };
+            const updated = { ...current };
+            delete updated[project.id];
+            return updated;
+          });
+          if (projectRef.current.id === project.id) setDeployment(live);
+          if (currentRelease.sourcesRevision !== confirmedSourcesRevision || !matchesDeploymentReceipt(record, live)) {
+            pendingPublications.current.delete(project.id);
+            if (projectRef.current.id === project.id) setSourceConflict(true);
+            return;
           }
           if (reconcileSharedSources) {
             const authorize = initial && agentPublish;
@@ -1959,7 +2046,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             }
             if (sameSharedBase() || (agentPublish && agentRef.current === sharedAgent)) sharedAgent?.adoptSavedBaseline?.(observed.project, observed.revision);
           }
-          const releasedProject = { ...project, manifest: record.manifest };
+          const { initialSettings, ...savedProject }: CandidateProject = project;
+          const releasedProject = { ...savedProject, manifest: record.manifest };
           const releasedSnapshot = JSON.stringify(releasedProject);
           sources.markPublished(project.id, confirmedSourcesRevision, releasedProject);
           serverSnapshots.current.set(project.id, releasedSnapshot);
@@ -1982,7 +2070,13 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       const detail = error instanceof Error ? error.message : String(error);
       setDeployError(detail);
       setDeployErrorCode(error instanceof McpError ? error.refusal?.code : undefined);
-      if (publication) settleAgentPublish({ status: "failed", error: recordPublicationReadbackFailure(project.id, publication, error) }, request);
+      if (publication) {
+        const message = recordPublicationReadbackFailure(project.id, publication, error);
+        const record = publication.observed ? publication.receipt : null;
+        settleAgentPublish(record
+          ? { status: "published", url: record.url, visibility: record.manifest.visibility }
+          : { status: "failed", error: message }, request);
+      }
     } finally {
       setPublishing(false);
     }
@@ -2502,6 +2596,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             {saveError ? "Not saved" : "Saving"}
           </span>}
           {saveError && <Button onClick={retrySave} disabled={pendingSaves.current > 0}>Retry save</Button>}
+          {managedBuild.enabled && <Button onClick={managedBuild.openConsole}>Build console</Button>}
           <Button variant={quietDeploy ? "secondary" : "primary"} className={`deploy-button${quietDeploy ? " is-quiet" : ""}`} title={actionsRefusal ? `Deploy is refused: ${actionsRefusal}` : undefined} onClick={openDeploy}><Rocket size={15} aria-hidden="true" /> <span>{activeDeployment ? "Deploy changes" : "Deploy"}</span></Button>
           <Menu label="More" trigger={<><MoreHorizontal size={15} aria-hidden="true" /><span className="more-label">More</span></>} triggerClassName="more-button" items={moreItems} />
           <AccountChip session={ownerSession} href={signInHref} />
@@ -2595,7 +2690,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         <Button variant="primary" onClick={() => { resolvePlatformConfirmation.current?.(true); resolvePlatformConfirmation.current = null; setPlatformConfirmation(null); }}>Allow</Button>
       </>}><div className="ui-dialog-body"><p style={{ overflowWrap: "anywhere" }}>{platformConfirmation.summary}</p><p>It runs as you, on this app only, through <code>{platformConfirmation.tool}</code>.</p></div></Dialog>}
 
-      {deployOpen && <DeployDialog project={project} deployment={deployment} unchanged={sameAsLive} ownerEmail={ownerSession.email} publishing={publishing} awaitingReadback={pendingPublications.current.has(project.id)} error={deployError} errorCode={deployErrorCode} session={ownerSession} signInHref={signInHref} onClose={closeDeployDialog} current={activeDeployment} onOpenAppSettings={() => { setDeployOpen(false); setAppSettingsSection("addresses"); setAppSettingsOpen(true); }} onDeploy={(visibility, signupMode) => void deploy(visibility, signupMode)} onEditAuth={() => { setDeployOpen(false); setAuthView("rules"); reveal("auth"); }} onOpenActions={() => { setDeployOpen(false); openRefusal(); }} onOpenUsers={() => { setDeployOpen(false); setAuthView("users"); setInviteFocus((count) => count + 1); reveal("auth"); }} onOpenIntegrations={() => { setDeployOpen(false); setAuthView("integrations"); reveal("auth"); }} />}
+      {managedBuild.open && <BuildConsole key={project.id} {...managedBuild.console} onClose={managedBuild.closeConsole}
+        initialSettings={activeDeployment ? undefined : <InitialBuildSettings project={project} onChange={(selection) => {
+          setProject(current => ({ ...current, ...selection, updatedAt: Date.now() }));
+        }} />} />}
+      {deployOpen && <DeployDialog managedBuild={managedBuild.managed ? {
+        artifactDigest: managedBuild.reviewed?.artifactDigest,
+        onOpenBuilds: () => { setDeployOpen(false); managedBuild.openConsole(); },
+      } : undefined} project={project} deployment={deployment} unchanged={sameAsLive} ownerEmail={ownerSession.email} publishing={publishing} awaitingReadback={pendingPublications.current.has(project.id)} error={deployError} errorCode={deployErrorCode} session={ownerSession} signInHref={signInHref} onClose={closeDeployDialog} current={activeDeployment} onOpenAppSettings={() => { setDeployOpen(false); setAppSettingsSection("addresses"); setAppSettingsOpen(true); }} onDeploy={(visibility, signupMode) => void deploy(visibility, signupMode)} onEditAuth={() => { setDeployOpen(false); setAuthView("rules"); reveal("auth"); }} onOpenActions={() => { setDeployOpen(false); openRefusal(); }} onOpenUsers={() => { setDeployOpen(false); setAuthView("users"); setInviteFocus((count) => count + 1); reveal("auth"); }} onOpenIntegrations={() => { setDeployOpen(false); setAuthView("integrations"); reveal("auth"); }} />}
       {schemaChange && <SchemaChangeDialog change={schemaChange.change} onAnswer={(confirmed) => { schemaChange.resolve(confirmed); setSchemaChange(null); }} />}
 
       <Dialog

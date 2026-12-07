@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { freezeCandidate } from "../deployments/source-digest-identity";
 import { starterProject } from "../lib/starter";
 import { textFiles } from "../lib/source-files";
 import type { MiniAppProject } from "../lib/types";
-import { applyProposal, mergeProposal } from "./apply";
+import { applyProposal, materializeScratch, mergeProposal } from "./apply";
 import type { AgentProposal, CapsuleFiles } from "./contracts";
 
 const capsule = (overrides: Partial<CapsuleFiles> = {}): CapsuleFiles => ({ ...starterProject.files, ...overrides });
@@ -122,5 +123,34 @@ describe("Apply over a project that holds a file that is not text", () => {
 
   test("answers null when the merge refuses", () => {
     expect(applyProposal(project, proposalFor(textFiles(project), []))).toBeNull();
+  });
+
+  test("materializing a complete candidate twice preserves all explicit removals", () => {
+    const base = { ...project, files: { ...project.files, "unused.txt": "delete this" } };
+    const { "unused.txt": removed, ...texts } = textFiles(base);
+    expect(removed).toBe("delete this");
+    const scratch = { files: { ...texts, "empty.txt": "" } };
+    const candidate = materializeScratch(base, scratch, ["unused.txt", "public/logo.png", "empty.txt"]);
+    expect(candidate).toEqual({ files: scratch.files, encodings: {} });
+    expect(materializeScratch(base, candidate)).toEqual(candidate);
+    const applied = applyProposal(base, { ...proposalFor(candidate.files, ["unused.txt", "public/logo.png", "empty.txt"]), encodings: candidate.encodings });
+    expect(applied?.project.files).toEqual(candidate.files);
+  });
+
+  test("two proposals on one saved revision produce different candidates", async () => {
+    const base = { ...project, files: { ...project.files, "unused.txt": "delete this" } };
+    const { "unused.txt": removed, ...texts } = textFiles(base);
+    expect(removed).toBe("delete this");
+    const scope = { ownerId: "fixture", baseRevision: 7, modules: {} };
+    const a = applyProposal(base, proposalFor(texts, ["unused.txt", "public/logo.png"]));
+    const b = applyProposal(base, proposalFor({ ...texts, "public/logo.png": png }, ["unused.txt", "public/logo.png"]));
+    if (!a || !b) throw new Error("Both proposals must apply.");
+    const deleted = await freezeCandidate(a.project, scope);
+    const replaced = await freezeCandidate(b.project, scope);
+    expect(deleted.baseRevision).toBe(replaced.baseRevision);
+    expect(deleted.candidateDigest).not.toBe(replaced.candidateDigest);
+    expect(deleted.project.files).not.toHaveProperty("public/logo.png");
+    expect(replaced.project.files["public/logo.png"]).toBe(png);
+    expect(replaced.project.encodings).toBeUndefined();
   });
 });

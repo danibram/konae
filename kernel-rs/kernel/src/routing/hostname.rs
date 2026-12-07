@@ -38,8 +38,8 @@ pub fn check_name(raw: &str, suffix: &str) -> std::result::Result<String, Refusa
     Ok(format!("{label}.{suffix}"))
 }
 
-pub fn check_free(hostname: &str, installation_hosts: &[String], taken: bool) -> std::result::Result<(), Refusal> {
-    if installation_hosts.iter().any(|host| host == hostname) {
+pub fn check_free(hostname: &str, installation_host: bool, taken: bool) -> std::result::Result<(), Refusal> {
+    if installation_host {
         return Err(refuse("hostname.installation-host", format!("{hostname} is this installation's own host. Choose another name.")));
     }
     if taken {
@@ -118,9 +118,12 @@ pub fn held_by(state: &AppState, host: &str) -> Option<String> {
 }
 
 fn is_installation_host(state: &AppState, hostname: &str) -> bool {
-    domain::Rules::of(state).installation_hosts.iter().any(|host| host.eq_ignore_ascii_case(hostname.trim_end_matches('.')))
+    domain::Rules::of(state).installation_host(hostname)
 }
 
+pub(crate) fn has_alias_in(state: &AppState, suffix: &str) -> bool {
+    with_index(state, |index| index.keys().any(|host| domain::in_namespace(suffix, host)))
+}
 
 static TAKING: OnceLock<std::sync::Mutex<HashSet<(PathBuf, String)>>> = OnceLock::new();
 
@@ -230,7 +233,7 @@ async fn set_expected(state: &AppState, id: &str, raw: &str, expected: Option<&V
         return Ok(view(state, &current, false));
     }
     let taking = take(state, &hostname);
-    check_free(&hostname, &domain::Rules::of(state).installation_hosts, taking.is_none() || held_by_other(state, &hostname, &current.id).await)?;
+    check_free(&hostname, is_installation_host(state, &hostname), taking.is_none() || held_by_other(state, &hostname, &current.id).await)?;
 
     let before = read_record(state, &current.id);
     let mut record = before.clone();
@@ -327,7 +330,7 @@ mod tests {
         assert!(cases.len() >= 10);
         for case in cases {
             let outcome = check_name(case["name"].as_str().unwrap(), suffix)
-                .and_then(|hostname| check_free(&hostname, &hosts, case["taken"].as_bool().unwrap_or(false)).map(|()| hostname));
+                .and_then(|hostname| check_free(&hostname, hosts.contains(&hostname), case["taken"].as_bool().unwrap_or(false)).map(|()| hostname));
             if case["error"].is_null() {
                 assert_eq!(outcome, Ok(case["hostnameOut"].as_str().unwrap().to_owned()), "{}", case["case"]);
             } else {

@@ -9,18 +9,22 @@ export function utf8Text(bytes: Uint8Array): string | null {
   try { return utf8.decode(bytes); } catch { return null; }
 }
 
-export function sourceFilesFrom(entries: Iterable<readonly [ProjectFile, Uint8Array]>): SourceFiles {
-  const files: Record<ProjectFile, string> = {};
-  const encodings: Record<ProjectFile, "base64"> = {};
+export function sourceFilesFrom(entries: Iterable<readonly [ProjectFile, Uint8Array]>, declared?: SourceFiles["encodings"]): SourceFiles {
+  if (declared !== undefined && (!declared || typeof declared !== "object" || Array.isArray(declared)
+    || Object.values(declared).some(encoding => encoding !== "base64"))) {
+    throw new Error('konae.json sourceEncodings must map app file paths to "base64".');
+  }
+  const files: Record<ProjectFile, string> = Object.create(null);
+  const encodings: Record<ProjectFile, "base64"> = Object.create(null);
   for (const [path, bytes] of entries) {
-    const text = utf8Text(bytes);
+    const text = declared?.[path] === "base64" ? null : utf8Text(bytes);
     if (text === null) { files[path] = encodeBase64(bytes); encodings[path] = "base64"; } else files[path] = text;
   }
   return Object.keys(encodings).length ? { files, encodings } : { files };
 }
 
 export function isEncoded(source: SourceFiles, path: ProjectFile): boolean {
-  return source.encodings?.[path] === "base64" && path in source.files;
+  return source.encodings?.[path] === "base64" && Object.hasOwn(source.files, path);
 }
 
 export function sourceBytes(source: SourceFiles, path: ProjectFile): Uint8Array {
@@ -43,6 +47,6 @@ export function keptEncodings(
   { rename = (path: ProjectFile) => path, replaced = [] }: { rename?: (path: ProjectFile) => ProjectFile; replaced?: readonly ProjectFile[] } = {},
 ): SourceFiles["encodings"] {
   if (!encodings) return undefined;
-  const kept = Object.fromEntries(Object.keys(encodings).map(rename).filter((path) => path in files && !replaced.includes(path)).map((path) => [path, "base64" as const]));
+  const kept = Object.fromEntries(Object.keys(encodings).map(rename).filter((path) => Object.hasOwn(files, path) && !replaced.includes(path)).map((path) => [path, "base64" as const]));
   return Object.keys(kept).length ? kept : undefined;
 }

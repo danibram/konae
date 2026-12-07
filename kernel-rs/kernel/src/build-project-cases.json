@@ -1,0 +1,68 @@
+{
+  "sources": {
+    "build/package.json": "{\"scripts\":{\"build\":\"node scripts/build.mjs\"}}",
+    "build/package-lock.json": "{}",
+    "build/scripts/build.mjs": "export { label } from \"../app/src/label.mjs\";",
+    "src/label.mjs": "export const label = 'authored';"
+  },
+  "cases": [
+    {
+      "name": "v1 uses the generated builder when its script is absent from the declaration",
+      "declaration": { "version": 1, "files": ["package.json", "package-lock.json"] }
+    },
+    {
+      "name": "v1 projects an authored helper that imports app source",
+      "declaration": { "version": 1, "files": ["scripts/build.mjs", "package.json", "package-lock.json"] }
+    },
+    {
+      "name": "v2 projects an authored helper that imports app source",
+      "declaration": { "version": 2, "server": "recipe", "files": ["scripts/build.mjs", "package.json", "package-lock.json"] }
+    },
+    {
+      "name": "v1 rejects a server owner",
+      "declaration": { "version": 1, "server": "recipe", "files": ["package.json", "package-lock.json"] },
+      "error": "app/build.json must contain only version 1 and a files array."
+    },
+    {
+      "name": "v2 requires the server owner",
+      "declaration": { "version": 2, "files": ["package.json", "package-lock.json"] },
+      "error": "app/build.json must contain only version 2, a files array and server set to \"recipe\"."
+    },
+    {
+      "name": "v2 rejects an unknown server owner",
+      "declaration": { "version": 2, "server": "other", "files": ["package.json", "package-lock.json"] },
+      "error": "app/build.json must contain only version 2, a files array and server set to \"recipe\"."
+    },
+    {
+      "name": "v2 rejects an unknown property",
+      "declaration": { "version": 2, "server": "recipe", "files": ["package.json", "package-lock.json"], "extra": true },
+      "error": "app/build.json must contain only version 2, a files array and server set to \"recipe\"."
+    },
+    {
+      "name": "unknown versions require a compatible reader",
+      "declaration": { "version": 3, "files": ["package.json", "package-lock.json"] },
+      "error": "app/build.json must declare version 1 or 2."
+    },
+    {
+      "name": "v2 requires a lock in the projection",
+      "declaration": { "version": 2, "server": "recipe", "files": ["package.json"] },
+      "error": "app/build.json must include package.json and package-lock.json."
+    },
+    {
+      "name": "v2 rejects duplicate files",
+      "declaration": { "version": 2, "server": "recipe", "files": ["package.json", "package-lock.json", "package.json"] },
+      "error": "app/build.json lists \"package.json\" more than once."
+    },
+    {
+      "name": "an app source cannot satisfy an import that resolves to the folder root",
+      "declaration": { "version": 2, "server": "recipe", "files": ["package.json", "package-lock.json", "scripts/build.mjs"] },
+      "replace": { "build/scripts/build.mjs": "import \"../src/label.mjs\";" },
+      "error": "Build project file \"scripts/build.mjs\" imports \"../src/label.mjs\", but the target is not in app sources or app/build/."
+    },
+    {
+      "name": "v2 rejects a missing source",
+      "declaration": { "version": 2, "server": "recipe", "files": ["package.json", "package-lock.json", "missing.mjs"] },
+      "error": "app/build.json names missing or invalid source app/build/missing.mjs."
+    }
+  ]
+}

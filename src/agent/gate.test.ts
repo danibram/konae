@@ -154,6 +154,15 @@ describe("validation gate", () => {
     expect(result.errors[0].hint?.remedy).toBeTruthy();
   });
 
+  test("validates a complete text snapshot after its only binary file was removed", async () => {
+    const files = capsule();
+    for (let index = 0; Object.keys(files).length < 1_000; index++) files[`extra-${index}.txt`] = "";
+    const base = { files: { ...files, "gone.bin": "/w==" }, encodings: { "gone.bin": "base64" as const } };
+
+    const result = await gate.validate(files, { state: "absent" }, { sourceFiles: base, modules: { files: { on: true } } }, {});
+    expect(result.errors).toEqual([]);
+  });
+
   test("counts retained binary bytes against the shared decoded source size", async () => {
     const bytes = Buffer.alloc(20 * 1024 * 1024 + 1, 255);
     const project = {
