@@ -152,10 +152,7 @@ pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name
     let program: ActionProgram = serde_json::from_str(&deployment.actions)?;
     let action = program.actions.get(name).ok_or_else(|| anyhow::anyhow!("Action {name} does not exist."))?;
     let schedule = declaration(name, action)?.ok_or_else(|| anyhow::anyhow!("Action {name} does not declare a schedule."))?;
-    let execution = crate::execution::Context::new(deployment.id.clone(), deployment.artifact_version.clone(), crate::execution::Actor::Job {
-        id: format!("schedule:{name}"),
-        authority: crate::execution::JobAuthority::ScheduledAction,
-    }, [name.to_owned()]);
+    let execution = scheduled_context(&deployment, name);
     execution.authorize_action(name, &action.access).map_err(|code| anyhow::anyhow!("Scheduled action {name} is not authorized: {code}."))?;
     let folder = crate::layout::data(&state.data_root, &deployment.id);
     anyhow::ensure!(folder.is_dir(), "App data for {} does not exist.", deployment.id);
@@ -261,10 +258,7 @@ async fn run_due(
         return Ok(());
     }
     for (name, action, schedule) in &batch.work {
-        let execution = crate::execution::Context::new(id.clone(), deployment.artifact_version.clone(), crate::execution::Actor::Job {
-            id: format!("schedule:{name}"),
-            authority: crate::execution::JobAuthority::ScheduledAction,
-        }, [name.clone()]);
+        let execution = scheduled_context(&deployment, name);
         if execution.authorize_action(name, &action.access).is_err() {
             eprintln!("Scheduled action {name} on deployment {id} failed its execution authorization.");
             continue;
@@ -308,6 +302,12 @@ async fn run_due(
         pending.finish()?;
     }
     Ok(())
+}
+
+fn scheduled_context(deployment: &super::Deployment, name: &str) -> crate::execution::Context {
+    use crate::execution::{Actor, Context, JobAuthority};
+    let actor = Actor::Job { id: format!("schedule:{name}"), authority: JobAuthority::ScheduledAction };
+    Context::new(deployment.id.clone(), deployment.artifact_version.clone(), actor, [name.to_owned()])
 }
 
 fn wake_committed_notice(state: &AppState, id: &str, outcome: &anyhow::Result<crate::Ran>) {
