@@ -712,6 +712,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     retryLoadController.current = null;
   };
 
+  const resetProjectControls = (file: EditorFile) => {
+    setThreadResetToken((token) => token + 1);
+    selectFile(file);
+    setDatabaseTarget(null);
+  };
+
   const acceptProjectSelection = (loadedProject: MiniAppProject, selectionVersion: number, fromSourceLoad = false) => {
     if (!isCurrentProjectSelection(loadedProject.id, selectionVersion)) return;
     activeProjectSelection.current = loadedProject.id;
@@ -729,11 +735,21 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         setPreviewEpoch((value) => value + 1);
       }
     });
-    setThreadResetToken((token) => token + 1);
-    selectFile("app.js");
-    setDatabaseTarget(null);
+    resetProjectControls("app.js");
     setLoadingProjectId("");
     setProjectLoadError("");
+  };
+
+  const loadProjectSelection = async (id: string, version: number, signal: AbortSignal) => {
+    const current = () => !signal.aborted && isCurrentProjectSelection(id, version);
+    try {
+      const loadedProject = await sources.loadProject(id, signal);
+      if (!current()) return;
+      if (loadedProject) acceptProjectSelection(loadedProject, version, true);
+      else setProjectLoadError("This project no longer has saved sources.");
+    } catch (error) {
+      if (current()) setProjectLoadError(error instanceof Error ? error.message : String(error));
+    }
   };
 
   const runPreview = ({ show: reveal = false }: { show?: boolean } = {}) => {
@@ -1369,19 +1385,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       }
       return;
     }
-    let active = true;
     if (sources.hasSources(target.id) && !sources.isLoaded(target.id)) {
       setLoadingProjectId(target.id);
       setProjectLoadError("");
       const controller = new AbortController();
-      void sources.loadProject(target.id, controller.signal).then((loadedProject) => {
-        if (active && loadedProject) acceptProjectSelection(loadedProject, selectionVersion, true);
-        else if (active && isCurrentProjectSelection(target.id, selectionVersion)) setProjectLoadError("This project no longer has saved sources.");
-      }).catch((error) => { if (active && isCurrentProjectSelection(target.id, selectionVersion)) setProjectLoadError(error instanceof Error ? error.message : String(error)); });
-      return () => { active = false; controller.abort(); };
+      void loadProjectSelection(target.id, selectionVersion, controller.signal);
+      return () => controller.abort();
     }
     acceptProjectSelection(target, selectionVersion);
-    return () => { active = false; };
   }, [route, projects, project.id, sources]);
 
   const arrival = useRef<PanelId>(initialEntry);
@@ -1991,15 +2002,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     retryLoadController.current = controller;
     const selectionVersion = ++projectSelectionVersion.current;
     setProjectLoadError("");
-    void sources.loadProject(projectId, controller.signal).then((loadedProject) => {
-      if (!isCurrentProjectSelection(projectId, selectionVersion)) return;
-      if (loadedProject) acceptProjectSelection(loadedProject, selectionVersion, true);
-      else setProjectLoadError("This project no longer has saved sources.");
-    }).catch((error) => {
-      if (!controller.signal.aborted && isCurrentProjectSelection(projectId, selectionVersion)) {
-        setProjectLoadError(error instanceof Error ? error.message : String(error));
-      }
-    }).finally(() => {
+    void loadProjectSelection(projectId, selectionVersion, controller.signal).finally(() => {
       if (retryLoadController.current === controller) retryLoadController.current = null;
     });
   };
@@ -2010,9 +2013,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     arrival.current = entry === "code" ? "code" : entry === "agent" ? "agent" : "preview";
     if (!sources.hasSources(projectId) || sources.isLoaded(projectId)) {
       setProject(next);
-      setThreadResetToken((token) => token + 1);
-      selectFile(entry === "code" ? "app.js" : "index.html");
-      setDatabaseTarget(null);
+      resetProjectControls(entry === "code" ? "app.js" : "index.html");
     }
     openEditorRoute(next.id);
   };
@@ -2028,9 +2029,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       arrival.current = entry;
       setProject(next);
       setPreviewProject(next);
-      setThreadResetToken((token) => token + 1);
-      selectFile("app.js");
-      setDatabaseTarget(null);
+      resetProjectControls("app.js");
       openEditorRoute(next.id);
     } catch (cause) {
       onWorkspaceNotice(cause instanceof Error ? cause.message : String(cause));
