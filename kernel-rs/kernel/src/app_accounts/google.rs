@@ -202,41 +202,44 @@ struct InvitationStart {
 }
 
 async fn start(State(state): State<AppState>, request: Request) -> Response {
-    if state.execution_mode.is_test() { return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."); }
+    start_flow(state, request).await.into_response()
+}
+
+async fn start_flow(state: AppState, request: Request) -> Result<Response, Response> {
+    if state.execution_mode.is_test() {
+        return Err(error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."));
+    }
     let accepting_invite = request.method() == Method::POST;
     let headers = request.headers().clone();
     if accepting_invite && !same_origin(&headers) {
-        return error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected.");
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected."));
     }
     let peer = crate::request_peer(&request);
     let not_found = if accepting_invite { "Deployment not found." } else { "Konae deployment not found." };
-    let deployment = match writable_identity_deployment(&state, &headers, not_found, "start Google sign-in").await {
-        Ok(deployment) => deployment,
-        Err(response) => return response,
-    };
+    let deployment = writable_identity_deployment(&state, &headers, not_found, "start Google sign-in").await?;
     let intent = if accepting_invite {
-        let input: InvitationStart = match crate::accounts::read_account_json(
+        let input: InvitationStart = crate::accounts::read_account_json(
             request, "Authentication request is too large.", "Send the invitation token.",
-        ).await {
-            Ok(input) => input,
-            Err(response) => return response,
-        };
+        ).await?;
         IdentityIntent::Invitation { token_hash: auth::hash_token(&input.invitation) }
     } else {
         IdentityIntent::SignIn
     };
-    let (location, cookie) = match begin(&state, &deployment, &headers, peer, intent).await {
-        Ok(started) => started,
-        Err((status, message)) if accepting_invite => return error(status, &message),
-        Err((status, message)) => return login_link_page(status, &message),
-    };
+    let (location, cookie) = begin(&state, &deployment, &headers, peer, intent).await
+        .map_err(|(status, message)| {
+            if accepting_invite { error(status, &message) } else { login_link_page(status, &message) }
+        })?;
     let mut response = if accepting_invite {
         Json(json!({"result": {"location": location}})).into_response()
     } else {
         (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response()
     };
     response.headers_mut().insert(header::SET_COOKIE, cookie);
-    crate::security::no_store(response)
+    Ok(crate::security::no_store(response))
+}
+
+fn enabled_client(state: &AppState, deployment: &Deployment) -> Option<Client> {
+    client(state, deployment).filter(|_| deployment.sign_in_methods.contains(&SignInMethod::Google))
 }
 
 async fn begin(
@@ -248,10 +251,7 @@ async fn begin(
 ) -> std::result::Result<(String, HeaderValue), (StatusCode, String)> {
     state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in")
         .map_err(|failure| (StatusCode::CONFLICT, failure.to_string()))?;
-    let client = match client(state, deployment) {
-        Some(client) if deployment.sign_in_methods.contains(&SignInMethod::Google) => client,
-        _ => return Err((StatusCode::NOT_FOUND, NOT_ON.into())),
-    };
+    let client = enabled_client(state, deployment).ok_or((StatusCode::NOT_FOUND, NOT_ON.into()))?;
     let ip = state.guards.client_ip(peer, headers);
     if let Err(wait) = state.guards.auth_attempt(&deployment.id, ip, "google") {
         return Err((StatusCode::TOO_MANY_REQUESTS, format!("Too many sign-in attempts. Try again in {} seconds.", wait.as_secs().max(1))));
@@ -351,67 +351,42 @@ async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query
         Ok(deployment) => deployment,
         Err(response) => return response,
     };
-    let mut response = callback_in(&state, &deployment, &headers, query).await;
+    let mut response = callback_in(&state, &deployment, &headers, query).await.into_response();
     response.headers_mut().append(header::SET_COOKIE, browser_cookie(&state, &deployment, &headers, "", 0));
     response = crate::security::no_store(response);
     response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
 
-async fn callback_in(state: &AppState, deployment: &Deployment, headers: &HeaderMap, query: CallbackQuery) -> Response {
-    let Some(origin) = app_origin(state, headers) else {
-        return login_link_page(StatusCode::BAD_REQUEST, FAILED);
-    };
-    let Some(flow_state) = query.state.filter(|value| value.len() <= 128) else {
-        return login_link_page(StatusCode::BAD_REQUEST, FAILED);
-    };
+async fn callback_in(state: &AppState, deployment: &Deployment, headers: &HeaderMap, query: CallbackQuery) -> Result<Response, Response> {
+    let bad_request = || login_link_page(StatusCode::BAD_REQUEST, FAILED);
+    let origin = app_origin(state, headers).ok_or_else(bad_request)?;
+    let flow_state = query.state.filter(|value| value.len() <= 128).ok_or_else(bad_request)?;
     let now = auth::now_seconds();
     let browser = cookie_value(headers, &cookie_name(state, deployment, headers));
     let flow = open(state)
         .map_err(|_| FAILED)
-        .and_then(|db| take_flow(&db, &flow_state, &deployment.id, &origin, browser.as_deref(), now));
-    let flow = match flow {
-        Ok(flow) => flow,
-        Err(message) => return login_link_page(StatusCode::GONE, message),
-    };
+        .and_then(|db| take_flow(&db, &flow_state, &deployment.id, &origin, browser.as_deref(), now))
+        .map_err(|message| login_link_page(StatusCode::GONE, message))?;
     if query.error.is_some() {
-        return login_link_page(StatusCode::FORBIDDEN, "Google sign-in was cancelled.");
+        return Err(login_link_page(StatusCode::FORBIDDEN, "Google sign-in was cancelled."));
     }
-    let Some(code) = query.code.filter(|code| !code.is_empty() && code.len() <= 2048) else {
-        return login_link_page(StatusCode::BAD_REQUEST, FAILED);
-    };
-    let client = match client(state, deployment) {
-        Some(client) if deployment.sign_in_methods.contains(&SignInMethod::Google) => client,
-        _ => return login_link_page(StatusCode::NOT_FOUND, NOT_ON),
-    };
+    let code = query.code.filter(|code| !code.is_empty() && code.len() <= 2048).ok_or_else(bad_request)?;
+    let client = enabled_client(state, deployment).ok_or_else(|| login_link_page(StatusCode::NOT_FOUND, NOT_ON))?;
     let google = state.accounts.google.clone();
-    let Ok(redirect_uri) = callback_uri(state, deployment, headers, &origin) else {
-        return login_link_page(StatusCode::BAD_REQUEST, FAILED);
-    };
-    let token = match google.exchange(&client, &code, &flow.verifier, &redirect_uri).await {
-        Ok(token) => token,
-        Err(error_value) => {
-            eprintln!("Google sign-in exchange failed: {error_value}");
-            return login_link_page(StatusCode::BAD_GATEWAY, FAILED);
-        }
-    };
-    let identity = match google.verify(&token, &client.id, &flow.nonce, now).await {
-        Ok(identity) => identity,
-        Err(message) => return login_link_page(StatusCode::FORBIDDEN, message),
-    };
+    let redirect_uri = callback_uri(state, deployment, headers, &origin).map_err(|_| bad_request())?;
+    let token = google.exchange(&client, &code, &flow.verifier, &redirect_uri).await.map_err(|failure| {
+        eprintln!("Google sign-in exchange failed: {failure}");
+        login_link_page(StatusCode::BAD_GATEWAY, FAILED)
+    })?;
+    let identity = google.verify(&token, &client.id, &flow.nonce, now).await
+        .map_err(|message| login_link_page(StatusCode::FORBIDDEN, message))?;
     let email = identity.email.clone();
-    match sign_in(state, deployment, flow.intent, identity).await {
-        Ok(signed) => {
-            let operation = if signed.outcome == IdentityOutcome::Created { usage::Operation::Signup } else { usage::Operation::Login };
-            usage::count(&state.data_root, &deployment.id, operation);
-            let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
-            let session_cookie = crate::app_cookie_name(state, &deployment.id, headers);
-            response.headers_mut().insert(header::SET_COOKIE, accounts::app_session_cookie(&session_cookie, &signed.session));
-            response
-        }
+    let signed = match sign_in(state, deployment, flow.intent, identity).await {
+        Ok(signed) => signed,
         Err(AuthError::AccountPending) => {
             let invited = accounts::invitation_pending(state, deployment, &email).await;
-            login_link_page(StatusCode::FORBIDDEN, &accounts::pending_message(state, invited))
+            return Err(login_link_page(StatusCode::FORBIDDEN, &accounts::pending_message(state, invited)));
         }
         Err(error_value) => {
             let status = match &error_value {
@@ -420,9 +395,15 @@ async fn callback_in(state: &AppState, deployment: &Deployment, headers: &Header
                 AuthError::AccountExists => StatusCode::CONFLICT,
                 _ => StatusCode::FORBIDDEN,
             };
-            login_link_page(status, &error_value.to_string())
+            return Err(login_link_page(status, &error_value.to_string()));
         }
-    }
+    };
+    let operation = if signed.outcome == IdentityOutcome::Created { usage::Operation::Signup } else { usage::Operation::Login };
+    usage::count(&state.data_root, &deployment.id, operation);
+    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    let session_cookie = crate::app_cookie_name(state, &deployment.id, headers);
+    response.headers_mut().insert(header::SET_COOKIE, accounts::app_session_cookie(&session_cookie, &signed.session));
+    Ok(response)
 }
 
 async fn sign_in(
