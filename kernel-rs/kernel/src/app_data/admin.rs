@@ -61,48 +61,33 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
                 None => error(StatusCode::BAD_REQUEST, &failure.to_string()),
             },
         };
-        return match prepared.restore().await {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(failure) => error(StatusCode::BAD_REQUEST, &failure.to_string()),
-        };
+        return database_result(prepared.restore().await, StatusCode::BAD_REQUEST);
     }
     let _locks = lock_admin_database(state, &deployment.id, &deployment.project_id).await;
     let path = database_path(&state, &deployment.id);
     match operation {
-        "inspect" => match inspect_database(&path) {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-        },
-        "browse" => match browse_table(&path, &body) {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-        },
-        "sql" => {
-            match run_admin_sql(&path, body.get("sql").and_then(Value::as_str).unwrap_or("")) {
-                Ok(result) => Json(json!({"result": result})).into_response(),
-                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-            }
-        }
+        "inspect" => database_result(inspect_database(&path), StatusCode::BAD_REQUEST),
+        "browse" => database_result(browse_table(&path, &body), StatusCode::BAD_REQUEST),
+        "sql" => database_result(
+            run_admin_sql(&path, body.get("sql").and_then(Value::as_str).unwrap_or("")),
+            StatusCode::BAD_REQUEST,
+        ),
         "update-cell" => admin_update_cell(&path, &body),
         "insert-row" => admin_insert_row(&path, &body),
         "delete-row" => admin_delete_row(&path, &body),
-        "list-backups" => match list_backups(&state, &deployment.id).await {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
-        "create-backup" => match create_backup_held(
-            &state,
-            &deployment.id,
-            body.get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("Manual backup"),
-        )
-        .await
-        {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
+        "list-backups" => database_result(list_backups(&state, &deployment.id).await, StatusCode::INTERNAL_SERVER_ERROR),
+        "create-backup" => {
+            let label = body.get("label").and_then(Value::as_str).unwrap_or("Manual backup");
+            database_result(create_backup_held(&state, &deployment.id, label).await, StatusCode::INTERNAL_SERVER_ERROR)
+        }
         _ => error(StatusCode::BAD_REQUEST, "Unknown database operation."),
+    }
+}
+
+fn database_result(result: Result<impl serde::Serialize>, failure: StatusCode) -> Response {
+    match result {
+        Ok(result) => Json(json!({"result": result})).into_response(),
+        Err(cause) => error(failure, &cause.to_string()),
     }
 }
 
@@ -301,13 +286,9 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
 }
 
 pub fn admin_update_cell(path: &Path, body: &Value) -> Response {
-    let result = (|| -> Result<()> {
-        let db = crate::app_recovery::open_read_write(path)?;
-        limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
-        let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
+    mutate_row(path, body, |db, table, columns| {
         let column = body.get("columnName").and_then(Value::as_str).unwrap_or("");
-        let names = table_columns(&db, table)?;
-        if !names.iter().any(|c| c["name"].as_str() == Some(column)) {
+        if !columns.iter().any(|c| c["name"].as_str() == Some(column)) {
             anyhow::bail!("Unknown column.");
         }
         let sql = format!(
@@ -323,19 +304,11 @@ pub fn admin_update_cell(path: &Path, body: &Value) -> Response {
             ),
         )?;
         Ok(())
-    })();
-    match result {
-        Ok(()) => Json(json!({"result":{"ok":true}})).into_response(),
-        Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-    }
+    })
 }
 
 pub fn admin_insert_row(path: &Path, body: &Value) -> Response {
-    let result = (|| -> Result<()> {
-        let db = crate::app_recovery::open_read_write(path)?;
-        limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
-        let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
-        let columns = table_columns(&db, table)?;
+    mutate_row(path, body, |db, table, columns| {
         let values = body
             .get("values")
             .and_then(Value::as_object)
@@ -374,29 +347,33 @@ pub fn admin_insert_row(path: &Path, body: &Value) -> Response {
             db.execute(&sql, params_from_iter(params))?;
         }
         Ok(())
-    })();
-    match result {
-        Ok(()) => Json(json!({"result":{"ok":true}})).into_response(),
-        Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-    }
+    })
 }
 
 pub fn admin_delete_row(path: &Path, body: &Value) -> Response {
-    let result = (|| -> Result<()> {
-        let db = crate::app_recovery::open_read_write(path)?;
-        limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
-        let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
-        table_columns(&db, table)?;
+    mutate_row(path, body, |db, table, _| {
         db.execute(
             &format!("DELETE FROM {} WHERE rowid=?1", quote_identifier(table)),
             [value_to_sql(body.get("rowId"))?],
         )?;
         Ok(())
+    })
+}
+
+fn mutate_row(
+    path: &Path,
+    body: &Value,
+    write: impl FnOnce(&Connection, &str, &[Value]) -> Result<()>,
+) -> Response {
+    let result = (|| -> Result<Value> {
+        let db = crate::app_recovery::open_read_write(path)?;
+        limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
+        let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
+        let columns = table_columns(&db, table)?;
+        write(&db, table, &columns)?;
+        Ok(json!({"ok": true}))
     })();
-    match result {
-        Ok(()) => Json(json!({"result":{"ok":true}})).into_response(),
-        Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-    }
+    database_result(result, StatusCode::BAD_REQUEST)
 }
 
 pub fn value_to_sql(value: Option<&Value>) -> Result<SqlValue> {
