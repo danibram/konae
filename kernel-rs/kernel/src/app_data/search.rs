@@ -396,11 +396,8 @@ fn drop_index(db: &Connection, name: &str) -> Result<()> {
 }
 
 pub(crate) fn remove(db: &Connection) -> Result<()> {
-    let mut statement = db.prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type='virtual' AND lower(name) GLOB '__konae_fts_*'")?;
-    let indexes = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
+    let sql = "SELECT name FROM pragma_table_list WHERE schema='main' AND type='virtual' AND lower(name) GLOB '__konae_fts_*'";
+    let indexes = crate::query_rows(db, sql, [], |row| row.get::<_, String>(0))?;
     for name in indexes {
         drop_index(db, &name)?;
     }

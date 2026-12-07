@@ -87,10 +87,8 @@ fn database_result(result: Result<impl serde::Serialize>, failure: StatusCode) -
 
 pub fn inspect_database(path: &Path) -> Result<Vec<Value>> {
     let db = crate::app_recovery::open_read_write(path)?;
-    let mut statement = db.prepare(&format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names()))?;
-    let names = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sql = format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names());
+    let names = crate::query_rows(&db, &sql, [], |row| row.get::<_, String>(0))?;
     names.into_iter().map(|name| {
         let columns = table_columns(&db, &name)?;
         let count_sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(&name));
@@ -105,13 +103,11 @@ pub fn table_columns(db: &Connection, table: &str) -> Result<Vec<Value>> {
         anyhow::bail!("Table not found: {table}");
     }
     let sql = format!("PRAGMA table_info({})", quote_identifier(table));
-    let mut statement = db.prepare(&sql)?;
-    let rows = statement.query_map([], |row| Ok(json!({
+    Ok(crate::query_rows(db, &sql, [], |row| Ok(json!({
         "name": row.get::<_, String>(1)?, "type": row.get::<_, String>(2)?,
         "notNull": row.get::<_, i64>(3)? != 0, "defaultValue": row.get::<_, Option<String>>(4)?,
         "primaryKey": row.get::<_, i64>(5)? != 0,
-    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    })))?)
 }
 
 pub fn table_exists(db: &Connection, table: &str) -> Result<bool> {

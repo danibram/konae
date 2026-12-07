@@ -592,25 +592,20 @@ fn set_suspended(auth: &AuthService, user_id: &str, suspend: bool, root: &std::p
 }
 
 fn list_users(db: &Connection, state: Option<&str>, cursor: Option<&str>, limit: usize) -> Result<Value, AuthError> {
-    let mut query = db
-        .prepare(
-            "SELECT id, email, state, verified_at, created_at FROM app_users
+    let sql = "SELECT id, email, state, verified_at, created_at FROM app_users
              WHERE (?1 IS NULL OR state = ?1) AND (?2 IS NULL OR email > ?2)
-             ORDER BY email LIMIT ?3",
-        )?;
-    let mut users = query
-        .query_map(params![state, cursor, limit as i64 + 1], |row| {
-            let verified_at: Option<i64> = row.get(3)?;
-            Ok(json!({
-                "userId": row.get::<_, String>(0)?,
-                "email": row.get::<_, String>(1)?,
-                "state": row.get::<_, String>(2)?,
-                "verified": verified_at.is_some(),
-                "verifiedAt": verified_at,
-                "createdAt": row.get::<_, i64>(4)?,
-            }))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+             ORDER BY email LIMIT ?3";
+    let mut users = crate::query_rows(db, sql, params![state, cursor, limit as i64 + 1], |row| {
+        let verified_at: Option<i64> = row.get(3)?;
+        Ok(json!({
+            "userId": row.get::<_, String>(0)?,
+            "email": row.get::<_, String>(1)?,
+            "state": row.get::<_, String>(2)?,
+            "verified": verified_at.is_some(),
+            "verifiedAt": verified_at,
+            "createdAt": row.get::<_, i64>(4)?,
+        }))
+    })?;
     let next = (users.len() > limit).then(|| {
         users.truncate(limit);
         users.last().map(|user| user["email"].clone())
@@ -624,49 +619,44 @@ fn list_invitations(db: &Connection, cursor: Option<&str>, limit: usize) -> Resu
         .and_then(|(at, id)| at.parse::<i64>().ok().map(|at| (at, id.to_owned())))
         .unwrap_or((i64::MAX, String::new()));
     let now = auth::now_seconds();
-    let mut query = db
-        .prepare(
-            "SELECT i.id, i.email, i.state, i.inviter, i.created_at, i.expires_at, i.accepted_at, i.revoked_at,
+    let sql = "SELECT i.id, i.email, i.state, i.inviter, i.created_at, i.expires_at, i.accepted_at, i.revoked_at,
                     i.delivery, i.sends, c.token_hash IS NOT NULL, c.expires_at, u.state = 'active'
              FROM app_invitations i
              LEFT JOIN account_challenges c ON c.token_hash = i.token_hash AND c.consumed_at IS NULL
              LEFT JOIN app_users u ON u.email = i.email
              WHERE i.created_at < ?1 OR (i.created_at = ?1 AND i.id < ?2) OR ?2 = ''
-             ORDER BY i.created_at DESC, i.id DESC LIMIT ?3",
-        )?;
-    let mut rows = query
-        .query_map(params![before_at, before_id, limit as i64 + 1], |row| {
-            let state: String = row.get(2)?;
-            let expires_at: i64 = row.get(5)?;
-            let live: bool = row.get(10)?;
-            let challenge_expires: Option<i64> = row.get(11)?;
-            let member: Option<bool> = row.get(12)?;
-            let status = match state.as_str() {
-                "pending" if member == Some(true) => "already-member",
-                "pending" if !live => "needs-resend",
-                "pending" if challenge_expires.unwrap_or(expires_at) <= now => "expired",
-                other => other,
-            }
-            .to_owned();
-            let created_at: i64 = row.get(4)?;
-            let id: String = row.get(0)?;
-            Ok((
-                format!("{created_at}:{id}"),
-                json!({
-                    "invitationId": id,
-                    "email": row.get::<_, String>(1)?,
-                    "status": status,
-                    "invitedBy": row.get::<_, String>(3)?,
-                    "createdAt": created_at,
-                    "expiresAt": expires_at,
-                    "acceptedAt": row.get::<_, Option<i64>>(6)?,
-                    "revokedAt": row.get::<_, Option<i64>>(7)?,
-                    "delivery": row.get::<_, String>(8)?,
-                    "sends": row.get::<_, i64>(9)?,
-                }),
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+             ORDER BY i.created_at DESC, i.id DESC LIMIT ?3";
+    let mut rows = crate::query_rows(db, sql, params![before_at, before_id, limit as i64 + 1], |row| {
+        let state: String = row.get(2)?;
+        let expires_at: i64 = row.get(5)?;
+        let live: bool = row.get(10)?;
+        let challenge_expires: Option<i64> = row.get(11)?;
+        let member: Option<bool> = row.get(12)?;
+        let status = match state.as_str() {
+            "pending" if member == Some(true) => "already-member",
+            "pending" if !live => "needs-resend",
+            "pending" if challenge_expires.unwrap_or(expires_at) <= now => "expired",
+            other => other,
+        }
+        .to_owned();
+        let created_at: i64 = row.get(4)?;
+        let id: String = row.get(0)?;
+        Ok((
+            format!("{created_at}:{id}"),
+            json!({
+                "invitationId": id,
+                "email": row.get::<_, String>(1)?,
+                "status": status,
+                "invitedBy": row.get::<_, String>(3)?,
+                "createdAt": created_at,
+                "expiresAt": expires_at,
+                "acceptedAt": row.get::<_, Option<i64>>(6)?,
+                "revokedAt": row.get::<_, Option<i64>>(7)?,
+                "delivery": row.get::<_, String>(8)?,
+                "sends": row.get::<_, i64>(9)?,
+            }),
+        ))
+    })?;
     let next = (rows.len() > limit).then(|| {
         rows.truncate(limit);
         rows.last().map(|(cursor, _)| cursor.clone())

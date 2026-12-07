@@ -33,13 +33,8 @@ pub fn blob_references(database: &std::path::Path) -> anyhow::Result<Vec<(String
     if !exists {
         return Ok(Vec::new());
     }
-    let mut statement =
-        connection.prepare("SELECT id,size FROM __konae_intake_versions ORDER BY id")?;
-    let rows = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?))
-    })?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+    Ok(crate::query_rows(&connection, "SELECT id,size FROM __konae_intake_versions ORDER BY id",
+        [], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 
 pub(crate) use worker::spawn_worker;
