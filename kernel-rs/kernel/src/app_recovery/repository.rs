@@ -13,6 +13,7 @@ use tokio::io::AsyncWriteExt;
 
 use crate::{
     Installed, ReleasedSettings, Settings, copies, file_store::FileStore, layout, modules,
+    temporary::TemporaryDirectory,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,21 +24,9 @@ pub struct RestoredBlob {
     pub sha256: String,
 }
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(root: &Path) -> Result<Self> {
-        fs::create_dir_all(root)?;
-        let path = root.join(format!(".app-cut-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
+fn app_cut_scratch(root: &Path) -> Result<TemporaryDirectory> {
+    fs::create_dir_all(root)?;
+    Ok(TemporaryDirectory::create(root, ".app-cut-")?)
 }
 
 #[derive(Default)]
@@ -97,7 +86,7 @@ pub(crate) async fn prepare_with_blob_change(
         file_refs.push(blob);
     }
 
-    let scratch = Scratch::new(root)?;
+    let scratch = app_cut_scratch(root)?;
     let captured_app = layout::folder(&scratch.0, app_id);
     copy_app_tree(&app_folder, &captured_app)?;
     snapshot_app_databases(
@@ -990,7 +979,7 @@ fn references_for_database(
     let parent = database
         .parent()
         .context("Replayed database has no parent directory.")?;
-    let scratch = Scratch::new(parent)?;
+    let scratch = app_cut_scratch(parent)?;
     let data = scratch.0.join("data");
     fs::create_dir_all(&data)?;
     fs::hard_link(database, data.join("database.sqlite"))
@@ -1028,7 +1017,7 @@ mod tests {
 
     #[test]
     fn validates_and_installs_a_synthetic_restored_cut() -> Result<()> {
-        let scratch = Scratch::new(&std::env::temp_dir())?;
+        let scratch = app_cut_scratch(&std::env::temp_dir())?;
         let root = &scratch.0;
         let app_id = "synthetic_recovery";
         let app_folder = layout::folder(root, app_id);
@@ -1178,7 +1167,7 @@ mod tests {
 
     #[test]
     fn identity_snapshot_clears_login_state_and_preserves_app_authority() -> Result<()> {
-        let scratch = Scratch::new(&std::env::temp_dir())?;
+        let scratch = app_cut_scratch(&std::env::temp_dir())?;
         let identity = scratch.0.join("identity.sqlite");
         let db = Connection::open(&identity)?;
         db.execute_batch(

@@ -12,6 +12,7 @@ use serde_json::json;
 
 use super::database;
 use crate::{
+    temporary::TemporaryDirectory,
     AppState,
     app_recovery::{
         AppRecovery, StorageConfig,
@@ -418,9 +419,8 @@ async fn apply(
     stop_after: Option<InterruptAfter>,
 ) -> Result<()> {
     let pending = &confirmed.0;
-    let scratch = root.join(format!(".historical-work-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&scratch)?;
-    let _cleanup = Scratch(scratch.clone());
+    let temporary = TemporaryDirectory::create(root, ".historical-work-")?;
+    let scratch = &temporary.0;
     let staged = scratch.join("target");
     let package = config
         .repository("installation")?
@@ -552,13 +552,6 @@ fn test_stop_after() -> Option<InterruptAfter> {
     None
 }
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -653,7 +646,7 @@ mod tests {
         };
         let root = std::env::temp_dir().join(format!("historical-s3-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Scratch(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let historical = root.join("historical");
         seed_historical_app(&historical).await?;
         let historical_clients = br#"{"version":1,"clients":[]}"#;
@@ -871,7 +864,7 @@ mod tests {
     fn normalization_keeps_committed_wal_rows_in_the_image() -> Result<()> {
         let root = std::env::temp_dir().join(format!("historical-image-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Scratch(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let path = root.join("fixture.sqlite");
         let db = Connection::open(&path)?;
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('historical');")?;

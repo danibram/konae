@@ -10,6 +10,7 @@ use konae_backup::{
 use rusqlite::{OpenFlags, params};
 use serde::{Deserialize, Serialize};
 use std::{fs, sync::Arc};
+use crate::temporary::TemporaryDirectory;
 
 #[path = "import_durable/backups.rs"]
 mod backups;
@@ -303,7 +304,7 @@ async fn replace_configured(
         .join("transfers")
         .join(format!(".durable-import-{}", Uuid::new_v4()));
     fs::create_dir_all(&stage)?;
-    let _cleanup = Cleanup(stage.clone());
+    let _cleanup = TemporaryDirectory(stage.clone());
     let workspace = stage;
     let stage = workspace.join("package");
     let build = workspace.join("build");
@@ -431,7 +432,7 @@ async fn apply(
         .join("transfers")
         .join(format!(".resume-import-{}", Uuid::new_v4()));
     fs::create_dir_all(&stage)?;
-    let _cleanup = Cleanup(stage.clone());
+    let _cleanup = TemporaryDirectory(stage.clone());
     let result = async {
         let root = stage.join("package");
         let package = config
@@ -616,7 +617,7 @@ async fn materialize_saved_backup(
     }
     fs::create_dir_all(&directory)?;
     let staging = directory.join(format!(".backup-{}", uuid::Uuid::new_v4()));
-    let _cleanup = Cleanup(staging.clone());
+    let _cleanup = TemporaryDirectory(staging.clone());
     let payload = staging.join(&record.id);
     repository
         .materialize_prepared(&serde_json::from_str(package)?, &payload)
@@ -647,13 +648,6 @@ async fn materialize_saved_backup(
         return Err(error.into());
     }
     Ok(())
-}
-
-struct Cleanup(PathBuf);
-impl Drop for Cleanup {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 #[cfg(test)]
@@ -735,7 +729,7 @@ mod tests {
         };
         let root = std::env::temp_dir().join(format!("konae-import-recovery-{}", Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Cleanup(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let original = root.join("original");
         fs::create_dir(&original)?;
         let id = "app_import_recovery";
