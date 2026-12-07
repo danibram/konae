@@ -11,6 +11,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
+use crate::saturating_now_ms as now_ms;
+
 const MEMBER_TTL_MS: i64 = 10 * 60 * 1000;
 const RESERVATION_TTL_MS: i64 = 60 * 60 * 1000;
 
@@ -53,14 +55,6 @@ pub(super) struct Issued {
     pub credential: Credential,
     pub password: String,
     pub upload_id: Option<String>,
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64
 }
 
 fn database(root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedConnection> {

@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     path::Path,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -18,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::oauth_protocol::{self, valid_redirect, valid_verifier};
-use crate::{AppState, Deployment, auth::AuthUser, deployment_for, error, modules, own_page::escape};
+use crate::{AppState, Deployment, auth::{AuthUser, now_seconds as now}, deployment_for, error, modules, own_page::escape};
 
 const STORE: &str = crate::installation::database::FILE;
 const CLIENTS: &str = "mcp-app-clients.json";
@@ -154,13 +153,6 @@ async fn locked_deployment(
     let guard = crate::named_lock(state, &format!("publish:{}", observed.id), false).await;
     let current = crate::deployment_by_id(state, &observed.id).await?;
     Some((current, guard))
-}
-
-fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
 }
 
 fn random(prefix: &str) -> anyhow::Result<String> {

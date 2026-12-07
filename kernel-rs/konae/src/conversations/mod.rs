@@ -1,5 +1,5 @@
 use super::*;
-use kernel::query_rows;
+use kernel::{query_rows, saturating_now_ms as now_ms};
 use axum::{
     body::to_bytes,
     extract::{FromRequestParts, Path as AxumPath, Query, Request, State},
@@ -1583,14 +1583,6 @@ pub(super) fn delete_project_tx(
     )?;
     tx.execute("DELETE FROM conversation_blobs WHERE NOT EXISTS(SELECT 1 FROM conversation_blob_refs r WHERE r.digest=conversation_blobs.digest)",[])?;
     Ok(())
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(i64::MAX as u128) as i64
 }
 
 #[cfg(test)]

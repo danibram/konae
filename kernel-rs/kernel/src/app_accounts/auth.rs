@@ -2,7 +2,6 @@ use std::{
     error::Error,
     fmt,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use ring::{
@@ -1082,10 +1081,7 @@ pub fn hash_token(token: &str) -> String {
 }
 
 pub fn now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
+    crate::duration_since_unix_epoch().as_secs() as i64
 }
 
 #[cfg(test)]
