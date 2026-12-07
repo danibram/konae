@@ -587,10 +587,7 @@ pub(super) async fn accept(
         });
     }
 
-    let refs = crate::modules::blob_references(&state.data_root, &deployment.id)?;
-    let used = refs.iter().fold(0u64, |total, reference| {
-        total.saturating_add(reference.size)
-    });
+    let used = crate::modules::blob_bytes(&state.data_root, &deployment.id)?;
     ensure!(
         used.saturating_add(size) <= state.files.limits.quota_bytes,
         "File intake exceeds the app's {} byte file quota.",
