@@ -1,4 +1,4 @@
-import { platformMcp } from "../mcp/client";
+import { platformMcp, type McpClient } from "../mcp/client";
 import { hintOf, type RefusalCode } from "../kernel/refusal";
 import { usageRange, type UsageSummary } from "./usage";
 
@@ -220,21 +220,26 @@ export const actorWords: Record<Actor, string> = {
 
 export type Read = { sources: Sources; days: number };
 
-export async function readWhatHappened(deploymentId: string, days: number, signal?: AbortSignal): Promise<Read> {
+export async function readDeploymentActivity(
+  client: Pick<McpClient, "call">,
+  deploymentId: string,
+  range: { from: string; to: string },
+  ...signal: [signal?: AbortSignal]
+): Promise<Sources> {
   const [summary, calls, notices, signals] = await Promise.all([
-    platformMcp.call<UsageSummary>("usage_summary", { projectId: deploymentId, ...usageRange(days) }, signal),
-    platformMcp.call<{ calls: Call[] }>("calls_read", { projectId: deploymentId }, signal),
-    platformMcp.call<{ notices: Notice[] }>("notices_read", { projectId: deploymentId }, signal),
-    platformMcp.call<{ signals: Signal[] }>("signals_read", { projectId: deploymentId }, signal),
+    client.call<UsageSummary>("usage_summary", { projectId: deploymentId, ...range }, ...signal),
+    client.call<{ calls: Call[] }>("calls_read", { projectId: deploymentId }, ...signal),
+    client.call<{ notices: Notice[] }>("notices_read", { projectId: deploymentId }, ...signal),
+    client.call<{ signals: Signal[] }>("signals_read", { projectId: deploymentId }, ...signal),
   ]);
+  return { summary, calls: calls.calls, notices: notices.notices, signals: signals.signals };
+}
+
+export async function readWhatHappened(deploymentId: string, days: number, signal?: AbortSignal): Promise<Read> {
+  const sources = await readDeploymentActivity(platformMcp, deploymentId, usageRange(days), signal);
   const from = Date.parse(`${usageRange(days).from}T00:00:00Z`);
-  return {
-    days,
-    sources: {
-      summary,
-      calls: calls.calls.filter((call) => call.createdAt >= from),
-      notices: notices.notices.filter((notice) => notice.createdAt >= from),
-      signals: signals.signals.filter((item) => item.at >= from),
-    },
-  };
+  sources.calls = sources.calls.filter((call) => call.createdAt >= from);
+  sources.notices = sources.notices.filter((notice) => notice.createdAt >= from);
+  sources.signals = sources.signals.filter((item) => item.at >= from);
+  return { days, sources };
 }
