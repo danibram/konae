@@ -1261,12 +1261,7 @@ pub async fn run_once(state: &AppState) -> Result<usize> {
     for job in claimed {
         let state = state.clone();
         tasks.spawn(async move {
-            let result = async {
-                let pending = crate::copies::Pending::begin(&state.data_root, &format!("{}/{} job {}", job.deployment, job.action, job.id), "delivering a call and committing its continuation")?;
-                crate::usage::confirmed_signals(process(&state, job)).await??;
-                pending.finish()
-            }.await;
-            if let Err(error_value) = result {
+            if let Err(error_value) = process_live(&state, job).await {
                 eprintln!("Call worker pass failed: {error_value}");
             }
         });
@@ -1349,7 +1344,7 @@ pub fn spawn_worker(state: AppState) {
         }
         serve_serial_work(&state, resource, TimerOnWake::Cancel, async |state, app| {
             if state.app_recovery.allow_store_change(app, "deliver app calls").is_err()
-                || !state.deployments.read().await.values().any(|deployment| deployment.id == app)
+                || !crate::deployments::deployment_exists(state, app).await
             {
                 return NextTurn::Disabled;
             }
@@ -1409,27 +1404,28 @@ async fn run_app_once(state: &AppState, app_id: &str) -> Result<usize> {
         || crate::maintenance::pause(&state.data_root, app_id).is_some() {
         return Ok(0);
     }
-    if state.execution_mode.is_test() {
-        let root = state.data_root.clone();
-        let id = app_id.to_owned();
-        let job = tokio::task::spawn_blocking(move || claim_recovery(&root, &id, ExecutionMode::Test)).await??;
-        drop(claim_lock);
-        if let Some(job) = job {
-            process(state, job).await?;
-        }
-        let root = state.data_root.clone();
-        let app = deployment.clone();
-        return tokio::task::spawn_blocking(move || capture_test_requests(&root, &app)).await?;
-    }
     let root = state.data_root.clone();
     let id = app_id.to_owned();
-    let job = tokio::task::spawn_blocking(move || claim_live_work(&root, &id)).await??;
+    let test = state.execution_mode.is_test();
+    let job = tokio::task::spawn_blocking(move || {
+        if test { claim_recovery(&root, &id, ExecutionMode::Test) } else { claim_live_work(&root, &id) }
+    }).await??;
     drop(claim_lock);
+    if test {
+        if let Some(job) = job { process(state, job).await?; }
+        let root = state.data_root.clone();
+        return tokio::task::spawn_blocking(move || capture_test_requests(&root, &deployment)).await?;
+    }
     let Some(job) = job else { return Ok(0) };
-    let pending = crate::copies::Pending::begin(&state.data_root, &format!("{app_id}/{} job {}", job.action, job.id), "delivering a call and committing its continuation")?;
-    crate::usage::confirmed_signals(process(state, job)).await??;
-    pending.finish()?;
+    process_live(state, job).await?;
     Ok(1)
+}
+
+async fn process_live(state: &AppState, job: Claimed) -> Result<()> {
+    let subject = format!("{}/{} job {}", job.deployment, job.action, job.id);
+    let pending = crate::copies::Pending::begin(&state.data_root, &subject, "delivering a call and committing its continuation")?;
+    crate::usage::confirmed_signals(process(state, job)).await??;
+    pending.finish()
 }
 
 fn resolve_sent(sent: &BodyValue, input: &Value) -> Option<Value> {

@@ -164,7 +164,7 @@ pub fn app_url(state: &AppState, deployment: &Deployment) -> String {
 async fn ensure_free(state: &AppState, id: &str, hostname: &str) -> Result<()> {
     let holder = RECORDS.with_index(state, |index| index.get(hostname).filter(|(holder, verified)| *verified && holder != id).map(|(holder, _)| holder.clone()));
     if let Some(holder) = holder {
-        if state.deployments.read().await.values().any(|d| d.id == holder) {
+        if crate::deployments::deployment_exists(state, &holder).await {
             bail!("{hostname} already serves another Deployment on this installation. Clear it there with domain_clear first.");
         }
     }
