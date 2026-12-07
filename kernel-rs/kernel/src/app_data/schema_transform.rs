@@ -216,20 +216,11 @@ fn validate_statement(statement: &str) -> Result<(), &'static str> {
 }
 
 pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
-    let mut statement = connection.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'")
-        .map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?;
-    let mut objects = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })
-        .map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?;
+    let sql = "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
+    let mut objects = crate::query_rows(connection, sql, [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+    }).map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?;
     objects.retain(|(_, name, table, _)| !is_internal_name(name) && !is_internal_name(table));
     objects.sort_by(|a, b| {
         (
@@ -356,31 +347,20 @@ pub fn load_history(connection: &Connection) -> Result<HistoryState, Refusal> {
                 "The schema transformation state is unreadable: {error}"
             ))
         })?;
-    let mut statement = connection.prepare(&format!("SELECT id, predecessor, definition_sha256, before_fingerprint, after_fingerprint, affected_rows, baseline_skipped FROM {HISTORY_TABLE} ORDER BY ordinal"))
-        .map_err(|error| history_error(format!("The schema transformation history is unreadable: {error}")))?;
-    let entries = statement
-        .query_map([], |row| {
-            Ok(HistoryEntry {
-                id: row.get(0)?,
-                predecessor: row.get(1)?,
-                definition_sha256: row.get(2)?,
-                before: row.get(3)?,
-                after: row.get(4)?,
-                affected_rows: row.get(5)?,
-                baseline_skipped: row.get::<_, i64>(6)? != 0,
-            })
+    let sql = format!("SELECT id, predecessor, definition_sha256, before_fingerprint, after_fingerprint, affected_rows, baseline_skipped FROM {HISTORY_TABLE} ORDER BY ordinal");
+    let entries = crate::query_rows(connection, &sql, [], |row| {
+        Ok(HistoryEntry {
+            id: row.get(0)?,
+            predecessor: row.get(1)?,
+            definition_sha256: row.get(2)?,
+            before: row.get(3)?,
+            after: row.get(4)?,
+            affected_rows: row.get(5)?,
+            baseline_skipped: row.get::<_, i64>(6)? != 0,
         })
-        .map_err(|error| {
-            history_error(format!(
-                "The schema transformation history is unreadable: {error}"
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| {
-            history_error(format!(
-                "The schema transformation history is unreadable: {error}"
-            ))
-        })?;
+    }).map_err(|error| {
+        history_error(format!("The schema transformation history is unreadable: {error}"))
+    })?;
     if state.0 != FORMAT_VERSION as i64 {
         return Err(refuse(
             HISTORY_VERSION,

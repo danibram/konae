@@ -179,10 +179,8 @@ pub(crate) fn retire_without_cut(
         return Ok(());
     }
     let tx = db.transaction()?;
-    let apps = tx
-        .prepare("SELECT app_id FROM installation_app_publications")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let apps = crate::query_rows(&tx, "SELECT app_id FROM installation_app_publications",
+        [], |row| row.get::<_, String>(0))?;
     for app in apps {
         ensure!(
             !recovered.contains(&app),

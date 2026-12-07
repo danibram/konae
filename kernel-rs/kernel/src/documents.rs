@@ -265,12 +265,10 @@ pub fn blob_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
     if !table_exists(&db)? {
         return Ok(Vec::new());
     }
-    let mut stmt = db.prepare("SELECT pdf_blob,pdf_size FROM __konae_documents WHERE state='ready' AND pdf_blob IS NOT NULL ORDER BY pdf_blob")?;
-    Ok(stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?)
+    let sql = "SELECT pdf_blob,pdf_size FROM __konae_documents WHERE state='ready' AND pdf_blob IS NOT NULL ORDER BY pdf_blob";
+    Ok(crate::query_rows(&db, sql, [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+    })?)
 }
 
 #[derive(Deserialize)]

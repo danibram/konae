@@ -1,4 +1,5 @@
 use super::*;
+use kernel::query_rows;
 use axum::{
     body::to_bytes,
     extract::{FromRequestParts, Path as AxumPath, Query, Request, State},
@@ -325,15 +326,6 @@ fn decode_stored_json(payload: String, column: usize) -> rusqlite::Result<Box<Ra
     RawValue::from_string(payload).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(error))
     })
-}
-
-fn query_rows<T>(
-    db: &Connection,
-    sql: &str,
-    params: impl rusqlite::Params,
-    map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-) -> rusqlite::Result<Vec<T>> {
-    db.prepare(sql)?.query_map(params, map)?.collect()
 }
 
 fn conversation_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
@@ -1121,10 +1113,13 @@ async fn records(
     } else {
         "SELECT r.seq,r.ordinal,r.record_id,r.record_type,r.format_version,r.payload FROM conversation_records r JOIN conversations c ON c.id=r.conversation WHERE r.conversation=?1 AND c.owner=?2 AND c.project=?3 AND c.project_epoch=(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3) AND c.deleted=0 AND r.record_type='entry' AND COALESCE(json_extract(r.payload,'$.value.kind'),'') NOT IN ('pi.tool','pi.generation','pi.document.change','pi.system','pi.live','pi.inbox','pi.usage','pi.provider') AND (r.seq<?4 OR (r.seq=?4 AND r.ordinal<COALESCE(?5,9223372036854775807))) ORDER BY r.seq DESC,r.ordinal DESC LIMIT ?6"
     };
-    let rows=match db.prepare(sql){Ok(mut q)=>match q.query_map(params![conversation,owner,project,before,page.before_ordinal,limit as i64],|r|{
+    let rows = match query_rows(&db, sql, params![conversation, owner, project, before, page.before_ordinal, limit as i64], |r| {
         let record_id:Option<i64>=r.get(2)?;let record_type:String=r.get(3)?;let payload:String=r.get(5)?;
         Ok(if ids_only { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)?}) } else { json!({"sequence":r.get::<_,i64>(0)? ,"ordinal":r.get::<_,i64>(1)? ,"id":record_id,"type":record_type,"formatVersion":r.get::<_,i64>(4)? ,"summary":timeline_summary(&payload)}) })
-    }){Ok(v)=>match v.collect::<rusqlite::Result<Vec<_>>>(){Ok(v)=>v,Err(e)=>return internal(e)},Err(e)=>return internal(e)},Err(e)=>return internal(e)};
+    }) {
+        Ok(rows) => rows,
+        Err(error) => return internal(error),
+    };
     let next = if rows.len() == limit {
         rows.last()
             .map(|r| json!({"before":r["sequence"],"beforeOrdinal":r["ordinal"]}))
