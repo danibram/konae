@@ -63,11 +63,10 @@ fn database(root: &Path, app_id: &str) -> Result<crate::app_recovery::ProtectedC
     let path = crate::layout::secrets(root, app_id);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let file = std::fs::OpenOptions::new()
+        use std::os::unix::fs::PermissionsExt;
+        let file = crate::private_file_options()
             .append(true)
             .create(!crate::app_recovery::protects_path(&path))
-            .mode(0o600)
             .open(&path)?;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }

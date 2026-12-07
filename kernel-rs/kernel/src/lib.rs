@@ -56,7 +56,7 @@ pub mod schedule;
 pub mod server;
 pub mod size;
 mod temporary;
-pub use temporary::private_dir_builder;
+pub use temporary::{private_dir_builder, private_file_options};
 #[cfg(test)]
 pub mod sqlite_bench;
 pub mod usage;

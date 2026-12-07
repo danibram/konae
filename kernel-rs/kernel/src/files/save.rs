@@ -12,7 +12,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     future::Future,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
 };
 use tokio::io::AsyncWriteExt;
@@ -61,10 +60,9 @@ async fn stage_upload(root: &Path) -> Result<(TemporaryFile, tokio::fs::File), S
         .map_err(unavailable)?;
     let path = directory.join(format!(".function-upload-{}", Uuid::new_v4()));
     tokio::task::spawn_blocking(move || {
-        let file = std::fs::OpenOptions::new()
+        let file = crate::private_file_options()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&path)?;
         Ok::<_, std::io::Error>((TemporaryFile(path), tokio::fs::File::from_std(file)))
     })

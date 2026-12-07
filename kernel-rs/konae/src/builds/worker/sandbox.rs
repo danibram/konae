@@ -107,11 +107,10 @@ fn private_dir(path: &Path) -> Result<()> {
 }
 
 pub(super) fn lock(root: &Path) -> Result<File> {
-    let file = OpenOptions::new()
+    let file = kernel::private_file_options()
         .create(true)
         .write(true)
         .truncate(false)
-        .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(root.join("builds/worker.lock"))?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
