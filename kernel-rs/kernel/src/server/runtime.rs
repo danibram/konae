@@ -157,16 +157,10 @@ async fn runtime_caller(state: &AppState, headers: &HeaderMap, peer: Option<std:
     Ok(RuntimeCaller { deployment, principal, tools, app_tools, credential, _release_guard: release_guard })
 }
 
-async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<String>, request: Request) -> Response {
+async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<String>, request: Request) -> Result<Response, Response> {
     let headers = request.headers().clone();
-    let caller = match runtime_caller(&state, &headers, crate::request_peer(&request)).await {
-        Ok(caller) => caller,
-        Err(response) => return response,
-    };
-    let actor = match caller.credential.upload_actor() {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    let caller = runtime_caller(&state, &headers, crate::request_peer(&request)).await?;
+    let actor = caller.credential.upload_actor()?;
     let direct = crate::transfers::transfer(&state, &caller.principal, &json!({"transferId":id}))
         .is_ok_and(|transfer| transfer["directUpload"] == true)
         || crate::transfers::store(&state).ok().is_some_and(|database| {
@@ -176,19 +170,14 @@ async fn put_transfer(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
                 |row| row.get::<_, bool>(0),
             ).unwrap_or(false)
         });
-    let response = if direct {
-        let result = receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id, &headers, request.into_body()).await;
-        match result {
-            Ok(value) => Json(json!({"result": value})).into_response(),
-            Err(response) => response,
-        }
+    let body = request.into_body();
+    let result = if direct {
+        receive_direct_upload(&state, &caller.deployment, actor, &caller.principal, &id, &headers, body).await
     } else {
-        match crate::transfers::receive_body(&state, &caller.principal, &id, request.into_body()).await {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-        }
+        crate::transfers::receive_body(&state, &caller.principal, &id, body).await
+            .map_err(|failure| error(StatusCode::BAD_REQUEST, &failure.to_string()))
     };
-    crate::security::no_store(response)
+    Ok(crate::security::no_store(result.map(|value| Json(json!({"result": value}))).into_response()))
 }
 
 async fn receive_direct_upload(
