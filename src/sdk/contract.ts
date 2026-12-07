@@ -195,6 +195,15 @@ export const routeErrors: SdkError[] = [
   { message: "rate-limited", when: "a caller exceeds the action limits of the runtime endpoint, or its address sent 10 unknown or revoked API keys to the Deployment in a minute (429, with Retry-After)", source: "kernel", status: 429, preview: null },
 ];
 
+type OptionalCallFields = "tools" | "args" | "errors" | "limits";
+
+function sdkCall(
+  { name, signature, summary, signedOut, returns, examples, preview, tools = [], args = [], errors = [], limits = [] }:
+    Omit<SdkCall, OptionalCallFields> & Partial<Pick<SdkCall, OptionalCallFields>>,
+): SdkCall {
+  return { name, signature, summary, signedOut, tools, args, returns, errors, limits, examples, ...(preview === undefined ? {} : { preview }) };
+}
+
 function moduleDefaults() {
   return {
     switch: true,
@@ -238,39 +247,30 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         "The owner may add Continue with Google to the sign-in page in the Users view, once the app's own Google client ID and secret are set as signing secrets. A Google sign-in reaches the app account that holds the same email, with the same actor.id as the password, and the Signup Policy decides whether an email without an account gets one. Google proves only Gmail addresses and addresses of a Google Workspace domain; any other address signs in with email and password. Password sign-in stays on.",
       ],
       calls: [
-        {
+        sdkCall({
           name: "session",
           signature: "miniapp.auth.session()",
           summary: "Read the signed-in Runtime Actor, or the anonymous state so the app can show a sign-in button.",
           signedOut: true,
           tools: ["auth_session"],
-          args: [],
           returns: "{ userId, name, role }. Signed in, name is the account email and role is \"member\". Signed out, { userId: \"anonymous\", name: \"Anonymous\", role: \"anonymous\" }",
-          errors: [],
-          limits: [],
           examples: [{ code: "const session = await miniapp.auth.session();", comment: "{ userId, name, role }; role is \"anonymous\" when signed out" }],
           preview: "Returns Alice or Bob, the preview's test accounts, with role \"member\", or the anonymous state.",
-        },
-        {
+        }),
+        sdkCall({
           name: "signIn",
           signature: "miniapp.auth.signIn()",
           summary: "Send the visitor to the Deployment's login page at /_konae/login, under the page's base path.",
           signedOut: true,
-          tools: [],
-          args: [],
           returns: "nothing; the page navigates away",
-          errors: [],
-          limits: [],
           examples: [{ code: "await miniapp.auth.signIn();", comment: "published login page, preview selects Alice" }],
           preview: "Signs in as Alice without leaving the page and returns her session.",
-        },
-        {
+        }),
+        sdkCall({
           name: "signInWithGoogle",
           signature: "miniapp.auth.signInWithGoogle()",
           summary: "Send the visitor to Google through /_konae/auth/google/start. It is a navigation, so connect-src does not apply; Google returns the person to the app signed in, or to a page that says why not.",
           signedOut: true,
-          tools: [],
-          args: [],
           returns: "nothing; the page navigates away",
           errors: [
             { message: "Google sign-in is not turned on for this app.", when: "the owner has not turned Google on, or the app's Google client is not set on this installation; the start page says so", source: "kernel", preview: ["The editor preview has no Google sign-in."] },
@@ -280,22 +280,20 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           limits: ["Shares the sign-in rate limit of the Deployment."],
           examples: [{ code: "miniapp.auth.signInWithGoogle();", comment: "Continue with Google" }],
           preview: "Refuses with \"The editor preview has no Google sign-in.\" Try it on a published Deployment.",
-        },
-        {
+        }),
+        sdkCall({
           name: "signOut",
           signature: "miniapp.auth.signOut()",
           summary: "Revoke this app session and clear its cookie.",
           signedOut: false,
           tools: ["auth_logout"],
-          args: [],
           returns: "{ ok: true }",
           errors: [
             { message: "authentication-required", when: "no one is signed in", source: "kernel", preview: null },
           ],
-          limits: [],
           examples: [{ code: "await miniapp.auth.signOut();", comment: "revoke this app session" }],
           preview: "Switches to the signed-out state and returns the anonymous session.",
-        },
+        }),
       ],
     },
     {
@@ -489,7 +487,7 @@ export const sdkContract = /* @__PURE__ */ (() => ({
         "A visitor without a session on a private Deployment is asked to sign in before any file is looked up: 401 authentication-required. On a public Deployment, a file the visitor may not read answers 404 File not found, the same as a missing one. A signed-in user who may not read a file also gets 404.",
       ],
       calls: [
-        {
+        sdkCall({
           name: "list",
           signature: "miniapp.files.list(options?)",
           summary: "List metadata and same-origin URLs for files the current actor may read.",
@@ -498,10 +496,9 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           args: [{ name: "options.folder", type: "string", required: false, description: "Filter to one logical folder. Use an empty string for ungrouped files. Omit to list all visible files" }],
           returns: `an array of ${fileShape}`,
           errors: [badFolder],
-          limits: [],
           examples: [{ code: 'const files = await miniapp.files.list({ folder: "patients/p-42" });', comment: "visible files in the selected folder" }],
           preview: "Returns metadata and browser-storage data URLs. The editor preview has no Kernel file route.",
-        },
+        }),
         {
           name: "upload",
           signature: "miniapp.files.upload(file, options)",
@@ -537,12 +534,11 @@ export const sdkContract = /* @__PURE__ */ (() => ({
           ],
           preview: "Stores the file in browser storage as a data URL.",
         },
-        {
+        sdkCall({
           name: "url",
           signature: "miniapp.files.url(fileId)",
           summary: "The address of a stored file on the app's own origin, for an img src, a link or a fetch.",
           signedOut: true,
-          tools: [],
           args: [{ name: "fileId", type: "string", required: true, description: "The id of a file from files.list or files.upload, or one an action returned" }],
           returns: "a Promise of the path \"<base>/_konae/files/<id>\", where <base> is the page's base path: empty, or /p/<id-or-name> on a path address. Reading it answers the file's bytes with its own type when the caller may read it, 404 File not found when the file is missing, deleted or access is denied, and 401 authentication-required to a visitor of a private Deployment",
           errors: [
@@ -560,8 +556,8 @@ export const sdkContract = /* @__PURE__ */ (() => ({
             { code: "const text = await (await fetch(await miniapp.files.url(note.id))).text();" },
           ],
           preview: "Returns the file's data URL from browser storage, and refuses at the call with File not found when the preview actor may not read the file.",
-        },
-        {
+        }),
+        sdkCall({
           name: "update",
           signature: "miniapp.files.update(fileId, { visibility })",
           summary: "Make a file the signed-in user uploaded public or private. Publishing a draft keeps its ID, so no second copy counts against the quota.",
@@ -580,9 +576,8 @@ export const sdkContract = /* @__PURE__ */ (() => ({
             unreadable,
             notUploader,
           ],
-          limits: [],
           examples: [{ code: "await miniapp.files.update(draft.id, { visibility: \"public\" });", comment: "the draft is now published under the same ID" }],
-        },
+        }),
         {
           name: "delete",
           signature: "miniapp.files.delete(fileId)",
@@ -732,19 +727,18 @@ export const sdkContract = /* @__PURE__ */ (() => ({
       title: "Server functions",
       summary: "Run bundled JavaScript handlers on the Kernel with verified identity and named Server Actions.",
       uses: ["functions.json", "crons.json"],
-      calls: [{
+      calls: [sdkCall({
         name: "call", signature: "miniapp.functions.call(name, input, options)",
-        summary: "Call a declared HTTP Function by name.", signedOut: true, tools: [],
+        summary: "Call a declared HTTP Function by name.", signedOut: true,
         args: [
           { name: "name", type: "string", required: true, description: "The Function name in functions.json with a browser client contract." },
           { name: "input", type: "object", required: true, description: "The declared fields sent as a POST JSON body or GET query parameters." },
           { name: "options", type: "{ idempotencyKey: string }", required: false, description: "Required for a POST Function with an Actions allowlist. Reuse the key for the same intent." },
         ],
-        returns: "A status and any declared, validated JSON data.", errors: [],
-        limits: [],
+        returns: "A status and any declared, validated JSON data.",
         examples: [{ code: 'const result = await miniapp.functions.call("scan-document", { id: file.id }, { idempotencyKey: attemptId });' }],
         preview: "The editor preview does not run Functions. Use konae dev or a Deployment.",
-      }],
+      })],
       declarations: [{ file: "functions.json", key: "functions", limits: ["32 functions per app", "1 to 1048576 UTF-8 bytes per bundle; 8388608 UTF-8 bytes for all bundles", "262144 UTF-8 bytes for server/manifest.json, including its hashes", "GET and POST methods; mounts own their exact path and descendants", "ESM bundles contain their dependencies, export handle and have zero imports", "100000000 bytes per HTTP request body (100 MB decimal); this limit does not raise worker heap, action, SQL, query, file or response limits", "8 MiB of aggregate pending request chunks; the HTTP-to-Hono body stream is bounded and does not spool the complete request", "1 MiB per serialized action operation, measured after JSON escaping; 64 action operations per invocation"], errors: [
         { message: "Server manifest exceeds 262144 UTF-8 bytes.", when: "the normalized manifest and its hashes exceed the portable folder limit", source: "kernel" },
         { message: "Declared functions require a Server Artifact.", when: "a release declares functions but supplies no serverArtifact", source: "kernel" },
