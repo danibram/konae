@@ -1,5 +1,6 @@
 
 import { refusal } from "./refusal";
+import { isSecretName, isSignatureHeader } from "./signature-fields";
 
 export type CallAuth =
   | { kind: "signature"; secretName: string; header: string }
@@ -30,9 +31,6 @@ const MAX_THEN_INPUTS = 100;
 const RESERVED_SEGMENTS = new Set(["_konae", "oauth", ".well-known", "mcp"]);
 const ANSWER_ROOTS = new Set(["ok", "status", "error", "body", "input"]);
 const LOCAL_NAMES = new Set(["localhost", "metadata", "instance-data"]);
-const SECRET_NAME = /^[a-z][a-z0-9_]{0,63}$/;
-const SIGNATURE_HEADER = /^[A-Za-z0-9-]{1,64}$/;
-const UNSIGNABLE_HEADERS = new Set(["authorization", "cookie", "host", "content-type", "content-length"]);
 const ALLOWED_CALL_HEADER = "Idempotency-Key";
 const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
 export const DEFAULT_SIGNATURE_HEADER = "X-Konae-Signature";
@@ -178,12 +176,12 @@ function parseAuth(name: string, value: unknown): CallAuth | undefined {
   const allowed = signs ? ["secret", "header"] : ["key"];
   if (signs === keyed || Object.keys(record).some((key) => !allowed.includes(key))) throw invalid();
   const secretName = signs ? record.secret : record.key;
-  if (typeof secretName !== "string" || !SECRET_NAME.test(secretName)) {
+  if (!isSecretName(secretName)) {
     throw refusal("call.secret-invalid", `Action ${name} names an invalid auth secret. Use lowercase letters, digits and "_", starting with a letter.`);
   }
   if (!signs) return { kind: "bearer", secretName };
   const header = record.header === undefined ? DEFAULT_SIGNATURE_HEADER : record.header;
-  if (typeof header !== "string" || !SIGNATURE_HEADER.test(header) || UNSIGNABLE_HEADERS.has(header.toLowerCase())) {
+  if (!isSignatureHeader(header)) {
     throw refusal("call.signature-header-invalid", `Action ${name} has an invalid signature header.`);
   }
   return { kind: "signature", secretName, header };
