@@ -21,7 +21,7 @@ pub(crate) use rebuild::activate_recovered_build;
 pub use rebuild::{rebuild_deployment, rebuild_from_folder, retain_recovered_build};
 pub use release::{deploy, deploy_input, deploy_import_held, stage_local_artifact, staged_dist, staged_server, switch_dist, remove_staged_dist, remove_stale_dist};
 pub use lookup::{find_project_deployment, deployment_by_id};
-pub(crate) use lookup::{deployment_at_release, deployment_exists, deployment_ids};
+pub(crate) use lookup::{deployment_at_release, deployment_exists, deployment_ids, register_deployment};
 pub(crate) use records::load_deployments_after_recovery;
 pub use records::{persist_deployment, persist_folder_snapshot, persist_folder_snapshot_with_transforms, persist_release, load_deployments};
 #[cfg(test)]

@@ -16,6 +16,10 @@ pub async fn deployment_by_id(state: &AppState, id: &str) -> Option<Deployment> 
     state.deployments.read().await.values().find(|deployment| deployment.id == id).cloned()
 }
 
+pub(crate) async fn register_deployment(state: &AppState, deployment: &Deployment) {
+    state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+}
+
 pub(crate) async fn deployment_exists(state: &AppState, id: &str) -> bool {
     state.deployments.read().await.values().any(|deployment| deployment.id == id)
 }

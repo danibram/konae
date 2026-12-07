@@ -46,7 +46,7 @@ pub async fn set_contact_email(state: &AppState, deployment: &Deployment, email:
         .transpose()?;
     let updated = Deployment { contact_email: email, ..deployment.clone() };
     super::persist_deployment(state, &updated).await?;
-    state.deployments.write().await.insert(updated.hostname.clone(), updated.clone());
+    crate::deployments::register_deployment(state, &updated).await;
     Ok(contact_view(&updated))
 }
 
