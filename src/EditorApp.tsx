@@ -63,7 +63,7 @@ import { panelIds, stack, stageLayout, type LayoutState, type PanelId } from "./
 import { inTextEntry, shortcutFor } from "./ui/shortcuts";
 import { DeployDialog } from "./components/DeployDialog";
 import { SchemaChangeDialog } from "./components/SchemaChangeDialog";
-import { isReviewedReleasePlan, publishReviewedProject, readRelease, readReviewedRelease, ReleaseOutcomeUnknown, SchemaChangeDeclined, type ReleasePlan, type SchemaChange } from "./deployments/release";
+import { isReviewedReleasePlan, publishReviewedProject, readRelease, readReviewedRelease, ReleaseOutcomeUnknown, SchemaChangeDeclined, type PublishedRelease, type SchemaChange } from "./deployments/release";
 import { ExplorerTree } from "./components/ExplorerTree";
 import { ActionContractView } from "./components/ActionContractView";
 import { useActionContract } from "./components/useActionContract";
@@ -122,8 +122,7 @@ const knownFileMeta: Record<string, { label: string; icon: typeof FileText; lang
 };
 
 type PublicationReadback = {
-  receipt: DeploymentReceipt | null;
-  observed: boolean;
+  observed: { receipt: DeploymentReceipt; sourcesRevision: number } | null;
   message: string;
   readBack: (initial?: boolean) => Promise<void>;
 };
@@ -1766,7 +1765,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   function showDeployDialog() {
     const pending = pendingPublications.current.get(project.id);
-    setDeployment(pending?.observed ? pending.receipt : null);
+    setDeployment(pending?.observed?.receipt ?? null);
     setDeployError(pending?.message ?? "");
     setDeployErrorCode(undefined);
     setDeployOpen(true);
@@ -1789,8 +1788,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
 
   function recordPublicationReadbackFailure(projectId: string, pending: PublicationReadback, error: unknown) {
     const detail = error instanceof Error ? error.message : String(error);
-    pending.message = pending.observed && pending.receipt
-      ? `Deployment ${pending.receipt.url} was confirmed and read back. Do not repeat release. The project source baseline still needs reconciliation: ${detail}`
+    pending.message = pending.observed
+      ? `Deployment ${pending.observed.receipt.url} was confirmed and read back. Do not repeat release. The project source baseline still needs reconciliation: ${detail}`
       : detail;
     pendingPublications.current.set(projectId, pending);
     if (projectRef.current.id === projectId) {
@@ -1860,39 +1859,28 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         upload: platformMcp.upload.bind(platformMcp),
         cancel: platformMcp.cancel.bind(platformMcp),
       } : undefined;
-      let plan: ReleasePlan;
-      let receipt: DeploymentReceipt | null;
-      let confirmedSourcesRevision: number | null = null;
-      try {
-        let published;
+      const publish = async (): Promise<PublishedRelease<DeploymentReceipt>> => {
         if (reviewed) {
-          published = await publishReviewedProject(fencedClient ?? platformMcp, {
+          return publishReviewedProject(fencedClient ?? platformMcp, {
             projectId: project.id, review: reviewed, readCurrent: () => managedBuild.readCurrent(project), confirm: confirmSchema,
           });
-        } else {
-          const deployment = deploymentsRef.current[project.id];
-          const buildProject = deployment
-            ? { ...project, modules: await readModuleStates(deployment.id) }
-            : project;
-          const artifact = await buildProjectInBrowser(buildProject);
-          const initialSignupPolicy = !activeDeployment && signupMode ? { mode: signupMode, allowlist: [] } : undefined;
-          published = await deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient);
         }
-        plan = published.plan;
-        receipt = published.receipt;
-        confirmedSourcesRevision = published.sourcesRevision;
-      } catch (error) {
+        const deployment = deploymentsRef.current[project.id];
+        const buildProject = deployment ? { ...project, modules: await readModuleStates(deployment.id) } : project;
+        const artifact = await buildProjectInBrowser(buildProject);
+        const initialSignupPolicy = !activeDeployment && signupMode ? { mode: signupMode, allowlist: [] } : undefined;
+        return deployProject(project, visibility, artifact, confirmSchema, initialSignupPolicy, observedSourcesRevision, deploymentsRef.current[project.id] ? undefined : project.modules, fencedClient);
+      };
+      const { plan, receipt, sourcesRevision } = await publish().catch((error: unknown) => {
         if (!(error instanceof ReleaseOutcomeUnknown)) throw error;
-        plan = error.plan;
-        receipt = null;
-      }
+        return { plan: error.plan, receipt: null, sourcesRevision: null };
+      });
       const sameSharedBase = () => sharedAgent !== null && agentRef.current === sharedAgent
         && projectRef.current.id === project.id && sharedBaseRevision === observedSourcesRevision
         && durableSourceRevisionRef.current === sharedBaseRevision;
       const reconcileSharedSources = agentPublish || sameSharedBase();
       const readback: PublicationReadback = {
-        receipt,
-        observed: confirmedSourcesRevision !== null,
+        observed: receipt && sourcesRevision !== null ? { receipt, sourcesRevision } : null,
         message: "",
         async readBack(initial = false) {
           if (!readback.observed) {
@@ -1910,15 +1898,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               ? await readReviewedRelease(client, plan)
               : await readRelease<DeploymentReceipt>(client, plan);
             if (!observed) throw new ReleaseOutcomeUnknown(plan, "Konae has no confirmed receipt for this plan yet.");
-            if (readback.receipt && !matchesDeploymentReceipt(readback.receipt, observed.receipt)) {
+            if (receipt && !matchesDeploymentReceipt(receipt, observed.receipt)) {
               throw new Error("Published deployment did not match the release receipt.");
             }
-            readback.receipt = observed.receipt;
-            confirmedSourcesRevision = observed.sourcesRevision;
-            readback.observed = true;
+            readback.observed = observed;
           }
-          const record = readback.receipt;
-          if (!record || confirmedSourcesRevision === null) throw new Error("The confirmed release receipt is missing.");
+          const { receipt: record, sourcesRevision: confirmedSourcesRevision } = readback.observed;
           const currentRelease = await platformMcp.call<{ deployment: DeploymentReceipt | null; sourcesRevision: number }>("project_inspect", { projectId: project.id });
           const live = currentRelease.deployment;
           setDeployments((current) => {
@@ -1956,7 +1941,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       };
       publication = readback;
       await readback.readBack(true);
-      const record = readback.receipt;
+      const record = readback.observed?.receipt;
       if (!record) throw new Error("The confirmed release receipt is missing.");
       settleAgentPublish({ status: "published", url: record.url, visibility: record.manifest.visibility }, request);
     } catch (error) {
@@ -1967,7 +1952,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setDeployErrorCode(error instanceof McpError ? error.refusal?.code : undefined);
       if (publication) {
         const message = recordPublicationReadbackFailure(project.id, publication, error);
-        const record = publication.observed ? publication.receipt : null;
+        const record = publication.observed?.receipt;
         settleAgentPublish(record
           ? { status: "published", url: record.url, visibility: record.manifest.visibility }
           : { status: "failed", error: message }, request);
