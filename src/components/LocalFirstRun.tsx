@@ -10,8 +10,8 @@ import { Button } from "./ui";
 import { cloneStarter } from "../lib/starter";
 import { applyProposal } from "../agent/apply";
 import { proposalPreviewProject } from "./proposal-preview";
-import { ProposalHostLifecycle } from "../runtime/proposal-host";
-import { compileProjectInBrowser } from "../runtime/browser-build";
+import { previewHostSource, ProposalHostLifecycle } from "../runtime/proposal-host";
+import { buildPreviewProject } from "../runtime/browser-build";
 import { createPreviewDocument } from "../runtime/preview";
 import { useRuntimeBridge } from "../runtime/useRuntimeBridge";
 import type { MiniAppProject } from "../lib/types";
@@ -33,7 +33,7 @@ export function LocalFirstRun() {
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const keyStore = useMemo(() => createAgentKeyStore(), []);
   const hostRef = useRef<ProposalHostLifecycle | null>(null);
-  if (!hostRef.current || hostRef.current.appliedHost && project.id !== previewProject.id) hostRef.current = new ProposalHostLifecycle(project.id, { schema: project.files["schema.sql"], actions: project.files["actions.json"], fileAccess: project.modules?.files?.fileAccess as "app-users" | undefined });
+  if (!hostRef.current || hostRef.current.appliedHost && project.id !== previewProject.id) hostRef.current = new ProposalHostLifecycle(project.id, previewHostSource(project));
   const lifecycle = hostRef.current;
   const agentRef = useRef<KonaeAgentHandle | null>(null);
   const loadRef = useRef<Promise<KonaeAgentHandle | null> | null>(null);
@@ -54,7 +54,7 @@ export function LocalFirstRun() {
       const applied = applyProposal(projectRef.current, proposal);
       const preview = proposalPreview;
       if (!applied || !preview || preview.proposal !== proposal || !lifecycle.isProposalReady(preview.id)) return false;
-      if (!await lifecycle.applyProposal(preview.id, { schema: applied.project.files["schema.sql"], actions: applied.project.files["actions.json"], fileAccess: applied.project.modules?.files?.fileAccess as "app-users" | undefined })) return false;
+      if (!await lifecycle.applyProposal(preview.id, previewHostSource(applied.project))) return false;
       setProject(applied.project); setPreviewProject(preview.project); setProposalPreview(null); setProposalReady(false); setBuildStatus("Applied locally in this browser. Nothing was published.");
       agentRef.current?.reseed(applied.project.files, applied.project.encodings);
       return true;
@@ -63,7 +63,7 @@ export function LocalFirstRun() {
   });
 
   useEffect(() => lifecycle.retain(), [lifecycle]);
-  useEffect(() => { void lifecycle.updateAppliedSource({ schema: previewProject.files["schema.sql"], actions: previewProject.files["actions.json"], fileAccess: previewProject.modules?.files?.fileAccess as "app-users" | undefined }); }, [lifecycle, previewProject]);
+  useEffect(() => { void lifecycle.updateAppliedSource(previewHostSource(previewProject)); }, [lifecycle, previewProject]);
   useEffect(() => {
     const proposal = thread.state.proposal;
     if (!proposal || thread.footer.kind !== "validated") { void lifecycle.discardProposal(proposalPreview?.id); setProposalPreview(null); setProposalReady(false); return; }
@@ -74,10 +74,9 @@ export function LocalFirstRun() {
     const id = `local-proposal:${crypto.randomUUID()}`;
     void (async () => {
       try {
-        const compiled = await compileProjectInBrowser(candidate);
-        const host = await lifecycle.prepareProposal(id, { schema: candidate.files["schema.sql"], actions: candidate.files["actions.json"], fileAccess: candidate.modules?.files?.fileAccess as "app-users" | undefined });
+        const built = await buildPreviewProject(candidate);
+        const host = await lifecycle.prepareProposal(id, previewHostSource(candidate));
         if (!active || !host) return;
-        const built = { ...candidate, files: { ...candidate.files, "index.html": compiled.body, "styles.css": compiled.styles, "app.js": compiled.script } };
         setProposalPreview({ id, proposal, project: built }); setProposalReady(true); setBuildStatus("Build passed. Preview is ready; Apply changes only this browser's local app.");
       } catch (cause) { if (active) { setProposalError(cause instanceof Error ? cause.message : String(cause)); setBuildStatus("Build or preview setup failed."); } }
     })();

@@ -93,9 +93,9 @@ import { actionReadout, emptyActionProgram, refusedSpot } from "./components/act
 import { loadWorkspaceState, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
 import { ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
 import { createPreviewDocument } from "./runtime/preview";
-import { buildProjectInBrowser, compileProjectInBrowser } from "./runtime/browser-build";
+import { buildPreviewProject, buildProjectInBrowser } from "./runtime/browser-build";
 import { useRuntimeBridge } from "./runtime/useRuntimeBridge";
-import { ProposalHostLifecycle, RECOVERED_PREVIEW_RESET_NOTICE } from "./runtime/proposal-host";
+import { previewHostSource, ProposalHostLifecycle, RECOVERED_PREVIEW_RESET_NOTICE } from "./runtime/proposal-host";
 
 const WhatHappenedView = heldLazy(() => import("./components/WhatHappenedView").then((module) => module.WhatHappenedView));
 const CapabilityWorkspace = heldLazy(() => import("./components/CapabilityWorkspace").then((module) => module.CapabilityWorkspace));
@@ -242,24 +242,14 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   if (hostLifecycleRef.current?.projectId !== project.id) {
     hostLifecycleRef.current = {
       projectId: project.id,
-      lifecycle: new ProposalHostLifecycle(project.id, {
-        schema: project.files["schema.sql"],
-        actions: project.files["actions.json"],
-        search: previewSearchSource(project),
-        fileAccess: project.modules?.files?.fileAccess as "app-users" | undefined,
-      }),
+      lifecycle: new ProposalHostLifecycle(project.id, previewHostSource(project, previewSearchSource(project))),
     };
   }
   const hostLifecycle = hostLifecycleRef.current.lifecycle;
   useEffect(() => hostLifecycle.retain(), [hostLifecycle]);
   useEffect(() => {
     if (!appliedPreview) return;
-    void hostLifecycle.updateAppliedSource({
-      schema: appliedPreview.files["schema.sql"],
-      actions: appliedPreview.files["actions.json"],
-      search: previewSearchSource(appliedPreview),
-      fileAccess: appliedPreview.modules?.files?.fileAccess as "app-users" | undefined,
-    });
+    void hostLifecycle.updateAppliedSource(previewHostSource(appliedPreview, previewSearchSource(appliedPreview)));
   }, [hostLifecycle, appliedPreview?.files["schema.sql"], appliedPreview?.files["actions.json"], appliedPreview?.files["search.json"], appliedPreview?.modules?.search?.on, appliedPreview?.modules?.files?.fileAccess]);
   const workspaceRef = useRef({ projects, project, deployments, publishing });
   const synchronized = useRef(new Map(loaded.projects.map((item) => [item.id, JSON.stringify(item)])));
@@ -708,12 +698,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     setFailedPreviewProjectId("");
     setOperationError("");
     try {
-      const compiled = await compileProjectInBrowser(snapshot);
-      if (version !== previewBuildVersion.current) return null;
-      return {
-        ...snapshot,
-        files: { ...snapshot.files, "index.html": compiled.body, "styles.css": compiled.styles, "app.js": compiled.script },
-      };
+      const compiled = await buildPreviewProject(snapshot);
+      return version === previewBuildVersion.current ? compiled : null;
     } catch (error) {
       if (version === previewBuildVersion.current) {
         setFailedPreviewProjectId(snapshot.id);
@@ -1661,12 +1647,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       catch (error) { setOperationError(`Saved sources were read back at revision ${observed.revision}, but the saved lifecycle checkpoint did not receive acknowledgement. Recovery will reconcile it on reopen. ${error instanceof Error ? error.message : String(error)}`); }
       recordSavedSnapshot(next);
     }
-    const hostApplied = await hostLifecycle.applyProposal(approvedPreview.id, {
-      schema: next.files["schema.sql"],
-      actions: next.files["actions.json"],
-      search: previewSearchSource(next),
-      fileAccess: next.modules?.files?.fileAccess as "app-users" | undefined,
-    });
+    const hostApplied = await hostLifecycle.applyProposal(approvedPreview.id, previewHostSource(next, previewSearchSource(next)));
     if (!hostApplied) return false;
     setProposalPreview(null);
     setProposalPreparation(null);
@@ -1736,27 +1717,15 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     const recoveredCandidate = recoveredProposalRef.current;
     void (async () => {
       try {
-        const compiled = await compileProjectInBrowser(candidate);
+        const compiled = await buildPreviewProject(candidate);
         if (!current) return;
         const prepareHost = recoveredCandidate ? hostLifecycle.prepareRecoveredProposal.bind(hostLifecycle) : hostLifecycle.prepareProposal.bind(hostLifecycle);
-        const host = await prepareHost(id, {
-          schema: candidate.files["schema.sql"],
-          actions: candidate.files["actions.json"],
-          search: previewSearchSource(candidate),
-          fileAccess: candidate.modules?.files?.fileAccess as "app-users" | undefined,
-        });
+        const host = await prepareHost(id, previewHostSource(candidate, previewSearchSource(candidate)));
         if (!host || !current) {
           await hostLifecycle.discardProposal(id);
           return;
         }
-        setProposalPreview({
-          id,
-          proposal,
-          project: {
-            ...candidate,
-            files: { ...candidate.files, "index.html": compiled.body, "styles.css": compiled.styles, "app.js": compiled.script },
-          },
-        });
+        setProposalPreview({ id, proposal, project: compiled });
         setProposalPreparation(null);
         if (recoveredCandidate) {
           recoveredProposalRef.current = false;
