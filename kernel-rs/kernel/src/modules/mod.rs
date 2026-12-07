@@ -209,12 +209,18 @@ pub fn named_sources_use_actions<'a>(files: impl IntoIterator<Item = (&'a str, &
     })
 }
 
+fn declares_http(action: &Value) -> bool { action["http"].is_object() }
+fn declares_call(action: &Value) -> bool { action["kind"] == "call" }
+fn declares_search(action: &Value) -> bool {
+    action["statement"].as_str().is_some_and(|sql| !crate::app_data::search::references(sql).is_empty())
+}
+
 pub fn sources_use_http<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
-    named_action_use(files, |action| action["http"].is_object())
+    named_action_use(files, declares_http)
 }
 
 pub fn sources_use_calls<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
-    named_action_use(files, |action| action["kind"] == "call")
+    named_action_use(files, declares_call)
 }
 
 pub fn sources_use_documents<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
@@ -402,15 +408,20 @@ pub fn check_private_auth(on: bool) -> std::result::Result<(), crate::refusal::R
 pub fn check_requirements(modules: &BTreeMap<String, Value>) -> std::result::Result<(), crate::refusal::Refusal> {
     for (module, description) in registry()["modules"].as_object().into_iter().flatten() {
         if description["switch"] != true || !is_on(modules, module) { continue; }
-        for required in description["requires"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            check_requires(module, required, is_on(modules, required))?;
-        }
+        check_module_requirements(modules, module, description)?;
+    }
+    Ok(())
+}
+
+fn check_module_requirements(modules: &BTreeMap<String, Value>, module: &str, description: &Value) -> std::result::Result<(), crate::refusal::Refusal> {
+    for required in description["requires"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        check_requires(module, required, is_on(modules, required))?;
     }
     Ok(())
 }
 
 pub fn is_on(modules: &BTreeMap<String, Value>, module: &str) -> bool {
-    let description = registry()["modules"][module].clone();
+    let description = &registry()["modules"][module];
     description["switch"] != true || modules.get(module).is_some_and(|state| state["on"] == true)
 }
 
@@ -668,16 +679,7 @@ fn prepare_change(
     check_expected(module, &current, expected)?;
     if let Some(on) = on {
         if on {
-            for required in description["requires"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                    if !is_on(&settings.modules, required) {
-                        check_requires(module, required, false)?;
-                }
-            }
+            check_module_requirements(&settings.modules, module, description)?;
         } else {
             for (dependent, description) in registry()["modules"].as_object().into_iter().flatten() {
                 let depends_on_module = description["switch"] == true && description["requires"].as_array().into_iter().flatten().any(|required| required == module);
@@ -686,17 +688,17 @@ fn prepare_change(
                 }
             }
             let used = published_app_uses_module(root, &settings, deployment, module, &current);
-            if module == "http" && used {
-                let action = released_action_name(root, id, |action| action["http"].is_object()).unwrap_or_else(|| "a published action".to_owned());
-                check_in_use_action(module, &action)?;
-            }
-            if module == "search" && used {
-                let action = released_action_name(root, id, |action| action["statement"].as_str().is_some_and(|sql| !crate::app_data::search::references(sql).is_empty())).unwrap_or_else(|| "a published action".to_owned());
-                check_in_use_action(module, &action)?;
-            }
-            if module == "calls" && used {
-                let action = released_action_name(root, id, |action| action["kind"] == "call").unwrap_or_else(|| "a published action".to_owned());
-                check_in_use_action(module, &action)?;
+            if used {
+                let predicate: Option<fn(&Value) -> bool> = match module {
+                    "http" => Some(declares_http),
+                    "search" => Some(declares_search),
+                    "calls" => Some(declares_call),
+                    _ => None,
+                };
+                if let Some(predicate) = predicate {
+                    let action = released_action_name(root, id, predicate).unwrap_or_else(|| "a published action".to_owned());
+                    check_in_use_action(module, &action)?;
+                }
             }
             require_not_in_use(module, used)?;
         }
@@ -789,11 +791,11 @@ fn released_action_program(root: &std::path::Path, id: &str) -> Result<Option<Ma
 }
 
 pub fn uses_http(root: &std::path::Path, id: &str) -> bool {
-    released_action_use(root, id, |action| action["http"].is_object(), false)
+    released_action_use(root, id, declares_http, false)
 }
 
 pub fn uses_calls(root: &std::path::Path, id: &str) -> bool {
-    released_action_use(root, id, |action| action["kind"] == "call", false)
+    released_action_use(root, id, declares_call, false)
 }
 
 pub fn folder_uses_actions(root: &std::path::Path, id: &str) -> bool {
@@ -818,11 +820,11 @@ fn released_actions_used(root: &std::path::Path, id: &str, actions: &[u8], schem
 }
 
 pub fn folder_uses_http(root: &std::path::Path, id: &str) -> bool {
-    source_action_use(root, id, |action| action["http"].is_object(), false)
+    source_action_use(root, id, declares_http, false)
 }
 
 pub fn folder_uses_calls(root: &std::path::Path, id: &str) -> bool {
-    source_action_use(root, id, |action| action["kind"] == "call", false)
+    source_action_use(root, id, declares_call, false)
 }
 
 fn source_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool) -> bool {
