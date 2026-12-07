@@ -49,63 +49,56 @@ struct CachedIndex {
 
 #[derive(Default)]
 struct IndexCache {
-    entries: HashMap<PathBuf, CachedIndex>,
-    recent: VecDeque<PathBuf>,
+    entries: VecDeque<(PathBuf, CachedIndex)>,
     bytes: usize,
 }
 
-static INDEX_CACHE: OnceLock<Mutex<IndexCache>> = OnceLock::new();
-
-fn cache() -> &'static Mutex<IndexCache> {
-    INDEX_CACHE.get_or_init(Default::default)
+impl IndexCache {
+    fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.entries.retain(|(path, entry)| {
+            let retained = keep(path);
+            if !retained {
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+            }
+            retained
+        });
+    }
 }
 
-fn touch(recent: &mut VecDeque<PathBuf>, path: &Path) {
-    recent.retain(|entry| entry != path);
-    recent.push_back(path.to_owned());
+fn cache() -> std::sync::MutexGuard<'static, IndexCache> {
+    static CACHE: OnceLock<Mutex<IndexCache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn cached_file(path: &Path, version: IndexVersion, id: &str) -> Option<Option<Value>> {
-    let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entry = cache.entries.get_mut(path)?;
-    if entry.version != version { return None; }
+    let mut cache = cache();
+    let position = cache.entries.iter().position(|(key, entry)| key == path && entry.version == version)?;
+    let (key, mut entry) = cache.entries.remove(position)?;
     let result = entry.files.get(id).cloned();
     #[cfg(test)]
     { entry.hits += 1; }
-    touch(&mut cache.recent, path);
+    cache.entries.push_back((key, entry));
     Some(result)
 }
 
 fn cache_index(path: &Path, version: IndexVersion, files: HashMap<String, Value>, bytes: usize) {
-    let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(old) = cache.entries.remove(path) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
-    cache.recent.retain(|entry| entry != path);
+    let mut cache = cache();
+    cache.retain(|entry| entry != path);
     cache.bytes = cache.bytes.saturating_add(bytes);
-    cache.entries.insert(path.to_owned(), CachedIndex { version, files, bytes, #[cfg(test)] hits: 0 });
-    cache.recent.push_back(path.to_owned());
+    cache.entries.push_back((path.to_owned(), CachedIndex { version, files, bytes, #[cfg(test)] hits: 0 }));
     while cache.entries.len() > INDEX_CACHE_ENTRIES || cache.bytes > INDEX_CACHE_BYTES {
-        let Some(oldest) = cache.recent.pop_front() else { break };
-        if let Some(old) = cache.entries.remove(&oldest) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
+        let Some((_, entry)) = cache.entries.pop_front() else { break };
+        cache.bytes = cache.bytes.saturating_sub(entry.bytes);
     }
-}
-
-fn invalidate_file_index_path(path: &Path) {
-    let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(old) = cache.entries.remove(path) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
-    cache.recent.retain(|entry| entry != path);
 }
 
 pub(crate) fn invalidate_file_index(directory: &Path) {
-    invalidate_file_index_path(&directory.join("index.json"));
+    let path = directory.join("index.json");
+    cache().retain(|entry| entry != path);
 }
 
 pub(crate) fn invalidate_file_indexes(data_root: &Path) {
-    let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let removed = cache.entries.keys().filter(|path| path.starts_with(data_root)).cloned().collect::<Vec<_>>();
-    for path in removed {
-        if let Some(old) = cache.entries.remove(&path) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
-        cache.recent.retain(|entry| entry != &path);
-    }
+    cache().retain(|entry| !entry.starts_with(data_root));
 }
 
 pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -185,7 +178,7 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
 
 #[cfg(test)]
 fn cached_hits(path: &Path) -> usize {
-    cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entries.get(path).map_or(0, |entry| entry.hits)
+    cache().entries.iter().find(|(key, _)| key == path).map_or(0, |(_, entry)| entry.hits)
 }
 
 pub(super) async fn read_file_index(directory: &Path) -> Result<Vec<Value>, Response> {
