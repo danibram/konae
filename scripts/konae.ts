@@ -7,7 +7,6 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { McpClient } from "../src/mcp/client";
-import { packageComponentFiles, type PackageComponentName } from "../src/lib/portable-package";
 import {
   DATA_FOLDER, DIST_FOLDER, KERNEL_VERSION, SERVER_FOLDER, SETTINGS_FILE, SOURCES_FOLDER, dataEntries, generatedFiles, gitignore,
   type AppSettings, type FolderEntry,
@@ -701,16 +700,11 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
     if (!published.deployment) throw Error("Publish the app before exporting its data, or leave out --with-data.");
     const scratch = await mkdtemp(path.join(tmpdir(), "konae-export-"));
     try {
-      const downloaded = await downloadPackage(client, published.deployment.id, scratch);
-      if (!downloaded.folderFile) throw Error("The export has no app folder download.");
-      const archive = new Uint8Array(await readFile(downloaded.folderFile));
-      const archiveEntries = folderArchiveEntries(archive);
+      const { files, folderFile } = await downloadPackage(client, published.deployment.id, scratch);
+      if (!folderFile) throw Error("The export has no app folder download.");
+      const archiveEntries = folderArchiveEntries(new Uint8Array(await readFile(folderFile)));
       const entries: FolderEntry[] = [...archiveEntries];
-      for (const { name } of downloaded.manifest.contents) {
-        const component = downloaded.files.find((file) => file.name === name);
-        if (!component) throw Error(`The export is missing ${name}.`);
-        entries.push(...dataEntries(name, new Uint8Array(await readFile(component.file))));
-      }
+      for (const { name, file } of files) entries.push(...dataEntries(name, new Uint8Array(await readFile(file))));
       const inventory = exportProjectInventory(entries, await folderResources());
       const server = archiveEntries.filter(entry => entry.path.startsWith(`${SERVER_FOLDER}/`))
         .map(({ path, contents }) => [path.slice(SERVER_FOLDER.length + 1), contents] as const);
