@@ -87,7 +87,7 @@ import { cloneStarter } from "./lib/starter";
 import type { MiniAppProject } from "./lib/types";
 import { changedSourcePaths, isEncoded, sourceBytes, textFiles, type SourceFiles } from "./lib/source-files";
 import { formatBytes } from "./lib/usage";
-import { createDirectory, createFile, normalizeProjectPath, protectedProjectPaths, removePath } from "./lib/project-files";
+import { createDirectory, createFile, normalizeProjectPath, pathContains, protectedProjectPaths, removePath, renamedPath } from "./lib/project-files";
 import { actionReadout, refusedSpot } from "./components/action-readiness";
 import { loadWorkspaceState, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
 import { ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
@@ -178,11 +178,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   const screen = route.screen;
   const [activeFile, setActiveFile] = useState<EditorFile>("app.js");
   const [selectedPath, setSelectedPath] = useState("app.js");
-  const [newEntry, setNewEntry] = useState<"file" | "folder" | null>(null);
-  const [newEntryPath, setNewEntryPath] = useState("");
-  const [treeError, setTreeError] = useState("");
-  const [renaming, setRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
+  const [treeEdit, setTreeEdit] = useState<{ kind: "file" | "folder" | "rename"; path: string; error?: string } | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
@@ -616,58 +612,36 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     });
   };
 
-  const addTreeEntry = () => {
-    if (!newEntry) return;
-    if (!newEntryPath.trim()) {
-      setTreeError(newEntry === "file" ? "Enter a file path, for example src/tasks.js." : "Enter a folder path, for example src/features.");
+  const startNewEntry = (kind: "file" | "folder") => {
+    const path = project.directories.includes(selectedPath) ? `${selectedPath}/` : "";
+    setTreeEdit({ kind, path });
+  };
+
+  const startRename = () => {
+    if (!selectedPath || protectedProjectPaths.has(selectedPath)) return;
+    setTreeEdit({ kind: "rename", path: selectedPath });
+  };
+
+  const submitTreeEdit = () => {
+    if (!treeEdit) return;
+    const { kind, path } = treeEdit;
+    if (kind !== "rename" && !path.trim()) {
+      setTreeEdit({ ...treeEdit, error: kind === "file" ? "Enter a file path, for example src/tasks.js." : "Enter a folder path, for example src/features." });
       return;
     }
     try {
       const current = projectRef.current;
       const tree = { files: current.files, directories: current.directories, encodings: current.encodings };
-      const next = newEntry === "file" ? createFile(tree, newEntryPath) : createDirectory(tree, newEntryPath);
-      const path = normalizeProjectPath(newEntryPath) ?? "";
+      const next = kind === "rename" ? renamePath(tree, selectedPath, path)
+        : kind === "file" ? createFile(tree, path) : createDirectory(tree, path);
+      const destination = normalizeProjectPath(path) ?? (kind === "rename" ? selectedPath : "");
       setProject({ ...current, ...next, updatedAt: Date.now() });
-      if (newEntry === "file") setActiveFile(path);
-      setSelectedPath(path);
-      setNewEntry(null);
-      setNewEntryPath("");
-      setTreeError("");
+      if (kind === "file") setActiveFile(destination);
+      if (kind === "rename") setActiveFile((file) => renamedPath(file, selectedPath, destination));
+      setSelectedPath(destination);
+      setTreeEdit(null);
     } catch (error) {
-      setTreeError(error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const startNewEntry = (kind: "file" | "folder") => {
-    const folder = project.directories.includes(selectedPath) ? `${selectedPath}/` : "";
-    setRenaming(false);
-    setNewEntry(kind);
-    setNewEntryPath(folder);
-    setTreeError("");
-  };
-
-  const startRename = () => {
-    if (!selectedPath || protectedProjectPaths.has(selectedPath)) return;
-    setNewEntry(null);
-    setRenaming(true);
-    setRenameValue(selectedPath);
-    setTreeError("");
-  };
-
-  const renameSelectedPath = () => {
-    try {
-      const current = projectRef.current;
-      const from = selectedPath;
-      const next = renamePath({ files: current.files, directories: current.directories, encodings: current.encodings }, from, renameValue);
-      const to = normalizeProjectPath(renameValue) ?? from;
-      const moved = (path: string) => path === from ? to : path.startsWith(`${from}/`) ? `${to}${path.slice(from.length)}` : path;
-      setProject({ ...current, ...next, updatedAt: Date.now() });
-      setActiveFile((file) => moved(file));
-      setSelectedPath(to);
-      setRenaming(false);
-      setTreeError("");
-    } catch (error) {
-      setTreeError(error instanceof Error ? error.message : String(error));
+      setTreeEdit({ ...treeEdit, error: error instanceof Error ? error.message : String(error) });
     }
   };
 
@@ -679,7 +653,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       ...removePath({ files: current.files, directories: current.directories, encodings: current.encodings }, path),
       updatedAt: Date.now(),
     });
-    if (activeFile === path || activeFile.startsWith(`${path}/`)) setActiveFile("app.js");
+    if (pathContains(path, activeFile)) setActiveFile("app.js");
     setSelectedPath("app.js");
     setPendingDelete(null);
   };
@@ -2185,6 +2159,8 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   });
   const canEditSelection = Boolean(selectedPath) && !protectedProjectPaths.has(selectedPath) && selectedPath !== ACTION_CONTRACT_MARKDOWN;
 
+  const renaming = treeEdit?.kind === "rename";
+  const treeInput = renaming ? "rename-project-path" : "new-project-path";
   const explorerNav = (
     <nav className="explorer-panel" id="file-list" aria-label="Project files">
       <div className="explorer-heading">
@@ -2193,19 +2169,16 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         <button aria-label="Rename selected path" title="Rename selected path" disabled={!canEditSelection} onClick={startRename}><Pencil size={12} /></button>
         <button aria-label="Delete selected path" title="Delete selected path" disabled={!canEditSelection} onClick={() => setPendingDelete(selectedPath)}><Trash2 size={12} /></button>
       </div>
-      {newEntry && <div className="explorer-create">
-        <label htmlFor="new-project-path">{newEntry === "file" ? "File path" : "Folder path"}</label>
-        <input id="new-project-path" autoFocus value={newEntryPath} aria-invalid={treeError ? true : undefined} aria-describedby={treeError ? "tree-error" : undefined} placeholder={newEntry === "file" ? "src/features/tasks.ts" : "src/features"} onChange={(event) => { setNewEntryPath(event.target.value); setTreeError(""); }} onKeyDown={(event) => { if (event.key === "Enter") addTreeEntry(); if (event.key === "Escape") setNewEntry(null); }} />
-        <button onClick={addTreeEntry}>Create</button>
-        <button onClick={() => setNewEntry(null)}>Cancel</button>
-        {treeError && <span id="tree-error" role="alert">{treeError}</span>}
-      </div>}
-      {renaming && <div className="explorer-create">
-        <label htmlFor="rename-project-path">New path for {selectedPath}</label>
-        <input id="rename-project-path" autoFocus value={renameValue} aria-invalid={treeError ? true : undefined} aria-describedby={treeError ? "tree-error" : undefined} onChange={(event) => { setRenameValue(event.target.value); setTreeError(""); }} onKeyDown={(event) => { if (event.key === "Enter") renameSelectedPath(); if (event.key === "Escape") setRenaming(false); }} />
-        <button onClick={renameSelectedPath}>Rename</button>
-        <button onClick={() => setRenaming(false)}>Cancel</button>
-        {treeError && <span id="tree-error" role="alert">{treeError}</span>}
+      {treeEdit && <div className="explorer-create" key={treeInput}>
+        <label htmlFor={treeInput}>{renaming ? `New path for ${selectedPath}` : treeEdit.kind === "file" ? "File path" : "Folder path"}</label>
+        <input id={treeInput} autoFocus value={treeEdit.path}
+          aria-invalid={treeEdit.error ? true : undefined} aria-describedby={treeEdit.error ? "tree-error" : undefined}
+          placeholder={renaming ? undefined : treeEdit.kind === "file" ? "src/features/tasks.ts" : "src/features"}
+          onChange={(event) => setTreeEdit({ kind: treeEdit.kind, path: event.target.value })}
+          onKeyDown={(event) => { if (event.key === "Enter") submitTreeEdit(); if (event.key === "Escape") setTreeEdit(null); }} />
+        <button onClick={submitTreeEdit}>{renaming ? "Rename" : "Create"}</button>
+        <button onClick={() => setTreeEdit(null)}>Cancel</button>
+        {treeEdit.error && <span id="tree-error" role="alert">{treeEdit.error}</span>}
       </div>}
       <ExplorerTree
         files={explorerFiles}
