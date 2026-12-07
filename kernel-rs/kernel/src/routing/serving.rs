@@ -21,9 +21,8 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     if !modules::is_on(&deployment.modules, "auth") {
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
-    match authenticate_deployment(&state, &deployment, &headers).await {
-        Ok(Some(_)) => (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response(),
-        Ok(None) => private_login_page(&deployment.project_name, &deployment.signup_policy, state.accounts.verification, google::offered_here(&state, &deployment, &headers)),
+    match require_page_session(&state, &deployment, &headers).await {
+        Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response(),
         Err(response) => response,
     }
 }
@@ -80,12 +79,8 @@ async fn serve_deployment(
     if is_private(&deployment) && path == "robots.txt" {
         return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "User-agent: *\nAllow: /\n").into_response();
     }
-    if is_private(&deployment) {
-        match authenticate_deployment(&state, &deployment, &headers).await {
-            Ok(Some(_)) => {}
-            Ok(None) => return private_login_page(&deployment.project_name, &deployment.signup_policy, state.accounts.verification, google::offered_here(&state, &deployment, &headers)),
-            Err(response) => return response,
-        }
+    if is_private(&deployment) && let Err(response) = require_page_session(&state, &deployment, &headers).await {
+        return response;
     }
     if artifact::kernel_path(&path) {
         return artifact::not_found_page();
@@ -196,6 +191,18 @@ pub async fn read_artifact(state: &AppState, deployment: &Deployment, path: &str
     }
     let local = layout::dist(&state.data_root, &deployment.id).join(path);
     Ok(tokio::fs::read(local).await?)
+}
+
+pub(crate) async fn require_page_session(
+    state: &AppState, deployment: &Deployment, headers: &HeaderMap,
+) -> Result<(), Response> {
+    if authenticate_deployment(state, deployment, headers).await?.is_some() {
+        return Ok(());
+    }
+    Err(private_login_page(
+        &deployment.project_name, &deployment.signup_policy, state.accounts.verification,
+        google::offered_here(state, deployment, headers),
+    ))
 }
 
 pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::Verification, google: bool) -> Response {

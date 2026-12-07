@@ -543,19 +543,8 @@ pub(crate) async fn serve_page_path(
         return None;
     }
     let (definition, page, params) = table.find_page(path)?;
-    if is_private(deployment) {
-        match authenticate_deployment(state, deployment, headers).await {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                return Some(private_login_page(
-                    &deployment.project_name,
-                    &deployment.signup_policy,
-                    state.accounts.verification,
-                    google::offered_here(state, deployment, headers),
-                ));
-            }
-            Err(response) => return Some(response),
-        }
+    if is_private(deployment) && let Err(response) = crate::routing::require_page_session(state, deployment, headers).await {
+        return Some(response);
     }
     let input = Value::Object(page_query_input(definition, &params));
     let bindings = match resolve_bindings(definition, &input, None) {
