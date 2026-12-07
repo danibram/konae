@@ -8,7 +8,7 @@ import { McpClient } from "../../../src/mcp/client";
 import { appDir, buildLocal } from "../../../scripts/konae";
 import { KERNEL_VERSION, type AppSettings } from "../../../src/lib/app-folder";
 import { createCapsuleValidator } from "../../../src/agent/gate";
-import { buildKernel, clientWithHeaders, kernelBinary as binary, kernelEnvironment, readMailbox, repo, spawnKernel, waitForKernel } from "../replay-support";
+import { buildKernel, clientWithHeaders, kernelBinary as binary, kernelEnvironment, readMailbox, repo, spawnKernel, waitForKernel } from "../../replay-support";
 
 const appFiles = ["index.html", "styles.css", "app.js", "schema.sql", "actions.json"];
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 21410);
