@@ -1,5 +1,4 @@
 import type { DeploymentReceipt } from "../deployments/client";
-import { normalizeManifest } from "../deployments/manifest";
 import { cloneStarter } from "./starter";
 import type { MiniAppProject } from "./types";
 
