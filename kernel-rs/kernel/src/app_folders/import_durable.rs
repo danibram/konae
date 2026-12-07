@@ -124,23 +124,17 @@ fn restore_maintenance(root: &Path, id: &str, previous: Option<&[u8]>) -> Result
 }
 
 fn copy_tree(source: &Path, target: &Path) -> Result<()> {
-    fs::create_dir_all(target)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if !crate::sources::source_entry(&name.to_string_lossy()) {
-            continue;
+    konae_backup::copy_tree_with(source, target, &mut |entry, to| {
+        if !crate::sources::source_entry(&entry.file_name().to_string_lossy()) {
+            return Ok(false);
         }
         let kind = entry.file_type()?;
         ensure!(!kind.is_symlink(), "Import staging refuses symbolic links.");
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target.join(name))?;
-        } else {
-            ensure!(kind.is_file(), "Import staging requires regular files.");
-            fs::copy(entry.path(), target.join(name))?;
-        }
-    }
-    Ok(())
+        if kind.is_dir() { return Ok(true); }
+        ensure!(kind.is_file(), "Import staging requires regular files.");
+        fs::copy(entry.path(), to)?;
+        Ok(false)
+    })
 }
 
 fn snapshot(source: &Path, target: &Path) -> Result<()> {

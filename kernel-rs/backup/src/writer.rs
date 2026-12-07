@@ -117,17 +117,27 @@ pub fn send_to_directory(staging: &Path, directory: &Path, id: &str, manifest: &
     Ok(())
 }
 
-fn copy_tree_incremental(root: &Path, source: &Path, target: &Path, previous: Option<(&Path, &str)>, previous_files: &HashMap<String, ManifestFile>) -> Result<()> {
+pub fn copy_tree_with(
+    source: &Path,
+    target: &Path,
+    visit: &mut impl FnMut(&std::fs::DirEntry, &Path) -> Result<bool>,
+) -> Result<()> {
     std::fs::create_dir_all(target)?;
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
-        let from = entry.path();
         let to = target.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_tree_incremental(root, &from, &to, previous, previous_files)?;
-            continue;
+        if visit(&entry, &to)? {
+            copy_tree_with(&entry.path(), &to, visit)?;
         }
-        if source == root && entry.file_name() == MANIFEST { continue; }
+    }
+    Ok(())
+}
+
+fn copy_tree_incremental(root: &Path, source: &Path, target: &Path, previous: Option<(&Path, &str)>, previous_files: &HashMap<String, ManifestFile>) -> Result<()> {
+    copy_tree_with(source, target, &mut |entry, to| {
+        if entry.file_type()?.is_dir() { return Ok(true); }
+        let from = entry.path();
+        if from.parent() == Some(root) && entry.file_name() == MANIFEST { return Ok(false); }
         let rel = manifest_path(root, &from)?;
         let unchanged = match previous_files.get(&rel) {
             Some(expected) => checksum_file(&from)? == (expected.size, expected.sha256.clone()),
@@ -136,14 +146,14 @@ fn copy_tree_incremental(root: &Path, source: &Path, target: &Path, previous: Op
         if let Some((directory, copy)) = previous.filter(|_| unchanged) {
             let candidate = directory_file(directory, copy, &rel)
                 .with_context(|| format!("Could not reuse {rel} from directory copy {copy}"))?;
-            if std::fs::hard_link(&candidate, &to).is_err() {
-                std::fs::copy(&candidate, &to).with_context(|| format!("Could not copy unchanged file {rel}"))?;
+            if std::fs::hard_link(&candidate, to).is_err() {
+                std::fs::copy(&candidate, to).with_context(|| format!("Could not copy unchanged file {rel}"))?;
             }
         } else {
-            std::fs::copy(&from, &to)?;
+            std::fs::copy(&from, to)?;
         }
-    }
-    Ok(())
+        Ok(false)
+    })
 }
 
 pub fn prune_directory(directory: &Path, now: u64) -> Result<usize> {
