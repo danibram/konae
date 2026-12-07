@@ -22,9 +22,14 @@ use tokio::sync::OwnedRwLockReadGuard;
 
 #[derive(Clone, Default)]
 pub struct AppRecovery {
-    protected: Arc<Mutex<HashMap<String, Arc<ProtectedApp>>>>,
-    blocked: Arc<Mutex<HashSet<String>>>,
-    auxiliaries: Arc<Mutex<HashMap<String, Vec<String>>>>,
+    registry: Arc<Mutex<RecoveryRegistry>>,
+}
+
+#[derive(Default)]
+struct RecoveryRegistry {
+    protected: HashMap<String, Arc<ProtectedApp>>,
+    blocked: HashSet<String>,
+    auxiliaries: HashMap<String, Vec<String>>,
 }
 
 struct ProtectedApp {
@@ -377,37 +382,18 @@ impl ProtectedApp {
     }
 }
 
-impl AppRecovery {
-    fn protected_apps(&self) -> MutexGuard<'_, HashMap<String, Arc<ProtectedApp>>> {
-        self.protected.lock().unwrap_or_else(|error| error.into_inner())
+impl RecoveryRegistry {
+    fn protects(&self, app_id: &str) -> bool {
+        self.blocked.contains(app_id) || self.protected.contains_key(app_id)
     }
 
-    fn blocked_apps(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.blocked.lock().unwrap_or_else(|error| error.into_inner())
-    }
-
-    fn auxiliary_groups(&self) -> MutexGuard<'_, HashMap<String, Vec<String>>> {
-        self.auxiliaries.lock().unwrap_or_else(|error| error.into_inner())
-    }
-
-    pub fn protects(&self, app_id: &str) -> bool {
-        if self.blocked_apps().contains(app_id) {
-            return true;
-        }
-        self.protected_apps().contains_key(app_id)
-    }
-
-    pub fn ensure_available(&self, app_id: &str) -> Result<()> {
+    fn ensure_available(&self, app_id: &str) -> Result<()> {
         ensure!(
-            !self.blocked_apps().contains(app_id),
+            !self.blocked.contains(app_id),
             "App {app_id} has no confirmed available S3 database. Complete or recover its enrollment before serving it."
         );
-        let auxiliaries = self.auxiliary_groups()
-            .get(app_id)
-            .cloned()
-            .unwrap_or_default();
-        let protected = self.protected_apps();
-        if let Some(app) = protected.get(app_id) {
+        let auxiliaries = self.auxiliaries.get(app_id).map(Vec::as_slice).unwrap_or_default();
+        if let Some(app) = self.protected.get(app_id) {
             ensure!(
                 app.is_ready(),
                 "App {app_id} has no available S3 writer lease."
@@ -420,44 +406,46 @@ impl AppRecovery {
         }
         for identity in auxiliaries {
             ensure!(
-                protected
-                    .get(&identity)
+                self.protected
+                    .get(identity)
                     .is_some_and(|store| store.is_ready()),
                 "App {app_id} auxiliary database {identity} is not available."
             );
         }
         Ok(())
     }
+}
+
+impl AppRecovery {
+    fn registry(&self) -> MutexGuard<'_, RecoveryRegistry> {
+        self.registry.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn protects(&self, app_id: &str) -> bool {
+        self.registry().protects(app_id)
+    }
+
+    pub fn ensure_available(&self, app_id: &str) -> Result<()> {
+        self.registry().ensure_available(app_id)
+    }
 
     pub fn allow_store_change(&self, app_id: &str, operation: &str) -> Result<()> {
-        if !self.protects(app_id) {
+        let registry = self.registry();
+        if !registry.protects(app_id) {
             return Ok(());
         }
-        self.ensure_available(app_id)?;
-        let complete = self.auxiliary_groups()
-            .get(app_id)
+        registry.ensure_available(app_id)?;
+        let complete = registry.auxiliaries.get(app_id)
             .is_some_and(|ids| ids.len() == auxiliary::KINDS.len());
         cut_change_result(app_id, !complete, operation)
     }
 
     fn link_auxiliary_group(&self, app_id: &str) -> Result<()> {
-        self.ensure_available(app_id)?;
-        let mut ids = vec![app_id.to_owned()];
-        ids.extend(
-            self.auxiliary_groups()
-                .get(app_id)
-                .cloned()
-                .context("Auxiliary group is missing.")?,
-        );
-        let protected = self.protected_apps();
-        let members = ids
-            .iter()
-            .map(|id| {
-                protected
-                    .get(id)
-                    .cloned()
-                    .context("Auxiliary group is incomplete.")
-            })
+        let registry = self.registry();
+        registry.ensure_available(app_id)?;
+        let auxiliary = registry.auxiliaries.get(app_id).context("Auxiliary group is missing.")?;
+        let members = std::iter::once(app_id).chain(auxiliary.iter().map(String::as_str))
+            .map(|id| registry.protected.get(id).cloned().context("Auxiliary group is incomplete."))
             .collect::<Result<Vec<_>>>()?;
         let weak = members.iter().map(Arc::downgrade).collect::<Vec<_>>();
         for member in members {
@@ -471,8 +459,9 @@ impl AppRecovery {
     }
 
     fn cut_writer(&self, app_id: &str) -> Result<Option<Arc<ProtectedApp>>> {
-        self.ensure_available(app_id)?;
-        Ok(self.protected_apps().get(app_id).cloned())
+        let registry = self.registry();
+        registry.ensure_available(app_id)?;
+        Ok(registry.protected.get(app_id).cloned())
     }
 
     pub async fn publish_app_cut(
@@ -537,14 +526,12 @@ impl AppRecovery {
     }
 
     async fn verify(&self, app_id: &str, verification: ReadVerification) -> Result<()> {
-        self.ensure_available(app_id)?;
-        let mut identities = vec![app_id.to_owned()];
-        identities.extend(
-            self.auxiliary_groups()
-                .get(app_id)
-                .cloned()
-                .unwrap_or_default(),
-        );
+        let identities = {
+            let registry = self.registry();
+            registry.ensure_available(app_id)?;
+            let auxiliary = registry.auxiliaries.get(app_id).into_iter().flatten().map(String::as_str);
+            std::iter::once(app_id).chain(auxiliary).map(str::to_owned).collect::<Vec<_>>()
+        };
         for identity in identities {
             let Some(database) = self.database(&identity) else {
                 continue;
@@ -581,9 +568,9 @@ impl AppRecovery {
         repository: konae_backup::database_log::Repository,
         database: Database,
     ) -> Result<()> {
-        let mut protected = self.protected_apps();
+        let mut stores = self.registry();
         ensure!(
-            !protected.contains_key(&identity),
+            !stores.protected.contains_key(&identity),
             "Database {identity} already has an S3 recovery writer."
         );
         let app = Arc::new(ProtectedApp {
@@ -604,14 +591,13 @@ impl AppRecovery {
             "An app database already has an S3 recovery writer."
         );
         registry.insert(database_path, Arc::downgrade(&app));
-        self.blocked_apps().remove(&identity);
-        protected.insert(identity, app);
+        stores.blocked.remove(&identity);
+        stores.protected.insert(identity, app);
         Ok(())
     }
 
     pub(crate) fn database(&self, app_id: &str) -> Option<Database> {
-        self.protected_apps()
-            .get(app_id)
+        self.registry().protected.get(app_id)
             .map(|app| app.database.clone())
     }
 
@@ -633,8 +619,9 @@ impl AppRecovery {
     }
 
     pub fn mark_unavailable(&self, app_id: &str) {
-        self.blocked_apps().insert(app_id.to_owned());
-        if let Some(app) = self.protected_apps().get(app_id) {
+        let mut registry = self.registry();
+        registry.blocked.insert(app_id.to_owned());
+        if let Some(app) = registry.protected.get(app_id) {
             app.unavailable.store(true, Ordering::Release);
         }
     }
