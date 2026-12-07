@@ -1,7 +1,7 @@
 import { build, transform } from "esbuild";
 import path from "node:path";
 import { readFile, realpath } from "node:fs/promises";
-import { nodeCompatBuildError, nodeCompatGlobals, nodeCompatPlugin } from "./node-compat.js";
+import { bundledFunctionHasHandler, functionBuildPlugins, nodeCompatBuildError, nodeCompatGlobals, pinnedPackageVersion } from "./node-compat.js";
 
 export async function buildStandardPages({ app, paths, read, development, runtime, sdk, routing, warn, assembleStaticArtifact, appEntry, onExternalInput, tsconfig }) {
   const bundles = new Map();
@@ -59,11 +59,7 @@ export async function bundleFunctions(app, manifest, actionContract, development
     if (error.code === "ENOENT") return "{}";
     throw error;
   })).dependencies ?? {};
-  for (const [name, version] of Object.entries(packages)) {
-    if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(version)) {
-      throw Error(`package.json asks for ${name} ${JSON.stringify(version)}. Name an exact version, such as "1.2.3", so every build gets the same code.`);
-    }
-  }
+  for (const [name, version] of Object.entries(packages)) pinnedPackageVersion(name, version);
   for (const [name, declaration] of Object.entries(manifest.functions)) {
     let result;
     try { result = await build({
@@ -71,10 +67,7 @@ export async function bundleFunctions(app, manifest, actionContract, development
       platform: "browser", format: "esm", target: "es2022", outdir: "out", metafile: true, tsconfig,
       minify: !development, logOverride: { "unsupported-dynamic-import": "error", "unsupported-require-call": "error" },
       inject: [nodeCompatGlobals()], define: { process: "process", global: "globalThis" },
-      plugins: [nodeCompatPlugin(), { name: "konae-actions", setup(build) {
-        build.onResolve({ filter: /^konae:actions$/ }, () => ({ path: "konae:actions", namespace: "konae-actions" }));
-        build.onLoad({ filter: /.*/, namespace: "konae-actions" }, () => ({ contents: actionsModuleSource, loader: "js" }));
-      } }, { name: "npm-node-env", setup(build) {
+      plugins: [...functionBuildPlugins(actionsModuleSource), { name: "npm-node-env", setup(build) {
         build.onLoad({ filter: /\.[cm]?js$/ }, async (args) => {
           if (!args.path.includes(`${path.sep}node_modules${path.sep}`)) return;
           const source = await readFile(args.path, "utf8");
@@ -111,8 +104,7 @@ export async function bundleFunctions(app, manifest, actionContract, development
       } }],
     }); } catch (error) { throw nodeCompatBuildError(error); }
     reportExternalInputs(app, result.metafile, onExternalInput);
-    const output = Object.entries(result.metafile.outputs).find(([file]) => file.endsWith(".js"));
-    if (!output || output[1].imports.length || !output[1].exports.includes("handle") || result.outputFiles.length !== 1) {
+    if (!bundledFunctionHasHandler(result)) {
       throw Object.assign(new Error(`Function ${name} bundle must be a self-contained ESM module exporting handle.`), { code: "function.bundle-contract" });
     }
     bundles[name] = result.outputFiles[0].text;
