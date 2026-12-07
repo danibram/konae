@@ -1,3 +1,4 @@
+use crate::sqlite_files::{decode_page_size, page_size_valid};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
@@ -40,10 +41,6 @@ fn add_checksum(order: ByteOrder, state: &mut [u32; 2], bytes: &[u8]) {
             .wrapping_add(word(&pair[4..]))
             .wrapping_add(state[0]);
     }
-}
-
-fn page_size_valid(size: u32) -> bool {
-    (512..=65536).contains(&size) && size.is_power_of_two()
 }
 
 #[derive(Clone)]
@@ -332,12 +329,7 @@ impl Segment {
             &header[..16] == b"SQLite format 3\0",
             "Snapshot is not a SQLite database."
         );
-        let encoded = u16::from_be_bytes([header[16], header[17]]);
-        let page_size = if encoded == 1 {
-            65536
-        } else {
-            u32::from(encoded)
-        };
+        let page_size = decode_page_size([header[16], header[17]]);
         ensure!(
             self.page_size == page_size,
             "SQLite WAL segment page size differs from the snapshot."
