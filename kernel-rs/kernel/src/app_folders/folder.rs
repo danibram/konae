@@ -114,34 +114,24 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
     let mut manifest = crate::sources::manifest_without_runtime(
         published_settings.map_or(&settings.manifest, |snapshot| &snapshot.manifest),
     );
+    let mut declared_files = HashMap::new();
     if read_candidate_sources {
-        let source = optional_text(&sources.join(crate::app_data::search::FILE)).await?;
-        crate::app_data::search::pin(&mut manifest, source.as_deref())?;
-    }
-    let intake_source = if read_candidate_sources {
-        let source = optional_text(&sources.join(crate::file_intake::DECLARATION_FILE)).await?;
-        crate::file_intake::pin_declaration(&mut manifest, source.as_deref())?;
-        source
-    } else {
-        None
-    };
-    let ftps_source = if read_candidate_sources {
-        let source = optional_text(&sources.join(crate::ftps_declaration::DECLARATION_FILE)).await?;
-        crate::ftps_declaration::pin_declaration(&mut manifest, source.as_deref())?;
-        source
-    } else {
-        None
-    };
-    let destinations_source = if read_candidate_sources {
-        let source = optional_text(&sources.join(crate::files::DECLARATION_FILE)).await?;
+        use crate::sources::{FILE_INTAKE, FTPS_DESTINATIONS, SEARCH};
+        for (path, pin) in [SEARCH, FILE_INTAKE, FTPS_DESTINATIONS] {
+            let source = optional_text(&sources.join(path)).await?;
+            pin(&mut manifest, source.as_deref())?;
+            if path != SEARCH.0 && let Some(source) = source {
+                declared_files.insert(path.to_owned(), source);
+            }
+        }
+        let path = crate::files::DECLARATION_FILE;
+        let source = optional_text(&sources.join(path)).await?;
         if source.is_some() {
             crate::files::require_destination_modules(&settings.modules)?;
         }
         crate::files::pin_destinations(&mut manifest, source.as_deref(), &program)?;
-        source
-    } else {
-        None
-    };
+        if let Some(source) = source { declared_files.insert(path.to_owned(), source); }
+    }
     let visibility = published_settings.map_or(&settings.visibility, |snapshot| &snapshot.visibility);
     if let Some(object) = manifest.as_object_mut() {
         object.insert("visibility".into(), Value::String(visibility.to_owned()));
@@ -152,14 +142,11 @@ pub async fn open(state: &AppState, id: &str, confirmation: Option<&str>) -> Res
             name: published_settings.map_or(&settings.name, |snapshot| &snapshot.name).clone(),
             slug: published_settings.map_or(&settings.slug, |snapshot| &snapshot.slug).clone(),
             files: {
-                let mut files = HashMap::new();
+                let mut files = declared_files;
                 files.insert("actions.json".to_owned(), actions.clone());
                 files.insert("schema.sql".to_owned(), schema.clone());
                 if let Some(document) = &schema_transforms { files.insert("schema-transforms.json".to_owned(), document.clone()); }
                 if let Some(search) = manifest.get(crate::app_data::search::MANIFEST) { files.insert(crate::app_data::search::FILE.into(), search.to_string()); }
-                if let Some(source) = intake_source { files.insert(crate::file_intake::DECLARATION_FILE.to_owned(), source); }
-                if let Some(source) = ftps_source { files.insert(crate::ftps_declaration::DECLARATION_FILE.to_owned(), source); }
-                if let Some(source) = destinations_source { files.insert(crate::files::DECLARATION_FILE.to_owned(), source); }
                 if read_candidate_sources {
                     let function_source = optional_text(&sources.join("functions.json")).await?;
                     let cron_source = optional_text(&sources.join("crons.json")).await?;
