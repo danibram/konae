@@ -98,7 +98,7 @@ pub(super) async fn claim_function(state: &AppState, app: &str) -> Result<Option
     if !needs_work {
         return Ok(None);
     }
-    write_jobs(state, app, claim_in_transaction).await
+    write_intake(state, app, (), claim_in_transaction).await
 }
 
 fn claim_in_transaction(transaction: &rusqlite::Transaction<'_>) -> Result<Option<IntakeEvent>> {
@@ -163,7 +163,7 @@ async fn finish_function(
     result: IntakeResult,
 ) -> Result<()> {
     let _write = crate::database_lock(state, app).await;
-    write_jobs(state, app, move |transaction| {
+    write_intake(state, app, (), move |transaction| {
         let (job_state, outcome, status, reason) = match result {
             IntakeResult::Done(status) => ("done", "done", Some(status), None),
             IntakeResult::Blocked(reason) => ("failed", "blocked", None, Some(reason)),
@@ -183,9 +183,10 @@ async fn finish_function(
     }).await
 }
 
-async fn write_jobs<T: Send + 'static>(
+pub(super) async fn write_intake<T: Send + 'static>(
     state: &AppState,
     app: &str,
+    local_guards: impl Send + 'static,
     write: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     if let Some(database) = state.app_recovery.database(app) {
@@ -193,6 +194,7 @@ async fn write_jobs<T: Send + 'static>(
     }
     let path = crate::layout::database(&state.data_root, app);
     tokio::task::spawn_blocking(move || {
+        let _guards = local_guards;
         let mut connection = crate::app_recovery::open_read_write(&path)?;
         let transaction = connection.transaction()?;
         let result = write(&transaction)?;
