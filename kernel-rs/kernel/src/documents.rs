@@ -550,12 +550,7 @@ async fn run_one(state: &crate::AppState, app: &str) -> Result<bool> {
         let _lock = crate::database_lock(state, app).await;
         if !database.is_file()
             || crate::maintenance::pause(&state.data_root, app).is_some()
-            || !state
-                .deployments
-                .read()
-                .await
-                .values()
-                .any(|deployment| deployment.id == app)
+            || !crate::deployments::deployment_exists(state, app).await
         {
             return Ok(false);
         }

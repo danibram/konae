@@ -34,7 +34,7 @@ pub(crate) fn spawn_worker(state: AppState) {
                 .wake(crate::execution::WorkResource::FileIntake, id);
         }
         serve_serial_work(&state, WorkResource::FileIntake, TimerOnWake::Keep, async |state, app| {
-            if !state.deployments.read().await.values().any(|deployment| deployment.id == app) {
+            if !crate::deployments::deployment_exists(state, app).await {
                 return NextTurn::Disabled;
             }
             match run_one(state, app).await {

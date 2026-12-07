@@ -240,7 +240,7 @@ fn domain_of(origin: &str) -> String {
 async fn ensure_free(state: &AppState, id: &str, name: &str) -> std::result::Result<(), Refusal> {
     let holder = RECORDS.with_index(state, |index| index.get(name).filter(|holder| holder.as_str() != id).cloned());
     match holder {
-        Some(holder) if state.deployments.read().await.values().any(|d| d.id == holder) => Err(taken(name)),
+        Some(holder) if crate::deployments::deployment_exists(state, &holder).await => Err(taken(name)),
         _ => Ok(()),
     }
 }
