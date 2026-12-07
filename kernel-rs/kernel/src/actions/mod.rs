@@ -17,6 +17,7 @@ pub(crate) mod search;
 pub mod shape;
 pub mod sql_rules;
 mod sql;
+pub(crate) use sql::{WordRules, scan_tokens};
 pub(crate) mod sql_policy;
 mod validation;
 
