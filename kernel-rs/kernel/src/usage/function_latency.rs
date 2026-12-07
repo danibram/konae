@@ -19,7 +19,7 @@ pub enum FunctionOutcome {
 }
 
 impl FunctionOutcome {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Refused => "refused",
