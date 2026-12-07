@@ -1,5 +1,5 @@
 import type { MiniAppProject } from "./types";
-import { actorId, kernelNow, queryWithActor, appStyles, escapeHtmlSource } from "./templates/shared";
+import { actorId, addItemSource, kernelNow, queryWithActor, appStyles, escapeHtmlSource } from "./templates/shared";
 
 const privateNotesSchema = `CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,16 +129,7 @@ document.querySelector('#sign-out').addEventListener('click', async () => {
   } catch (error) { showError(error); }
 });
 
-async function addNote() {
-  const title = titleInput.value.trim();
-  if (!title) return;
-  try {
-    status.textContent = '';
-    await miniapp.actions.call('notes.create', { title });
-    titleInput.value = '';
-    await loadNotes();
-  } catch (error) { showError(error); }
-}
+${addItemSource("note", { showErrors: true })}
 
 document.querySelector('#add-note').addEventListener('click', addNote);
 titleInput.addEventListener('keydown', event => {
