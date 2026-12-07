@@ -50,96 +50,76 @@ function bundleExportedHandle(value: unknown): boolean {
     return exported.type === "Identifier" && exported.name === "handle" || exported.type === "StringLiteral" && exported.value === "handle";
   });
 }
-function validServerBundle(source: string): boolean {
+function* astNodes(source: string, bundle: boolean) {
   let program: unknown;
-  try { program = parseBundle(source, { sourceType: "module", createImportExpressions: true }).program; } catch { return false; }
-  let exportsHandle = false;
+  try {
+    program = parseBundle(source, bundle
+      ? { sourceType: "module", createImportExpressions: true }
+      : { sourceType: "unambiguous", plugins: ["typescript", "jsx"], createImportExpressions: true }).program;
+  } catch {
+    return;
+  }
   const pending = [program];
   while (pending.length) {
     const current = pending.pop();
-    if (Array.isArray(current)) { for (const item of current) pending.push(item); continue; }
+    if (Array.isArray(current)) { for (const child of current) pending.push(child); continue; }
     if (!bundleAstNode(current)) continue;
-    if (current.type === "ImportDeclaration" || current.type === "ExportAllDeclaration"
-      || current.type === "ExportNamedDeclaration" && current.source !== null && current.source !== undefined
-      || current.type === "ImportExpression"
-      || current.type === "CallExpression" && bundleAstNode(current.callee) && current.callee.type === "Import") return false;
-    if (bundleExportedHandle(current)) exportsHandle = true;
+    yield current;
     for (const child of Object.values(current)) pending.push(child);
+  }
+}
+
+function validServerBundle(source: string): boolean {
+  let exportsHandle = false;
+  for (const node of astNodes(source, true)) {
+    if (node.type === "ImportDeclaration" || node.type === "ExportAllDeclaration"
+      || node.type === "ExportNamedDeclaration" && node.source !== null && node.source !== undefined
+      || node.type === "ImportExpression"
+      || node.type === "CallExpression" && bundleAstNode(node.callee) && node.callee.type === "Import") return false;
+    exportsHandle ||= bundleExportedHandle(node);
   }
   return exportsHandle;
 }
-function nodeModuleFromSource(source: string): string | undefined {
-  let program: unknown;
-  try { program = parseEsm(source, { sourceType: "unambiguous", plugins: ["typescript", "jsx"], createImportExpressions: true }).program; } catch { return; }
+
+function sourceImports(source: string) {
   const builtins = new Set(["assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net", "os", "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "sea", "sqlite", "stream", "string_decoder", "sys", "test", "timers", "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib"]);
   const supported = new Set(["assert", "assert/strict", "async_hooks", "buffer", "crypto", "events", "path", "path/posix", "process", "querystring", "stream", "stream/promises", "stream/web", "string_decoder", "timers", "timers/promises", "url", "util", "util/types"]);
-  const nodeName = (value: unknown): string | undefined => {
-    if (typeof value !== "string" || value.endsWith("/")) return;
-    const name = value.startsWith("node:") ? value.slice(5) : value;
-    const root = name.split("/")[0];
-    return builtins.has(root) && !supported.has(name) ? name : undefined;
-  };
-  const shadowedRequire = (() => {
-    const scan = [program];
-    while (scan.length) {
-      const current = scan.pop();
-      if (Array.isArray(current)) { scan.push(...current); continue; }
-      if (!bundleAstNode(current)) continue;
-      const hasRequire = (value: unknown): boolean => bundleAstNode(value) && value.type === "Identifier" && value.name === "require";
-      if (current.type === "VariableDeclarator" && hasRequire(current.id)) return true;
-      if ((current.type === "FunctionDeclaration" || current.type === "FunctionExpression" || current.type === "ArrowFunctionExpression") && Array.isArray(current.params) && current.params.some(hasRequire)) return true;
-      if (current.type === "FunctionDeclaration" && hasRequire(current.id)) return true;
-      for (const child of Object.values(current)) scan.push(child);
+  const hasRequire = (value: unknown) => bundleAstNode(value) && value.type === "Identifier" && value.name === "require";
+  const imports = new Set<string>();
+  const requires = new Set<string>();
+  const ignoredDynamic = new Set<string>();
+  let shadowedRequire = false;
+
+  for (const node of astNodes(source, false)) {
+    const sourceValue = bundleAstNode(node.source) ? node.source.value : undefined;
+    if (typeof sourceValue === "string" && (
+      node.type === "ImportExpression"
+      || (node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.exportKind !== "type"
+      || node.type === "ImportDeclaration" && node.importKind !== "type"
+        && !(Array.isArray(node.specifiers) && node.specifiers.length > 0 && node.specifiers.every(item => bundleAstNode(item) && item.importKind === "type"))
+    )) imports.add(sourceValue);
+
+    if (node.type === "CallExpression" && Array.isArray(node.arguments)) {
+      const first = node.arguments[0];
+      if (bundleAstNode(first) && typeof first.value === "string") {
+        if (hasRequire(node.callee)) requires.add(first.value);
+        else if (bundleAstNode(node.callee) && node.callee.type === "Import") ignoredDynamic.add(first.value);
+      }
     }
-    return false;
-  })();
-  const pending = [program];
-  const unsupported: string[] = [];
-  while (pending.length) {
-    const current = pending.pop();
-    if (Array.isArray(current)) { pending.push(...current); continue; }
-    if (!bundleAstNode(current)) continue;
-    const sourceValue = current.source;
-    if (current.type === "ImportDeclaration" && current.importKind !== "type"
-      && !(Array.isArray(current.specifiers) && current.specifiers.length > 0 && current.specifiers.every((item) => bundleAstNode(item) && item.importKind === "type"))) {
-      const found = nodeName(bundleAstNode(sourceValue) ? sourceValue.value : undefined); if (found) unsupported.push(found);
-    }
-    if ((current.type === "ExportNamedDeclaration" || current.type === "ExportAllDeclaration") && current.exportKind !== "type" && bundleAstNode(sourceValue)) {
-      const found = nodeName(sourceValue.value); if (found) unsupported.push(found);
-    }
-    if (current.type === "ImportExpression" && bundleAstNode(current.source)) {
-      const found = nodeName(current.source.value); if (found) unsupported.push(found);
-    }
-    if (current.type === "CallExpression" && bundleAstNode(current.callee) && current.callee.type === "Import" && Array.isArray(current.arguments)) {
-      const found = nodeName(bundleAstNode(current.arguments[0]) ? current.arguments[0].value : undefined); if (found) unsupported.push(found);
-    }
-    if (!shadowedRequire && current.type === "CallExpression" && bundleAstNode(current.callee) && current.callee.type === "Identifier" && current.callee.name === "require" && Array.isArray(current.arguments)) {
-      const found = nodeName(bundleAstNode(current.arguments[0]) ? current.arguments[0].value : undefined); if (found) unsupported.push(found);
-    }
-    for (const child of Object.values(current)) pending.push(child);
+    if ((node.type === "VariableDeclarator" || node.type === "FunctionDeclaration") && hasRequire(node.id)
+      || (node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression")
+        && Array.isArray(node.params) && node.params.some(hasRequire)) shadowedRequire = true;
   }
-  return unsupported.sort()[0];
+  const unsupported = [...imports, ...ignoredDynamic, ...(shadowedRequire ? [] : requires)]
+    .filter(value => !value.endsWith("/"))
+    .map(value => value.startsWith("node:") ? value.slice(5) : value)
+    .filter(name => builtins.has(name.split("/")[0]) && !supported.has(name))
+    .sort()[0];
+  return { unsupported, specifiers: [...new Set([...imports, ...requires])].sort(byteOrder) };
 }
-function sourceSpecifiers(source: string): string[] {
-  let program: unknown;
-  try { program = parseEsm(source, { sourceType: "unambiguous", plugins: ["typescript", "jsx"], createImportExpressions: true }).program; } catch { return []; }
-  const found = new Set<string>();
-  const pending = [program];
-  while (pending.length) {
-    const current = pending.pop();
-    if (Array.isArray(current)) { pending.push(...current); continue; }
-    if (!bundleAstNode(current)) continue;
-    if (current.type === "ImportDeclaration" && current.importKind !== "type"
-      && !(Array.isArray(current.specifiers) && current.specifiers.length > 0 && current.specifiers.every((item) => bundleAstNode(item) && item.importKind === "type"))
-      && bundleAstNode(current.source) && typeof current.source.value === "string") found.add(current.source.value);
-    if ((current.type === "ExportNamedDeclaration" || current.type === "ExportAllDeclaration") && current.exportKind !== "type" && bundleAstNode(current.source) && typeof current.source.value === "string") found.add(current.source.value);
-    if (current.type === "ImportExpression" && bundleAstNode(current.source) && typeof current.source.value === "string") found.add(current.source.value);
-    if (current.type === "CallExpression" && bundleAstNode(current.callee) && current.callee.type === "Identifier" && current.callee.name === "require" && Array.isArray(current.arguments)) {
-      const value = current.arguments[0]; if (bundleAstNode(value) && typeof value.value === "string") found.add(value.value);
-    }
-    for (const child of Object.values(current)) pending.push(child);
-  }
-  return [...found].sort(byteOrder);
+
+function nodeModuleFromSource(source: string): string | undefined {
+  return sourceImports(source).unsupported;
 }
 function validateFunctionSources(manifest: FunctionsManifest, files: Record<string, string>): void {
   const visited = new Set<string>();
@@ -150,9 +130,9 @@ function validateFunctionSources(manifest: FunctionsManifest, files: Record<stri
     visited.add(file);
     const source = files[file];
     if (typeof source !== "string") continue;
-    const nodeModule = nodeModuleFromSource(source);
-    if (nodeModule) throw refusal("function.node-module-unsupported", `Server functions cannot import the Node.js module node:${nodeModule}.`);
-    for (const specifier of sourceSpecifiers(source)) {
+    const { unsupported, specifiers } = sourceImports(source);
+    if (unsupported) throw refusal("function.node-module-unsupported", `Server functions cannot import the Node.js module node:${unsupported}.`);
+    for (const specifier of specifiers) {
       if (!specifier.startsWith(".")) continue;
       const parts = [...file.split("/").slice(0, -1)];
       for (const part of specifier.split("/")) { if (part === "..") parts.pop(); else if (part !== ".") parts.push(part); }
@@ -373,6 +353,17 @@ function withCronModules(
   };
 }
 
+function functionsForBuild(
+  files: Record<string, string>,
+  modules?: Record<string, { on: boolean; [option: string]: unknown }>,
+  actionsSource = files["actions.json"],
+  paths = Object.keys(files),
+) {
+  const functions = parseFunctionSources(files["functions.json"], files["crons.json"]);
+  const actions = JSON.parse(actionsSource ?? '{"actions":{}}').actions ?? {};
+  return { functions, context: { files: paths, modules: withCronModules(functions, modules, actions), actions } };
+}
+
 function validateFunctions(manifest: FunctionsManifest, context: FunctionsContext): void {
   const entries = Object.entries(manifest.functions).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const files = new Set(context.files);
@@ -455,11 +446,20 @@ function serverManifestText(manifest: FunctionsManifest, hashes: Record<string, 
   return JSON.stringify({ version: 1, abi: FUNCTIONS_ABI, manifest, hashes }, null, 2);
 }
 
-  return { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources };
+async function serverEntries(artifact: ServerArtifact, hash: (bundle: string) => string | Promise<string>) {
+  const bundles = Object.entries(artifact.bundles);
+  const hashes = Object.fromEntries(await Promise.all(bundles.map(async ([name, bundle]) => [name, await hash(bundle)])));
+  return [
+    { path: "server/manifest.json", contents: serverManifestText(artifact.manifest, hashes) },
+    ...bundles.map(([name, contents]) => ({ path: `server/${name}.mjs`, contents })),
+  ];
 }
 
-const { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources } = functionsContract(refusal, parseEsm, operationContract);
-export { parseFunctions, parseFunctionSources, withCronModules, validateFunctions, serverManifestText, validateServerArtifact, nodeModuleFromSource, validateFunctionSources };
+  return { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources, functionsForBuild, serverEntries };
+}
+
+const { parseFunctions, parseFunctionSources, parseServerManifest, withCronModules, validateFunctions, validateServerArtifact, serverManifestText, nodeModuleFromSource, validateFunctionSources, functionsForBuild, serverEntries } = functionsContract(refusal, parseEsm, operationContract);
+export { parseFunctions, parseFunctionSources, withCronModules, validateFunctions, serverManifestText, validateServerArtifact, nodeModuleFromSource, validateFunctionSources, functionsForBuild };
 
 function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -467,11 +467,7 @@ function object(value: unknown): value is Record<string, unknown> {
 
 export async function serverFolderEntries(artifact: ServerArtifact): Promise<{ path: string; contents: string }[]> {
   validateServerArtifact(artifact.manifest, artifact);
-  const hashes = Object.fromEntries(await Promise.all(Object.entries(artifact.bundles).map(async ([name, bundle]) => [name, await checksum(new TextEncoder().encode(bundle))])));
-  return [
-    { path: "server/manifest.json", contents: serverManifestText(artifact.manifest, hashes) },
-    ...Object.entries(artifact.bundles).map(([name, contents]) => ({ path: `server/${name}.mjs`, contents })),
-  ];
+  return serverEntries(artifact, bundle => checksum(new TextEncoder().encode(bundle)));
 }
 
 export function serverArtifactFromFolder(files: Record<string, Uint8Array>): ServerArtifact | undefined {
@@ -499,5 +495,5 @@ export async function verifyServerFolder(files: Record<string, Uint8Array>): Pro
 
 export function functionsBuildSupport(): string {
   return `const parseEsm = createRequire(import.meta.url)('./babel-parser.cjs').parse;
-const { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources, serverManifestText } = (${functionsContract.toString()})(undefined, parseEsm, ${JSON.stringify(operationContract)});`;
+const { functionsForBuild, validateFunctions, validateServerArtifact, validateFunctionSources, serverEntries } = (${functionsContract.toString()})(undefined, parseEsm, ${JSON.stringify(operationContract)});`;
 }
