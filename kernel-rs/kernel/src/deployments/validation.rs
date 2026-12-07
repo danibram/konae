@@ -136,6 +136,7 @@ fn validate_release_inner(
     let ftps_source = input.project.files.get(crate::ftps_declaration::DECLARATION_FILE);
     let ftps_declaration = ftps_source.map(|source| crate::ftps_declaration::validate_declaration(source)).transpose()?;
     let uses_ftps_member = ftps_declaration.as_ref().is_some_and(|declaration| declaration.destinations.values().any(|destination| destination.kind == crate::ftps_declaration::DestinationKind::Member));
+    let uses_files = uses_files || uses_ftps_member;
     let uses_documents = crate::modules::sources_use_documents(action_files.iter().copied());
     crate::artifact::check_routing(&input.project.manifest).map_err(anyhow::Error::msg)?;
     crate::calls::check_connects(&input.project.manifest)?;
@@ -151,38 +152,31 @@ fn validate_release_inner(
     let initial_modules = input.initial_modules.as_ref().or(package_modules);
     let existing_modules = existing.map(|deployment| deployment.modules.clone());
     let first_release = existing_modules.is_none();
-    let mut candidate_modules = existing_modules.unwrap_or_else(|| crate::modules::initial_for_release(initial_modules, uses_files || uses_ftps_member, uses_auth || uses_ftps_member || input.visibility != "public", uses_http, uses_calls));
+    let needs_auth = uses_auth || input.visibility != "public" || input.initial_signup_policy.is_some();
+    let mut candidate_modules = existing_modules.unwrap_or_else(|| {
+        crate::modules::initial_for_release(initial_modules, uses_files, needs_auth, uses_http, uses_calls)
+    });
     crate::functions::enable_cron_modules(&mut candidate_modules, functions.as_ref());
-    if first_release && search.active() && initial_modules.is_none_or(|modules| !modules.contains_key("search")) {
-        candidate_modules.get_mut("search").expect("search is switchable")["on"] = json!(true);
+    if first_release {
+        crate::modules::enable_inferred_modules(&mut candidate_modules, initial_modules, [
+            ("search", search.active()), ("actions", uses_actions),
+        ]);
     }
     if input.project.manifest["fileAccess"] == "app-users" {
         let files = candidate_modules.get_mut("files").expect("files is switchable");
         files["on"] = serde_json::json!(true);
         files["fileAccess"] = serde_json::json!("app-users");
     }
-    if first_release
-        && initial_modules.is_none_or(|modules| !modules.contains_key("actions")) && uses_actions {
-        candidate_modules.get_mut("actions").expect("actions is switchable")["on"] = json!(true);
-    }
-    if first_release
-        && initial_modules.is_none_or(|modules| !modules.contains_key("auth"))
-        && (input.visibility != "public" || input.initial_signup_policy.is_some() || uses_auth) {
-        candidate_modules.get_mut("auth").expect("auth is switchable")["on"] = json!(true);
-    }
     if let Some(manifest) = functions.as_ref().filter(|manifest| !manifest.crons.is_empty()) {
         manifest.check_modules(&candidate_modules)?;
     }
-    let uses_mcp = serde_json::from_str::<Value>(actions_source)
-        .ok()
-        .and_then(|program| program["actions"].as_object().map(|actions| actions.values().any(|action| !action["mcp"].is_null())))
-        .unwrap_or(false);
-    if first_release && initial_modules.is_none_or(|modules| !modules.contains_key("mcp")) && uses_mcp {
-        candidate_modules.get_mut("mcp").expect("mcp is switchable")["on"] = json!(true);
+    let uses_mcp = crate::modules::action_source_uses_mcp(actions_source.as_bytes());
+    if first_release {
+        crate::modules::enable_inferred_modules(&mut candidate_modules, initial_modules, [("mcp", uses_mcp)]);
     }
     for module in crate::modules::release_use_order() {
         let used = match module.as_str() {
-            "files" => uses_files || uses_ftps_member,
+            "files" => uses_files,
             "actions" => uses_actions,
             "http" => uses_http,
             "calls" => uses_calls,
