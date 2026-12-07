@@ -74,7 +74,7 @@ COPY ops/install-functions-tools.sh /tmp/install-functions-tools
 RUN sh /tmp/install-functions-tools "$FUNCTIONS_RUNNER_SHA256" "$FUNCTIONS_DENO_RUNNER_SHA256" "$FUNCTIONS_PREPARER_SHA256" \
   && rm /tmp/install-functions-tools
 COPY --from=editor /app/dist /usr/local/share/konae/editor
-COPY ops/konae-entrypoint.sh /usr/local/bin/konae-entrypoint
+COPY ops/kernel-entrypoint.sh /usr/local/bin/konae-entrypoint
 RUN chmod 755 /usr/local/bin/konae-entrypoint
 ENV KONAE_BIND=0.0.0.0 KONAE_DATA_DIR=/data KONAE_EDITOR_DIR=/usr/local/share/konae/editor KONAE_FUNCTIONS_PREPARER=/usr/local/lib/konae/functions-prepare KONAE_FUNCTIONS_UID=10002 KONAE_FUNCTIONS_GID=10002
 EXPOSE 8787
