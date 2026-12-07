@@ -156,6 +156,17 @@ export async function readReviewedRelease(client: ReviewClient, plan: ReviewedRe
   return { receipt, sourcesRevision };
 }
 
+async function observeAppliedPlan<Plan extends ReleasePlan, Receipt>(
+  plan: Plan,
+  observe: () => Promise<{ receipt: Receipt; sourcesRevision: number } | null>,
+  applyError: unknown,
+) {
+  const observed = await observe().catch((error) => { throw new ReleaseOutcomeUnknown(plan, error); });
+  if (observed) return { plan, ...observed };
+  if (applyError instanceof McpError && applyError.toolFailure) throw applyError;
+  throw new ReleaseOutcomeUnknown(plan, applyError);
+}
+
 export async function applyReviewedPlan(client: ReviewClient, plan: ReviewedReleasePlan, request: ApplyReview) {
   const confirmation = plan.schema?.confirmation;
   if (plan.schema && confirmation && !await request.confirm(plan.schema)) throw new SchemaChangeDeclined(plan.schema);
@@ -167,15 +178,7 @@ export async function applyReviewedPlan(client: ReviewClient, plan: ReviewedRele
   } catch (error) {
     applyError = error;
   }
-  let observed;
-  try {
-    observed = await readReviewedRelease(client, plan);
-  } catch (error) {
-    throw new ReleaseOutcomeUnknown(plan, error);
-  }
-  if (observed) return { plan, ...observed };
-  if (applyError instanceof McpError && applyError.toolFailure) throw applyError;
-  throw new ReleaseOutcomeUnknown(plan, applyError ?? "Konae has no confirmed receipt for this plan yet.");
+  return observeAppliedPlan(plan, () => readReviewedRelease(client, plan), applyError ?? "Konae has no confirmed receipt for this plan yet.");
 }
 
 export async function publishReviewedProject(client: ReviewClient, request: ReviewRequest & ApplyReview) {
@@ -195,15 +198,7 @@ export async function publishProject<Receipt>(client: ReleaseClient, request: Re
       const receipt = await client.call<Receipt>("release_apply", { planId: plan.planId, ...(confirmation ? { confirmSchema: confirmation } : {}) });
       return { plan, receipt, sourcesRevision: null };
     } catch (error) {
-      let observed;
-      try {
-        observed = await readRelease<Receipt>(client, plan);
-      } catch (observation) {
-        throw new ReleaseOutcomeUnknown(plan, observation);
-      }
-      if (observed) return { plan, ...observed };
-      if (error instanceof McpError && error.toolFailure) throw error;
-      throw new ReleaseOutcomeUnknown(plan, error);
+      return observeAppliedPlan(plan, () => readRelease<Receipt>(client, plan), error);
     }
   });
 }
