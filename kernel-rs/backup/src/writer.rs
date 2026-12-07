@@ -18,28 +18,34 @@ fn manifest_path(root: &Path, path: &Path) -> Result<String> {
     Ok(relative.replace(std::path::MAIN_SEPARATOR, "/"))
 }
 
+pub(crate) fn visit_leaves(
+    directory: &Path,
+    visit: &mut impl FnMut(std::path::PathBuf, std::fs::FileType) -> Result<()>,
+) -> Result<()> {
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            visit_leaves(&path, visit)?;
+        } else {
+            visit(path, kind)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn list_files(root: &Path) -> Result<Vec<ManifestFile>> {
-    fn walk(root: &Path, directory: &Path, files: &mut Vec<ManifestFile>) -> Result<()> {
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let path = entry.path();
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                walk(root, &path, files)?;
-                continue;
-            }
-            ensure!(kind.is_file(), "Expected a regular file at {}.", path.display());
-            let relative = manifest_path(root, &path)?;
-            if relative == MANIFEST {
-                continue;
-            }
+    let mut files = Vec::new();
+    visit_leaves(root, &mut |path, kind| {
+        ensure!(kind.is_file(), "Expected a regular file at {}.", path.display());
+        let relative = manifest_path(root, &path)?;
+        if relative != MANIFEST {
             let (size, sha256) = checksum_file(&path)?;
             files.push(ManifestFile { path: relative, size, sha256, home_copy: None });
         }
         Ok(())
-    }
-    let mut files = Vec::new();
-    walk(root, root, &mut files)?;
+    })?;
     files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
