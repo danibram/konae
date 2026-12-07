@@ -22,6 +22,7 @@ import { version } from "../../package.json";
 import { sdkContract } from "../sdk/contract";
 import { sdkRequired } from "./module-use";
 import { FUNCTION_CLIENT_TYPES_FILE, renderFunctionClientTypes, renderFunctionClientRuntime } from "./function-client";
+import { compileAppEntry } from "./static-artifact.js";
 import { appTypeScriptConfig } from "./typecheck-app.mjs";
 
 export type FolderEntry = { path: string; contents: string | Uint8Array };
@@ -289,6 +290,7 @@ import { bundleModule, bundleFunctions } from './local-builder.mjs';
 import { checkAppTypes, needsTypeCheck } from './typecheck-app.mjs';
 import { createHash } from 'node:crypto';
 
+const compileAppEntry = ${compileAppEntry.toString()};
 const sdkRequired = ${sdkRequired.toString()};
 ${functionsBuildSupport()}
 const renderFunctionClientRuntime = ${renderFunctionClientRuntime.toString()};
@@ -304,7 +306,6 @@ const actionsModuleSource = __ACTIONS_MODULE_SOURCE__;
 const paths = await walk('');
 const sources = await Promise.all(paths.map(async (file) => [file, await readFile(path.join(app, file), 'utf8').catch(() => '')]));
 const actionsSource = await readFile(path.join(app, 'actions.json'), 'utf8').catch(() => '');
-const schemaSource = await readFile(path.join(app, 'schema.sql'), 'utf8').catch(() => '');
 const functionSources = Object.fromEntries(sources);
 const functions = parseFunctionSources(functionSources['functions.json'], functionSources['crons.json']);
 const actions = JSON.parse(actionsSource || '{"actions":{}}').actions ?? {};
@@ -319,19 +320,15 @@ if (functions || await readFile(clientTypes, 'utf8').catch(() => undefined) !== 
   await writeFile(clientTypes, renderFunctionClientTypes(functions));
 }
 if (needsTypeCheck(paths, functionEntries)) typecheck(functionEntries);
+const bundle = (relative) => bundleModule(app, relative, development);
 const artifact = await assembleStaticArtifact({
   paths,
   read: async (file) => {
     const bytes = await readFile(path.join(app, file));
     try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return new Uint8Array(bytes); }
   },
-  compile: async () => {
-    const entry = appEntry(paths);
-    const { script, styles } = entry === null ? { script: '', styles: '' } : await bundleModule(app, entry, development);
-    const sourceStyles = paths.includes('styles.css') ? await readFile(path.join(app, 'styles.css'), 'utf8') : '';
-    return { script, styles: [sourceStyles, styles].filter(Boolean).join('\\n') };
-  },
-  bundle: (relative) => bundleModule(app, relative, development),
+  compile: () => compileAppEntry(appEntry(paths), bundle, () => paths.includes('styles.css') ? readFile(path.join(app, 'styles.css'), 'utf8') : ''),
+  bundle,
   runtime: pageRuntime,
   sdk,
   routing: settings.manifest?.routing,
@@ -352,7 +349,7 @@ if (serverArtifact) {
     hashes[name] = createHash('sha256').update(bundle).digest('hex');
     await writeFile(path.join(server, name + '.mjs'), bundle);
   }
-  await writeFile(path.join(server, 'manifest.json'), JSON.stringify({ version: 1, abi: 'konae-functions/1', manifest: functions, hashes }, null, 2));
+  await writeFile(path.join(server, 'manifest.json'), serverManifestText(functions, hashes));
 }
 await rm(dist, { recursive: true, force: true });
 for (const [file, contents] of Object.entries(artifact.files)) {
