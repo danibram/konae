@@ -401,12 +401,10 @@ pub async fn api_keys_call(
     let db = identity_connection(state, deployment)?;
     match name {
         "api_keys_list" => {
-            let mut query = db.prepare(
+            let keys = crate::query_rows(&db,
                 "SELECT id, name, actions, files, created_at, revoked_at, revoked_reason FROM api_keys ORDER BY created_at DESC, id",
+                [], key_view,
             )?;
-            let keys = query
-                .query_map([], key_view)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
             Ok(json!({"deploymentId": deployment.id, "keys": keys}))
         }
         "api_keys_create" => {
