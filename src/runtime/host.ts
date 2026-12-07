@@ -147,19 +147,26 @@ export type RuntimeDiagnostics = {
 const emptyActionProgram: ServerActionProgram = { version: 1, actions: {} };
 const emptyActionSource = '{"version":1,"actions":{}}';
 
+function withSavepoint<T>(db: Database, name: string, write: () => T): T {
+  db.run(`SAVEPOINT ${name}`);
+  try {
+    const result = write();
+    db.run(`RELEASE ${name}`);
+    return result;
+  } catch (error) {
+    db.run(`ROLLBACK TO ${name}; RELEASE ${name}`);
+    throw error;
+  }
+}
+
 function updatePreviewDatabase(db: Database, search: string | undefined, schema?: string) {
   const indexes = parseSearch(search);
   db.run("PRAGMA recursive_triggers=ON");
-  db.run("SAVEPOINT konae_preview_schema");
-  try {
+  withSavepoint(db, "konae_preview_schema", () => {
     removeSearch(db);
     if (schema !== undefined) db.run(schema);
     installSearch(db, indexes, true);
-    db.run("RELEASE konae_preview_schema");
-  } catch (error) {
-    db.run("ROLLBACK TO konae_preview_schema; RELEASE konae_preview_schema");
-    throw error;
-  }
+  });
 }
 
 export class MiniAppRuntimeHost {
@@ -654,25 +661,16 @@ export class MiniAppRuntimeHost {
     const { sql, params } = this.parseSqlPayload(payload, "execute");
     const db = await this.dbPromise;
     this.assertSingleRuntimeStatement(db, sql);
-    db.run("SAVEPOINT konae_runtime_write");
-    let released = false;
-    try {
+    const result = withSavepoint(db, "konae_runtime_write", () => {
       db.run(sql, params);
       const changes = db.getRowsModified();
       const lastIdResult = db.exec("SELECT last_insert_rowid() AS id");
       const lastInsertId = lastIdResult[0]?.values[0]?.[0] ?? null;
       assertRuntimeDatabaseWithinLimits(this.databaseAllocatedBytes(db));
-      db.run("RELEASE konae_runtime_write");
-      released = true;
-      await this.persistOrRevert(db);
       return { changes, lastInsertId };
-    } catch (error) {
-      if (!released) {
-        db.run("ROLLBACK TO konae_runtime_write");
-        db.run("RELEASE konae_runtime_write");
-      }
-      throw error;
-    }
+    });
+    await this.persistOrRevert(db);
+    return result;
   }
 
   private parseSqlPayload(payload: unknown, operation: "query" | "execute"): { sql: string; params: SqlValue[] } {
