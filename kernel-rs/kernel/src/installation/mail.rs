@@ -598,19 +598,19 @@ impl MailQueue {
         if self.transport.name() == "smtp" {
             let uncertain = {
                 let connection = self.connection()?;
-                let mut statement = connection.prepare(
+                crate::query_rows(&connection,
                     "UPDATE jobs SET state='failed', error_kind='delivery-uncertain', link_nonce=NULL, link_sealed=NULL,
                        leased_until=NULL, updated_at=?1
                     WHERE purpose='notify' AND state='pending' AND leased_until IS NOT NULL AND leased_until < ?1
                       AND scope NOT IN (SELECT value FROM json_each(?2))
                      RETURNING id",
-                )?;
-                statement.query_map(params![at, protected_scopes], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
+                    params![at, protected_scopes], |row| row.get::<_, String>(0),
+                )?
             };
             for id in uncertain { self.sync_notice_result(&id, "uncertain")?; }
         }
         let connection = self.connection()?;
-        let mut statement = connection.prepare(
+        Ok(crate::query_rows(&connection,
             "UPDATE jobs SET leased_until = ?1, attempts = attempts + 1, updated_at = ?2
              WHERE id IN (
                  SELECT id FROM jobs WHERE state = 'pending' AND next_attempt_at <= ?2
@@ -619,9 +619,7 @@ impl MailQueue {
                ORDER BY next_attempt_at LIMIT ?3)
              RETURNING id, purpose, recipient, scope, app_name, token_hash, link_nonce, link_sealed,
                        link_expires_at, attempts, created_at, inviter, action",
-        )?;
-        let rows = statement
-            .query_map(params![at + LEASE_MS, at, BATCH, protected_scopes], |row| {
+            params![at + LEASE_MS, at, BATCH, protected_scopes], |row| {
                 Ok(Claimed {
                     id: row.get(0)?,
                     purpose: row.get(1)?,
@@ -637,9 +635,8 @@ impl MailQueue {
                     inviter: row.get(11)?,
                     action: row.get(12)?,
                 })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+            },
+        )?)
     }
 
     fn identity_path(&self, scope: &str) -> Option<PathBuf> {
@@ -806,10 +803,8 @@ impl MailQueue {
             params![if delivered { "delivered" } else { "accepted" }, provider_id, now(), id],
         )?;
         if let Some(provider_id) = provider_id {
-            let events = {
-                let mut statement = transaction.prepare("SELECT type FROM provider_events WHERE email_id = ?1")?;
-                statement.query_map([provider_id], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?
-            };
+            let events = crate::query_rows(&transaction,
+                "SELECT type FROM provider_events WHERE email_id = ?1", [provider_id], |row| row.get::<_, String>(0))?;
             for event in events {
                 advance(&transaction, provider_id, &event)?;
             }
@@ -883,15 +878,13 @@ impl MailQueue {
                AND j.scope NOT IN (SELECT value FROM json_each(?4))
              ORDER BY r.created_at,r.job_id LIMIT ?3"
         ;
-        let mut statement = connection.prepare(query)?;
-        let rows = statement.query_map(params![scope, retry_after, limit, protected_scopes], |row| Ok(NoticeReceiptSync {
+        Ok(crate::query_rows(&connection, query, params![scope, retry_after, limit, protected_scopes], |row| Ok(NoticeReceiptSync {
             job_id: row.get(0)?,
             intent_id: row.get(1)?,
             recipient: row.get(2)?,
             scope: row.get(3)?,
             result: row.get(4)?,
-        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        }))?)
     }
 
     fn try_sync_notice_result(&self, receipt: &NoticeReceiptSync) -> Result<()> {

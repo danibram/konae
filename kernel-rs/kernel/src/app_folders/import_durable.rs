@@ -94,10 +94,8 @@ impl ConfirmedImport {
     fn recover(root: &Path) -> Result<impl Iterator<Item = Result<Self>>> {
         let connection = crate::installation::database::open(root)?;
         install(&connection)?;
-        let entries = connection
-            .prepare("SELECT pending FROM installation_app_imports ORDER BY app_id")?
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let entries = crate::query_rows(&connection,
+            "SELECT pending FROM installation_app_imports ORDER BY app_id", [], |row| row.get::<_, String>(0))?;
         Ok(connection.verified_read(entries)?
             .into_iter()
             .map(|entry| Ok(Self(serde_json::from_str(&entry)?))))
