@@ -204,6 +204,23 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
       return ok<ProjectFile, FileError>(located.file);
     };
 
+    const writeText = (path: string, content: string | Uint8Array, mode: "replace" | "append", signal?: AbortSignal) => {
+      const stop = stopped<void>(signal);
+      if (stop) return stop;
+      const located = workspace.locate(path);
+      if (!located) return invalid<void>(path);
+      if (!located.file) {
+        return located.kind === "directory"
+          ? unsupported<void>(`${located.path} is a directory.`, located.path)
+          : unsupported<void>(`${located.path} is not a usable file path inside ${capsuleRoot}.`, located.path);
+      }
+      const blocked = refusedWrite<void>(located.file);
+      if (blocked) return blocked;
+      const prefix = mode === "append" ? workspace.current[located.file] ?? "" : "";
+      workspace.write(located.file, prefix + asText(content));
+      return ok<void, FileError>(undefined);
+    };
+
     return {
       cwd: capsuleRoot,
 
@@ -245,35 +262,11 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
       },
 
       async writeFile(path, content, abortSignal) {
-        const stop = stopped<void>(abortSignal);
-        if (stop) return stop;
-        const located = workspace.locate(path);
-        if (!located) return invalid<void>(path);
-        if (!located.file) {
-          return located.kind === "directory"
-            ? unsupported<void>(`${located.path} is a directory.`, located.path)
-            : unsupported<void>(`${located.path} is not a usable file path inside ${capsuleRoot}.`, located.path);
-        }
-        const blocked = refusedWrite<void>(located.file);
-        if (blocked) return blocked;
-        workspace.write(located.file, asText(content));
-        return ok<void, FileError>(undefined);
+        return writeText(path, content, "replace", abortSignal);
       },
 
       async appendFile(path, content, abortSignal) {
-        const stop = stopped<void>(abortSignal);
-        if (stop) return stop;
-        const located = workspace.locate(path);
-        if (!located) return invalid<void>(path);
-        if (!located.file) {
-          return located.kind === "directory"
-            ? unsupported<void>(`${located.path} is a directory.`, located.path)
-            : unsupported<void>(`${located.path} is not a usable file path inside ${capsuleRoot}.`, located.path);
-        }
-        const blocked = refusedWrite<void>(located.file);
-        if (blocked) return blocked;
-        workspace.write(located.file, (workspace.current[located.file] ?? "") + asText(content));
-        return ok<void, FileError>(undefined);
+        return writeText(path, content, "append", abortSignal);
       },
 
       async renameFile(sourcePath, _destinationPath, abortSignal) {
