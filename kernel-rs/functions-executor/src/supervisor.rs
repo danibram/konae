@@ -39,6 +39,10 @@ struct BufferedBody {
     bytes: Vec<u8>,
     offset: usize,
 }
+fn buffered_request(bytes: Vec<u8>) -> Arc<dyn crate::RequestBody> {
+    Arc::new(Mutex::new(BufferedBody { bytes, offset: 0 }))
+}
+
 impl crate::RequestBody for Mutex<BufferedBody> {
     fn read_chunk(&self, maximum: usize) -> std::result::Result<crate::RequestBodyChunk, String> {
         let mut body = self.lock().unwrap();
@@ -707,11 +711,7 @@ impl Worker {
     ) -> Result<Output> {
         let body = std::mem::take(&mut input.body);
         let (message, capability) = self.request(function, input, Some(body.len()))?;
-        let body: Arc<dyn crate::RequestBody> = Arc::new(Mutex::new(BufferedBody {
-            bytes: body,
-            offset: 0,
-        }));
-        self.execute(message, capability, body, None, budget, callback)
+        self.execute(message, capability, buffered_request(body), None, budget, callback)
     }
     pub fn invoke_with_body(
         &mut self,
@@ -779,10 +779,7 @@ impl Worker {
                 capability: capability.clone(),
             },
             capability,
-            Arc::new(Mutex::new(BufferedBody {
-                bytes: Vec::new(),
-                offset: 0,
-            })),
+            buffered_request(Vec::new()),
             None,
             budget,
             &mut |_, _| Err("forbidden".into()),
@@ -827,7 +824,7 @@ impl Worker {
             let mut body_sequence = 0u64;
             let mut native_error: Option<String> = None;
             loop {
-                match self.receive(budget)? {
+                let response = match self.receive(budget)? {
                     ChildMessage::Operation {
                         capability: received,
                         sequence: seq,
@@ -900,7 +897,7 @@ impl Worker {
                             self.send_at_frame_boundary(&response, &emergency, &mut can_resynchronize)?;
                             return Err(error);
                         }
-                        self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
+                        response
                     }
                     ChildMessage::BodyRead {
                         capability: received,
@@ -918,14 +915,13 @@ impl Worker {
                         body_sequence = seq;
                         remaining(budget)?;
                         let chunk = body.read_chunk(maximum).map_err(|code| fail(&code))?;
-                        let response = ParentMessage::BodyChunk {
+                        ParentMessage::BodyChunk {
                             capability: capability.clone(),
                             sequence: body_sequence,
                             body_len: chunk.bytes.len(),
                             done: chunk.done,
                             bytes: chunk.bytes,
-                        };
-                        self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
+                        }
                     }
                     ChildMessage::Resource {
                         capability: received,
@@ -946,15 +942,14 @@ impl Worker {
                         remaining(budget)?;
                         let chunk = streams.exchange(sequence, handle, request, &bytes)
                             .map_err(|code| fail(&code))?;
-                        let response = ParentMessage::ResourceChunk {
+                        ParentMessage::ResourceChunk {
                             capability: capability.clone(),
                             sequence,
                             handle,
                             body_len: chunk.bytes.len(),
                             done: chunk.done,
                             bytes: chunk.bytes,
-                        };
-                        self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
+                        }
                     }
                     ChildMessage::Reply {
                         capability: received,
@@ -989,7 +984,8 @@ impl Worker {
                         return Err(WorkerError::with_detail(code, detail).into());
                     }
                     _ => return Err(fail("worker_protocol_error")),
-                }
+                };
+                self.send_at_frame_boundary(&response, budget, &mut can_resynchronize)?;
             }
         })();
         drop(streams);
