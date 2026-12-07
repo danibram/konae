@@ -14,7 +14,7 @@ pub use crypto::CopyKey;
 pub use reader::{CopyReader, Source, UnencryptedS3Copy, check_sealed, newest_authentic_copy, read_manifest, verified_bytes};
 #[cfg(feature = "s3")]
 pub use reader::manifest_cache_key;
-pub use writer::{checksum_file, expired_copies, list_files, prune_directory, send_to_directory, vacuum_into};
+pub use writer::{checksum_file, copy_file_with_checksum, expired_copies, list_files, prune_directory, send_to_directory, vacuum_into};
 #[cfg(feature = "s3")]
 pub use s3::{S3CopyTarget, list_s3_keys, prune_s3_cached, read_s3_bytes, send_to_s3};
 
@@ -188,6 +188,10 @@ impl Manifest {
             mac: None,
         })
     }
+}
+
+pub fn is_lower_sha256(value: &str) -> bool {
+    hex_lower(value, 64)
 }
 
 fn hex_lower(text: &str, length: usize) -> bool {

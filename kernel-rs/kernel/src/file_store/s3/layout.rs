@@ -35,10 +35,7 @@ pub(super) struct Layout {
 impl Layout {
     pub(super) async fn load(store: &S3Store, digest: &str) -> Result<Self> {
         ensure!(
-            digest.len() == 64
-                && digest
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            crate::is_lower_sha256(digest),
             "Invalid S3 file layout digest."
         );
         let object = store

@@ -55,10 +55,7 @@ where
         .as_str()
         .context("buildFingerprint is required")?;
     ensure!(
-        expected.len() == 64
-            && expected
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+        kernel::is_lower_sha256(expected),
         "buildFingerprint must be a lowercase SHA-256 digest."
     );
     ensure!(

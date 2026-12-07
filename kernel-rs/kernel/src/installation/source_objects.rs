@@ -44,10 +44,7 @@ fn set_reference(db: &Transaction<'_>, id: &str, kind: &str, reference: &str) ->
         "Invalid source version kind."
     );
     ensure!(
-        reference.len() == 64
-            && reference
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+        crate::is_lower_sha256(reference),
         "Invalid source object reference."
     );
     install(db)?;
