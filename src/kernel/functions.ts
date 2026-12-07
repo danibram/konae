@@ -1,3 +1,4 @@
+import { isRecord } from "../lib/records";
 import { refusal } from "./refusal";
 import { compareUtf8, sha256Hex } from "../lib/bytes";
 import { parse as parseEsm } from "@babel/parser";
@@ -16,7 +17,7 @@ export type ServerArtifact = { version: 1; abi: typeof FUNCTIONS_ABI; manifest: 
 export type FunctionsContext = { files: Iterable<string>; modules?: Record<string, { on?: boolean }>; actions?: Record<string, unknown>; staticPaths?: string[] };
 
 function bundleAstNode(value: unknown): value is { type: string; [key: string]: unknown } {
-  return value !== null && typeof value === "object" && !Array.isArray(value) && typeof (value as { type?: unknown }).type === "string";
+  return isRecord(value) && typeof value.type === "string";
 }
 function bundleBindingHasHandle(value: unknown): boolean {
   const pending = [value];
@@ -140,12 +141,9 @@ export function validateFunctionSources(manifest: FunctionsManifest, files: Reco
     pending.sort(compareUtf8);
   }
 }
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-  if (object(value)) return `{${Object.keys(value).sort(compareUtf8).map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+  if (isRecord(value)) return `{${Object.keys(value).sort(compareUtf8).map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
   return JSON.stringify(value);
 }
 function keys(value: Record<string, unknown>, allowed: string[], label: string) {
@@ -181,14 +179,14 @@ function readOperations(value: unknown, name: string, access: FunctionDefinition
   return [...value].sort(compareUtf8).map((operation) => checkOperation(operation, name, access, methods));
 }
 function clientFields(value: unknown): value is FunctionFields {
-  return object(value) && Object.entries(value).every(([key, type]) =>
+  return isRecord(value) && Object.entries(value).every(([key, type]) =>
     /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(key) && (type === "string" || type === "number" || type === "boolean"));
 }
 
 function readClient(value: unknown, name: string, access: string, methods: string[]): FunctionClient | undefined {
   if (value === undefined) return;
-  if (access === "scheduled" || !object(value) || Object.keys(value).some(key => !["method", "input", "responses"].includes(key))
-    || !clientFields(value.input) || !object(value.responses) || Object.keys(value.responses).length === 0) {
+  if (access === "scheduled" || !isRecord(value) || Object.keys(value).some(key => !["method", "input", "responses"].includes(key))
+    || !clientFields(value.input) || !isRecord(value.responses) || Object.keys(value.responses).length === 0) {
     throw invalidClient(name);
   }
   const method = value.method;
@@ -215,14 +213,14 @@ function invalidClient(name: string) {
 export function parseFunctions(source: string): FunctionsManifest {
   let value: unknown;
   try { value = JSON.parse(source); } catch { value = null; }
-  if (!object(value) || value.version !== 1 || !object(value.functions)) throw refusal("function.invalid", "functions.json must be a JSON object with version 1 and a functions object.");
+  if (!isRecord(value) || value.version !== 1 || !isRecord(value.functions)) throw refusal("function.invalid", "functions.json must be a JSON object with version 1 and a functions object.");
   keys(value, ["version", "functions"], "functions.json");
   if (Object.keys(value.functions).length > 32) throw refusal("function.count-over", "functions.json may declare at most 32 functions.");
   const functions: Record<string, FunctionDefinition> = {};
   for (const name of Object.keys(value.functions).sort(compareUtf8)) {
     const declaration = value.functions[name];
     if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(name)) throw refusal("function.name-invalid", `Function ${name} must have a name of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter.`);
-    if (!object(declaration)) throw refusal("function.definition-invalid", `Function ${name} must be an object.`);
+    if (!isRecord(declaration)) throw refusal("function.definition-invalid", `Function ${name} must be an object.`);
     keys(declaration, ["entry", "mount", "methods", "access", "actions", "operations", "client"], `Function ${name}`);
     const { entry } = declaration;
     if (typeof entry !== "string" || !entry.startsWith("functions/") || entry.includes("\\") || entry.split("/").some((part) => !part || part === "." || part === "..") || !/\.(ts|js|mts|mjs)$/.test(entry)) throw refusal("function.entry-invalid", `Function ${name} entry must name a .ts, .js, .mts or .mjs file under functions/.`);
@@ -277,7 +275,7 @@ function cronExpression(source: string): string | undefined {
 }
 
 function readCrons(value: unknown, manifest: FunctionsManifest | undefined): Record<string, CronDefinition> {
-  if (!object(value) || value.version !== 1 || !object(value.crons) || Object.keys(value).length !== 2) {
+  if (!isRecord(value) || value.version !== 1 || !isRecord(value.crons) || Object.keys(value).length !== 2) {
     throw refusal("cron.invalid", "crons.json must be a JSON object with version 1 and a crons object.");
   }
   const declarations = value.crons;
@@ -286,7 +284,7 @@ function readCrons(value: unknown, manifest: FunctionsManifest | undefined): Rec
   return Object.fromEntries(ids.map((id) => {
     if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(id)) throw refusal("cron.id-invalid", `Cron ${id} must have an ID of 1 to 64 ASCII letters, digits, underscores or hyphens, starting with a letter.`);
     const entry = declarations[id];
-    if (!object(entry) || Object.keys(entry).length !== 2 || typeof entry.cron !== "string" || typeof entry.function !== "string") {
+    if (!isRecord(entry) || Object.keys(entry).length !== 2 || typeof entry.cron !== "string" || typeof entry.function !== "string") {
       throw refusal("cron.definition-invalid", `Cron ${id} must declare a cron string and a function name.`);
     }
     const expression = cronExpression(entry.cron);
@@ -316,7 +314,7 @@ export function parseFunctionSources(functions: string | undefined, crons: strin
 }
 
 function parseServerManifest(value: unknown): FunctionsManifest {
-  if (!object(value) || !Object.hasOwn(value, "crons")) return parseFunctions(JSON.stringify(value));
+  if (!isRecord(value) || !Object.hasOwn(value, "crons")) return parseFunctions(JSON.stringify(value));
   const { crons, ...functions } = value;
   const manifest = parseFunctions(JSON.stringify(functions));
   const declarations = readCrons({ version: 1, crons }, manifest);
@@ -372,8 +370,8 @@ export function validateFunctions(manifest: FunctionsManifest, context: Function
     for (const action of fn.actions) {
       const definition = context.actions && Object.hasOwn(context.actions, action) ? context.actions[action] : undefined;
       if (definition === undefined || definition === null) throw refusal("function.action-missing", `Function ${name} names unknown action ${action}.`);
-      const thenTarget = Object.values(context.actions ?? {}).some((other) => object(other) && other.kind === "call" && object(other.then) && other.then.action === action);
-      if (!object(definition) || !["query", "mutation"].includes(String(definition.kind)) || definition.access === "granted" || thenTarget || ["notify", "issue", "call", "signal", "schedule", "subscribe", "http", "grants"].some((key) => Object.hasOwn(definition, key))) throw refusal("function.action-unsupported", `Function ${name} action ${action} must be a query or mutation without external effects.`);
+      const thenTarget = Object.values(context.actions ?? {}).some((other) => isRecord(other) && other.kind === "call" && isRecord(other.then) && other.then.action === action);
+      if (!isRecord(definition) || !["query", "mutation"].includes(String(definition.kind)) || definition.access === "granted" || thenTarget || ["notify", "issue", "call", "signal", "schedule", "subscribe", "http", "grants"].some((key) => Object.hasOwn(definition, key))) throw refusal("function.action-unsupported", `Function ${name} action ${action} must be a query or mutation without external effects.`);
       if (fn.access === "scheduled" && definition.access !== "anonymous" && definition.access !== "scheduled") throw refusal("function.scheduled-action", `Scheduled Function ${name} can only call anonymous or scheduled actions. Check ${action}.`);
       if (fn.access !== "scheduled" && definition.access === "scheduled") throw refusal("function.scheduled-action", `Function ${name} cannot call action ${action}. That action runs only inside a scheduled Function.`);
     }
@@ -384,10 +382,10 @@ export function validateFunctions(manifest: FunctionsManifest, context: Function
     }
     const paths = [...context.staticPaths ?? []];
     for (const action of Object.values(context.actions ?? {})) {
-      if (!object(action)) continue;
+      if (!isRecord(action)) continue;
       for (const field of ["http", "page"]) {
         const route = action[field];
-        if (object(route) && typeof route.path === "string") paths.push(route.path);
+        if (isRecord(route) && typeof route.path === "string") paths.push(route.path);
       }
     }
     for (const raw of paths.sort(compareUtf8)) {
@@ -402,11 +400,11 @@ export function validateServerArtifact(manifest: FunctionsManifest | undefined, 
     if (manifest && Object.keys(manifest.functions).length) throw refusal("function.artifact-missing", "Declared functions require a Server Artifact.");
     return undefined;
   }
-  if (!object(input) || input.version !== 1 || input.abi !== FUNCTIONS_ABI) throw refusal("function.artifact-abi", "Server Artifact requires version 1 and ABI konae-functions/1.");
+  if (!isRecord(input) || input.version !== 1 || input.abi !== FUNCTIONS_ABI) throw refusal("function.artifact-abi", "Server Artifact requires version 1 and ABI konae-functions/1.");
   keys(input, ["version", "abi", "manifest", "bundles"], "Server Artifact");
   const normalized = parseServerManifest(input.manifest);
   if (canonical(input.manifest) !== canonical(normalized)) throw refusal("function.artifact-manifest", "Server Artifact manifest does not match functions.json.");
-  if (!object(input.bundles) || JSON.stringify(Object.keys(input.bundles).sort(compareUtf8)) !== JSON.stringify(Object.keys(normalized.functions).sort(compareUtf8))) throw refusal("function.artifact-bundles", "Server Artifact bundles must match the declared function names.");
+  if (!isRecord(input.bundles) || JSON.stringify(Object.keys(input.bundles).sort(compareUtf8)) !== JSON.stringify(Object.keys(normalized.functions).sort(compareUtf8))) throw refusal("function.artifact-bundles", "Server Artifact bundles must match the declared function names.");
   const bundles: Record<string, string> = {};
   let total = 0;
   for (const name of Object.keys(input.bundles).sort(compareUtf8)) {
@@ -482,7 +480,7 @@ function readServerFolder(files: Record<string, Uint8Array>) {
   const decode = new TextDecoder("utf-8", { fatal: true });
   if (!files["manifest.json"] || files["manifest.json"].length > 262144) throw Error("Invalid server manifest file.");
   const published: unknown = JSON.parse(decode.decode(files["manifest.json"]));
-  if (!object(published)) throw Error("Invalid server manifest file.");
+  if (!isRecord(published)) throw Error("Invalid server manifest file.");
   const manifest = parseServerManifest(published.manifest);
   const expected = ["manifest.json", ...Object.keys(manifest.functions).map((name) => `${name}.mjs`)].sort();
   if (JSON.stringify(Object.keys(files).sort()) !== JSON.stringify(expected)) throw Error("Server directory contains a missing or undeclared file.");
@@ -502,7 +500,7 @@ async function checkServerFolder(files: Record<string, Uint8Array>) {
   const { artifact, published } = folder;
   const names = Object.keys(artifact.bundles);
   const declared = published.hashes;
-  if (!object(declared) || Object.keys(declared).length !== names.length) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
+  if (!isRecord(declared) || Object.keys(declared).length !== names.length) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
   const hashes = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await sha256Hex(files[`${name}.mjs`])] as const)));
   if (names.some((name) => declared[name] !== hashes[name])) throw refusal("function.artifact-digest", "Server Artifact hashes do not match its bundles.");
   return { ...folder, hashes };

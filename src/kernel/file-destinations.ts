@@ -1,3 +1,4 @@
+import { isRecord } from "../lib/records";
 import type { ServerActionProgram } from "./actions";
 import { refusal } from "./refusal";
 
@@ -7,10 +8,6 @@ const invalidDeclaration = () => refusal(
   "files.json must declare version 1 and between 1 and 32 named destinations with an upload and a read query.",
 );
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 export function parseFileDestinations(source: string): Map<string, Destination> {
   if (new TextEncoder().encode(source).length > 64 * 1024) throw invalidDeclaration();
   let value: unknown;
@@ -19,7 +16,7 @@ export function parseFileDestinations(source: string): Map<string, Destination> 
   } catch {
     throw invalidDeclaration();
   }
-  if (!record(value) || Object.keys(value).length !== 2 || value.version !== 1 || !record(value.destinations)) {
+  if (!isRecord(value) || Object.keys(value).length !== 2 || value.version !== 1 || !isRecord(value.destinations)) {
     throw invalidDeclaration();
   }
   const ids = Object.keys(value.destinations).sort();
@@ -27,7 +24,7 @@ export function parseFileDestinations(source: string): Map<string, Destination> 
   const destinations = new Map<string, Destination>();
   for (const id of ids) {
     const destination = value.destinations[id];
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || !record(destination) ||
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || !isRecord(destination) ||
         Object.keys(destination).length !== 2 ||
         typeof destination.upload !== "string" || typeof destination.read !== "string") {
       throw invalidDeclaration();

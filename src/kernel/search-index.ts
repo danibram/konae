@@ -1,3 +1,4 @@
+import { isRecord } from "../lib/records";
 import { quoteIdentifier } from "../runtime/preview-sqlite";
 import type { Database } from "sql.js";
 import { sqlTokens } from "../lib/sql-tokens";
@@ -14,10 +15,6 @@ type Index = { table: string; key: string; columns: string[] };
 const invalid = (message: string) => refusal("search.invalid", message);
 const invalidDocument = "search.json must declare version 1 and an indexes object of tables, keys and columns.";
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function sqlName(value: unknown): value is string {
   return typeof value === "string" && identifier.test(value);
 }
@@ -28,13 +25,13 @@ export function parseSearch(source: string | undefined): Map<string, Index> {
   if (new TextEncoder().encode(source).length > 65_536) throw invalid("search.json exceeds 65536 bytes.");
   let document: unknown;
   try { document = JSON.parse(source); } catch { throw invalid(invalidDocument); }
-  if (!record(document) || document.version !== 1 || !record(document.indexes) || Object.keys(document).length !== 2) throw invalid(invalidDocument);
+  if (!isRecord(document) || document.version !== 1 || !isRecord(document.indexes) || Object.keys(document).length !== 2) throw invalid(invalidDocument);
   const names = Object.keys(document.indexes).sort();
   if (names.length > 32) throw invalid("search.json may declare at most 32 indexes.");
   const tables = new Set<string>();
   for (const name of names) {
     const index = document.indexes[name];
-    if (!record(index) || Object.keys(index).length !== 3 || typeof index.table !== "string" || typeof index.key !== "string"
+    if (!isRecord(index) || Object.keys(index).length !== 3 || typeof index.table !== "string" || typeof index.key !== "string"
       || !Array.isArray(index.columns) || !index.columns.every((column): column is string => typeof column === "string")) throw invalid(invalidDocument);
     const columns = index.columns;
     if (!sqlName(name) || name.includes("__") || !sqlName(index.table) || !sqlName(index.key)
