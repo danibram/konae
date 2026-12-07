@@ -1,13 +1,10 @@
+import { isRecord } from "../lib/records";
 import { isRelativePath } from "../lib/relative-path";
 export type FtpsTransport = "tls-required" | "plain-allowed";
 export type FtpsDestination = { transport?: FtpsTransport; kind: "member" | "device"; folder?: string };
 export type FtpsDeclaration = { version: 1; destinations: Record<string, FtpsDestination> };
 
 const maxDeclarationBytes = 64 * 1024;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function parseFtpsDeclaration(source: string): FtpsDeclaration {
   if (new TextEncoder().encode(source).length > maxDeclarationBytes) {
@@ -23,11 +20,11 @@ export function parseFtpsDeclaration(source: string): FtpsDeclaration {
 }
 
 export function validateFtpsDeclaration(declaration: unknown): FtpsDeclaration {
-  if (!isObject(declaration)) throw new Error("app/ftp.json must be an object.");
+  if (!isRecord(declaration)) throw new Error("app/ftp.json must be an object.");
   if (Object.keys(declaration).some((key) => key !== "version" && key !== "destinations")) throw new Error("app/ftp.json has an unknown field.");
   if (declaration.version !== 1) throw new Error("app/ftp.json version must be 1.");
   const declaredDestinations = declaration.destinations;
-  if (!isObject(declaredDestinations)) {
+  if (!isRecord(declaredDestinations)) {
     throw new Error("app/ftp.json must declare between 1 and 32 destinations.");
   }
   const entries = Object.keys(declaredDestinations).sort();
@@ -37,7 +34,7 @@ export function validateFtpsDeclaration(declaration: unknown): FtpsDeclaration {
   const destinations = entries.map((id): [string, FtpsDestination] => {
     const destination = declaredDestinations[id];
     if (id.length < 1 || id.length > 64 || /[^A-Za-z0-9_-]/.test(id)) throw new Error("FTPS destination ID must use 1 to 64 ASCII letters, digits, '_' or '-'.");
-    if (!isObject(destination)) throw new Error(`FTPS destination ${id} must be an object.`);
+    if (!isRecord(destination)) throw new Error(`FTPS destination ${id} must be an object.`);
     if (Object.keys(destination).some((key) => key !== "kind" && key !== "folder" && key !== "transport")) throw new Error(`FTPS destination ${id} has an unknown field.`);
     if (destination.kind !== "member" && destination.kind !== "device") throw new Error(`FTPS destination ${id} kind must be "member" or "device".`);
     if (destination.transport !== undefined && destination.transport !== "tls-required" && destination.transport !== "plain-allowed") throw new Error(`FTPS destination ${id} transport must be "tls-required" or "plain-allowed".`);
