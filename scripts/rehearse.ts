@@ -1,14 +1,14 @@
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { checkPackageManifest } from "../src/lib/portable-package";
 import { SETTINGS_FILE, type AppSettings, type FolderEntry } from "../src/lib/app-folder";
-import { sourceContents, sourceFilesFrom } from "../src/lib/source-files";
+import { sourceContents } from "../src/lib/source-files";
 import { sourceDigest } from "../src/deployments/source-digest";
 import { extractVerifiedPulledData, readPulled } from "./pull";
-import type { SourceTree } from "./source-tree";
+import { readSourceTree, type SourceTree } from "./source-tree";
 import { writeBuildEntries } from "./standard-build";
 
 export type RehearsalEvidence = { snapshotId: string; candidateSourceDigest: string; sourceBaselineDigest: string | null; sourceBaselineRevision: number | null; snapshotDigest: string; packageId: string };
@@ -64,7 +64,7 @@ export async function rehearsePulledSnapshot(
     const snapshot = path.join(scratch, "snapshot");
     await extractVerifiedPulledData(root, snapshot, pulled);
     const snapshotComponents = manifest.contents.map(({ name, sha256, size }) => `${name}:${sha256}:${size}`);
-    const candidateSourceDigest = await sourceDigest(candidate?.source ?? sourceFilesFrom(await listSourceFiles(path.join(scratch, "app"))));
+    const candidateSourceDigest = await sourceDigest(candidate?.source ?? await readSourceTree(path.join(scratch, "app"), undefined, { includeAll: true }));
     const sourceBaseline = pulled.sourceBaseline;
     const sourceBaselineDigest = sourceBaseline?.sourceDigest ?? pulled.sourceDigest ?? null;
     const sourceBaselineRevision = sourceBaseline?.sourcesRevision ?? pulled.sourcesRevision ?? null;
@@ -74,14 +74,4 @@ export async function rehearsePulledSnapshot(
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
-}
-
-async function listSourceFiles(directory: string): Promise<[string, Uint8Array][]> {
-  const files: [string, Uint8Array][] = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const full = path.join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...await listSourceFiles(full).then((items) => items.map(([name, bytes]) => [`${entry.name}/${name}`, bytes] as [string, Uint8Array])));
-    else if (entry.isFile()) files.push([entry.name, new Uint8Array(await readFile(full))]);
-  }
-  return files;
 }
