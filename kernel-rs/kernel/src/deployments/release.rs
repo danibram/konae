@@ -510,13 +510,8 @@ async fn switch_artifacts(
     let mut changed = Vec::new();
     for (live, staged, label, step) in std::iter::once(dist).chain(server) {
         let moved = async {
-            let retired = if tokio::fs::try_exists(&live).await? {
-                let retired = layout::private(root, id).join(format!("{label}-retired-{}", Uuid::new_v4().simple()));
-                tokio::fs::rename(&live, &retired).await?;
-                Some(retired)
-            } else {
-                None
-            };
+            let retired = layout::private(root, id).join(format!("{label}-retired-{}", Uuid::new_v4().simple()));
+            let retired = crate::rename_existing(&live, &retired).await?.then_some(retired);
             changed.push(TreeSwap { live: live.clone(), retired });
             release_step(id, step).map_err(|e| std::io::Error::other(e.to_string()))?;
             tokio::fs::rename(&staged, &live).await

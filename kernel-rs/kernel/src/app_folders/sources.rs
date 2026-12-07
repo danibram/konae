@@ -308,14 +308,7 @@ pub(crate) async fn stage_release<'a>(
 
 impl StagedRelease {
     pub(crate) async fn swap(self) -> Result<InstalledSources> {
-        let retire = async {
-            let had_sources = tokio::fs::try_exists(&self.app).await?;
-            if had_sources {
-                tokio::fs::rename(&self.app, &self.retired).await?;
-            }
-            Ok::<_, std::io::Error>(had_sources)
-        }.await;
-        let had_sources = match retire {
+        let had_sources = match crate::rename_existing(&self.app, &self.retired).await {
             Ok(had_sources) => had_sources,
             Err(error) => {
                 self.discard().await;

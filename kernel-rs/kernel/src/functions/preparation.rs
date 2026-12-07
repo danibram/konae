@@ -702,20 +702,13 @@ impl NativeCache {
 }
 
 fn cache_limit() -> Result<u64> {
-    match std::env::var("KONAE_FUNCTIONS_WASM_CACHE_BYTES") {
-        Ok(value) => {
-            let bytes = value
-                .parse::<u64>()
-                .context("KONAE_FUNCTIONS_WASM_CACHE_BYTES must be a positive byte count")?;
-            ensure!(
-                bytes > 0,
-                "KONAE_FUNCTIONS_WASM_CACHE_BYTES must be a positive byte count"
-            );
-            Ok(bytes)
-        }
-        Err(std::env::VarError::NotPresent) => Ok(DEFAULT_CACHE_LIMIT),
-        Err(error) => Err(error.into()),
-    }
+    let Some(value) = crate::optional_env("KONAE_FUNCTIONS_WASM_CACHE_BYTES")? else {
+        return Ok(DEFAULT_CACHE_LIMIT);
+    };
+    const MESSAGE: &str = "KONAE_FUNCTIONS_WASM_CACHE_BYTES must be a positive byte count";
+    let bytes = value.parse::<u64>().context(MESSAGE)?;
+    ensure!(bytes > 0, "{MESSAGE}");
+    Ok(bytes)
 }
 
 fn ensure_cache_room(cache: &Path, reserve: u64, limit: u64) -> Result<()> {

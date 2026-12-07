@@ -605,12 +605,9 @@ impl Prepared {
 }
 
 fn limit(name: &str, default: u64) -> Result<u64> {
-    match std::env::var(name) {
-        Ok(value) => Ok(value
-            .parse()
-            .with_context(|| format!("Expected an unsigned integer for {name}."))?),
-        Err(std::env::VarError::NotPresent) => Ok(default),
-        Err(error) => Err(error.into()),
+    match crate::optional_env(name)? {
+        Some(value) => value.parse().with_context(|| format!("Expected an unsigned integer for {name}.")),
+        None => Ok(default),
     }
 }
 

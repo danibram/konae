@@ -645,12 +645,10 @@ fn env_capacity(name: &str, default: usize) -> usize {
 }
 
 fn env_capacity_result(name: &str, default: usize) -> anyhow::Result<usize> {
-    let value = match std::env::var(name) {
-        Ok(value) => value
-            .parse::<usize>()
+    let value = match crate::optional_env(name)? {
+        Some(value) => value.parse::<usize>()
             .map_err(|_| anyhow::anyhow!("{name} must be an integer from 1 to 4096"))?,
-        Err(std::env::VarError::NotPresent) => default,
-        Err(error) => return Err(error.into()),
+        None => default,
     };
     anyhow::ensure!(
         (1..=4096).contains(&value),
@@ -714,11 +712,7 @@ mod kernel_environment {
     }
 
     pub(super) fn create() -> anyhow::Result<Runtime> {
-        let kind = match std::env::var("KONAE_FUNCTIONS_RUNNER_KIND") {
-            Ok(kind) => Some(kind),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(error) => return Err(error.into()),
-        };
+        let kind = crate::optional_env("KONAE_FUNCTIONS_RUNNER_KIND")?;
         let wasm = runner_kind(kind.as_deref())?;
         let Some(executable) = runner_path(wasm) else {
             let mut runtime = Runtime::disabled();
@@ -739,12 +733,10 @@ mod kernel_environment {
                 );
             }
         }
-        let development = match std::env::var("KONAE_FUNCTIONS_DEVELOPMENT") {
-            Ok(value) if value == "1" => true,
-            Ok(value) if value == "0" => false,
-            Ok(_) => anyhow::bail!("KONAE_FUNCTIONS_DEVELOPMENT must be 0 or 1"),
-            Err(std::env::VarError::NotPresent) => false,
-            Err(error) => return Err(error.into()),
+        let development = match crate::optional_env("KONAE_FUNCTIONS_DEVELOPMENT")?.as_deref() {
+            Some("1") => true,
+            Some("0") | None => false,
+            Some(_) => anyhow::bail!("KONAE_FUNCTIONS_DEVELOPMENT must be 0 or 1"),
         };
         if development {
             let bind = std::env::var("KONAE_BIND").unwrap_or_else(|_| "127.0.0.1".into());
@@ -793,12 +785,10 @@ mod kernel_environment {
     }
 
     fn env_duration(name: &str, default: u64) -> anyhow::Result<Duration> {
-        let milliseconds = match std::env::var(name) {
-            Ok(value) => value
-                .parse::<u64>()
+        let milliseconds = match crate::optional_env(name)? {
+            Some(value) => value.parse::<u64>()
                 .map_err(|_| anyhow::anyhow!("{name} must be a positive millisecond count"))?,
-            Err(std::env::VarError::NotPresent) => default,
-            Err(error) => return Err(error.into()),
+            None => default,
         };
         anyhow::ensure!(
             milliseconds > 0 && milliseconds <= 86_400_000,
