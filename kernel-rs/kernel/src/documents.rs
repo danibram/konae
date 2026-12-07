@@ -240,13 +240,17 @@ async fn download(
 }
 
 pub fn pending(database: &Path) -> Result<bool> {
-    let db = crate::app_recovery::open_read_write(&database)?;
+    has_job(database, "pending", Some("rendering"))
+}
+
+fn has_job(database: &Path, state: &str, other: Option<&str>) -> Result<bool> {
+    let db = crate::app_recovery::open_read_write(database)?;
     if !table_exists(&db)? {
         return Ok(false);
     }
     Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE state IN ('pending','rendering'))",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE state IN (?1,?2))",
+        params![state, other],
         |row| row.get(0),
     )?)
 }
@@ -560,7 +564,7 @@ pub(crate) fn spawn_worker(state: crate::AppState) {
         for app in apps {
             let database = crate::layout::database(&state.data_root, &app);
             if database.is_file()
-                && (pending(&database).unwrap_or(false) || has_failed(&database).unwrap_or(false))
+                && (pending(&database).unwrap_or(false) || has_job(&database, "failed", None).unwrap_or(false))
             {
                 state.dispatcher.wake(RESOURCE, app);
             }
@@ -665,11 +669,7 @@ async fn store_rendered(
         size <= file_limit,
         "Rendered PDF exceeds the app's {file_limit} per-file limit."
     );
-    let used = crate::modules::blob_references(&state.data_root, app)?
-        .iter()
-        .fold(0u64, |total, reference| {
-            total.saturating_add(reference.size)
-        });
+    let used = crate::modules::blob_bytes(&state.data_root, app)?;
     ensure!(
         used.saturating_add(size) <= state.files.limits.quota_bytes,
         "The app's shared file quota is full."
@@ -710,18 +710,6 @@ async fn store_rendered(
         );
     }
     Ok(())
-}
-
-fn has_failed(database: &Path) -> Result<bool> {
-    let db = crate::app_recovery::open_read_write(database)?;
-    if !table_exists(&db)? {
-        return Ok(false);
-    }
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM __konae_documents WHERE state='failed')",
-        [],
-        |row| row.get(0),
-    )?)
 }
 
 pub(crate) async fn record_issue(state: &crate::AppState, deployment: &crate::Deployment) {
