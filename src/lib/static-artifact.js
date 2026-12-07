@@ -65,6 +65,11 @@ export function appEntry(paths) {
   return appEntries.find((entry) => held.has(entry)) ?? null;
 }
 
+export async function compileAppEntry(entry, bundle, readStyles) {
+  const { script, styles } = entry ? await bundle(entry) : { script: "", styles: "" };
+  return { script, styles: [await readStyles(), styles].filter(Boolean).join("\n") };
+}
+
 export function entryNeverRunsMessage(paths, pages, sdk = true) {
   if (!sdk) return null;
   const list = [...paths];

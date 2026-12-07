@@ -499,5 +499,5 @@ export async function verifyServerFolder(files: Record<string, Uint8Array>): Pro
 
 export function functionsBuildSupport(): string {
   return `const parseEsm = createRequire(import.meta.url)('./babel-parser.cjs').parse;
-const { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources } = (${functionsContract.toString()})(undefined, parseEsm, ${JSON.stringify(operationContract)});`;
+const { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources, serverManifestText } = (${functionsContract.toString()})(undefined, parseEsm, ${JSON.stringify(operationContract)});`;
 }

@@ -27,7 +27,7 @@ import {
   type ActionContract,
 } from "../src/lib/action-contract";
 import { checkHostname, type DomainRules } from "../src/lib/domain-name";
-import { appEntry, assembleStaticArtifact, entryNeverRunsMessage } from "../src/lib/static-artifact.js";
+import { appEntry, assembleStaticArtifact, compileAppEntry, entryNeverRunsMessage } from "../src/lib/static-artifact.js";
 import { sdkRequired, sourcesUseCalls, sourcesUseHttp } from "../src/lib/module-use";
 import { sourceContents, textFiles } from "../src/lib/source-files";
 import { checkSourceFiles, skippedName } from "../src/lib/source-rules";
@@ -558,15 +558,12 @@ export async function buildLocal(root: string, options: LocalBuildOptions = {}) 
     return { artifact, serverArtifact, source, files };
   }
   const sdkRuntime = embeddedResources?.runtime ?? await readFile(path.join(toolRoot!, "src/mcp/runtime.js"), "utf8");
-  const entry = appEntry(Object.keys(files));
+  const bundle = (relative: string) => bundleModule(appDir(root), relative, options.development);
   const artifact = await assembleStaticArtifact({
     paths,
     read: async (relative) => sourceContents(source, relative),
-    compile: async () => {
-      const { script, styles } = entry ? await bundleModule(appDir(root), entry, options.development) : { script: "", styles: "" };
-      return { script, styles: [files["styles.css"] ?? "", styles].filter(Boolean).join("\n") };
-    },
-    bundle: (relative) => bundleModule(appDir(root), relative, options.development),
+    compile: () => compileAppEntry(appEntry(Object.keys(files)), bundle, () => files["styles.css"] ?? ""),
+    bundle,
     runtime: renderFunctionClientRuntime(sdkRuntime, functions),
     sdk: sdkEnabled,
     routing: settings?.manifest?.routing as "pages" | "spa" | undefined,
