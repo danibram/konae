@@ -1091,12 +1091,10 @@ async fn admin_call(
                     } else {
                         super::sources::write_with_confirmation(&state.data_root, &id, &source, async {
                             let reference = kernel::installation::source_objects::capture(&state.data_root, &id).await?;
-                            let mut db = store(state)?;
-                            let tx = db.transaction()?;
-                            tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
-                            kernel::installation::source_objects::record_draft(&tx, reference.as_ref())?;
-                            tx.commit()?;
-                            Ok(())
+                            crate::projects::catalog::confirm_draft(state, reference.as_ref(), |tx| {
+                                tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
+                                Ok(())
+                            })
                         }).await?;
                         1
                     };
@@ -1133,9 +1131,7 @@ async fn admin_call(
                 kernel::installation::source_objects::capture(&state.data_root, &id).await
             }
             .await
-            .and_then(|reference| {
-                let mut db = store(state)?;
-                let tx = db.transaction()?;
+            .and_then(|reference| crate::projects::catalog::confirm_draft(state, reference.as_ref(), |tx| {
                 tx.execute(
                     "INSERT INTO projects(id,owner,body,sources) VALUES(?1,?2,?3,?4)",
                     params![id, owner.id, {
@@ -1146,10 +1142,8 @@ async fn admin_call(
                         metadata.to_string()
                     }, u64::from(initial_sources.is_some())],
                 )?;
-                kernel::installation::source_objects::record_draft(&tx, reference.as_ref())?;
-                tx.commit()?;
                 Ok(())
-            });
+            }));
             if let Err(error_value) = created {
                 match tokio::fs::remove_dir_all(crate::layout::folder(&state.data_root, &id)).await {
                     Ok(()) => pending.finish()?,
