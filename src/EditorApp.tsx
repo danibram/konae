@@ -1121,7 +1121,12 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               },
             };
           }
-          const options: KonaeAgentOptions & { isCurrent: () => boolean } = {
+          const freezeScratch = (candidate: MiniAppProject) => freezeEditorCandidate(candidate, {
+            ownerId: ownerSession.ownerId,
+            baseRevision: sources.revision(candidate.id) ?? 0,
+            deploymentId: deploymentsRef.current[candidate.id]?.id,
+          });
+          const commonOptions: Omit<KonaeAgentOptions, "platform" | "releaseFacts"> & { isCurrent: () => boolean } = {
             isCurrent: current,
             liveDatabase: () => hostLifecycleRef.current!.lifecycle.appliedHost.exportDatabase(),
             sourceFiles: () => projectRef.current,
@@ -1138,24 +1143,23 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
               return managedBuild.agentBuild(projectRef.current, client, request, signal, durableSourceRevisionRef.current ?? undefined);
             },
             functionPreparation: async (files, encodings) => {
-              const base = projectRef.current;
-              const candidate = materializeScratchProject(base, { files, encodings });
+              const candidate = materializeScratchProject(projectRef.current, { files, encodings });
               const { buildProjectInBrowser } = await import("./runtime/browser-build");
               const built = await buildProjectInBrowser(candidate);
               if (!built.serverArtifact) return { status: "accepted" as const, scratchRevision: "no-functions", buildFingerprint: "no-functions" };
-              const scratch = await freezeEditorCandidate(candidate, { ownerId: ownerSession.ownerId, baseRevision: sources.revision(base.id) ?? 0, deploymentId: deploymentsRef.current[base.id]?.id });
-              return checkFunctionCandidate((name, args, signal) => platformMcp.call(name, args, signal), base.id, scratch.candidateDigest, built.serverArtifact);
+              const scratch = await freezeScratch(candidate);
+              return checkFunctionCandidate((name, args, signal) => platformMcp.call(name, args, signal), candidate.id, scratch.candidateDigest, built.serverArtifact);
             },
             previewTest: async (files, test, signal, encodings) => {
               const { runPreviewTest } = await import("./agent/preview-test");
               const candidate = materializeScratchProject(projectRef.current, { files, encodings });
-              const frozen = await freezeEditorCandidate(candidate, {
-                ownerId: ownerSession.ownerId, baseRevision: sources.revision(candidate.id) ?? 0,
-                deploymentId: deploymentsRef.current[candidate.id]?.id,
-              });
+              const frozen = await freezeScratch(candidate);
               const report = await runPreviewTest(frozen.project, hostLifecycleRef.current!.lifecycle.appliedHost, test, signal);
               return { ...report, revision: frozen.candidateDigest };
             },
+          };
+          const options: KonaeAgentOptions = {
+            ...commonOptions,
             releaseFacts: async () => {
               const current = projectRef.current;
               const deploymentId = deploymentsRef.current[current.id]?.id;
@@ -1211,15 +1215,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           const handle = stagingRecovery
             ? createDurableKonaeAgent(selectedProject, selectedConfig, keyStore, { ...options, ...durableRecoveryOptions, isCurrent: current })
             : stagingDurable
-            ? createDurableKonaeAgent(selectedProject, selectedConfig, keyStore, {
-              isCurrent: current,
-              liveDatabase: options.liveDatabase,
-              previewErrors: options.previewErrors,
-              sourceFiles: options.sourceFiles,
-              functionPreparation: options.functionPreparation,
-              previewTest: options.previewTest,
-              managedBuild: options.managedBuild,
-            })
+            ? createDurableKonaeAgent(selectedProject, selectedConfig, keyStore, commonOptions)
             : createKonaeAgent(selectedProject, selectedConfig, keyStore, options);
           if (stagingRecovery) await handle.initialize?.();
           if (!current()) { handle.dispose(); return null; }
