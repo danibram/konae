@@ -1,5 +1,9 @@
 pub fn unbounded_query_reason(sql: &str) -> Option<&'static str> {
     let tokens = sql_tokens(sql);
+    query_reason(&tokens)
+}
+
+fn query_reason(tokens: &[SqlTok]) -> Option<&'static str> {
     let top: Vec<&SqlTok> = tokens.iter().filter(|token| token.depth == 0).collect();
     if limit_index(&top).is_some() {
         return None;
@@ -82,16 +86,34 @@ fn constant_expression(mut list: &[&SqlTok]) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum SqlTokKind { Word, Ident, String, Symbol }
+#[repr(u32)]
+pub enum SqlTokKind { Word = 0, Ident = 1, String = 2, Symbol = 3 }
 
 pub struct SqlTok {
     pub kind: SqlTokKind,
     pub text: String,
     pub depth: i32,
     pub start: usize,
+    #[cfg(target_arch = "wasm32")]
+    pub end: usize,
+    #[cfg(target_arch = "wasm32")]
+    pub body_end: usize,
 }
 
 impl SqlTok {
+    fn new(kind: SqlTokKind, text: String, depth: i32, span: std::ops::Range<usize>, _body_end: usize) -> Self {
+        Self {
+            kind,
+            text,
+            depth,
+            start: span.start,
+            #[cfg(target_arch = "wasm32")]
+            end: span.end,
+            #[cfg(target_arch = "wasm32")]
+            body_end: _body_end,
+        }
+    }
+
     pub fn is_word(&self, word: &str) -> bool {
         self.kind == SqlTokKind::Word && self.text.eq_ignore_ascii_case(word)
     }
@@ -142,18 +164,15 @@ pub fn sql_tokens(sql: &str) -> Vec<SqlTok> {
                 end += 1;
             }
             let span_end = (end + 1).min(chars.len());
-            tokens.push(if char == '\'' {
-                SqlTok { kind: SqlTokKind::String, text, depth, start: index }
-            } else {
-                SqlTok { kind: SqlTokKind::Ident, text, depth, start: index }
-            });
+            let kind = if char == '\'' { SqlTokKind::String } else { SqlTokKind::Ident };
+            tokens.push(SqlTok::new(kind, text, depth, index..span_end, end));
             index = span_end;
             continue;
         }
         if is_sql_word_start(char) {
             let mut end = index + 1;
             while end < chars.len() && is_sql_word_cont(chars[end]) { end += 1; }
-            tokens.push(SqlTok { kind: SqlTokKind::Word, text: chars[index..end].iter().collect(), depth, start: index });
+            tokens.push(SqlTok::new(SqlTokKind::Word, chars[index..end].iter().collect(), depth, index..end, end));
             index = end;
             continue;
         }
@@ -162,7 +181,7 @@ pub fn sql_tokens(sql: &str) -> Vec<SqlTok> {
             while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '.' || chars[end] == '_') {
                 end += 1;
             }
-            tokens.push(SqlTok { kind: SqlTokKind::Symbol, text: chars[index..end].iter().collect(), depth, start: index });
+            tokens.push(SqlTok::new(SqlTokKind::Symbol, chars[index..end].iter().collect(), depth, index..end, end));
             index = end;
             continue;
         }
@@ -171,7 +190,7 @@ pub fn sql_tokens(sql: &str) -> Vec<SqlTok> {
             continue;
         }
         if char == ')' { depth = (depth - 1).max(0); }
-        tokens.push(SqlTok { kind: SqlTokKind::Symbol, text: char.to_string(), depth, start: index });
+        tokens.push(SqlTok::new(SqlTokKind::Symbol, char.to_string(), depth, index..index + 1, index + 1));
         if char == '(' { depth += 1; }
         index += 1;
     }
@@ -184,4 +203,15 @@ pub fn is_sql_word_start(char: char) -> bool {
 
 pub fn is_sql_word_cont(char: char) -> bool {
     char.is_ascii_alphanumeric() || char == '_' || char == '$' || (char as u32) >= 0x80
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn editor_query_reason(source: &str) -> Option<&'static str> {
+    let mut tokens = sql_tokens(source);
+    for token in &mut tokens {
+        if token.kind == SqlTokKind::Word && !token.text.is_ascii() {
+            token.text = token.text.to_uppercase();
+        }
+    }
+    query_reason(&tokens)
 }

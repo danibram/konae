@@ -31,3 +31,7 @@ test("recognizes totals inside COALESCE without exempting row expressions", () =
     expect(unboundedQueryReason(sql)).toContain("reads rows");
   }
 });
+
+test("keeps the editor's Unicode case folding for aggregate names", () => {
+  expect(unboundedQueryReason("SELECT ſum(amount) FROM payments")).toBeNull();
+});
