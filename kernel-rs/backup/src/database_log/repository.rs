@@ -370,7 +370,7 @@ impl Repository {
         image: &Path,
         app_cut: PreparedAppCut,
     ) -> Result<Lease> {
-        self.check_prepared(&app_cut).await?;
+        self.checked_manifest(&app_cut).await?;
         self.create_inner(image, Some(app_cut)).await
     }
 
@@ -582,9 +582,7 @@ impl Repository {
         destination: &Path,
         max_bytes: u64,
     ) -> Result<AppCutPackage> {
-        self.check_prepared(prepared).await?;
-        let reference = prepared.reference(0);
-        let manifest = self.read_app_cut(&reference).await?;
+        let (reference, manifest) = self.checked_manifest(prepared).await?;
         self.materialize_package(&manifest, &reference, destination, None, max_bytes)
             .await
     }
@@ -719,7 +717,7 @@ impl Repository {
         lease: &mut Lease,
         prepared: PreparedAppCut,
     ) -> Result<AppCutRef> {
-        self.check_prepared(&prepared).await?;
+        self.checked_manifest(&prepared).await?;
         self.require_recovered(lease)?;
         let mut proposed = lease.version.head.clone();
         let reference = prepared.reference(proposed.sequence);
@@ -768,7 +766,7 @@ impl Repository {
         self.require_writer(lease)
     }
 
-    async fn check_prepared(&self, prepared: &PreparedAppCut) -> Result<()> {
+    async fn checked_manifest(&self, prepared: &PreparedAppCut) -> Result<(AppCutRef, Vec<u8>)> {
         ensure!(
             prepared.scope == self.scope,
             "Prepared app cut belongs to another durable database."
@@ -784,7 +782,7 @@ impl Repository {
                     == Some(prepared.permissions_sha256.as_str()),
             "Prepared app-cut metadata differs from its authenticated manifest."
         );
-        Ok(())
+        Ok((reference, bytes))
     }
 
     pub async fn append(&self, lease: &mut Lease, segment: &Segment) -> Result<u64> {
@@ -798,7 +796,7 @@ impl Repository {
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
         if let Some(cut) = app_cut.as_ref() {
-            self.check_prepared(cut).await?;
+            self.checked_manifest(cut).await?;
         }
         self.require_recovered(lease)?;
         let mut proposed = lease.version.head.clone();
@@ -857,7 +855,7 @@ impl Repository {
         app_cut: Option<PreparedAppCut>,
     ) -> Result<()> {
         if let Some(cut) = app_cut.as_ref() {
-            self.check_prepared(cut).await?;
+            self.checked_manifest(cut).await?;
         }
         self.require_recovered(lease)?;
         let snapshot = self
@@ -950,14 +948,8 @@ impl Repository {
         );
         let sha256 = hex::encode(Sha256::digest(bytes));
         let key = format!("sources/{sha256}");
-        let encrypted = self.key.seal(&self.scope, &key, bytes.to_vec())?;
-        let result = self
-            .client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(format!("{}/{key}", self.scope))
+        let result = self.prepare_put(&key, bytes.to_vec())?
             .if_none_match("*")
-            .body(encrypted.into())
             .send()
             .await;
         let observed = self.read_source_object(&sha256).await;
@@ -987,14 +979,8 @@ impl Repository {
     }
 
     async fn put_app_data(&self, key: &str, sha256: &str, bytes: Vec<u8>) -> Result<()> {
-        let encrypted = self.key.seal(&self.scope, key, bytes)?;
-        let result = self
-            .client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(format!("{}/{key}", self.scope))
+        let result = self.prepare_put(key, bytes)?
             .if_none_match("*")
-            .body(encrypted.into())
             .send()
             .await;
         match result {
@@ -1287,15 +1273,7 @@ impl Repository {
     }
 
     async fn replace_head(&self, proposed: &Head, etag: Option<&str>) -> Result<VersionedHead> {
-        let bytes = self
-            .key
-            .seal(&self.scope, "head", serde_json::to_vec(proposed)?)?;
-        let request = self
-            .client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(format!("{}/head", self.scope))
-            .body(bytes.into());
+        let request = self.prepare_put("head", serde_json::to_vec(proposed)?)?;
         let result = match etag {
             Some(version) => request.if_match(version),
             None => request.if_none_match("*"),
@@ -1320,16 +1298,17 @@ impl Repository {
         bail!("Durable database head was not published by this writer.");
     }
 
+    fn prepare_put(&self, key: &str, bytes: Vec<u8>) -> Result<aws_sdk_s3::operation::put_object::builders::PutObjectFluentBuilder> {
+        let encrypted = self.key.seal(&self.scope, key, bytes)?;
+        Ok(self.client.put_object().bucket(&self.bucket)
+            .key(format!("{}/{key}", self.scope)).body(encrypted.into()))
+    }
+
     async fn put_object(&self, group: &str, bytes: Vec<u8>) -> Result<Object> {
         let key = format!("{group}/{}", id());
         let sha256 = hex::encode(Sha256::digest(&bytes));
-        let encrypted = self.key.seal(&self.scope, &key, bytes)?;
-        self.client
-            .put_object()
-            .bucket(&self.bucket)
-            .key(format!("{}/{key}", self.scope))
+        self.prepare_put(&key, bytes)?
             .if_none_match("*")
-            .body(encrypted.into())
             .send()
             .await
             .context("Could not write immutable durable database object.")?;
