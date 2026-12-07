@@ -96,11 +96,19 @@ pub fn is_suspended(db: &Connection, user: &str) -> anyhow::Result<bool> {
 
 pub fn restore_suspension(db: &Connection, user: &str) -> anyhow::Result<usize> {
     let mut changed = db.execute("UPDATE app_users SET state='suspended' WHERE id=?1 AND state<>'suspended'", [user])?;
-    changed += db.execute("DELETE FROM app_sessions WHERE user_id=?1", [user])?;
+    changed += delete_user_sessions(db, user)?;
     if crate::table_exists(db, "account_challenges")? {
-        changed += db.execute("DELETE FROM account_challenges WHERE user_id=?1 AND consumed_at IS NULL", [user])?;
+        changed += delete_pending_challenges(db, user)?;
     }
     Ok(changed)
+}
+
+fn delete_user_sessions(db: &Connection, user: &str) -> rusqlite::Result<usize> {
+    db.execute("DELETE FROM app_sessions WHERE user_id = ?1", [user])
+}
+
+fn delete_pending_challenges(db: &Connection, user: &str) -> rusqlite::Result<usize> {
+    db.execute("DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL", [user])
 }
 
 pub trait ChallengeOutbox {
@@ -584,13 +592,8 @@ impl AuthService {
                  WHERE id = ?3",
                 params![password.hash, now, user_id],
             )?;
-        transaction
-            .execute(
-                "DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL",
-                [&user_id],
-            )?;
-        transaction
-            .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])?;
+        delete_pending_challenges(&transaction, &user_id)?;
+        delete_user_sessions(&transaction, &user_id)?;
         let session = issue_session(
             &transaction,
             AuthUser {
@@ -636,13 +639,8 @@ impl AuthService {
             .ok_or(AuthError::InvalidCredentials)?;
         transaction
             .execute("UPDATE app_users SET state = 'suspended' WHERE id = ?1", [&user_id])?;
-        transaction
-            .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])?;
-        transaction
-            .execute(
-                "DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL",
-                [&user_id],
-            )?;
+        delete_user_sessions(&transaction, &user_id)?;
+        delete_pending_challenges(&transaction, &user_id)?;
         record(&transaction, &user_id)?;
         transaction.commit()?;
         Ok(user_id)
@@ -727,10 +725,8 @@ impl AuthService {
                          WHERE id = ?4",
                         params![NO_PASSWORD, unusable_password_hash()?, now, user_id],
                     )?;
-                transaction
-                    .execute("DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL", [&user_id])?;
-                transaction
-                    .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])?;
+                delete_pending_challenges(&transaction, &user_id)?;
+                delete_user_sessions(&transaction, &user_id)?;
                 let session = issue_session(&transaction, AuthUser { user_id, name: invited, entered_by: None })?;
                 IdentitySignIn { session, outcome: IdentityOutcome::Created }
             }
@@ -755,10 +751,8 @@ impl AuthService {
                                     "UPDATE app_users SET password_hash = ?1, verified_at = ?2 WHERE id = ?3",
                                     params![unusable_password_hash()?, now, user_id],
                                 )?;
-                            transaction
-                                .execute("DELETE FROM app_sessions WHERE user_id = ?1", [&user_id])?;
-                            transaction
-                                .execute("DELETE FROM account_challenges WHERE user_id = ?1 AND consumed_at IS NULL", [&user_id])?;
+                            delete_user_sessions(&transaction, &user_id)?;
+                            delete_pending_challenges(&transaction, &user_id)?;
                         }
                         let session = issue_session(&transaction, AuthUser { user_id, name: account_email, entered_by: None })?;
                         IdentitySignIn { session, outcome: IdentityOutcome::SignedIn }
