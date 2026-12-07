@@ -418,7 +418,7 @@ pub fn validate_artifact(manifest: Option<&Manifest>, artifact: Option<&ServerAr
     for (name, bundle) in &artifact.bundles {
         if bundle.is_empty() || bundle.len() > MAX_BUNDLE { return Err(refuse("function.bundle-size", format!("Function {name} bundle must contain 1 to 1048576 UTF-8 bytes."))); }
         total += bundle.len();
-        hashes.insert(name.clone(), format!("{:x}", Sha256::digest(bundle.as_bytes())));
+        hashes.insert(name.clone(), crate::digest(bundle.as_bytes()));
     }
     if total > MAX_SERVER { return Err(refuse("function.artifact-size", "Server Artifact exceeds 8388608 UTF-8 bytes.")); }
     if manifest != Some(&artifact.manifest) {
@@ -571,7 +571,7 @@ pub(crate) fn read_artifact_with_metadata(
         checked.hashes = artifact
             .bundles
             .iter()
-            .map(|(name, bundle)| (name.clone(), format!("{:x}", Sha256::digest(bundle.as_bytes()))))
+            .map(|(name, bundle)| (name.clone(), crate::digest(bundle.as_bytes())))
             .collect();
         checked
     } else {

@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::{
     Attachment, HELPER, Stage,
@@ -77,7 +76,7 @@ impl StagedMessage {
         }
         Ok(Some(Self {
             stage,
-            digest: hex::encode(Sha256::digest(raw)),
+            digest: crate::digest(raw),
             attachments,
             email: parsed.email,
         }))
@@ -93,11 +92,11 @@ impl StagedMessage {
             .clone()
             .context("Email event metadata is missing.")?;
         let header = PackedHeader::prepare(envelope, metadata, &self.attachments, limits)?;
-        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&[
+        let digest = crate::digest(&serde_json::to_vec(&[
             &self.digest,
             envelope.from,
             envelope.to,
-        ])?));
+        ])?);
         Ok(PreparedEmail {
             message: self,
             header,

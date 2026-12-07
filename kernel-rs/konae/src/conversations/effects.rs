@@ -269,7 +269,7 @@ impl AgentExecution<'_> {
                 return Err("Agent MCP write refused: a previous effect is still running or has an unknown outcome; reconcile it before continuing.".into());
             }
             let canonical = serde_json::to_vec(args).map_err(|e| e.to_string())?;
-            let hash = hex::encode(Sha256::digest(&canonical));
+            let hash = kernel::digest(&canonical);
             let intent_field = match tool {
                 "release_apply" => Some("planId"),
                 "project_build" | "project_dependencies_edit" => Some("requestId"),

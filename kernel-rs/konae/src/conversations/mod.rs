@@ -11,6 +11,7 @@ use base64::Engine;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue, Value};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 mod effects;
@@ -739,7 +740,7 @@ async fn commit(
             "Request ID, sequence, generation or ordered writes are invalid.",
         ));
     }
-    let wire_hash = hex::encode(Sha256::digest(&bytes));
+    let wire_hash = kernel::digest(&bytes);
     let tx = begin_write(&mut db)?;
     let (last_seq, generation): (i64,i64) =
         current_conversation_row(&tx, &owner, &project, &conversation, "last_seq,current_generation", |r|Ok((r.get(0)?,r.get(1)?))).map_err(unavailable_conversation)?;
@@ -1346,7 +1347,7 @@ async fn put_blob(
     }
     let bytes = to_bytes(request.into_body(), BLOB_LIMIT).await
         .map_err(|_| fail(StatusCode::PAYLOAD_TOO_LARGE, "Immutable file exceeds 20 MiB."))?;
-    if hex::encode(Sha256::digest(&bytes)) != digest.to_lowercase() {
+    if kernel::digest(&bytes) != digest.to_lowercase() {
         return Err(fail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Uploaded immutable file does not match its SHA-256 digest.",

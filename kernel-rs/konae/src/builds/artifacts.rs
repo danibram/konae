@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use kernel::digest;
 use uuid::Uuid;
 
 use crate::{Konae, now_ms, projects::build_identity};
@@ -397,10 +397,6 @@ fn inventory(files: &Files) -> Vec<InventoryEntry> {
             size: bytes.len(),
         })
         .collect()
-}
-
-fn digest(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
 }
 
 #[cfg(test)]

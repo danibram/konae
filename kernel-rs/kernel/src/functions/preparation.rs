@@ -292,7 +292,7 @@ impl Preparation {
             component.len() <= COMPONENT_LIMIT,
             "Prepared Wasm component exceeds 64 MiB"
         );
-        let input_sha256 = format!("{:x}", Sha256::digest(source.as_bytes()));
+        let input_sha256 = crate::digest(source.as_bytes());
         verify_component(&manifest, &input_sha256, &component)?;
         file.rewind()?;
         Ok((manifest, file))

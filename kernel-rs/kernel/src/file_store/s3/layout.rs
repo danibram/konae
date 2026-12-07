@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
@@ -61,7 +62,7 @@ impl Layout {
             "S3 file layout is too large."
         );
         ensure!(
-            format!("{:x}", Sha256::digest(&bytes)) == digest,
+            crate::digest(&bytes) == digest,
             "S3 file layout digest differs from its configured digest."
         );
         Self::parse(&bytes)
