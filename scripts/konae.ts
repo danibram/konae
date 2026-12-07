@@ -42,12 +42,12 @@ import { matchesSourceRevisionScope, sourceRevisionScope } from "./source-revisi
 import { fingerprintSourceTree, readSourceTree } from "./source-tree";
 import { requireTestKernel } from "./test-kernel";
 import { buildLocal as executeLocalBuild, type LocalBuildOptions } from "./build-local";
-import { importWithLocalKernel, rehearsePulledSnapshot } from "./rehearse";
+import { importWithLocalKernel, observeLocalKernel, rehearsePulledSnapshot } from "./rehearse";
 import { devSnapshots } from "./dev-snapshot";
+import { readFolderAssets, templatesAsset, type EmbeddedResources } from "./cli-assets";
 
 const candidateRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const toolRoot = existsSync(path.join(candidateRoot, "kernel-rs/Cargo.toml")) ? candidateRoot : undefined;
-type EmbeddedResources = { templates: string; runtime: string; staticArtifact: string; localBuilder: string; typecheckApp: string; nodeCompat: string; nodeCompatProviders: string; parserSource: string; parserLicense: string; typeScriptLibs: Record<string, string> };
 const embeddedResources = (globalThis as typeof globalThis & { __KONAE_RESOURCES__?: EmbeddedResources }).__KONAE_RESOURCES__;
 let shutdownSignalCode: number | undefined;
 type Project = { id: string; name: string; slug: string; manifest: Record<string, unknown>; files?: Record<string, string> };
@@ -669,18 +669,7 @@ async function folderFiles(root: string, settings: AppSettings) {
   });
 }
 
-async function folderResources() {
-  return {
-    runtime: embeddedResources?.runtime ?? await readFile(path.join(toolRoot!, "src/mcp/runtime.js"), "utf8"),
-    staticArtifact: embeddedResources?.staticArtifact ?? await readFile(path.join(toolRoot!, "src/lib/static-artifact.js"), "utf8"),
-    localBuilder: embeddedResources?.localBuilder ?? await readFile(path.join(toolRoot!, "src/lib/local-builder.js"), "utf8"),
-    typecheckApp: embeddedResources?.typecheckApp ?? await readFile(path.join(toolRoot!, "src/lib/typecheck-app.mjs"), "utf8"),
-    nodeCompat: embeddedResources?.nodeCompat ?? await readFile(path.join(toolRoot!, "src/lib/node-compat.js"), "utf8"),
-    nodeCompatProviders: embeddedResources?.nodeCompatProviders ?? await readFile(path.join(toolRoot!, "src/lib/node-compat-providers.js"), "utf8"),
-    parserSource: embeddedResources?.parserSource ?? await readFile(path.join(toolRoot!, "node_modules/@babel/parser/lib/index.js"), "utf8"),
-    parserLicense: embeddedResources?.parserLicense ?? await readFile(path.join(toolRoot!, "node_modules/@babel/parser/LICENSE"), "utf8"),
-  };
-}
+const folderResources = async () => embeddedResources ?? readFolderAssets((file) => readFile(path.join(toolRoot!, file), "utf8"));
 
 function writeEntries(root: string, entries: FolderEntry[]) {
   function* entriesToWrite() {
@@ -779,7 +768,7 @@ function slugOf(name: string) {
 }
 
 export async function initLocal(root: string, options: { name?: string; template?: string } = {}) {
-  const templates = embeddedResources?.templates ?? await readFile(path.join(toolRoot!, "kernel-rs/konae/src/project-templates.json"), "utf8");
+  const templates = embeddedResources?.templates ?? await readFile(path.join(toolRoot!, templatesAsset), "utf8");
   const all = JSON.parse(templates) as ProjectTemplates;
   const born = all.templates[options.template ?? all.default];
   if (!born) throw Error(`Unknown template ${options.template}. Choose one of: ${INIT_TEMPLATES.join(", ")}.`);
@@ -1476,28 +1465,12 @@ export async function main() {
     let runningBuild: { snapshot: string; functionCount: number } | undefined;
     const stop = async () => { if (child && child.exitCode === null) { child.kill(); await child.exited; } };
     const launch = async (functionCount: number) => {
-      const started = Bun.spawn([kernel.binary], { env: kernel.env, stdout: "pipe", stderr: "pipe" });
+      const { server: started, waitForStart } = observeLocalKernel(kernel, (text) => { process.stderr.write(text); });
       child = started;
-      let output = "";
-      void (async () => {
-        const decoder = new TextDecoder();
-        for await (const block of started.stdout as ReadableStream<Uint8Array>) output += decoder.decode(block, { stream: true });
-      })();
-      void (async () => {
-        const decoder = new TextDecoder();
-        for await (const block of started.stderr as ReadableStream<Uint8Array>) {
-          const text = decoder.decode(block, { stream: true });
-          output += text;
-          process.stderr.write(text);
-        }
-      })();
       const deadline = performance.now() + 15_000 + 180_000 * functionCount;
-      while (performance.now() < deadline && !/listening on/.test(output) && !shuttingDown) {
-        if (started.exitCode !== null) break;
-        await Bun.sleep(100);
-      }
+      const { output, listening } = await waitForStart(() => performance.now() < deadline && !shuttingDown);
       if (shuttingDown) return;
-      if (!/listening on/.test(output)) {
+      if (!listening) {
         const message = started.exitCode === null ? "The Kernel took too long to start." : "The Kernel stopped before it served the app.";
         throw Error(`${message}\n${output.trim()}`);
       }
