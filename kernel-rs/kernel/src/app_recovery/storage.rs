@@ -7,22 +7,15 @@ use konae_backup::{
 };
 
 use super::AppRecovery;
-use crate::file_store::{S3Settings, Vars};
+use crate::file_store::{S3Settings, Vars, parse_flag};
 use crate::temporary::TemporaryDirectory;
 
 pub const INSTALLATION_ID: &str = "installation";
 const MARKER: &str = ".s3-storage-enrollment";
 pub(crate) const CONVERSION: &str = ".s3-storage-conversion";
-const SETTINGS: &[&str] = &[
-    "KONAE_STORAGE_SECRET",
-    "KONAE_STORAGE_BOOTSTRAP",
-    "KONAE_STORAGE_S3_BUCKET",
-    "KONAE_STORAGE_S3_ENDPOINT",
-    "KONAE_STORAGE_S3_REGION",
-    "KONAE_STORAGE_S3_ACCESS_KEY",
-    "KONAE_STORAGE_S3_SECRET_KEY",
-    "KONAE_STORAGE_S3_PATH_STYLE",
-];
+const SECRET: &str = "KONAE_STORAGE_SECRET";
+const BOOTSTRAP: &str = "KONAE_STORAGE_BOOTSTRAP";
+const S3_PREFIX: &str = "KONAE_STORAGE_S3";
 
 #[derive(Clone)]
 pub struct StorageConfig {
@@ -44,33 +37,22 @@ impl StorageConfig {
     }
 
     fn parse(get: Vars<'_>) -> Result<Option<Self>> {
-        if !SETTINGS.iter().any(|name| get(name).is_some()) {
+        if ![SECRET, BOOTSTRAP].iter().any(|name| get(name).is_some()) && !S3Settings::configured(get, S3_PREFIX) {
             return Ok(None);
         }
         ensure!(
             !super::config::has_legacy_settings(get),
             "KONAE_STORAGE settings cannot be combined with KONAE_DURABILITY settings. Convert the legacy app explicitly before enabling installation storage."
         );
-        let required = |name| {
-            get(name)
-                .filter(|v| !v.trim().is_empty())
-                .with_context(|| format!("{name} is required for installation storage."))
-        };
-        let secret = required("KONAE_STORAGE_SECRET")?;
+        let secret = get(SECRET).filter(|value| !value.trim().is_empty())
+            .context("KONAE_STORAGE_SECRET is required for installation storage.")?;
         ensure!(
             secret.len() >= 32,
             "KONAE_STORAGE_SECRET must be at least 32 bytes."
         );
         Ok(Some(Self {
-            bootstrap: super::config::flag(get, "KONAE_STORAGE_BOOTSTRAP", false)?,
-            s3: S3Settings {
-                bucket: required("KONAE_STORAGE_S3_BUCKET")?,
-                endpoint: required("KONAE_STORAGE_S3_ENDPOINT")?,
-                region: get("KONAE_STORAGE_S3_REGION").unwrap_or_else(|| "us-east-1".into()),
-                access_key: required("KONAE_STORAGE_S3_ACCESS_KEY")?,
-                secret_key: required("KONAE_STORAGE_S3_SECRET_KEY")?,
-                path_style: super::config::flag(get, "KONAE_STORAGE_S3_PATH_STYLE", true)?,
-            },
+            bootstrap: parse_flag(get, BOOTSTRAP, false)?,
+            s3: S3Settings::durability(get, S3_PREFIX, "installation storage")?,
             key: Arc::new(CopyKey::derive(&secret)),
         }))
     }
