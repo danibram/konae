@@ -5,12 +5,8 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 pub(super) async fn list_effects(
     State(state): State<Konae>,
     AxumPath((project, conversation)): AxumPath<(String, String)>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let active = match running_effects() {
         Ok(value) => value,
         Err(_) => {
@@ -45,12 +41,8 @@ struct EffectSettlement {
 pub(super) async fn read_effect(
     State(state): State<Konae>,
     AxumPath((project, conversation, call_id)): AxumPath<(String, String, String)>,
-    request: Request,
+    OwnerProject { owner, db }: OwnerProject,
 ) -> Response {
-    let (owner, db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let active = match running_effects() {
         Ok(value) => value,
         Err(_) => {
@@ -69,12 +61,9 @@ pub(super) async fn read_effect(
 pub(super) async fn settle_effect(
     State(state): State<Konae>,
     AxumPath((project, conversation, call_id)): AxumPath<(String, String, String)>,
+    OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let (owner, mut db) = match owner_request(&state, request.headers().clone(), &project).await {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
     let bytes = match to_bytes(request.into_body(), BODY_LIMIT).await {
         Ok(v) => v,
         Err(_) => {
