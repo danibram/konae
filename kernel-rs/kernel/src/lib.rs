@@ -166,6 +166,18 @@ pub(crate) async fn write_optional(path: &Path, bytes: Option<&[u8]>) -> std::io
     }
 }
 
+pub(crate) const MAX_INTAKE_PATH_BYTES: usize = 1024;
+
+pub(crate) fn check_intake_path(path: Option<&str>, label: impl std::fmt::Display) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let path = path.filter(|path| {
+        !path.is_empty() && path.len() <= MAX_INTAKE_PATH_BYTES && !path.starts_with('/')
+            && !path.contains('\\') && !path.bytes().any(|byte| byte.is_ascii_control())
+    }).with_context(|| format!("{label} must be a normalized relative path of at most {MAX_INTAKE_PATH_BYTES} bytes."))?;
+    anyhow::ensure!(safe_relative_path(path), "{label} must not contain empty, '.' or '..' components.");
+    Ok(())
+}
+
 pub(crate) fn valid_component_id(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))

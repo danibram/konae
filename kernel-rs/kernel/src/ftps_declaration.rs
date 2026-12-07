@@ -92,31 +92,14 @@ fn parse_declaration(raw: &str) -> Result<Declaration> {
                 || destination["transport"] == "plain-allowed",
             "FTPS destination {id} transport must be \"tls-required\" or \"plain-allowed\"."
         );
-        if destination.get("folder").is_some() {
-            let folder = destination["folder"].as_str().ok_or_else(|| anyhow::anyhow!("FTPS destination {id} folder must be a normalized relative path of at most 1024 bytes."))?;
-            normalize_folder(id, folder)?;
+        if let Some(folder) = destination.get("folder") {
+            crate::check_intake_path(folder.as_str(), format_args!("FTPS destination {id} folder"))?;
         }
     }
     Ok(Declaration {
         version: 1,
-        destinations: serde_json::from_value(value["destinations"].clone())?,
+        destinations: std::collections::BTreeMap::deserialize(destinations)?,
     })
-}
-
-fn normalize_folder(id: &str, folder: &str) -> Result<()> {
-    ensure!(
-        !folder.is_empty()
-            && folder.len() <= 1024
-            && !folder.starts_with('/')
-            && !folder.contains('\\')
-            && !folder.bytes().any(|byte| byte.is_ascii_control()),
-        "FTPS destination {id} folder must be a normalized relative path of at most 1024 bytes."
-    );
-    ensure!(
-        crate::safe_relative_path(folder),
-        "FTPS destination {id} folder must not contain empty, '.' or '..' components."
-    );
-    Ok(())
 }
 
 pub fn pin_declaration(manifest: &mut Value, source: Option<&str>) -> Result<()> {
@@ -129,25 +112,20 @@ pub fn pin_declaration(manifest: &mut Value, source: Option<&str>) -> Result<()>
     Ok(())
 }
 
+fn pinned(manifest: &Value) -> Option<Declaration> {
+    Declaration::deserialize(manifest.get("ftps")?).ok()
+}
+
 pub fn published_destination(
     deployment: &crate::Deployment,
     destination: &str,
 ) -> Option<Destination> {
-    serde_json::from_value::<Declaration>(deployment.manifest.get("ftps")?.clone())
-        .ok()?
-        .destinations
-        .get(destination)
-        .cloned()
+    pinned(&deployment.manifest)?.destinations.remove(destination)
 }
 
 pub(crate) fn manifest_uses_member(manifest: &Value) -> bool {
-    serde_json::from_value::<Declaration>(manifest.get("ftps").cloned().unwrap_or(Value::Null))
-        .is_ok_and(|declaration| {
-            declaration
-                .destinations
-                .values()
-                .any(|destination| destination.kind == DestinationKind::Member)
-        })
+    pinned(manifest).is_some_and(|declaration|
+        declaration.destinations.values().any(|destination| destination.kind == DestinationKind::Member))
 }
 
 #[cfg(test)]
