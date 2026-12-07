@@ -63,33 +63,17 @@ pub struct Writer {
 
 impl Writer {
     pub async fn create(repository: Repository, seed: &Path, destination: &Path) -> Result<Self> {
-        Self::create_with_state(
-            repository,
-            seed,
-            destination,
-            Arc::new(ExternalState::default()),
-        )
-        .await
+        Self::create_with_state(repository, seed, destination, None, Arc::new(ExternalState::default())).await
     }
 
     pub(super) async fn create_with_state(
         repository: Repository,
         seed: &Path,
         destination: &Path,
+        app_cut: Option<PreparedAppCut>,
         external: Arc<ExternalState>,
     ) -> Result<Self> {
-        let lease = repository.create(seed).await?;
-        Self::open(repository, lease, destination, external).await
-    }
-
-    pub(super) async fn create_with_app_cut(
-        repository: Repository,
-        seed: &Path,
-        destination: &Path,
-        cut: PreparedAppCut,
-        external: Arc<ExternalState>,
-    ) -> Result<Self> {
-        let lease = repository.create_with_app_cut(seed, cut).await?;
+        let lease = repository.create_inner(seed, app_cut).await?;
         Self::open(repository, lease, destination, external).await
     }
 
