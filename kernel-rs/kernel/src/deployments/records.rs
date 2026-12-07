@@ -153,29 +153,69 @@ pub fn write_record_for_test(root: &Path, deployment: &Deployment) {
 }
 
 pub async fn load_deployments(root: &Path, public_origin: &str) -> Result<HashMap<String, Deployment>> {
+    load_deployments_after_recovery(root, public_origin, None).await
+}
+
+pub(crate) async fn load_deployments_after_recovery(
+    root: &Path, public_origin: &str, recovered: Option<&str>,
+) -> Result<HashMap<String, Deployment>> {
     let mut result = HashMap::new();
     let mut entries = tokio::fs::read_dir(layout::apps(root)).await?;
+    let mut recovered_loaded = false;
     while let Some(entry) = entries.next_entry().await? {
         let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        if layout::folder(root, &id).join(".konae/rebuild-pending.json").exists() {
-            eprintln!("konae: apps/{id} is waiting for its published build to be regenerated.");
-            continue;
-        }
-        let Ok(bytes) = tokio::fs::read(layout::record(root, &id)).await else { continue };
-        let installed: Installed = serde_json::from_slice(&bytes).with_context(|| format!("{} is not a Deployment record.", layout::record(root, &id).display()))?;
-        if let Err(error) = crate::folder::decide_app_modules(root, &id, crate::folder::ModuleSource::Installed).await {
-            eprintln!("konae: skipping apps/{id}: {error:#}");
-            continue;
-        }
+        let record = layout::record(root, &id);
+        let is_recovered = recovered == Some(id.as_str());
+        let installed = if is_recovered {
+            serde_json::from_slice(&tokio::fs::read(&record).await?)
+                .context("Recovered Installed record is invalid.")?
+        } else {
+            if recovered.is_none() && layout::folder(root, &id).join(".konae/rebuild-pending.json").exists() {
+                eprintln!("konae: apps/{id} is waiting for its published build to be regenerated.");
+                continue;
+            }
+            let Ok(bytes) = tokio::fs::read(&record).await else { continue };
+            let installed = if recovered.is_none() {
+                Some(serde_json::from_slice(&bytes).with_context(|| format!("{} is not a Deployment record.", record.display()))?)
+            } else {
+                None
+            };
+            drop(bytes);
+            if let Err(error) = crate::folder::decide_app_modules(root, &id, crate::folder::ModuleSource::Installed).await {
+                eprintln!("konae: skipping apps/{id}: {error:#}");
+                continue;
+            }
+            if let Some(installed) = installed {
+                installed
+            } else {
+                let read = tokio::fs::read(&record).await.map_err(anyhow::Error::from)
+                    .and_then(|bytes| serde_json::from_slice(&bytes).map_err(anyhow::Error::from));
+                match read {
+                    Ok(installed) => installed,
+                    Err(error) => {
+                        eprintln!("konae: skipping apps/{id}: {error:#}");
+                        continue;
+                    }
+                }
+            }
+        };
         let settings = match Settings::read(root, &id) {
             Ok(settings) => settings,
+            Err(error) if is_recovered => return Err(error),
             Err(error) => {
                 eprintln!("konae: skipping apps/{id}: {} is not readable: {error:#}", layout::settings(root, &id).display());
                 continue;
             }
         };
+        if is_recovered {
+            anyhow::ensure!(settings.id == id, "Recovered app settings name a different app.");
+            recovered_loaded = true;
+        }
         let deployment = settings.deployment(installed, public_origin);
         result.insert(deployment.hostname.clone(), deployment);
+    }
+    if let Some(id) = recovered {
+        anyhow::ensure!(recovered_loaded, "Recovered app {id} has no Installed deployment record.");
     }
     Ok(result)
 }

@@ -29,6 +29,10 @@ impl Config {
         Self::parse(&|name| std::env::var(name).ok())
     }
 
+    pub(crate) fn repository(&self) -> Result<konae_backup::database_log::Repository> {
+        super::storage::open_repository(&self.s3, &self.key, &self.app_id)
+    }
+
     fn parse(get: Vars<'_>) -> Result<Option<Self>> {
         if !has_legacy_settings(get) {
             return Ok(None);

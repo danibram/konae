@@ -71,14 +71,17 @@ impl StorageConfig {
     }
 
     pub fn repository(&self, identity: &str) -> Result<Repository> {
-        Repository::new(
-            crate::file_store::s3_client(&self.s3),
-            self.s3.bucket.clone(),
-            identity,
-            self.key.clone(),
-            Duration::from_secs(15),
-        )
+        open_repository(&self.s3, &self.key, identity)
     }
+}
+
+pub(super) fn open_repository(
+    s3: &S3Settings, key: &Arc<CopyKey>, identity: &str,
+) -> Result<Repository> {
+    Repository::new(
+        crate::file_store::s3_client(s3), s3.bucket.clone(), identity,
+        key.clone(), Duration::from_secs(15),
+    )
 }
 
 pub fn validate_admission(root: &Path, config: Option<&StorageConfig>) -> Result<()> {
@@ -227,7 +230,8 @@ async fn start_configured_installation(
     };
     recovery.verify_lease().await?;
     enroll(root, &config)?;
-    quarantine_previous_installation(root)?;
+    quarantine_database(root, ".s3-installation-quarantine", &destination)?;
+    fs::File::open(root)?.sync_all()?;
     recovery.relocate_database(&destination)?;
     let database = Database::open_recovered(recovery).await?;
     stores.install_database(INSTALLATION_ID.into(), destination, repository, database)?;
@@ -253,19 +257,16 @@ async fn seed_with_pending_enrollment(
         .context("Bootstrap did not finish. Retry bootstrap only if no head was created; otherwise unset KONAE_STORAGE_BOOTSTRAP and recover.")
 }
 
-fn quarantine_previous_installation(root: &Path) -> Result<()> {
-    let quarantine = root
-        .join(".s3-installation-quarantine")
-        .join(uuid::Uuid::new_v4().to_string());
+pub(super) fn quarantine_database(root: &Path, folder: &str, database: &Path) -> Result<()> {
+    let quarantine = root.join(folder).join(uuid::Uuid::new_v4().to_string());
     fs::create_dir_all(&quarantine)?;
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let name = format!("konae.sqlite{suffix}");
-        let previous = root.join(&name);
+    ensure!(database.file_name().is_some(), "Auxiliary path has no filename.");
+    for previous in konae_backup::sqlite_files::paths(database) {
         if previous.try_exists()? {
-            fs::rename(previous, quarantine.join(name))?;
+            let name = previous.file_name().context("Auxiliary path has no filename.")?;
+            fs::rename(&previous, quarantine.join(name))?;
         }
     }
-    fs::File::open(root)?.sync_all()?;
     Ok(())
 }
 
