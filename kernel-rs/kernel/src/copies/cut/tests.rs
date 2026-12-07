@@ -197,6 +197,78 @@ async fn common_cut_releases_partial_inventory_on_space_and_reader_limits() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_durable_head_reads_leave_admission_open() -> Result<()> {
+    use crate::file_store::{S3Settings, S3Store, s3_client, tests::fake_s3_with_metrics};
+    use konae_backup::{CopyKey, database_log::{Database, Repository}};
+
+    let mut f = Fixture::new();
+    let (endpoint, metrics) = fake_s3_with_metrics().await;
+    let settings = S3Settings {
+        endpoint,
+        bucket: "copy".into(),
+        region: "us-east-1".into(),
+        access_key: "test".into(),
+        secret_key: "test".into(),
+        path_style: true,
+    };
+    let client = s3_client(&settings);
+    let repository = Repository::new(
+        client.clone(),
+        settings.bucket.clone(),
+        "app",
+        Arc::new(CopyKey::derive("synthetic secret for copy cut tests")),
+        Duration::from_secs(30),
+    )?;
+    let database = layout::database(&f.state.data_root, "app");
+    let seed = f.root.join("seed.sqlite");
+    fs::rename(&database, &seed)?;
+    let durable = Database::create(repository.clone(), seed, database.clone()).await?;
+    f.state.app_recovery.install_database("app".into(), database, repository, durable)?;
+    let store = S3Store::new(settings.clone());
+    let blob = format!("{}.blob", f.file);
+    let local_file = layout::files(&f.state.data_root, "app").join(&blob);
+    store.put("app", &f.file, &local_file).await?;
+    fs::remove_file(local_file)?;
+    f.state.files.store = Arc::new(store);
+    metrics.delay_durable_head_reads(MAX_WRITER_PAUSE + Duration::from_millis(100));
+
+    let worker = tokio::spawn({
+        let (state, staging) = (f.state.clone(), f.stage());
+        async move {
+            stage(&state, &staging, &HashMap::new(), &mut SourceCache::default()).await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(5), metrics.wait_for_delayed_head()).await?;
+    f.released();
+    let permission = f.state.copies.operations.try_read()?;
+    Connection::open(f.state.data_root.join("calls.sqlite"))?
+        .execute("UPDATE seq SET n=2", [])?;
+    drop(permission);
+    worker.await??;
+    assert_eq!(seq(f.stage().join("calls.sqlite")), 1);
+    assert_eq!(seq(layout::database(&f.stage(), "app")), 1);
+    assert_eq!(fs::read(layout::files(&f.stage(), "app").join(blob))?, b"old");
+    f.released();
+
+    metrics.delay_durable_head_reads(Duration::ZERO);
+    client.delete_object().bucket(&settings.bucket).key("sqlite-wal/v1/app/head").send().await?;
+    let destination = f.root.join("copies");
+    f.state.copy_s3 = Some((client.clone(), settings.bucket.clone()));
+    let targets = [
+        super::super::Target::Directory(destination.clone()),
+        super::super::Target::S3 { prefix: super::super::S3_PREFIX.into() },
+    ];
+    let error = super::super::run_copy(&f.state, &targets).await.unwrap_err();
+    assert!(error.to_string().contains("Durable database head is missing."), "{error:#}");
+    assert!(!destination.exists());
+    let objects = client.list_objects_v2().bucket(&settings.bucket)
+        .prefix(super::super::S3_PREFIX).send().await?;
+    assert!(objects.contents().is_empty());
+    f.released();
+    Ok(())
+}
+
 struct DelayedObject {
     opened: Notify,
     release: Notify,

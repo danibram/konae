@@ -40,6 +40,7 @@ pub fn switchable_permissions() -> impl Iterator<Item = &'static str> {
 }
 
 mod data;
+pub(crate) use data::blob_references_for_copy;
 
 pub use data::{
     BlobReference, blob_references, blob_references_in_data_dir, blob_references_in_files_dir,
