@@ -33,6 +33,13 @@ unsafe extern "C" fn check(ptr: *mut u8, len: usize) -> usize {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn check_agent_limit(ptr: *mut u8, len: usize) -> bool {
+    let input = unsafe { std::slice::from_raw_parts(ptr.add(HEADER), len) };
+    let source = std::str::from_utf8(input).expect("TextEncoder emits UTF-8");
+    sql::agent_sql_has_bounded_limit(source)
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn scan(ptr: *mut u8, len: usize, mode: u32) -> usize {
     let input = unsafe { std::slice::from_raw_parts(ptr.add(HEADER), len) };
     let source = std::str::from_utf8(input).expect("TextEncoder emits UTF-8");

@@ -1,5 +1,5 @@
 import type { RefusalCode } from "../kernel/refusal";
-import { allocate, check, check_text, memory, release, release_text, release_tokens, scan } from "./sql-checks.generated.mjs";
+import { allocate, check, check_agent_limit, check_text, memory, release, release_text, release_tokens, scan } from "./sql-checks.generated.mjs";
 
 export type SqlToken = (
   | { kind: "word"; text: string; depth: number }
@@ -51,6 +51,10 @@ function readTextResult(pointer: number, length: number): string | null {
   } finally {
     release_text(pointer, length);
   }
+}
+
+export function agentSqlHasBoundedLimit(sql: string): boolean {
+  return readSql(sql, check_agent_limit, (_pointer, result) => Boolean(result));
 }
 
 export function unboundedQueryReason(sql: string): string | null {
