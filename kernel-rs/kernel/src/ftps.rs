@@ -901,18 +901,9 @@ fn advertised_endpoint(settings: &Settings, bound: std::net::SocketAddr) -> (Str
 }
 
 fn ensure_settings_private(path: &Path) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path)?.permissions().mode() & 0o777;
-        ensure!(
-            mode & 0o077 == 0,
-            "{} must be readable only by its owner. Run chmod 600 {}.",
-            path.display(),
-            path.display()
-        );
-    }
-    Ok(())
+    crate::server::tls::require_private_file(path, || format!(
+        "{} must be readable only by its owner. Run chmod 600 {}.", path.display(), path.display(),
+    ))
 }
 
 async fn clear_staging(staging: &Path) -> Result<()> {
