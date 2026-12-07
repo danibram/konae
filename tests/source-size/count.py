@@ -8,19 +8,28 @@ from pathlib import Path, PurePosixPath
 BASE = "d374e322d63340e31109f50f5be06476d03d7980"
 COUNTER = Path(__file__).parent / "target/debug/konae-source-size"
 SOURCE_TYPES = {
-    ".bash", ".c", ".css", ".go", ".h", ".html", ".js", ".json", ".jsx", ".mjs",
-    ".mts", ".py", ".rs", ".sh", ".sql", ".toml", ".ts", ".tsx", ".wit",
+    ".bash", ".c", ".cjs", ".conf", ".css", ".go", ".h", ".html", ".js", ".json", ".jsx", ".mjs",
+    ".mts", ".py", ".rs", ".sh", ".sql", ".template", ".toml", ".ts", ".tsx", ".tsv", ".wit",
     ".yaml", ".yml",
 }
 EXCLUDED_PATHS = {"vendor", "target", "node_modules", "dist", "fixtures", "test-fixtures", "test", "tests"}
 EXCLUDED_ROOTS = {"spikes", "docs", "tests", ".bb", ".claude", ".codex", ".cursor", ".github", ".worktrees"}
-GENERATED = {"kernel-rs/konae/src/sdk-guide.json", "src/runtime/sqlite/sql-wasm.mjs"}
+GENERATED = {
+    "examples/site/pages/es/index.html",
+    "kernel-rs/konae/src/sdk-guide.json",
+    "src/runtime/sqlite/sql-wasm.mjs",
+}
+EXAMPLE_CHECKS = {"examples/product-fit/smoke.ts", "examples/replay-support.ts"}
 
 def is_source(name):
     path = PurePosixPath(name)
     if path.parts[0] in EXCLUDED_ROOTS or EXCLUDED_PATHS.intersection(path.parts[:-1]):
         return False
     if name.startswith(("examples/probes/", "kernel-rs/functions-runner-wasm/measure/")):
+        return False
+    if name in EXAMPLE_CHECKS or (name.startswith("examples/showcase/") and path.name in {"replay.ts", "replay-all.ts"}):
+        return False
+    if path.name == "package-lock.json" or (path.suffix == ".py" and path.name.startswith("test_")):
         return False
     if name in GENERATED or re.search(r"(^tests[.]rs$|_tests[.]rs$|[-_]cases[.]json$|[.](?:test|spec|integration|e2e|generated|min)[.])", path.name):
         return False
