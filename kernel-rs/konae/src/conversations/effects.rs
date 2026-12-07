@@ -64,18 +64,11 @@ pub(super) async fn settle_effect(
     OwnerProject { owner, mut db }: OwnerProject,
     request: Request,
 ) -> Response {
-    let bytes = match to_bytes(request.into_body(), BODY_LIMIT).await {
-        Ok(v) => v,
-        Err(_) => {
-            return fail(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Effect settlement exceeds 4 MiB.",
-            );
-        }
-    };
-    let input: EffectSettlement = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return fail(StatusCode::BAD_REQUEST, "Invalid effect settlement."),
+    let (input, _) = match read_json::<EffectSettlement>(
+        request, BODY_LIMIT, "Effect settlement exceeds 4 MiB.", "Invalid effect settlement.",
+    ).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
     };
     if input.state != "acknowledged"
         || input.refusal.is_some()
