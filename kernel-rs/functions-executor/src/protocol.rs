@@ -364,6 +364,31 @@ pub enum ChildMessage {
     },
 }
 
+impl ChildMessage {
+    pub fn from_invocation(
+        capability: Capability,
+        result: anyhow::Result<Output>,
+        refusal: Option<String>,
+        fallback: &'static str,
+    ) -> Self {
+        match result {
+            Ok(output) if refusal.is_none() => Self::Reply { capability, output },
+            outcome => {
+                let error = outcome.err();
+                let worker_error = error.as_ref().and_then(|cause| cause.downcast_ref::<crate::WorkerError>());
+                let code = refusal.unwrap_or_else(|| {
+                    worker_error.map_or(fallback, crate::WorkerError::code).to_owned()
+                });
+                Self::Failure {
+                    capability: Some(capability),
+                    code,
+                    detail: worker_error.and_then(crate::WorkerError::detail).map(str::to_owned),
+                }
+            }
+        }
+    }
+}
+
 pub fn encode<T: Serialize>(message: &T) -> io::Result<Vec<u8>> {
     let data = serde_json::to_vec(message).map_err(io::Error::other)?;
     if data.is_empty() || data.len() > MAX_FRAME_BYTES {
