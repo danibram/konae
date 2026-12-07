@@ -56,18 +56,18 @@ pub fn limit_database_size(db: &Connection, max_bytes: u64) -> rusqlite::Result<
 pub use crate::actions::sql_policy::{denied_function, DENIED_FUNCTIONS};
 
 pub fn restrict_database(db: &Connection) -> Result<()> {
-    db.busy_timeout(std::time::Duration::from_secs(5))?;
-    configure_database_limits(db)?;
-    arm_deadline(db)?;
-    install_database_authorizer(db, None, None, false)?;
-    Ok(())
+    restrict_action_database(db, None)
 }
 
 pub(crate) fn restrict_app_database(db: &Connection, kernel_effects: Arc<std::sync::atomic::AtomicBool>) -> Result<()> {
+    restrict_action_database(db, Some(kernel_effects))
+}
+
+fn restrict_action_database(db: &Connection, kernel_effects: Option<Arc<std::sync::atomic::AtomicBool>>) -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     configure_database_limits(db)?;
     arm_deadline(db)?;
-    install_database_authorizer(db, None, Some(kernel_effects), false)?;
+    install_database_authorizer(db, None, kernel_effects, false)?;
     Ok(())
 }
 
@@ -114,19 +114,16 @@ fn install_database_authorizer(db: &Connection, receipts: Option<Arc<std::sync::
         }
         match context.action {
         AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } if restrict_transaction => Authorization::Deny,
-        AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
-        AuthAction::CreateTable { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::CreateIndex { index_name, table_name } if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::AlterTable { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::DropTable { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::DropIndex { index_name, table_name } if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Read { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Insert { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Update { table_name, .. } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::Delete { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
-        AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. } => Authorization::Deny,
-        AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. } => Authorization::Deny,
-        AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } => Authorization::Deny,
+        AuthAction::Attach { .. } | AuthAction::Detach { .. }
+        | AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. }
+        | AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. }
+        | AuthAction::CreateView { .. } | AuthAction::CreateTempView { .. } => Authorization::Deny,
+        AuthAction::CreateTable { table_name, .. } | AuthAction::AlterTable { table_name, .. }
+        | AuthAction::DropTable { table_name } | AuthAction::Read { table_name, .. }
+        | AuthAction::Insert { table_name } | AuthAction::Update { table_name, .. }
+        | AuthAction::Delete { table_name } if reserved(table_name, context.accessor) => Authorization::Deny,
+        AuthAction::CreateIndex { index_name, table_name } | AuthAction::DropIndex { index_name, table_name }
+            if reserved(index_name, context.accessor) || reserved(table_name, context.accessor) => Authorization::Deny,
         AuthAction::Pragma { pragma_name, pragma_value: None } if pragma_name.eq_ignore_ascii_case("data_version") => Authorization::Allow,
         AuthAction::Pragma { pragma_name, .. } if !["table_info", "table_xinfo", "index_list", "index_info", "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check"].contains(&pragma_name.to_ascii_lowercase().as_str()) => Authorization::Deny,
         AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,
