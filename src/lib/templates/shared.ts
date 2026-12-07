@@ -44,6 +44,23 @@ ${body}
 </main>`;
 }
 
+export function addItemSource(item: "task" | "note", { showErrors = false } = {}): string {
+  const name = item === "task" ? "Task" : "Note";
+  const field = item === "task" ? "input" : "titleInput";
+  const indent = showErrors ? "    " : "  ";
+  return [
+    `async function add${name}() {`,
+    `  const title = ${field}.value.trim();`,
+    "  if (!title) return;",
+    ...(showErrors ? ["  try {", "    status.textContent = '';"] : []),
+    `${indent}await miniapp.actions.call('${item}s.create', { title });`,
+    `${indent}${field}.value = '';`,
+    `${indent}await load${name}s();`,
+    ...(showErrors ? ["  } catch (error) { showError(error); }"] : []),
+    "}",
+  ].join("\n");
+}
+
 export const templateStatus = '<p id="status" class="ui-status" role="status" aria-live="polite"></p>';
 export const templateSignIn = `$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });`;
 export const templateStart = `try { await start(); } catch (error) { showError(error); }`;

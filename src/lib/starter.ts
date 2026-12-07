@@ -1,6 +1,6 @@
 import type { MiniAppProject } from "./types";
 import { createDefaultManifest, withVisibility } from "../deployments/manifest";
-import { appStyles, escapeHtmlSource } from "./templates/shared";
+import { addItemSource, appStyles, escapeHtmlSource } from "./templates/shared";
 
 const starterStyles = appStyles();
 
@@ -122,13 +122,7 @@ async function loadFiles() {
 
 ${escapeHtmlSource}
 
-async function addTask() {
-  const title = input.value.trim();
-  if (!title) return;
-  await miniapp.actions.call('tasks.create', { title });
-  input.value = '';
-  await loadTasks();
-}
+${addItemSource("task")}
 
 ${taskFormListeners}
 
@@ -219,16 +213,7 @@ async function start() {
   if (signedIn) await loadTasks();
 }
 
-async function addTask() {
-  const title = input.value.trim();
-  if (!title) return;
-  try {
-    status.textContent = '';
-    await miniapp.actions.call('tasks.create', { title });
-    input.value = '';
-    await loadTasks();
-  } catch (error) { showError(error); }
-}
+${addItemSource("task", { showErrors: true })}
 
 signIn.addEventListener('click', async () => {
   try { await miniapp.auth.signIn(); await start(); } catch (error) { showError(error); }
