@@ -22,12 +22,22 @@ pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+const WAL_SUFFIXES: [&str; 2] = ["-wal", "-shm"];
+
+fn sidecar_suffixes() -> impl Iterator<Item = &'static str> {
+    WAL_SUFFIXES.into_iter().chain(["-journal"])
+}
+
+pub fn sidecar_base(path: &str) -> Option<&str> {
+    sidecar_suffixes().find_map(|suffix| path.strip_suffix(suffix))
+}
+
 pub fn wal_sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    ["-wal", "-shm"].into_iter().map(|suffix| with_suffix(path, suffix))
+    WAL_SUFFIXES.into_iter().map(|suffix| with_suffix(path, suffix))
 }
 
 pub fn sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    wal_sidecars(path).chain(std::iter::once_with(|| with_suffix(path, "-journal")))
+    sidecar_suffixes().map(|suffix| with_suffix(path, suffix))
 }
 
 pub fn paths(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {

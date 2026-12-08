@@ -255,15 +255,9 @@ async fn replace_configured(
     let marker = maintenance_path(&state.data_root, id);
     let previous = crate::optional_file(fs::read(&marker))?;
     crate::maintenance::set(&state.data_root, id, true)?;
-    let stage = state
-        .data_root
-        .join("transfers")
-        .join(format!(".durable-import-{}", Uuid::new_v4()));
-    fs::create_dir_all(&stage)?;
-    let _cleanup = TemporaryDirectory(stage.clone());
-    let workspace = stage;
-    let stage = workspace.join("package");
-    let build = workspace.join("build");
+    let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".durable-import-")?;
+    let stage = workspace.0.join("package");
+    let build = workspace.0.join("build");
     let prepared=async {
         stage_current(state,id,&stage).await?;
         let main=layout::database(&stage,id);
@@ -383,12 +377,8 @@ async fn apply(
     );
     let id = &pending.app;
     crate::maintenance::set(&state.data_root, id, true)?;
-    let stage = state
-        .data_root
-        .join("transfers")
-        .join(format!(".resume-import-{}", Uuid::new_v4()));
-    fs::create_dir_all(&stage)?;
-    let _cleanup = TemporaryDirectory(stage.clone());
+    let workspace = TemporaryDirectory::create_with_parents(&state.data_root.join("transfers"), ".resume-import-")?;
+    let stage = &workspace.0;
     let result = async {
         let root = stage.join("package");
         let package = config
