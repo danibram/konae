@@ -573,17 +573,9 @@ async fn store_rendered(
     let blob = uuid::Uuid::new_v4().to_string();
     state.files.store.put(app, &blob, pdf.path()).await?;
     if state.app_recovery.protects(app) {
-        let change = crate::app_recovery::repository::BlobChange {
-            new_blob: Some(crate::modules::BlobReference {
-                id: blob.clone(),
-                size,
-                module: "documents".to_owned(),
-            }),
-            files_index: None,
-        };
+        let change = crate::app_recovery::repository::BlobChange::adding("documents", &blob, size, None);
         let attempt = attempt.clone();
-        return state.app_recovery.commit_blob_change(
-            &state.data_root, app, state.files.store.as_ref(), change,
+        return crate::app_recovery::commit_blob_change(state, app, change,
             move |tx| {
                 ensure!(
                     attempt.complete(tx, &blob, size)?,

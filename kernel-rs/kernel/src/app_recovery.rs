@@ -478,20 +478,6 @@ impl AppRecovery {
         app.verify_after_write_error(result).await
     }
 
-    pub(crate) async fn commit_blob_change<T: Send + 'static>(
-        &self,
-        root: &Path,
-        app_id: &str,
-        files: &dyn crate::file_store::FileStore,
-        change: repository::BlobChange<'_>,
-        work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let app = self.cut_writer(app_id)?.context("App has no S3 recovery writer.")?;
-        let cut = app.prepare_next_cut(root, files, change).await?;
-        let result = app.database.write_with_app_cut(cut, work).await;
-        app.verify_after_write_error(result).await
-    }
-
     pub async fn verify_available(&self, app_id: &str) -> Result<()> {
         self.verify(app_id, ReadVerification::Connection).await
     }
@@ -636,6 +622,18 @@ mod tests {
             "App s3-app cannot publish the app until the Kernel can publish the matching app cut atomically. No app data was changed."
         );
     }
+}
+
+pub(crate) async fn commit_blob_change<T: Send + 'static>(
+    state: &crate::AppState,
+    app_id: &str,
+    change: repository::BlobChange<'_>,
+    work: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let app = state.app_recovery.cut_writer(app_id)?.context("App has no S3 recovery writer.")?;
+    let cut = app.prepare_next_cut(&state.data_root, state.files.store.as_ref(), change).await?;
+    let result = app.database.write_with_app_cut(cut, work).await;
+    app.verify_after_write_error(result).await
 }
 
 pub fn open_database(path: &Path, flags: OpenFlags) -> Result<ProtectedConnection> {
