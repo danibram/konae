@@ -12,7 +12,7 @@ use crate::{
     AppState, MAX_APP_DATABASE_BYTES, QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge,
     SqlTokKind, bounded_row, bounded_rows, browse_column_json_cost,
     database_path, error, limit_database_size, list_backups, modules,
-    refusal_error, restrict_database, schema_transform, sql_json, sql_tokens,
+    quote_identifier, refusal_error, restrict_database, schema_transform, sql_json, sql_tokens,
 };
 use super::{backups::{BackupRestore, create_backup_held}, locks::lock_admin_database};
 
@@ -143,10 +143,6 @@ fn delete_existing_rows(
         }
     }
     Ok(removed)
-}
-
-pub fn quote_identifier(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {

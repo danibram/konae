@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
+use crate::quote_identifier as quoted;
 pub use crate::app_recovery::ProtectedConnection;
 
 pub const FILE: &str = "konae.sqlite";
@@ -68,8 +69,6 @@ pub async fn transaction<T: Send + 'static>(
 fn local_write_transaction(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
     connection.transaction_with_behavior(TransactionBehavior::Immediate)
 }
-
-fn quoted(name: &str) -> String { format!("\"{}\"", name.replace('"', "\"\"")) }
 
 pub fn migrate(root: &Path) -> Result<()> {
     std::fs::create_dir_all(root)?;

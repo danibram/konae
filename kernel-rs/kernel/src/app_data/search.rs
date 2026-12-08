@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::{
-    ActionProgram,
+    ActionProgram, quote_identifier as quote,
     refusal::{Refusal, refuse},
 };
 
@@ -268,10 +268,6 @@ impl Index {
             trigger("update", &format!("{delete} {insert}")),
         ]
     }
-}
-
-fn quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 pub(crate) fn references(sql: &str) -> BTreeSet<String> {
