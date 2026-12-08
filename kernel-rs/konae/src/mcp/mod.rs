@@ -1069,13 +1069,11 @@ async fn admin_call(
                         anyhow::ensure!(saved.as_ref() == Some(&source), "This project already has saved sources. Reload before saving.");
                         revision
                     } else {
-                        super::sources::write_with_confirmation(&state.data_root, &id, &source, async {
-                            let reference = kernel::installation::source_objects::capture(&state.data_root, &id).await?;
-                            crate::projects::catalog::confirm_draft(state, reference.as_ref(), |tx| {
-                                tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
-                                Ok(())
-                            })
-                        }).await?;
+                        let confirm = crate::projects::catalog::confirm_draft(state, &id, |tx| {
+                            tx.execute("UPDATE projects SET sources=1 WHERE id=?1", [&id])?;
+                            Ok(())
+                        });
+                        super::sources::write_with_confirmation(&state.data_root, &id, &source, confirm).await?;
                         1
                     };
                     project["sourcesRevision"] = json!(revision);
@@ -1096,7 +1094,7 @@ async fn admin_call(
                 "An app folder with this ID already exists on this installation. Choose another project ID."
             );
             let template = project_template(a["template"].as_str())?;
-            let mut project = json!({"id":id,"name":a["name"],"slug":a["slug"].as_str().map(str::to_owned).unwrap_or_else(||safe_slug(a["name"].as_str().unwrap())),"manifest":a.get("manifest").map(super::sources::manifest_without_runtime).unwrap_or(json!({"version":1,"visibility":template["visibility"]})),"files":template["files"]});
+            let mut project = json!({"id":id,"name":a["name"],"slug":a["slug"].as_str().map(str::to_owned).unwrap_or_else(||safe_slug(a["name"].as_str().unwrap())),"manifest":a.get("manifest").map(super::sources::manifest_without_runtime).unwrap_or(json!({"version":1,"visibility":template["visibility"]}))});
 
 
             let pending = crate::copies::Pending::begin(&state.data_root, &id, "creating the project folder and catalogue entry")?;
@@ -1106,24 +1104,15 @@ async fn admin_call(
                     .await?;
                 if let Some(source) = initial_sources.as_ref() {
                     super::sources::write(&state.data_root, &id, source).await?;
-                    project["sourcesRevision"] = json!(1);
                 }
-                kernel::installation::source_objects::capture(&state.data_root, &id).await
-            }
-            .await
-            .and_then(|reference| crate::projects::catalog::confirm_draft(state, reference.as_ref(), |tx| {
-                tx.execute(
-                    "INSERT INTO projects(id,owner,body,sources) VALUES(?1,?2,?3,?4)",
-                    params![id, owner.id, {
-                        let mut metadata = project.clone();
-                        let object = metadata.as_object_mut().unwrap();
-                        object.remove("files");
-                        object.remove("sourcesRevision");
-                        metadata.to_string()
-                    }, u64::from(initial_sources.is_some())],
-                )?;
-                Ok(())
-            }));
+                crate::projects::catalog::confirm_draft(state, &id, |tx| {
+                    tx.execute(
+                        "INSERT INTO projects(id,owner,body,sources) VALUES(?1,?2,?3,?4)",
+                        params![id, owner.id, project.to_string(), u64::from(initial_sources.is_some())],
+                    )?;
+                    Ok(())
+                }).await
+            }.await;
             if let Err(error_value) = created {
                 match tokio::fs::remove_dir_all(crate::layout::folder(&state.data_root, &id)).await {
                     Ok(()) => pending.finish()?,
@@ -1133,6 +1122,8 @@ async fn admin_call(
                 return Err(error_value);
             }
             pending.finish()?;
+            project["files"] = template["files"].clone();
+            if initial_sources.is_some() { project["sourcesRevision"] = json!(1); }
             Ok(project)
         }
         "project_inspect" => {
