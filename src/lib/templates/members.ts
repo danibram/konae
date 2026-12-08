@@ -1,5 +1,5 @@
 import { templateCatalog } from "./catalog";
-import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSession, templateSignIn, templateStart, templateStatus } from "./shared";
+import { actorId, kernelNow, queryWithActor, templateFiles, templatePage, templateScript, templateSession, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 export const adminCheck = "(SELECT role FROM profiles WHERE user_id = ?1) IN ('admin', 'owner')";
@@ -90,8 +90,7 @@ const html = templatePage({
     <div id="members" class="ui-list"></div>
   </section>`);
 
-const script = `${templateHelpers}
-let me = null;
+const script = templateScript(`let me = null;
 
 async function loadPosts() {
   const posts = await miniapp.actions.call('posts.list');
@@ -126,12 +125,7 @@ ${templateSession}
   $('#staff-area').hidden = me.role === 'member';
   await loadPosts();
   if (me.role !== 'member') await loadMembers();
-}
-
-${templateSignIn}
-$('#sign-out').addEventListener('click', async () => { await miniapp.auth.signOut(); await start(); });
-
-$('#post-form').addEventListener('submit', async (event) => {
+}`, `$('#post-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const body = $('#post-body').value.trim();
   if (!body) return;
@@ -153,10 +147,7 @@ document.addEventListener('click', async (event) => {
     if (button.dataset.demote) await miniapp.actions.call('members.demote', { userId: button.dataset.demote });
     await start();
   } catch (error) { showError(error); }
-});
-
-${templateStart}
-`;
+});`, { signOut: true });
 
 export const membersTemplate: TemplateSource = {
   ...templateCatalog.members,

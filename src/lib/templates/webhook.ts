@@ -1,7 +1,7 @@
 import { templateCatalog } from "./catalog";
 import {
-  kernelNow, queryWithActor, staffAction, staffList, staffSchema, staffSession,
-  templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus,
+  kernelNow, queryWithActor, staffAction, staffList, staffListScript, staffSchema,
+  templateFiles, templatePage, templateStatus,
 } from "./shared";
 import type { TemplateSource } from "./types";
 
@@ -52,21 +52,13 @@ const html = templatePage({
 
 ${staffList("feed", "Events", "events")}`);
 
-const script = `${templateHelpers}
-async function start() {
-${staffSession}
-  $('#feed').hidden = !admin;
-  if (!admin) return;
-  const events = await miniapp.actions.call('events.list');
-  $('#events').innerHTML = events.length ? events.map(event =>
-    '<article class="ui-list-item"><div class="ui-list-main"><p>' + escapeHtml(event.title) + '</p><small>' + escapeHtml(event.repo || 'GitHub') + ' · ' + when(event.received_at) + '</small></div></article>'
-  ).join('') : '<p class="ui-list-empty">No events yet. They arrive once the webhook is set up.</p>';
-}
-
-${templateSignIn}
-
-${templateStart}
-`;
+const script = staffListScript({
+  section: "feed",
+  item: "event",
+  titleField: "title",
+  detailExpression: "escapeHtml(event.repo || 'GitHub')",
+  empty: "No events yet. They arrive once the webhook is set up.",
+});
 
 export const webhookTemplate: TemplateSource = {
   ...templateCatalog.webhook,

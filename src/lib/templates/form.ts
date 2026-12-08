@@ -1,7 +1,7 @@
 import { templateCatalog } from "./catalog";
 import {
-  kernelNow, queryWithActor, staffAction, staffList, staffSchema, staffSession,
-  templateFiles, templateHelpers, templatePage, templateSignIn, templateStart, templateStatus,
+  kernelNow, queryWithActor, staffAction, staffList, staffListScript, staffSchema,
+  templateFiles, templatePage, templateStatus,
 } from "./shared";
 import type { TemplateSource } from "./types";
 
@@ -55,20 +55,13 @@ const html = templatePage({
 
 ${staffList("inbox", "Messages", "messages")}`);
 
-const script = `${templateHelpers}
-async function start() {
-${staffSession}
-  $('#inbox').hidden = !admin;
-  if (!admin) return;
-  const messages = await miniapp.actions.call('messages.list');
-  $('#messages').innerHTML = messages.length ? messages.map(message =>
-    '<article class="ui-list-item"><div class="ui-list-main"><p>' + escapeHtml(message.body) + '</p><small>' + escapeHtml(message.name) + ' · ' + escapeHtml(message.email) + ' · ' + when(message.received_at) + '</small></div></article>'
-  ).join('') : '<p class="ui-list-empty">No messages yet.</p>';
-}
-
-${templateSignIn}
-
-$('#message-form').addEventListener('submit', async (event) => {
+const script = staffListScript({
+  section: "inbox",
+  item: "message",
+  titleField: "body",
+  detailExpression: "escapeHtml(message.name) + ' · ' + escapeHtml(message.email)",
+  empty: "No messages yet.",
+}, `$('#message-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   try {
     say('');
@@ -77,10 +70,7 @@ $('#message-form').addEventListener('submit', async (event) => {
     say('Sent. Thank you.', 'success');
     await start();
   } catch (error) { showError(error); }
-});
-
-${templateStart}
-`;
+});`);
 
 export const formTemplate: TemplateSource = {
   ...templateCatalog.form,
