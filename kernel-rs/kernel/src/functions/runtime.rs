@@ -46,6 +46,16 @@ struct State {
     reaper_running: bool,
 }
 
+impl State {
+    fn remove_oldest_idle(&mut self, includes: impl Fn(&str) -> bool) -> Option<Arc<Slot>> {
+        let oldest = self.slots.iter()
+            .filter(|(key, slot)| includes(key) && slot.pins.load(Ordering::SeqCst) == 0)
+            .min_by_key(|(_, slot)| *slot.last_used.lock().unwrap())
+            .map(|(key, _)| key.clone())?;
+        self.slots.remove(&oldest)
+    }
+}
+
 pub struct Runtime {
     config: Option<Config>,
     pub deadline: Duration,
@@ -223,14 +233,17 @@ impl Runtime {
         kernel_environment::create()
     }
 
-    pub(crate) fn admit(&self, deployment: &str, budget: &Budget) -> Result<Admission, String> {
-        if self.config.is_none() {
-            return Err("function.runner-unavailable".into());
-        }
+    fn checked_config(&self, budget: &Budget) -> Result<&Config, String> {
+        let config = self.config.as_ref().ok_or("function.runner-unavailable")?;
         check(budget)?;
         if self.protocol_failure.load(Ordering::SeqCst) {
             return Err("worker_protocol_mismatch".into());
         }
+        Ok(config)
+    }
+
+    pub(crate) fn admit(&self, deployment: &str, budget: &Budget) -> Result<Admission, String> {
+        self.checked_config(budget)?;
         let global = self.admission
             .clone()
             .try_acquire_owned()
@@ -268,11 +281,7 @@ impl Runtime {
         budget: &Budget,
         admission: Admission,
     ) -> Result<Lease, String> {
-        let config = self.config.clone().ok_or("function.runner-unavailable")?;
-        check(budget)?;
-        if self.protocol_failure.load(Ordering::SeqCst) {
-            return Err("worker_protocol_mismatch".into());
-        }
+        let config = self.checked_config(budget)?.clone();
         let app = key.split(':').next().unwrap_or(&key);
         let prepared_pin = match self.prepared_pins.lock().unwrap().get(app) {
             Some(None) => return Err("function.runner-unavailable".into()),
@@ -297,82 +306,36 @@ impl Runtime {
     }
 
     pub(crate) async fn release_changed(&self, app: &str, version: &str) {
-        let prefix = format!("{app}:");
-        let retired = {
-            let mut state = self.state.lock().unwrap();
-            let keys: Vec<_> = state
-                .slots
-                .keys()
-                .filter(|key| {
-                    key.strip_prefix(&prefix)
-                        .and_then(|key| key.split_once(':').map(|(version, _)| version))
-                        .is_some_and(|installed| installed != version)
-                })
-                .cloned()
-                .collect();
-            keys.into_iter()
-                .filter_map(|key| state.slots.remove(&key))
-                .collect::<Vec<_>>()
-        };
-        if !retired.is_empty() {
-            let _ = tokio::task::spawn_blocking(move || {
-                for slot in retired {
-                    retire(slot);
-                }
-            })
-            .await;
-        }
+        let retired = self.state.lock().unwrap().slots.extract_if(|key, _| {
+            key.strip_prefix(app).and_then(|tail| tail.strip_prefix(':'))
+                .and_then(|key| key.split_once(':').map(|(version, _)| version))
+                .is_some_and(|installed| installed != version)
+        }).map(|(_, slot)| slot).collect();
+        retire_slots(retired).await;
     }
 
     async fn reserve(&self, key: String, budget: &Budget) -> Result<Reservation, String> {
-        let deployment = key.split(':').next().unwrap_or(&key).to_owned();
+        let deployment = key.split(':').next().unwrap_or(&key);
+        let app_slot = |candidate: &str| candidate.strip_prefix(deployment)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with([':', '#']));
+        let same_function = format!("{key}#");
         loop {
             let retired = {
                 let mut state = self.state.lock().unwrap();
                 check(budget)?;
-                let mut candidates = state
-                    .slots
-                    .iter()
-                    .filter(|(candidate, _)| {
-                        candidate.as_str() == key || candidate.starts_with(&format!("{key}#"))
-                    })
-                    .map(|(candidate, slot)| (candidate.clone(), slot.clone()))
-                    .collect::<Vec<_>>();
-                candidates.sort_by_key(|(_, slot)| slot.pins.load(Ordering::SeqCst));
-                if let Some((_, slot)) = candidates
-                    .iter()
-                    .find(|(_, slot)| slot.pins.load(Ordering::SeqCst) == 0)
-                {
+                if let Some((_, slot)) = state.slots.iter().find(|(candidate, slot)| {
+                    (candidate.as_str() == key || candidate.starts_with(&same_function))
+                        && slot.pins.load(Ordering::SeqCst) == 0
+                }) {
                     slot.pins.fetch_add(1, Ordering::SeqCst);
                     return Ok(Reservation(slot.clone()));
                 }
-                let app_keys = state
-                    .slots
-                    .keys()
-                    .filter(|candidate| {
-                        candidate.as_str() == deployment
-                            || candidate.starts_with(&format!("{deployment}:"))
-                            || candidate.starts_with(&format!("{deployment}#"))
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if app_keys.len() >= self.app_slots {
-                    state
-                        .slots
-                        .iter()
-                        .filter(|(candidate, slot)| {
-                            (candidate.as_str() == deployment
-                                || candidate.starts_with(&format!("{deployment}:"))
-                                || candidate.starts_with(&format!("{deployment}#")))
-                                && slot.pins.load(Ordering::SeqCst) == 0
-                        })
-                        .min_by_key(|(_, slot)| *slot.last_used.lock().unwrap())
-                        .map(|(key, _)| key.clone())
-                        .and_then(|oldest| state.slots.remove(&oldest))
-                } else if let Ok(allocation) = self.allocations.clone().try_acquire_owned() {
+                let app_slots = state.slots.keys().filter(|candidate| app_slot(candidate)).count();
+                let app_full = app_slots >= self.app_slots;
+                if !app_full && let Ok(allocation) = self.allocations.clone().try_acquire_owned() {
                     let index = (0..self.app_slots)
                         .find(|index| !state.slots.contains_key(&format!("{key}#{index}")))
-                        .unwrap_or(app_keys.len());
+                        .unwrap_or(app_slots);
                     let slot_key = if index == 0 && !state.slots.contains_key(&key) {
                         key.clone()
                     } else {
@@ -388,17 +351,8 @@ impl Runtime {
                     });
                     state.slots.insert(slot_key, slot.clone());
                     return Ok(Reservation(slot));
-                } else if let Some(oldest) = state
-                    .slots
-                    .iter()
-                    .filter(|(_, slot)| slot.pins.load(Ordering::SeqCst) == 0)
-                    .min_by_key(|(_, slot)| *slot.last_used.lock().unwrap())
-                    .map(|(key, _)| key.clone())
-                {
-                    state.slots.remove(&oldest)
-                } else {
-                    None
                 }
+                state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate))
             };
             let Some(retired) = retired else {
                 wait(budget, tokio::time::sleep(Duration::from_millis(5))).await?;
@@ -428,19 +382,10 @@ impl Runtime {
                 };
                 let (retired, empty) = {
                     let mut state = runtime.state.lock().unwrap();
-                    let keys: Vec<_> = state
-                        .slots
-                        .iter()
-                        .filter(|(_, slot)| {
-                            slot.pins.load(Ordering::SeqCst) == 0
-                                && slot.last_used.lock().unwrap().elapsed() >= runtime.idle
-                        })
-                        .map(|(key, _)| key.clone())
-                        .collect();
-                    let retired: Vec<_> = keys
-                        .iter()
-                        .filter_map(|key| state.slots.remove(key))
-                        .collect();
+                    let retired = state.slots.extract_if(|_, slot| {
+                        slot.pins.load(Ordering::SeqCst) == 0
+                            && slot.last_used.lock().unwrap().elapsed() >= runtime.idle
+                    }).map(|(_, slot)| slot).collect();
                     let empty = state.slots.is_empty();
                     if empty {
                         state.reaper_running = false;
@@ -448,14 +393,7 @@ impl Runtime {
                     (retired, empty)
                 };
                 drop(runtime);
-                if !retired.is_empty() {
-                    let _ = tokio::task::spawn_blocking(move || {
-                        for slot in retired {
-                            retire(slot);
-                        }
-                    })
-                    .await;
-                }
+                retire_slots(retired).await;
                 if empty {
                     return;
                 }
@@ -655,6 +593,12 @@ fn env_capacity_result(name: &str, default: usize) -> anyhow::Result<usize> {
         "{name} must be an integer from 1 to 4096"
     );
     Ok(value)
+}
+
+async fn retire_slots(slots: Vec<Arc<Slot>>) {
+    if !slots.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || slots.into_iter().for_each(retire)).await;
+    }
 }
 
 fn retire(slot: Arc<Slot>) {
