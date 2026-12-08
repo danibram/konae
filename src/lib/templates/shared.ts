@@ -62,8 +62,8 @@ export function addItemSource(item: "task" | "note", { showErrors = false } = {}
 }
 
 export const templateStatus = '<p id="status" class="ui-status" role="status" aria-live="polite"></p>';
-export const templateSignIn = `$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });`;
-export const templateStart = `try { await start(); } catch (error) { showError(error); }`;
+const templateSignIn = `$('#sign-in').addEventListener('click', async () => { await miniapp.auth.signIn(); await start(); });`;
+const templateStart = `try { await start(); } catch (error) { showError(error); }`;
 
 export const staffSchema = `CREATE TABLE IF NOT EXISTS admins (
   user_id TEXT PRIMARY KEY
@@ -91,7 +91,7 @@ export function staffList(section: string, label: string, list: string): string 
   </section>`;
 }
 
-export const staffSession = `  const session = await miniapp.auth.session();
+const staffSession = `  const session = await miniapp.auth.session();
   $('#identity').textContent = session.role === 'anonymous' ? '' : session.name;
   $('#sign-in').hidden = session.role !== 'anonymous';
   const admin = session.role !== 'anonymous' && (await miniapp.actions.call('admins.me'))[0].admin > 0;`;
@@ -101,7 +101,7 @@ export const escapeHtmlSource = `function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => entities[char]);
 }`;
 
-export const templateHelpers = `const $ = (selector) => document.querySelector(selector);
+const templateHelpers = `const $ = (selector) => document.querySelector(selector);
 const statusLine = $('#status');
 
 ${escapeHtmlSource}
@@ -120,3 +120,30 @@ function showError(error) {
   say(error instanceof Error ? error.message : String(error), 'danger');
 }
 `;
+
+export function templateScript(setup: string, handlers = "", { signOut = false } = {}) {
+  const signOutHandler = `$('#sign-out').addEventListener('click', async () => { await miniapp.auth.signOut(); await start(); });`;
+  const accountHandlers = signOut ? `${templateSignIn}\n${signOutHandler}` : templateSignIn;
+  return [`${templateHelpers}\n${setup}`, accountHandlers, handlers, templateStart].filter(Boolean).join("\n\n") + "\n";
+}
+
+type StaffListScript = {
+  section: string;
+  item: "message" | "event";
+  titleField: string;
+  detailExpression: string;
+  empty: string;
+};
+
+export function staffListScript({ section, item, titleField, detailExpression, empty }: StaffListScript, handlers = "") {
+  const list = `${item}s`;
+  return templateScript(`async function start() {
+${staffSession}
+  $('#${section}').hidden = !admin;
+  if (!admin) return;
+  const ${list} = await miniapp.actions.call('${list}.list');
+  $('#${list}').innerHTML = ${list}.length ? ${list}.map(${item} =>
+    '<article class="ui-list-item"><div class="ui-list-main"><p>' + escapeHtml(${item}.${titleField}) + '</p><small>' + ${detailExpression} + ' · ' + when(${item}.received_at) + '</small></div></article>'
+  ).join('') : '<p class="ui-list-empty">${empty}</p>';
+}`, handlers);
+}

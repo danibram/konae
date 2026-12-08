@@ -1,5 +1,5 @@
 import { templateCatalog } from "./catalog";
-import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSession, templateSignIn, templateStart, templateStatus } from "./shared";
+import { actorId, kernelNow, queryWithActor, templateFiles, templatePage, templateScript, templateSession, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS entries (
@@ -57,8 +57,7 @@ const html = templatePage({
     <div id="entries" class="ui-list"></div>
   </section>`);
 
-const script = `${templateHelpers}
-async function load() {
+const script = templateScript(`async function load() {
   const entries = await miniapp.actions.call('entries.list');
   $('#entries').innerHTML = entries.length ? entries.map(entry =>
     '<article class="ui-list-item"><div class="ui-list-main"><p>' + escapeHtml(entry.body) + '</p><small>' + when(entry.created_at) + '</small></div><span class="ui-list-end">'
@@ -70,11 +69,7 @@ async function start() {
 ${templateSession}
   $('#log').hidden = !signedIn;
   if (signedIn) await load();
-}
-
-${templateSignIn}
-
-$('#entry-form').addEventListener('submit', async (event) => {
+}`, `$('#entry-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const body = $('#entry-body').value.trim();
   if (!body) return;
@@ -84,10 +79,7 @@ $('#entry-form').addEventListener('submit', async (event) => {
     $('#entry-body').value = '';
     await load();
   } catch (error) { showError(error); }
-});
-
-${templateStart}
-`;
+});`);
 
 export const digestTemplate: TemplateSource = {
   ...templateCatalog.digest,
