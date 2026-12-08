@@ -511,9 +511,7 @@ impl Repository {
         for (relative, path) in app_files(staging)? {
             ensure!(
                 relative != "data/database.sqlite"
-                    && !relative.ends_with("-wal")
-                    && !relative.ends_with("-shm")
-                    && !relative.ends_with("-journal"),
+                    && crate::sqlite_files::sidecar_base(&relative).is_none(),
                 "The app cut stores business SQLite through the durable WAL head."
             );
             let mut input = std::fs::File::open(path)?;
