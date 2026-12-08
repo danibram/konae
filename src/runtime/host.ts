@@ -487,37 +487,33 @@ export class MiniAppRuntimeHost {
     return { columns, rows, totalRows, page, pageSize };
   }
 
-  async updateCell(tableName: string, rowId: SqlValue, columnName: string, value: SqlValue) {
-    const db = await this.dbPromise;
-    const columns = this.describeTable(db, tableName);
-    if (!columns.some((column) => column.name === columnName)) throw new Error("Unknown column.");
-    db.run(
-      `UPDATE ${quoteIdentifier(tableName)} SET ${quoteIdentifier(columnName)} = ? WHERE rowid = ?`,
-      [value, rowId],
-    );
-    await this.persistOrRevert(db);
+  updateCell(tableName: string, rowId: SqlValue, columnName: string, value: SqlValue) {
+    return this.editTable(tableName, (db, table, hasColumn) => {
+      if (!hasColumn(columnName)) throw new Error("Unknown column.");
+      db.run(`UPDATE ${table} SET ${quoteIdentifier(columnName)} = ? WHERE rowid = ?`, [value, rowId]);
+    });
   }
 
-  async insertRow(tableName: string, values: Record<string, SqlValue>) {
-    const db = await this.dbPromise;
-    const columns = this.describeTable(db, tableName);
-    const names = Object.keys(values);
-    if (names.some((name) => !columns.some((column) => column.name === name))) throw new Error("Unknown column.");
-    if (names.length === 0) {
-      db.run(`INSERT INTO ${quoteIdentifier(tableName)} DEFAULT VALUES`);
-    } else {
-      db.run(
-        `INSERT INTO ${quoteIdentifier(tableName)} (${names.map(quoteIdentifier).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
+  insertRow(tableName: string, values: Record<string, SqlValue>) {
+    return this.editTable(tableName, (db, table, hasColumn) => {
+      const names = Object.keys(values);
+      if (!names.every(hasColumn)) throw new Error("Unknown column.");
+      if (!names.length) db.run(`INSERT INTO ${table} DEFAULT VALUES`);
+      else db.run(
+        `INSERT INTO ${table} (${names.map(quoteIdentifier).join(", ")}) VALUES (${names.map(() => "?").join(", ")})`,
         names.map((name) => values[name] ?? null),
       );
-    }
-    await this.persistOrRevert(db);
+    });
   }
 
-  async deleteRow(tableName: string, rowId: SqlValue) {
+  deleteRow(tableName: string, rowId: SqlValue) {
+    return this.editTable(tableName, (db, table) => { db.run(`DELETE FROM ${table} WHERE rowid = ?`, [rowId]); });
+  }
+
+  private async editTable(tableName: string, edit: (db: Database, table: string, hasColumn: (column: string) => boolean) => void) {
     const db = await this.dbPromise;
-    this.describeTable(db, tableName);
-    db.run(`DELETE FROM ${quoteIdentifier(tableName)} WHERE rowid = ?`, [rowId]);
+    const columns = this.describeTable(db, tableName);
+    edit(db, quoteIdentifier(tableName), (name) => columns.some((column) => column.name === name));
     await this.persistOrRevert(db);
   }
 
