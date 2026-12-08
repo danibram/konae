@@ -416,15 +416,14 @@ pub fn worker_main() -> Result<()> {
         if capability.generation != generation {
             return Err(anyhow!("generation_mismatch"));
         }
-        let (function, source, input) = if let Some((function, input)) = invocation {
-            let Some((name, source)) = bundles.get_key_value(&function) else {
-                send_invocation_result(&bridge, capability, Err(anyhow!("invalid_function_name")))?;
+        let (requested, input) = invocation.unzip();
+        let (function, source) = match protocol::select_worker_function(&bundles, requested.as_deref()) {
+            Ok(selected) => selected,
+            Err(code) if requested.is_some() => {
+                send_invocation_result(&bridge, capability, Err(anyhow!(code)))?;
                 continue;
-            };
-            (name, source, Some(input))
-        } else {
-            let (name, source) = bundles.iter().next().expect("validated bundle map");
-            (name, source, None)
+            }
+            Err(_) => unreachable!("validated bundle map"),
         };
         bridge.begin(capability.clone());
         let mut active_runtime = None;
