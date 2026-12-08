@@ -1,3 +1,14 @@
+pub fn quote_identifier(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+pub(crate) fn lower_sql_identifier(value: &str, max_bytes: usize) -> bool {
+    let mut bytes = value.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z'))
+        && value.len() <= max_bytes
+        && bytes.all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
 pub fn unbounded_query_reason(sql: &str) -> Option<&'static str> {
     let tokens = sql_tokens(sql);
     query_reason(&tokens)

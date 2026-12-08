@@ -17,9 +17,7 @@ pub fn query_rows<T>(
     db.prepare(sql)?.query_map(params, map)?.collect()
 }
 
-pub fn quote_identifier(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
-}
+pub use crate::actions::sql::quote_identifier;
 
 pub(crate) fn table_xinfo<T>(
     db: &Connection, table: &str, map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
