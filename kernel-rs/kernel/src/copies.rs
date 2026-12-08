@@ -51,11 +51,10 @@ impl PathScope for Installation {
     fn sqlite_image(&self, path: &str) -> bool {
         let mut parts = path.split('/');
         self.holds(path) || matches!((parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-            (Some("apps"), Some(_), Some("data"), Some(name), None) if DEPLOYMENT_DATABASES.contains(&name))
+            (Some("apps"), Some(_), Some("data"), Some(name), None) if crate::layout::DEPLOYMENT_DATABASES.contains(&name))
     }
 }
 
-pub(crate) const DEPLOYMENT_DATABASES: [&str; 4] = ["database.sqlite", "identity.sqlite", "usage.sqlite", crate::layout::SECRETS_DATABASE];
 pub const S3_PREFIX: &str = "copies/";
 const DEFAULT_INTERVAL_SECONDS: u64 = 3600;
 
@@ -710,7 +709,7 @@ fn sqlite_files(root: &Path, installation: &Installation) -> Result<Vec<PathBuf>
     if let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) {
         for entry in entries {
             let data = entry?.path().join("data");
-            for name in DEPLOYMENT_DATABASES {
+            for name in crate::layout::DEPLOYMENT_DATABASES {
                 if data.join(name).is_file() {
                     paths.push(data.join(name));
                 }

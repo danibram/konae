@@ -529,7 +529,7 @@ fn snapshot_app_databases(source: &Path, target: &Path) -> Result<()> {
         let name = name.to_string_lossy();
         if name.ends_with(".sqlite") {
             ensure!(
-                copies::DEPLOYMENT_DATABASES.contains(&name.as_ref()),
+                layout::DEPLOYMENT_DATABASES.contains(&name.as_ref()),
                 "App data contains an unsupported SQLite database."
             );
         }

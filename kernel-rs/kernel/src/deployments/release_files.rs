@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::Result;
-use konae_backup::sqlite_files::with_suffix as database_sidecar;
+use konae_backup::sqlite_files::wal_sidecars;
 use rusqlite::Connection;
 
 use crate::{copies, schema_change};
@@ -39,11 +39,7 @@ pub(super) fn stage_database(
 }
 
 pub(super) fn remove_database_files(path: &Path) {
-    for file in [
-        path.to_path_buf(),
-        database_sidecar(path, "-wal"),
-        database_sidecar(path, "-shm"),
-    ] {
+    for file in std::iter::once(path.to_owned()).chain(wal_sidecars(path)) {
         let _ = std::fs::remove_file(file);
     }
 }
@@ -59,10 +55,9 @@ pub(crate) fn swap_database_with(
     between_renames: impl FnOnce(),
 ) -> std::io::Result<()> {
     std::fs::rename(live, replaced)?;
-    for suffix in ["-wal", "-shm"] {
-        let from = database_sidecar(live, suffix);
+    for (from, to) in wal_sidecars(live).zip(wal_sidecars(replaced)) {
         if from.exists() {
-            if let Err(error_value) = std::fs::rename(&from, database_sidecar(replaced, suffix)) {
+            if let Err(error_value) = std::fs::rename(&from, to) {
                 let _ = restore_database(live, replaced);
                 return Err(error_value);
             }
@@ -77,12 +72,11 @@ pub(crate) fn swap_database_with(
 }
 
 pub(super) fn restore_database(live: &Path, replaced: &Path) -> std::io::Result<()> {
-    for suffix in ["-wal", "-shm"] {
-        let from = database_sidecar(replaced, suffix);
+    for (from, to) in wal_sidecars(replaced).zip(wal_sidecars(live)) {
         if from.exists() {
-            std::fs::rename(&from, database_sidecar(live, suffix))?;
+            std::fs::rename(&from, to)?;
         } else {
-            let _ = std::fs::remove_file(database_sidecar(live, suffix));
+            let _ = std::fs::remove_file(to);
         }
     }
     std::fs::rename(replaced, live)
