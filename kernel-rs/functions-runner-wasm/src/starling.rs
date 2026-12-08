@@ -4,7 +4,7 @@ use konae_functions_executor::{
     WorkerError,
     protocol::{
         ALLOWED_COMPONENT_IMPORTS, BODY_CHUNK_BYTES, Input, MAX_OPERATION_BYTES, Output,
-        ResourceRequest, WorkerLimits,
+        ResourceRequest, WorkerLimits, select_worker_function, worker_function_name,
     },
 };
 use serde_json::Value;
@@ -205,11 +205,7 @@ impl PreparedComponents {
         !components.is_empty()
             && components.len() <= MAX_INHERITED_COMPONENTS
             && components.iter().all(|(name, fd)| {
-                !name.is_empty()
-                    && name.len() <= 64
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                worker_function_name(name)
                     && *fd > 2
                     && descriptors.insert(*fd)
             })
@@ -234,17 +230,7 @@ impl PreparedComponents {
         compiler: &Compiler,
         name: Option<&str>,
     ) -> Result<&InstancePre<Bridge>> {
-        let (name, descriptor) = match name {
-            Some(name) => self
-                .descriptors
-                .get_key_value(name)
-                .ok_or_else(|| WorkerError::new("invalid_function_name"))?,
-            None => self
-                .descriptors
-                .iter()
-                .next()
-                .ok_or_else(|| WorkerError::new("invalid_init"))?,
-        };
+        let (name, descriptor) = select_worker_function(&self.descriptors, name).map_err(WorkerError::new)?;
         if let Some(index) = self
             .loaded_lru
             .iter()

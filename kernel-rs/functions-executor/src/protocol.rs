@@ -40,15 +40,25 @@ pub const FILES_SAVE_FINISH: &str = "files.save.finish";
 pub const OCR_SCAN: &str = "ocr.scan";
 pub const DOCUMENTS_RENDER: &str = "documents.render";
 
+pub fn worker_function_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+pub fn select_worker_function<'a, T>(
+    functions: &'a BTreeMap<String, T>,
+    name: Option<&str>,
+) -> Result<(&'a String, &'a T), &'static str> {
+    match name {
+        Some(name) => functions.get_key_value(name).ok_or("invalid_function_name"),
+        None => functions.first_key_value().ok_or("invalid_init"),
+    }
+}
+
 pub fn validate_bundles(bundles: &BTreeMap<String, String>) -> Result<(), &'static str> {
     let mut total = 0usize;
     for (name, source) in bundles {
-        if name.is_empty()
-            || name.len() > 64
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
+        if !worker_function_name(name) {
             return Err("invalid_function_name");
         }
         if source.len() > 1024 * 1024 {
