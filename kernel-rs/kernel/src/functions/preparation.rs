@@ -970,10 +970,8 @@ fn tool_reply(program: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
-    let mut child = spawn_tool(command, deadline)
-        .with_context(|| format!("Start operator tool {}", program.display()))?;
-    let mut stdout = child.stdout.take().unwrap();
-    let result = (|| {
+    run_tool(command, deadline, || format!("Start operator tool {}", program.display()), |child| {
+        let mut stdout = child.stdout.take().unwrap();
         let fd = stdout.as_raw_fd();
         if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
             return Err(io::Error::last_os_error().into());
@@ -1007,11 +1005,7 @@ fn tool_reply(program: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8
             program.display()
         );
         Ok(reply)
-    })();
-    if result.is_err() {
-        stop_tool(&mut child);
-    }
-    result
+    })
 }
 
 fn compile_component(
@@ -1026,8 +1020,7 @@ fn compile_component(
         .arg(output)
         .stdin(component.try_clone()?)
         .stdout(Stdio::null());
-    let mut child = spawn_tool(command, deadline).context("Start Wasm native compiler")?;
-    let result = (|| {
+    run_tool(command, deadline, || "Start Wasm native compiler", |child| {
         loop {
             check_deadline(deadline)?;
             if let Some(status) = child.try_wait()? {
@@ -1036,22 +1029,23 @@ fn compile_component(
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-    })();
+    })
+}
+
+fn run_tool<T, C: std::fmt::Display + Send + Sync + 'static>(
+    mut command: Command, deadline: Instant, context: impl FnOnce() -> C,
+    run: impl FnOnce(&mut Child) -> Result<T>,
+) -> Result<T> {
+    let mut child = check_deadline(deadline).and_then(|()| {
+        isolate_preparation_command(&mut command);
+        Ok(command.env_clear().stderr(Stdio::null()).spawn()?)
+    }).with_context(context)?;
+    let result = run(&mut child);
     if result.is_err() {
-        stop_tool(&mut child);
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        let _ = child.wait();
     }
     result
-}
-
-fn spawn_tool(mut command: Command, deadline: Instant) -> Result<Child> {
-    check_deadline(deadline)?;
-    isolate_preparation_command(&mut command);
-    Ok(command.env_clear().stderr(Stdio::null()).spawn()?)
-}
-
-fn stop_tool(child: &mut Child) {
-    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-    let _ = child.wait();
 }
 
 struct Staging {
