@@ -362,7 +362,7 @@ pub(super) fn read(snapshot: Option<&Connection>, from: i64, to: i64) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::usage::{Batch, DAY_MS, Message, day, read_usage, writer};
+    use crate::usage::{Batch, DAY_MS, Event, Message, day, read_usage, writer};
     use std::sync::mpsc::sync_channel;
 
     struct Fixture(std::path::PathBuf);
@@ -554,10 +554,10 @@ mod tests {
         let now = midnight - 5;
         let (send, receive) = sync_channel((MAX_SAMPLES + 5) as usize);
         for n in 0..MAX_SAMPLES + 5 {
-            send.send(Message::FunctionLatency {
+            send.send(Message::Record {
                 folder: fixture.0.clone(),
                 at: now + n as u64,
-                timing: timing(10),
+                event: Event::FunctionLatency(timing(10)),
             })
             .unwrap();
         }
