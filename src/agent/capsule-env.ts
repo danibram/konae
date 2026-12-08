@@ -183,11 +183,14 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
       return null;
     };
 
-    const locateFile = (path: string, signal?: AbortSignal): Result<ProjectFile, FileError> => {
-      const stop = stopped<ProjectFile>(signal);
+    const atPath = <T>(path: string, signal: AbortSignal | undefined, use: (located: Located) => Result<T, FileError>): Result<T, FileError> => {
+      const stop = stopped<T>(signal);
       if (stop) return stop;
       const located = workspace.locate(path);
-      if (!located) return invalid<ProjectFile>(path);
+      return located ? use(located) : invalid<T>(path);
+    };
+
+    const locateFile = (path: string, signal?: AbortSignal) => atPath<ProjectFile>(path, signal, (located) => {
       if (located.kind === "directory") {
         return err<ProjectFile, FileError>(
           new FileError("is_directory", `${located.path} is a directory.`, located.path),
@@ -196,24 +199,21 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
       if (!located.file) return missing<ProjectFile>(located.path);
       if (typeof workspace.current[located.file] !== "string") return missing<ProjectFile>(located.path);
       return ok<ProjectFile, FileError>(located.file);
-    };
+    });
 
-    const writeText = (path: string, content: string | Uint8Array, mode: "replace" | "append", signal?: AbortSignal) => {
-      const stop = stopped<void>(signal);
-      if (stop) return stop;
-      const located = workspace.locate(path);
-      if (!located) return invalid<void>(path);
-      if (!located.file) {
-        return located.kind === "directory"
-          ? unsupported<void>(`${located.path} is a directory.`, located.path)
-          : unsupported<void>(`${located.path} is not a usable file path inside ${capsuleRoot}.`, located.path);
-      }
-      const blocked = refusedWrite<void>(located.file);
-      if (blocked) return blocked;
-      const prefix = mode === "append" ? workspace.current[located.file] ?? "" : "";
-      workspace.write(located.file, prefix + asText(content));
-      return ok<void, FileError>(undefined);
-    };
+    const writeText = (path: string, content: string | Uint8Array, mode: "replace" | "append", signal?: AbortSignal) =>
+      atPath<void>(path, signal, (located) => {
+        if (!located.file) {
+          return located.kind === "directory"
+            ? unsupported<void>(`${located.path} is a directory.`, located.path)
+            : unsupported<void>(`${located.path} is not a usable file path inside ${capsuleRoot}.`, located.path);
+        }
+        const blocked = refusedWrite<void>(located.file);
+        if (blocked) return blocked;
+        const prefix = mode === "append" ? workspace.current[located.file] ?? "" : "";
+        workspace.write(located.file, prefix + asText(content));
+        return ok<void, FileError>(undefined);
+      });
 
     return {
       cwd: capsuleRoot,
@@ -270,88 +270,76 @@ class CapsuleEnvWorkspace implements CapsuleWorkspace {
       },
 
       async fileInfo(path, abortSignal) {
-        const stop = stopped<FileInfo>(abortSignal);
-        if (stop) return stop;
-        const located = workspace.locate(path);
-        if (!located) return invalid<FileInfo>(path);
-        if (located.kind === "file" && located.file) return ok<FileInfo, FileError>(workspace.info(located.file));
-        if (located.kind === "directory") {
-          return ok<FileInfo, FileError>({
-            name: located.path === "/" ? "/" : located.path.slice(1),
-            path: located.path,
-            kind: "directory",
-            size: 0,
-            mtimeMs: 0,
-          });
-        }
-        return missing<FileInfo>(located.path);
+        return atPath<FileInfo>(path, abortSignal, (located) => {
+          if (located.kind === "file" && located.file) return ok<FileInfo, FileError>(workspace.info(located.file));
+          if (located.kind === "directory") {
+            return ok<FileInfo, FileError>({
+              name: located.path === "/" ? "/" : located.path.slice(1),
+              path: located.path,
+              kind: "directory",
+              size: 0,
+              mtimeMs: 0,
+            });
+          }
+          return missing<FileInfo>(located.path);
+        });
       },
 
       async listDir(path, abortSignal) {
-        const stop = stopped<FileInfo[]>(abortSignal);
-        if (stop) return stop;
-        const located = workspace.locate(path);
-        if (!located) return invalid<FileInfo[]>(path);
-        if (located.file) {
-          return err<FileInfo[], FileError>(
-            new FileError("not_directory", `${located.path} is a file.`, located.path),
-          );
-        }
-        if (located.path === "/") {
-          return ok<FileInfo[], FileError>([
-            { name: capsuleRoot.slice(1), path: capsuleRoot, kind: "directory", size: 0, mtimeMs: 0 },
-          ]);
-        }
-        if (located.path === capsuleRoot) {
-          return ok<FileInfo[], FileError>(workspace.listEntries(""));
-        }
-        const directory = located.path.slice(capsuleRoot.length + 1);
-        if (located.kind === "directory") return ok<FileInfo[], FileError>(workspace.listEntries(directory));
-        return missing<FileInfo[]>(located.path);
+        return atPath<FileInfo[]>(path, abortSignal, (located) => {
+          if (located.file) {
+            return err<FileInfo[], FileError>(
+              new FileError("not_directory", `${located.path} is a file.`, located.path),
+            );
+          }
+          if (located.path === "/") {
+            return ok<FileInfo[], FileError>([
+              { name: capsuleRoot.slice(1), path: capsuleRoot, kind: "directory", size: 0, mtimeMs: 0 },
+            ]);
+          }
+          if (located.path === capsuleRoot) {
+            return ok<FileInfo[], FileError>(workspace.listEntries(""));
+          }
+          const directory = located.path.slice(capsuleRoot.length + 1);
+          if (located.kind === "directory") return ok<FileInfo[], FileError>(workspace.listEntries(directory));
+          return missing<FileInfo[]>(located.path);
+        });
       },
 
       async canonicalPath(path, abortSignal) {
-        const stop = stopped<string>(abortSignal);
-        if (stop) return stop;
-        const located = workspace.locate(path);
-        if (!located) return invalid<string>(path);
-        if (located.kind === "file" || located.kind === "directory") return ok<string, FileError>(located.path);
-        return missing<string>(located.path);
+        return atPath<string>(path, abortSignal, (located) => {
+          if (located.kind === "file" || located.kind === "directory") return ok<string, FileError>(located.path);
+          return missing<string>(located.path);
+        });
       },
 
       async exists(path, abortSignal) {
-        const stop = stopped<boolean>(abortSignal);
-        if (stop) return stop;
-        const located = workspace.locate(path);
-        if (!located) return invalid<boolean>(path);
-        return ok<boolean, FileError>((Boolean(located.file) && typeof workspace.current[located.file!] === "string") || located.kind === "directory");
+        return atPath<boolean>(path, abortSignal, (located) => {
+          return ok<boolean, FileError>((Boolean(located.file) && typeof workspace.current[located.file!] === "string") || located.kind === "directory");
+        });
       },
 
       async createDir(path, options) {
-        const stop = stopped<void>(options?.abortSignal);
-        if (stop) return stop;
-        const located = workspace.locate(path);
-        if (!located) return invalid<void>(path);
-        if (located.kind === "directory") return ok<void, FileError>(undefined);
-        if (located.kind === "file") {
-          return err<void, FileError>(new FileError("not_directory", `${located.path} is a file.`, located.path));
-        }
-        if (!located.path.startsWith(`${capsuleRoot}/`)) {
-          return unsupported<void>("Directories must stay inside /workspace.", located.path);
-        }
-        return located.file ? refusedWrite<void>(located.file) ?? ok<void, FileError>(undefined) : invalid<void>(path);
+        return atPath<void>(path, options?.abortSignal, (located) => {
+          if (located.kind === "directory") return ok<void, FileError>(undefined);
+          if (located.kind === "file") {
+            return err<void, FileError>(new FileError("not_directory", `${located.path} is a file.`, located.path));
+          }
+          if (!located.path.startsWith(`${capsuleRoot}/`)) {
+            return unsupported<void>("Directories must stay inside /workspace.", located.path);
+          }
+          return located.file ? refusedWrite<void>(located.file) ?? ok<void, FileError>(undefined) : invalid<void>(path);
+        });
       },
 
       async remove(path, options) {
-        const stop = stopped<void>(options?.abortSignal);
-        if (stop) return stop;
-        const located = workspace.locate(path);
-        if (!located) return invalid<void>(path);
-        if (located.kind === "file" || located.kind === "directory") {
-          return unsupported<void>("The agent tools do not remove files.", located.path);
-        }
-        if (options?.force) return ok<void, FileError>(undefined);
-        return missing<void>(located.path);
+        return atPath<void>(path, options?.abortSignal, (located) => {
+          if (located.kind === "file" || located.kind === "directory") {
+            return unsupported<void>("The agent tools do not remove files.", located.path);
+          }
+          if (options?.force) return ok<void, FileError>(undefined);
+          return missing<void>(located.path);
+        });
       },
 
       async createTempDir(_prefix, abortSignal) {
