@@ -499,11 +499,7 @@ async fn apply_plan(
     };
     anyhow::ensure!(input.project.id == plan.project, "Artifact belongs to another project.");
 
-    input.contact_email = contact_email(state, owner, &plan.project, input.contact_email.as_deref()).await?;
-    input.schema_confirmation = confirmation.map(str::to_owned);
-    metadata["name"] = json!(input.project.name);
-    metadata["slug"] = json!(input.project.slug);
-    metadata["manifest"] = input.project.manifest.clone();
+    prepare_publish(state, owner, confirmation, &mut input, &mut metadata).await?;
     let release = kernel::deployments::ProjectRelease {
         plan: id.to_owned(),
         owner: owner.id.clone(),
@@ -612,8 +608,6 @@ async fn import_into_catalogue(
                     && upload["projectId"] == project.as_str(),
                 "Completed upload for this project required."
             );
-            let mut payload: Value =
-                serde_json::from_slice(&release_bytes(state, &upload, transfer_id).await?)?;
             let input = release_input(
                 state,
                 principal,
@@ -622,15 +616,6 @@ async fn import_into_catalogue(
                 a["artifactTransferId"].as_str(),
             )
             .await?;
-            payload["project"]["files"] = json!(&input.project.files);
-            payload["project"]["encodings"] = json!(&input.project.encodings);
-            payload["project"]["directories"] = json!(&input.project.directories);
-            payload["artifact"] = json!({
-                "version": input.artifact.version,
-                "entrypoint": input.artifact.entrypoint,
-                "files": input.artifact.files,
-                "encodings": input.artifact.encodings,
-            });
             anyhow::ensure!(
                 input.project.id == project,
                 "The release belongs to another project."
@@ -656,19 +641,13 @@ async fn import_into_catalogue(
                     json!({"imported": false, "replace": replace, "schema": change.to_json()}),
                 ));
             }
-            Some((payload, change))
+            Some((input, change))
         }
         None => None,
     };
 
-    if let Some((mut payload, change)) = release {
-        let email = contact_email(state, owner, &project, payload["contactEmail"].as_str()).await?;
-        payload["contactEmail"] = json!(email);
-        payload["schemaConfirmation"] = json!(confirmation);
-        for key in ["name", "slug", "manifest"] {
-            if let Some(value) = payload["project"].get(key) { metadata[key] = value.clone(); }
-        }
-        let input = kernel::functions::parse_deploy_input(payload)?;
+    if let Some((mut input, change)) = release {
+        prepare_publish(state, owner, confirmation, &mut input, &mut metadata).await?;
         let result = kernel::import::import_publication(
             &locks, package.as_ref(), kernel::import::ImportRelease {
                 input, owner: owner.id.clone(), revision, metadata,
@@ -709,6 +688,21 @@ pub(crate) async fn restore_import_after_release_failure(
             anyhow::anyhow!("Import failed: {error:#}. Restoring its backup failed: {restore:#}")
         })?;
     Ok(ImportCatalogueOutcome::RestoredAfterRefusal(error))
+}
+
+async fn prepare_publish(
+    state: &Konae,
+    owner: &Owner,
+    confirmation: Option<&str>,
+    input: &mut DeployInput,
+    metadata: &mut Value,
+) -> Result<()> {
+    input.contact_email = contact_email(state, owner, &input.project.id, input.contact_email.as_deref()).await?;
+    input.schema_confirmation = confirmation.map(str::to_owned);
+    metadata["name"] = json!(input.project.name);
+    metadata["slug"] = json!(input.project.slug);
+    metadata["manifest"] = input.project.manifest.clone();
+    Ok(())
 }
 
 async fn contact_email(
