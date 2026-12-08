@@ -1,73 +1,61 @@
-export function sourcesUseFiles(sources: Iterable<string>): boolean {
-  return Array.from(sources).some((source) => source.includes("miniapp.files") || source.includes("/_konae/files/"));
-}
+type ModuleSwitches = Record<string, { on?: boolean }> | undefined;
+type Sources = Iterable<string> | Record<string, string>;
+type ModuleUse = "actions" | "auth" | "files" | "http" | "calls" | "mcp" | "documents";
 
-export function sourcesUseAuth(sources: Iterable<string>): boolean {
-  return Array.from(sources).some((source) => source.includes("miniapp.auth") || source.includes("miniapp.files") || source.includes("/_konae/files/") || /"access"\s*:\s*"authenticated"/.test(source) || /"source"\s*:\s*"actor"/.test(source));
-}
+const sourceDetector = (module: ModuleUse) => (sources: Sources) => inspectSourceUse(undefined, sources, undefined, module);
+export const sourcesUseFiles: (sources: Iterable<string>) => boolean = sourceDetector("files");
+export const sourcesUseAuth: (sources: Iterable<string>) => boolean = sourceDetector("auth");
+export const sourcesUseActions = sourceDetector("actions");
+export const sourcesUseHttp = sourceDetector("http");
+export const sourcesUseCalls = sourceDetector("calls");
+export const sourcesUseMcp = sourceDetector("mcp");
+export const sourcesUseDocuments = sourceDetector("documents");
 
-export function sourcesUseActions(sources: Iterable<string> | Record<string, string>): boolean {
-  const entries = Symbol.iterator in Object(sources) ? Array.from(sources as Iterable<string>).map((source) => ["", source] as const) : Object.entries(sources as Record<string, string>);
-  return entries.some(([name, source]) => {
-    if (source.includes("miniapp.actions")) return true;
-    if (name === "schema.sql" && /\bCREATE\s+(?:(?:TEMP(?:ORARY)?|UNIQUE)\s+)*(?:TABLE|INDEX)\b/i.test(source)) return true;
-    if (name !== "actions.json") return false;
+const inspectSourceUse = function sdkRequired(
+  modules: ModuleSwitches, sources: Sources, visibility?: string, module: ModuleUse | undefined = undefined,
+): boolean {
+  const unnamed = module === "files" || module === "auth" || Symbol.iterator in Object(sources);
+  const files = unnamed ? Array.from(sources as Iterable<string>) : module === undefined ? Object.values(sources) : [];
+  const filesMarker = (source: string) => source.includes("miniapp.files") || source.includes("/_konae/files/");
+  const authUsed = () => files.some((source) => source.includes("miniapp.auth") || filesMarker(source) || /"access"\s*:\s*"authenticated"/.test(source) || /"source"\s*:\s*"actor"/.test(source));
+  const filesUsed = () => files.some(filesMarker);
+  if (module === "auth") return authUsed();
+  if (module === "files") return filesUsed();
+
+  const entries = unnamed ? files.map((source) => ["", source] as const) : Object.entries(sources as Record<string, string>);
+  const actionsFrom = (source: string): unknown[] => {
     try {
       const value = JSON.parse(source);
       const actions = value && typeof value === "object" && !Array.isArray(value) ? value.actions : undefined;
-      return actions !== null && typeof actions === "object" && !Array.isArray(actions) && Object.keys(actions).length > 0;
-    } catch { return false; }
-  });
-}
-
-function actionEntries(sources: Iterable<string> | Record<string, string>): unknown[] {
-  const texts = Symbol.iterator in Object(sources) ? Array.from(sources as Iterable<string>) : Object.entries(sources as Record<string, string>).filter(([name]) => name === "actions.json").map(([, text]) => text);
-  return texts.flatMap((source) => {
-    try {
-      const actions = JSON.parse(source)?.actions;
       return actions && typeof actions === "object" && !Array.isArray(actions) ? Object.values(actions) : [];
     } catch { return []; }
-  });
-}
+  };
+  if (module && module !== "actions") {
+    const declarations = entries.flatMap(([name, text]) => unnamed || name === "actions.json" ? actionsFrom(text) : []);
+    return declarations.some((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+      const action = entry as Record<string, unknown>;
+      if (module === "http") return action.http !== null && typeof action.http === "object" && !Array.isArray(action.http);
+      if (module === "calls") return action.kind === "call";
+      return action[module === "mcp" ? "mcp" : "issue"] != null;
+    });
+  }
+  const actionsUsed = () => entries.some(([name, source]) =>
+    source.includes("miniapp.actions")
+    || (name === "schema.sql" && /\bCREATE\s+(?:(?:TEMP(?:ORARY)?|UNIQUE)\s+)*(?:TABLE|INDEX)\b/i.test(source))
+    || ((name === "actions.json" || name === "" && module === undefined) && actionsFrom(source).length > 0),
+  );
+  if (module === "actions") return actionsUsed();
 
-export function sourcesUseHttp(sources: Iterable<string> | Record<string, string>): boolean {
-  return actionEntries(sources).some((action) => action && typeof action === "object" && !Array.isArray(action) && (action as { http?: unknown }).http !== null && typeof (action as { http?: unknown }).http === "object" && !Array.isArray((action as { http?: unknown }).http));
-}
-
-export function sourcesUseCalls(sources: Iterable<string> | Record<string, string>): boolean {
-  return actionEntries(sources).some((action) => action && typeof action === "object" && (action as { kind?: unknown }).kind === "call");
-}
-
-export function sourcesUseMcp(sources: Iterable<string> | Record<string, string>): boolean {
-  return actionEntries(sources).some((action) => action && typeof action === "object" && !Array.isArray(action) && (action as { mcp?: unknown }).mcp != null);
-}
-
-export function sourcesUseDocuments(sources: Iterable<string> | Record<string, string>): boolean {
-  return actionEntries(sources).some((action) => action && typeof action === "object" && "issue" in action && action.issue != null);
-}
-
-export function sdkRequired(modules: Record<string, { on?: boolean }> | undefined, sources: Iterable<string> | Record<string, string>, visibility?: string): boolean {
-  const sourceFiles = Symbol.iterator in Object(sources) ? undefined : sources as Record<string, string>;
-  const files = sourceFiles ? Object.values(sourceFiles) : Array.from(sources as Iterable<string>);
-  const entries = sourceFiles ? Object.entries(sourceFiles) : files.map((source) => ["", source] as const);
   const sdkMentions = entries.some(([name, source]) => name !== "actions.json" && name !== "schema.sql" && /\bminiapp\b/.test(source));
   const browserCall = (name: string) => files.some((source) => new RegExp(`(?:miniapp\\s*\\.\\s*${name}\\b|miniapp\\s*\\[\\s*["']${name}["']\\s*\\]|window\\s*\\[\\s*["']miniapp["']\\s*\\]\\s*\\.\\s*${name}\\b|window\\s*\\[\\s*["']miniapp["']\\s*\\]\\s*\\[\\s*["']${name}["']\\s*\\])`).test(source));
   const on = (name: string, inferred: boolean) => modules?.[name] ? modules[name].on === true : inferred;
-  const actionsUsed = entries.some(([name, source]) => {
-    if (source.includes("miniapp.actions")) return true;
-    if (name === "schema.sql" && /\bCREATE\s+(?:(?:TEMP(?:ORARY)?|UNIQUE)\s+)*(?:TABLE|INDEX)\b/i.test(source)) return true;
-    if (name !== "actions.json" && name !== "") return false;
-    try {
-      const value = JSON.parse(source);
-      const actions = value && typeof value === "object" && !Array.isArray(value) ? value.actions : undefined;
-      return actions !== null && typeof actions === "object" && !Array.isArray(actions) && Object.keys(actions).length > 0;
-    } catch { return false; }
-  });
-  const authUsed = files.some((source) => source.includes("miniapp.auth") || source.includes("miniapp.files") || source.includes("/_konae/files/") || /"access"\s*:\s*"authenticated"/.test(source) || /"source"\s*:\s*"actor"/.test(source));
-  const filesUsed = files.some((source) => source.includes("miniapp.files") || source.includes("/_konae/files/"));
-  const moduleUsesSdk = on("actions", actionsUsed)
-    || on("auth", visibility === "private" || authUsed)
-    || on("files", filesUsed);
+  const inferred = { actions: actionsUsed(), auth: authUsed(), files: filesUsed() };
+  const moduleUsesSdk = on("actions", inferred.actions)
+    || on("auth", visibility === "private" || inferred.auth)
+    || on("files", inferred.files);
   return browserCall("page") || browserCall("functions")
     || (moduleUsesSdk && sdkMentions);
-}
+};
+
+export const sdkRequired: (modules: ModuleSwitches, sources: Sources, visibility?: string) => boolean = inspectSourceUse;
