@@ -141,13 +141,9 @@ fn snapshot(source: &Path, target: &Path) -> Result<()> {
     fence.verify_read()
 }
 
-const STAGED_DATABASES: [fn(&Path, &str) -> PathBuf; 4] = [
-    layout::database, layout::identity, layout::usage, layout::secrets,
-];
-
 fn close_staged_sqlite(root: &Path, id: &str) -> Result<()> {
-    for database in STAGED_DATABASES {
-        let path = database(root, id);
+    for name in layout::DEPLOYMENT_DATABASES {
+        let path = layout::data(root, id).join(name);
         let image = path.with_extension("confirmed-image");
         crate::app_db::forget(&path);
         konae_backup::sqlite_files::close_image(&path, &image)?;
@@ -166,8 +162,10 @@ async fn stage_current(state: &AppState, id: &str, root: &Path) -> Result<()> {
         &layout::sources(&state.data_root, id),
         &layout::sources(root, id),
     )?;
-    for database in STAGED_DATABASES {
-        snapshot(&database(&state.data_root, id), &database(root, id))?;
+    let live_data = layout::data(&state.data_root, id);
+    let staged_data = layout::data(root, id);
+    for name in layout::DEPLOYMENT_DATABASES {
+        snapshot(&live_data.join(name), &staged_data.join(name))?;
     }
     for name in [
         "domain.json",

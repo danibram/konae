@@ -22,14 +22,20 @@ pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
+pub fn wal_sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    ["-wal", "-shm"].into_iter().map(|suffix| with_suffix(path, suffix))
+}
+
 pub fn sidecars(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
-    ["-wal", "-shm", "-journal"]
-        .into_iter()
-        .map(|suffix| with_suffix(path, suffix))
+    wal_sidecars(path).chain(std::iter::once_with(|| with_suffix(path, "-journal")))
 }
 
 pub fn paths(path: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     std::iter::once(path.to_owned()).chain(sidecars(path))
+}
+
+pub fn remove_database(path: &Path) -> io::Result<()> {
+    paths(path).try_for_each(|file| remove_if_present(&file))
 }
 
 pub fn remove_if_present(path: &Path) -> io::Result<()> {

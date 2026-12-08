@@ -88,9 +88,7 @@ pub(crate) fn replace(path: &Path, staged: Option<&Path>) -> Result<()> {
     if let Some(staged) = staged {
         crate::replace_database_file(staged, path)?;
     } else {
-        for file in konae_backup::sqlite_files::paths(path) {
-            konae_backup::sqlite_files::remove_if_present(&file)?;
-        }
+        konae_backup::sqlite_files::remove_database(path)?;
     }
     Ok(())
 }

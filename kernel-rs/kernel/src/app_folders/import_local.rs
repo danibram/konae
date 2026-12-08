@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::sqlite_files::{paths as sqlite_paths, remove_if_present as remove_file};
+use konae_backup::sqlite_files::{paths as sqlite_paths, remove_database as remove_database_files, remove_if_present as remove_file};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -394,10 +394,7 @@ fn sync_tree(path: &Path) -> Result<()> {
 
 fn remove_database(base: &Path) -> io::Result<()> {
     crate::app_db::forget(base);
-    for path in sqlite_paths(base) {
-        remove_file(&path)?;
-    }
-    Ok(())
+    remove_database_files(base)
 }
 
 fn allow_missing(error: io::Error) -> io::Result<()> {

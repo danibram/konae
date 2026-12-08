@@ -84,7 +84,7 @@ fn check_registry(rows: &[Policy], installation: &Installation) -> Result<()> {
     check_declarations(
         rows,
         "app-db",
-        crate::copies::DEPLOYMENT_DATABASES.into_iter().collect(),
+        crate::layout::DEPLOYMENT_DATABASES.into_iter().collect(),
     )?;
     check_declarations(
         rows,

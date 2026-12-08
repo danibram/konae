@@ -153,10 +153,8 @@ pub fn use_wal(db: &Connection) {
 
 pub fn replace_database_file(replacement: &Path, path: &Path) -> std::io::Result<()> {
     super::connection::forget(path);
-    for suffix in ["-wal", "-shm"] {
-        konae_backup::sqlite_files::remove_if_present(
-            &konae_backup::sqlite_files::with_suffix(path, suffix),
-        )?;
+    for sidecar in konae_backup::sqlite_files::wal_sidecars(path) {
+        konae_backup::sqlite_files::remove_if_present(&sidecar)?;
     }
     std::fs::rename(replacement, path)
 }

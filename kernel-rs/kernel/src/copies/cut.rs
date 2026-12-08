@@ -1,4 +1,4 @@
-use super::{history, DEPLOYMENT_DATABASES};
+use super::history;
 use crate::{
     app_recovery::{CopyReadFence, ProtectedConnection, open_read_for_copy, open_read_for_response},
     file_store::Blob,
@@ -189,7 +189,7 @@ impl Cut {
                 Some("app" | "dist" | "server") if kind.is_dir() => self.tree(&from, &to)?,
                 Some("data") if kind.is_dir() => {
                     fs::create_dir_all(&to)?;
-                    for name in DEPLOYMENT_DATABASES {
+                    for name in layout::DEPLOYMENT_DATABASES {
                         let path = from.join(name);
                         if regular(&path)? {
                             self.database(&path, to.join(name))?;
