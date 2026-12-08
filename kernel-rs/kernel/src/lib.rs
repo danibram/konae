@@ -63,6 +63,7 @@ pub mod usage;
 
 pub use integrations::{calls, http, provider};
 pub use app_folders::{folder, import, layout, package, sources};
+pub(crate) use actions::sql::lower_sql_identifier;
 pub use actions::{shape as action_shape, sql_rules};
 pub use app_data::{connection as app_db, schema_change, schema_transform};
 

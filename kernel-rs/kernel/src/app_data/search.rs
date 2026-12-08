@@ -12,7 +12,9 @@ use crate::{
 
 pub(crate) const FILE: &str = "search.json";
 pub(crate) const MANIFEST: &str = "search";
-pub(crate) const PREFIX: &str = "__konae_fts_";
+mod definitions;
+use definitions::table_name;
+pub(crate) use definitions::PREFIX;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Search {
@@ -39,19 +41,12 @@ fn invalid(message: impl Into<String>) -> Refusal {
     refuse("search.invalid", message)
 }
 
-fn identifier(value: &str) -> bool {
-    let mut bytes = value.bytes();
-    matches!(bytes.next(), Some(b'a'..=b'z'))
-        && value.len() <= 48
-        && bytes.all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+fn reserved_suffix(value: &str) -> bool {
+    ["_config", "_content", "_data", "_docsize", "_idx"].iter().any(|suffix| value.ends_with(suffix))
 }
 
 pub(crate) fn is_owned(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with(PREFIX)
-}
-
-fn table_name(index: &str) -> String {
-    format!("{PREFIX}{index}")
 }
 
 impl Search {
@@ -75,17 +70,7 @@ impl Search {
         }
         let mut tables = BTreeSet::new();
         for (name, index) in &declaration.indexes {
-            if !identifier(name)
-                || name.contains("__")
-                || !identifier(&index.table)
-                || !identifier(&index.key)
-                || index.columns.is_empty()
-                || index.columns.len() > 16
-                || index.columns.iter().any(|column| {
-                    !identifier(column) || matches!(column.as_str(), "rowid" | "rank")
-                })
-                || index.columns.iter().collect::<BTreeSet<_>>().len() != index.columns.len()
-            {
+            if !definitions::valid_fields(name, &index.table, &index.key, &index.columns) {
                 return Err(invalid(format!(
                     "Search index {name} must name a table, an integer key and 1 to 16 distinct columns using lowercase SQL identifiers."
                 )));
@@ -96,9 +81,7 @@ impl Search {
                     index.table
                 )));
             }
-            if ["config", "content", "data", "docsize", "idx"]
-                .iter()
-                .any(|suffix| name.ends_with(&format!("_{suffix}")))
+            if reserved_suffix(name)
             {
                 return Err(invalid(format!(
                     "Search index {name} uses a reserved suffix."
@@ -238,35 +221,7 @@ impl Index {
     }
 
     fn definitions(&self, name: &str) -> [(String, String); 4] {
-        let index_name = table_name(name);
-        let index = format!(r#""{index_name}""#);
-        let columns = self.columns.iter().map(|column| quote(column)).collect::<Vec<_>>();
-        let fields = columns.join(", ");
-        let values = |record| {
-            columns.iter().map(|column| format!("{record}.{column}")).collect::<Vec<_>>().join(", ")
-        };
-        let key = format!(r#""{}""#, self.key);
-        let insert = format!(
-            include_str!("search/insert.sql"), index = index, fields = fields, key = key, values = values("new"),
-        );
-        let delete = format!(
-            include_str!("search/delete.sql"), index = index, fields = fields, key = key, values = values("old"),
-        );
-        let trigger = |event: &str, body: &str| {
-            let name = format!("{index_name}__{event}");
-            let definition = format!(include_str!("search/trigger.sql"),
-                name = format_args!(r#""{name}""#), event = event.to_ascii_uppercase(),
-                table = format_args!(r#""{}""#, self.table), body = body);
-            (name, definition)
-        };
-        let definition = format!(include_str!("search/table.sql"),
-            index = index, fields = fields, table = self.table, key = self.key);
-        [
-            (index_name.clone(), definition),
-            trigger("insert", &insert),
-            trigger("delete", &delete),
-            trigger("update", &format!("{delete} {insert}")),
-        ]
+        definitions::definitions(name, &self.table, &self.key, &self.columns)
     }
 }
 
@@ -282,11 +237,9 @@ pub(crate) fn check_statement(name: &str, action: &crate::ActionDefinition) -> R
     if references(&action.statement).into_iter().any(|object| {
         let index = &object[PREFIX.len()..];
         action.kind != "query"
-            || !identifier(index)
+            || !crate::lower_sql_identifier(index, 48)
             || index.contains("__")
-            || ["config", "content", "data", "docsize", "idx"]
-                .iter()
-                .any(|suffix| index.ends_with(&format!("_{suffix}")))
+            || reserved_suffix(index)
     }) {
         return Err(invalid(format!(
             "Action {name} can only read a declared search index from a query."
@@ -375,7 +328,7 @@ pub(crate) fn permits_trigger_step(name: &str, action: rusqlite::hooks::AuthActi
     let Some(suffix) = index.strip_prefix(PREFIX) else {
         return false;
     };
-    if !identifier(suffix) || !matches!(event, "insert" | "delete" | "update") {
+    if !crate::lower_sql_identifier(suffix, 48) || !matches!(event, "insert" | "delete" | "update") {
         return false;
     }
     match action {

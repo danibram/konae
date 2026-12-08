@@ -1,13 +1,9 @@
 import primaryKeySql from "../../kernel-rs/kernel/src/app_data/search/primary-key.sql?raw";
 import columnSql from "../../kernel-rs/kernel/src/app_data/search/column.sql?raw";
-import tableSql from "../../kernel-rs/kernel/src/app_data/search/table.sql?raw";
-import triggerSql from "../../kernel-rs/kernel/src/app_data/search/trigger.sql?raw";
-import insertSql from "../../kernel-rs/kernel/src/app_data/search/insert.sql?raw";
-import deleteSql from "../../kernel-rs/kernel/src/app_data/search/delete.sql?raw";
 import { isRecord } from "../lib/records";
 import { quoteIdentifier } from "../runtime/preview-sqlite";
 import type { Database } from "sql.js";
-import { referencedSqlNames } from "../lib/sql-checks";
+import { readCheckedText, referencedSqlNames, validSearchIndexFields } from "../lib/sql-checks";
 import { checkModuleChange } from "../lib/module-state";
 import { refusal } from "./refusal";
 
@@ -40,9 +36,7 @@ export function parseSearch(source: string | undefined): Map<string, Index> {
     if (!isRecord(index) || Object.keys(index).length !== 3 || typeof index.table !== "string" || typeof index.key !== "string"
       || !Array.isArray(index.columns) || !index.columns.every((column): column is string => typeof column === "string")) throw invalid(invalidDocument);
     const columns = index.columns;
-    if (!sqlName(name) || name.includes("__") || !sqlName(index.table) || !sqlName(index.key)
-      || !columns.length || columns.length > 16 || columns.some((column) => !sqlName(column) || column === "rowid" || column === "rank")
-      || new Set(columns).size !== columns.length) {
+    if (!validSearchIndexFields([name, index.table, index.key, ...columns])) {
       throw invalid(`Search index ${name} must name a table, an integer key and 1 to 16 distinct columns using lowercase SQL identifiers.`);
     }
     if (tables.has(index.table)) throw invalid(`search.json declares more than one index for table ${index.table}.`);
@@ -110,28 +104,13 @@ export function installSearch(db: Database, indexes: Map<string, Index>, enabled
   }
 }
 
-function render(template: string, values: Record<string, string>) {
-  return template.replace(/\{(\w+)\}/g, (_match, key: string) => values[key]);
-}
-
 export function searchIndexObjects(name: string, { table, key, columns }: Index) {
-  const indexName = prefix + name;
-  const index = quoteIdentifier(indexName);
-  const quotedColumns = columns.map(quoteIdentifier);
-  const fields = quotedColumns.join(", ");
-  const values = (recordName: string) => quotedColumns.map((column) => `${recordName}.${column}`).join(", ");
-  const insert = render(insertSql, { index, fields, key: quoteIdentifier(key), values: values("new") });
-  const deleteOld = render(deleteSql, { index, fields, key: quoteIdentifier(key), values: values("old") });
-  const trigger = (event: string, body: string) => {
-    const name = `${indexName}__${event}`;
-    return { name, definition: render(triggerSql, { name: quoteIdentifier(name), event: event.toUpperCase(), table: quoteIdentifier(table), body }) };
-  };
-  return [
-    { name: indexName, definition: render(tableSql, { index, fields, table, key }) },
-    trigger("insert", insert),
-    trigger("delete", deleteOld),
-    trigger("update", `${deleteOld} ${insert}`),
-  ] as const;
+  const fields = readCheckedText([name, table, key, ...columns].join("\0"), "searchDefinitions")!.split("\0");
+  const objects: { name: string; definition: string }[] = [];
+  for (let index = 0; index < fields.length; index += 2) {
+    objects.push({ name: fields[index], definition: fields[index + 1] });
+  }
+  return objects;
 }
 
 export function previewSearchSource(project: {

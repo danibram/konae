@@ -7,6 +7,10 @@ mod sql;
 #[path = "../kernel-rs/kernel/src/actions/sql_policy.rs"]
 mod sql_policy;
 
+#[path = "../kernel-rs/kernel/src/app_data/search/definitions.rs"]
+mod search_definitions;
+use sql::{lower_sql_identifier, quote_identifier};
+
 const HEADER: usize = size_of::<u32>();
 type TokenRecord = [u32; 5];
 const STATEMENT_END: TokenRecord = [4, 0, 0, 0, 0];
@@ -100,6 +104,15 @@ unsafe extern "C" fn check_text(ptr: *mut u8, len: usize, mode: u32) -> usize {
                 let (code, message) = error.diagnostic("", text);
                 format!("{code}\n{message}")
             }),
+        7 | 8 => {
+            let fields = text.split('\0').collect::<Vec<_>>();
+            let [name, table, key, columns @ ..] = fields.as_slice() else { return 0; };
+            if mode == 8 {
+                return usize::from(search_definitions::valid_fields(name, table, key, columns));
+            }
+            Some(search_definitions::definitions(name, table, key, columns)
+                .into_iter().flat_map(|(name, sql)| [name, sql]).collect::<Vec<_>>().join("\0"))
+        }
         _ => None,
     };
     result.map_or(0, |text| unsafe { write_result(ptr, text) })

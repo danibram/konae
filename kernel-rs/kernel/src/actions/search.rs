@@ -30,17 +30,6 @@ pub(super) struct Search {
     input: String,
 }
 
-fn identifier(text: &str) -> bool {
-    text.len() <= 63
-        && text
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_lowercase())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-}
-
 pub(super) fn declared(action: &ActionDefinition) -> bool {
     action
         .extra
@@ -64,10 +53,10 @@ pub(super) fn read(
         )
     };
     let search: Search = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
-    if !identifier(&search.table)
+    if !crate::lower_sql_identifier(&search.table, 63)
         || search.table.starts_with("sqlite_")
         || !(1..=8).contains(&search.columns.len())
-        || search.columns.iter().any(|column| !identifier(column))
+        || search.columns.iter().any(|column| !crate::lower_sql_identifier(column, 63))
         || search.columns.iter().collect::<BTreeSet<_>>().len() != search.columns.len()
     {
         return Err(invalid());

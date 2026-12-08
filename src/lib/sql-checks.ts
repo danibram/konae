@@ -30,10 +30,17 @@ export function readSql<T>(sql: string, operation: (input: number, length: numbe
   }
 }
 
-const checkModes = { schema: 0, query: 1, mutation: 2, transform: 3, cron: 4, every: 5, daily: 6 } as const;
+const checkModes = { schema: 0, query: 1, mutation: 2, transform: 3, cron: 4, every: 5, daily: 6, searchDefinitions: 7 } as const;
 
 export function readCheckedText(text: string, mode: keyof typeof checkModes): string | null {
   return readSql(text, (input, length) => check_text(input, length, checkModes[mode]), readTextResult);
+}
+
+const searchFieldsMode = 8;
+
+export function validSearchIndexFields(fields: string[]): boolean {
+  if (fields.some((field) => field.includes("\0"))) return false;
+  return readSql(fields.join("\0"), (input, length) => check_text(input, length, searchFieldsMode), (_pointer, result) => Boolean(result));
 }
 
 export function readActionDiagnostic(report: string | null, name: string) {
