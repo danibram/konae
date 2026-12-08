@@ -9,7 +9,14 @@ pub(crate) fn sources_revision(db: &ProtectedConnection, project: &str) -> rusql
     db.query_row("SELECT sources FROM projects WHERE id=?1", [project], |row| row.get(0))
 }
 
-pub(crate) fn confirm_draft(
+pub(crate) async fn confirm_draft(
+    state: &Konae, project: &str, update: impl FnOnce(&Transaction<'_>) -> Result<()>,
+) -> Result<()> {
+    let reference = source_objects::capture(&state.data_root, project).await?;
+    confirm_captured_draft(state, reference.as_ref(), update)
+}
+
+pub(crate) fn confirm_captured_draft(
     state: &Konae, reference: Option<&CapturedSource>, update: impl FnOnce(&Transaction<'_>) -> Result<()>,
 ) -> Result<()> {
     let mut db = store(state)?;

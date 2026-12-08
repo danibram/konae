@@ -47,7 +47,7 @@ pub(crate) async fn materialize(state: &Konae, id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn validate_sources(source: &Value, id: &str) -> Result<()> {
+pub(crate) fn validate_sources(source: &Value, id: &str) -> Result<crate::sources::Files> {
     let string = |value: &Value, max: usize| value.as_str().is_some_and(|s| s.len() <= max);
     anyhow::ensure!(
         source["id"] == id
@@ -63,7 +63,8 @@ pub(crate) fn validate_sources(source: &Value, id: &str) -> Result<()> {
         source["files"].is_object(),
         "Invalid project files. Send files as an object of each path inside app/ and its contents."
     );
-    crate::sources::check_files(&crate::sources::decode_document(source)?)?;
+    let files = crate::sources::decode_document(source)?;
+    crate::sources::check_files(&files)?;
     let directories = source["directories"]
         .as_array()
         .ok_or_else(|| anyhow::anyhow!("Invalid project directories."))?;
@@ -80,17 +81,18 @@ pub(crate) fn validate_sources(source: &Value, id: &str) -> Result<()> {
             && ["public", "private"].contains(&manifest["visibility"].as_str().unwrap_or("")),
         "Invalid project manifest. Send version 1 and visibility \"public\" or \"private\"."
     );
-    Ok(())
+    Ok(files)
 }
 
 pub(crate) fn merge_source_delta(current: &Value, delta: &Value, id: &str) -> Result<Value> {
     anyhow::ensure!(delta["format"] == "delta", "Invalid source update format.");
     let mut merged = current.clone();
-    let mut files = merged["files"]
-        .as_object()
-        .cloned()
+    let mut encodings = match merged.get_mut("encodings").map(Value::take) {
+        Some(Value::Object(encodings)) => encodings,
+        _ => serde_json::Map::new(),
+    };
+    let files = merged.get_mut("files").and_then(Value::as_object_mut)
         .ok_or_else(|| anyhow::anyhow!("Saved project files are unavailable."))?;
-    let mut encodings = merged["encodings"].as_object().cloned().unwrap_or_default();
     let changed = delta["files"]
         .as_object()
         .ok_or_else(|| anyhow::anyhow!("Invalid changed project files."))?;
@@ -122,7 +124,6 @@ pub(crate) fn merge_source_delta(current: &Value, delta: &Value, id: &str) -> Re
         files.remove(path);
         encodings.remove(path);
     }
-    merged["files"] = Value::Object(files);
     if encodings.is_empty() {
         merged.as_object_mut().unwrap().remove("encodings");
     } else {
@@ -321,10 +322,9 @@ pub(crate) async fn save(
     materialize(state, id).await?;
     let previous = crate::sources::read(&state.data_root, id).await?;
     let source = if update["format"] == "delta" {
-        let saved = previous
-            .clone()
+        let saved = previous.as_ref()
             .ok_or_else(|| anyhow::anyhow!("Saved project sources are unavailable."))?;
-        merge_source_delta(&saved, &update, id)?
+        merge_source_delta(saved, &update, id)?
     } else {
         update
     };
@@ -349,7 +349,7 @@ pub(crate) async fn save(
         } else {
             None
         };
-        super::catalog::confirm_draft(state, reference.as_ref(), |tx| {
+        super::catalog::confirm_captured_draft(state, reference.as_ref(), |tx| {
             let changed = tx.execute(
                 "UPDATE projects SET sources=?2, candidate_revision=?2, saved_candidate=?4 WHERE id=?1 AND sources=?3",
                 params![id, revision, current, candidate],

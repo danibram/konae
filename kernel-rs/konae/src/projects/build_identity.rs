@@ -57,8 +57,7 @@ pub(crate) fn candidate_digest(owner_id: &str, project: &Value, modules: &Value)
         !owner_id.is_empty() && !project_id.is_empty() && modules.is_object(),
         "Missing candidate scope."
     );
-    super::sources::validate_sources(project, project_id)?;
-    let files = sources::decode_document(project)?;
+    let files = super::sources::validate_sources(project, project_id)?;
     let source_digest = sources::digest(
         files
             .iter()
