@@ -233,7 +233,6 @@ struct Timed {
 struct PreparedRun {
     lease: super::runtime::Lease,
     config: InvocationConfig,
-    input: Input,
     body: Arc<IngressBody>,
     body_pump: Option<BodyPump>,
 }
@@ -385,14 +384,14 @@ async fn prelookup_receipt(
     })
     .await
     .map_err(|_| failure(500, "receipt_lookup_failed", "The function receipt lookup failed."))?
-    .map_err(|error| failure(error.status, error.code, &error.message))?;
+    .map_err(data_refusal)?;
     let Some(stored_fingerprint) = candidate else {
         return Ok(ReceiptPrelookup::Continue(body));
     };
     let (body_len, body_digest) = read_replay_body(body, budget).await?;
     let fingerprint =
         function_data::request_fingerprint_v3(method, path, body_len, &body_digest, headers)
-            .map_err(|error| failure(error.status, error.code, &error.message))?;
+            .map_err(data_refusal)?;
     if fingerprint != stored_fingerprint {
         return Err(failure(
             409,
@@ -402,7 +401,7 @@ async fn prelookup_receipt(
     }
     let replay = function_data::Failure::replay();
     Ok(ReceiptPrelookup::Replay(Timed {
-        response: failure(replay.status, replay.code, &replay.message),
+        response: data_refusal(replay),
         queue: started.elapsed(),
         initialization: Duration::ZERO,
         execution: Duration::ZERO,
@@ -413,6 +412,10 @@ async fn prelookup_receipt(
     }))
 }
 
+
+fn data_refusal(error: function_data::Failure) -> Response {
+    failure(error.status, error.code, &error.message)
+}
 
 fn failure(status: u16, code: &str, message: &str) -> Response {
     let mut response = (
@@ -882,23 +885,7 @@ pub(super) async fn invoke(
             .map_err(|refused| crate::refusal_error(&refused))?;
         }
         if has_data && method == "POST" {
-            let key = key
-                .as_deref()
-                .filter(|key| !key.is_empty())
-                .ok_or_else(|| {
-                    failure(
-                        400,
-                        "idempotency_key_required",
-                        "Idempotency-Key is required for this function.",
-                    )
-                })?;
-            if key.len() > 128 || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
-                return Err(failure(
-                    400,
-                    "invalid_input",
-                    "Idempotency-Key must contain 1 to 128 visible ASCII bytes.",
-                ));
-            }
+            let key = function_data::required_receipt_key(key.as_deref()).map_err(data_refusal)?;
             let database = crate::layout::database(&state.data_root, &deployment.id);
             match prelookup_receipt(
                 &database,
@@ -947,7 +934,6 @@ pub(super) async fn invoke(
                     "The published actions cannot be read.",
                 )
             })?;
-        let operations = function.operations.clone();
         let config = InvocationConfig {
             app_id: deployment.id.clone(),
             release_id: deployment.artifact_version.clone(),
@@ -955,27 +941,17 @@ pub(super) async fn invoke(
             program,
             function_name: name.clone(),
             function,
-            actor: actor_id.clone(),
-            method: method.clone(),
-            path: path.clone(),
+            actor: actor_id,
+            method,
+            path,
             body_len: 0,
             fingerprint: String::new(),
-            headers: headers.clone(),
-            idempotency_key: key,
-        };
-        let input = Input {
-            url: format!("https://function.invalid{path}"),
-            method,
             headers,
-            body: Vec::new(),
-            body_len: 0,
-            actor: actor_id.unwrap_or_default(),
-            operations,
+            idempotency_key: key,
         };
         Ok(Prepared::Run(PreparedRun {
             lease,
             config,
-            input,
             body,
             body_pump,
         }))
@@ -989,7 +965,6 @@ pub(super) async fn invoke(
         Ok(Ok(Prepared::Run(PreparedRun {
             mut lease,
             config,
-            input,
             body,
             body_pump,
         }))) => {
@@ -998,7 +973,7 @@ pub(super) async fn invoke(
                 Trigger::Intake(event) => Some(event.clone()),
                 _ => None,
             };
-            let request_method = input.method.clone();
+            let request_method = config.method.clone();
             let progress = lease.progress();
             let state = state.clone();
             let deployment = deployment.clone();
@@ -1052,6 +1027,15 @@ pub(super) async fn invoke(
                 let authenticated_post = request_method == "POST" && config.function.access == "authenticated";
                 let actor = config.actor.clone();
                 let files = FileResources::new(&state, &deployment, actor.as_deref(), authenticated_post, &budget);
+                let input = Input {
+                    url: format!("https://function.invalid{}", config.path),
+                    method: config.method.clone(),
+                    headers: config.headers.clone(),
+                    body: Vec::new(),
+                    body_len: 0,
+                    actor: config.actor.clone().unwrap_or_default(),
+                    operations: config.function.operations.clone(),
+                };
                 let mut config = Some(config);
                 let mut admit_actions = |mut config: InvocationConfig, (body_len, body_digest): (usize, [u8; 32])| {
                     config.body_len = body_len;
@@ -1236,7 +1220,7 @@ pub(super) async fn invoke(
                         Ok(admission) => admission,
                         Err(error) => {
                             let response = match error {
-                                ActionAdmissionFailure::Data(error) => failure(error.status, error.code, &error.message),
+                                ActionAdmissionFailure::Data(error) => data_refusal(error),
                                 ActionAdmissionFailure::Resource(code) => executor_failure(code),
                             };
                             return Timed::refusal(response, started.elapsed());
@@ -1245,7 +1229,7 @@ pub(super) async fn invoke(
                 };
                 let mut invocation = match admission {
                     Admission::Run(invocation) => invocation,
-                    Admission::Replay(error) => return timed(Completion::new(failure(error.status, error.code, &error.message), FunctionOutcome::Replayed)),
+                    Admission::Replay(error) => return timed(Completion::new(data_refusal(error), FunctionOutcome::Replayed)),
                 };
                 let result = match run.output {
                     Ok(output) => match invocation.finish(output) {
