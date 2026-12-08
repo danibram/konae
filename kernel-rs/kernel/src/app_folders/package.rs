@@ -501,6 +501,8 @@ fn write_files_tar_with_references<R: Read>(
     encoding: IndexEncoding,
     open: impl Fn(&str) -> Result<Option<(u64, R)>>,
 ) -> Result<()> {
+    let mut inventory: BTreeMap<_, _> = references.iter().rev()
+        .map(|reference| (reference.id.as_str(), (reference.size, false))).collect();
     let index_bytes = match std::fs::read(directory.join("index.json")) {
         Ok(bytes) => bytes,
         Err(error_value) if error_value.kind() == std::io::ErrorKind::NotFound => {
@@ -510,7 +512,7 @@ fn write_files_tar_with_references<R: Read>(
                     let name = entry.file_name();
                     if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".blob")) {
                         ensure!(
-                            references.iter().any(|reference| reference.id == id),
+                            inventory.contains_key(id),
                             "The Files directory has blobs but no readable index. Export stopped."
                         );
                     }
@@ -524,16 +526,12 @@ fn write_files_tar_with_references<R: Read>(
     let mut live_files = Vec::with_capacity(references.len());
     for file in &index {
         let id = file["id"].as_str().context("A stored file has an invalid id.")?;
-        if let Some(reference) = references.iter().find(|reference| reference.id == id) {
-            live_files.push((reference.id.clone(), reference.size));
-        } else {
-            anyhow::bail!("The Files module does not register blob {id} in its inventory.");
-        }
+        let (size, listed) = inventory.get_mut(id)
+            .with_context(|| format!("The Files module does not register blob {id} in its inventory."))?;
+        live_files.push((id, *size));
+        *listed = true;
     }
-    let listed = live_files.iter().map(|(id, _)| id.as_str()).collect::<HashSet<_>>();
-    let mut additional = references.iter().filter(|reference| !listed.contains(reference.id.as_str())).collect::<Vec<_>>();
-    additional.sort_by(|left, right| left.id.cmp(&right.id));
-    live_files.extend(additional.into_iter().map(|reference| (reference.id.clone(), reference.size)));
+    live_files.extend(inventory.into_iter().filter_map(|(id, (size, listed))| (!listed).then_some((id, size))));
     let mut output = std::io::BufWriter::new(std::fs::File::create(target)?);
     let index_bytes = match encoding {
         IndexEncoding::Portable => serde_json::to_vec(&index)?,
@@ -545,7 +543,7 @@ fn write_files_tar_with_references<R: Read>(
     for (id, expected_size) in live_files {
         let name = format!("{id}.blob");
         let (size, mut blob) =
-            open(&id)?.with_context(|| format!("Stored file {id} has no data."))?;
+            open(id)?.with_context(|| format!("Stored file {id} has no data."))?;
         output.write_all(&tar_header(&name, size))?;
         let copied = std::io::copy(&mut blob, &mut output)?;
         ensure!(
@@ -605,7 +603,7 @@ fn write_folder_tar(folder: &Path, target: &Path, settings: &[u8]) -> Result<()>
     for relative in entries {
         let (mut input, size): (Box<dyn Read>, u64) = if relative == crate::layout::SETTINGS_FILE {
             (
-                Box::new(std::io::Cursor::new(settings.to_vec())),
+                Box::new(std::io::Cursor::new(settings)),
                 settings.len() as u64,
             )
         } else {
