@@ -302,9 +302,12 @@ pub fn uses_auth(root: &std::path::Path, id: &str) -> bool {
             if settings["manifest"]["fileAccess"] == "app-users" || settings["released"]["manifest"]["fileAccess"] == "app-users" { return true; }
         } else { return true; }
     } else { return true; }
+    installed_auth_use(root, id) || walk(&crate::layout::sources(root, id), &|bytes| sources_use_auth([bytes]))
+}
+
+fn installed_auth_use(root: &std::path::Path, id: &str) -> bool {
     identity_has_accounts(root, id).unwrap_or(true)
-        || uses_files(root, id, &json!({}))
-        || walk(&crate::layout::sources(root, id), &|bytes| sources_use_auth([bytes]))
+        || file_index_has_files(root, id)
         || walk(&crate::layout::dist(root, id), &|bytes| artifact_uses_auth([bytes]))
 }
 
@@ -332,23 +335,9 @@ fn file_index_has_files(root: &std::path::Path, id: &str) -> bool {
 }
 
 fn walk(directory: &std::path::Path, matches: &dyn Fn(&[u8]) -> bool) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else { return true };
-    for entry in entries {
-        let Ok(entry) = entry else { return true };
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else { return true };
-        if kind.is_symlink() { return true; }
-        if kind.is_dir() {
-            if walk(&path, matches) { return true; }
-        } else {
-            match std::fs::read(path) {
-                Ok(bytes) if matches(&bytes) => return true,
-                Ok(_) => {}
-                Err(_) => return true,
-            }
-        }
-    }
-    false
+    crate::app_folders::tree::any_entry(directory, |_| true, |entry, kind| {
+        Ok(kind.is_symlink() || matches(&std::fs::read(entry.path())?))
+    }).unwrap_or(true)
 }
 
 pub fn check_expected(module: &str, current: &Value, expected: Option<&Value>) -> std::result::Result<(), crate::refusal::Refusal> {
@@ -748,9 +737,7 @@ fn published_app_uses_module(root: &std::path::Path, settings: &Settings, deploy
                     action["access"] == "authenticated"
                         || action["bindings"].as_array().into_iter().flatten().any(|binding| binding["source"] == "actor")
                 })
-                || identity_has_accounts(root, id).unwrap_or(true)
-                || file_index_has_files(root, id)
-                || walk(&crate::layout::dist(root, id), &|bytes| artifact_uses_auth([bytes]))
+                || installed_auth_use(root, id)
         }
         "actions" => uses_actions(root, id),
         "http" => uses_http(root, id),
