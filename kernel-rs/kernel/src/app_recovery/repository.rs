@@ -29,6 +29,12 @@ pub(crate) struct BlobChange<'a> {
     pub files_index: Option<&'a [Value]>,
 }
 
+impl<'a> BlobChange<'a> {
+    pub(crate) fn adding(module: &str, id: &str, size: u64, files_index: Option<&'a [Value]>) -> Self {
+        Self { new_blob: Some(modules::BlobReference { module: module.to_owned(), id: id.to_owned(), size }), files_index }
+    }
+}
+
 pub async fn prepare(
     repository: &Repository,
     root: &Path,
