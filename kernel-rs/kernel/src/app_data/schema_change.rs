@@ -1,6 +1,5 @@
-
 use super::{denied_function, limit_database_size, MAX_APP_DATABASE_BYTES};
-use super::database::MAX_SQLITE_VALUE_BYTES;
+use super::database::{MAX_SQLITE_VALUE_BYTES, quote_identifier as quote};
 use crate::{actions::{ActionProgram, SqlTokKind, WordRules, scan_tokens}, notify, refusal::refuse};
 use anyhow::Result;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -563,10 +562,6 @@ impl Schema {
     fn index(&self, name: &str) -> Option<&Index> {
         self.indexes.iter().find(|index| index.name.eq_ignore_ascii_case(name))
     }
-}
-
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn count(n: i64, noun: &str) -> String {

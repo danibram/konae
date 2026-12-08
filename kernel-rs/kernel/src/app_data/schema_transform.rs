@@ -222,42 +222,21 @@ pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
             row.get::<_, String>(2)?, row.get::<_, String>(3)?))
     }).map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?;
     objects.retain(|(_, name, table, _)| !is_internal_name(name) && !is_internal_name(table));
-    objects.sort_by(|a, b| {
-        (
-            a.0.to_ascii_lowercase(),
-            a.1.to_ascii_lowercase(),
-            a.2.to_ascii_lowercase(),
-        )
-            .cmp(&(
-                b.0.to_ascii_lowercase(),
-                b.1.to_ascii_lowercase(),
-                b.2.to_ascii_lowercase(),
-            ))
-    });
+    objects.sort_by_cached_key(|(kind, name, table, _)| [kind, name, table].map(|value| value.to_ascii_lowercase()));
     let mut hash = Sha256::new();
     for (kind, name, table, sql) in objects {
         let mut identifiers =
             HashSet::from([name.to_ascii_lowercase(), table.to_ascii_lowercase()]);
         let mut default_tokens = HashSet::new();
-        let table_sql = format!("PRAGMA table_xinfo(\"{}\")", table.replace('"', "\"\""));
-        let mut columns = connection
-            .prepare(&table_sql)
-            .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
-        let mut rows = columns
-            .query([])
-            .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
-        while let Some(row) = rows
-            .next()
-            .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?
-        {
-            let column: String = row
-                .get(1)
-                .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
+        let inspect_error = |error| invalid(format!("Cannot inspect table {table}: {error}"));
+        let table_sql = format!("PRAGMA table_xinfo({})", crate::quote_identifier(&table));
+        let mut columns = connection.prepare(&table_sql).map_err(inspect_error)?;
+        let mut rows = columns.query([]).map_err(inspect_error)?;
+        while let Some(row) = rows.next().map_err(inspect_error)? {
+            let column: String = row.get(1).map_err(inspect_error)?;
             identifiers.insert(column.to_ascii_lowercase());
             if kind == "table" {
-                let default: Option<String> = row
-                    .get(4)
-                    .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
+                let default: Option<String> = row.get(4).map_err(inspect_error)?;
                 if let Some(default) = default {
                     default_tokens.extend(schema_change::double_quoted_tokens(&default));
                 }

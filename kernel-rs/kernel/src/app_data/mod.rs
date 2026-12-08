@@ -14,9 +14,10 @@ pub use database::{
     exact_table_exists, denied_function, initialize_database, limit_database_size, replace_database_file,
     restrict_database, use_wal,
 };
+pub use database::quote_identifier;
 pub(crate) use database::restrict_app_database;
 pub use backups::{DatabaseBackup, backup_dir, list_backups, create_backup, restore_backup};
-pub use admin::{admin_database, inspect_database, table_columns, table_exists, quote_identifier, browse_table, run_admin_sql, admin_update_cell, admin_insert_row, admin_delete_row, value_to_sql};
+pub use admin::{admin_database, inspect_database, table_columns, table_exists, browse_table, run_admin_sql, admin_update_cell, admin_insert_row, admin_delete_row, value_to_sql};
 pub use locks::{AppLock, ProjectPublication, database_path, LockMap, Held, NamedLockGuard, named_lock, database_lock};
 pub(crate) use locks::{ReleaseSwitch, lock_release_switch};
 pub use admin::clear_existing_tables;
