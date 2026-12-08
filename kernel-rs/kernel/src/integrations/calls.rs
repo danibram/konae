@@ -8,6 +8,9 @@ use std::time::Duration;
 
 mod outbox;
 
+#[cfg(test)]
+pub(crate) use outbox::install_outbox;
+
 pub(crate) use outbox::{prepare_transfer, resume_import, retire_recovered_outcomes};
 use outbox::{
     app_connection, claim_live_work, claim_recovery, finish, read_outbox, release, store_response,
@@ -713,7 +716,8 @@ async fn target(state: &AppState, url: &url::Url) -> Result<Target, (&'static st
 fn legacy_connection(data_root: &Path) -> Result<Connection> {
     let db = Connection::open(data_root.join(CALLS_DATABASE))?;
     db.busy_timeout(Duration::from_secs(5))?;
-    db.execute_batch(include_str!("calls.sql"))?;
+    db.execute_batch(&format!(include_str!("calls.sql"), table = "calls", release_columns = ""))?;
+    db.execute_batch(include_str!("calls-dispatcher.sql"))?;
     crate::ensure_table_columns(&db, "calls", &[
         ("execution_mode", "TEXT NOT NULL DEFAULT 'live'"),
         ("request_body", "TEXT"),
