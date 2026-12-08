@@ -113,6 +113,10 @@ unsafe extern "C" fn check_text(ptr: *mut u8, len: usize, mode: u32) -> usize {
             Some(search_definitions::definitions(name, table, key, columns)
                 .into_iter().flat_map(|(name, sql)| [name, sql]).collect::<Vec<_>>().join("\0"))
         }
+        9 => {
+            let Some((position, statement)) = text.split_once('\0') else { return 0; };
+            return usize::from(position.parse().is_ok_and(|position| sql::matches_search_predicate(statement, position)));
+        }
         _ => None,
     };
     result.map_or(0, |text| unsafe { write_result(ptr, text) })

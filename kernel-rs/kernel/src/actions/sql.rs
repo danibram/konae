@@ -9,6 +9,68 @@ pub(crate) fn lower_sql_identifier(value: &str, max_bytes: usize) -> bool {
         && bytes.all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
+pub(crate) fn matches_search_predicate(statement: &str, position: usize) -> bool {
+    let tokens = sql_tokens(statement);
+    let binding = position.to_string();
+    let expected = [
+        "id",
+        "in",
+        "(",
+        "select",
+        "value",
+        "from",
+        "json_each",
+        "(",
+        "?",
+        &binding,
+        ")",
+        ")",
+    ];
+    let mut matches = 0;
+    for (index, token) in tokens.iter().enumerate() {
+        if token.kind != SqlTokKind::Symbol {
+            continue;
+        }
+        let next = tokens.get(index + 1);
+        if [":", "@", "$"].contains(&token.text.as_str())
+            && next.is_some_and(|next| next.kind == SqlTokKind::Word)
+        {
+            return false;
+        }
+        if !token.is_symbol("?") {
+            continue;
+        }
+        let Some(number) = next.filter(|number| {
+            number.kind == SqlTokKind::Symbol
+                && number.start == token.start + 1
+                && number
+                    .text
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| matches!(byte, b'1'..=b'9'))
+                && number.text.bytes().all(|byte| byte.is_ascii_digit())
+        }) else {
+            return false;
+        };
+        if number.text != binding {
+            continue;
+        }
+        let Some(predicate) = index
+            .checked_sub(8)
+            .and_then(|start| tokens.get(start..start + expected.len()))
+        else {
+            return false;
+        };
+        if !predicate.iter().zip(expected).all(|(actual, part)| {
+            actual.kind != SqlTokKind::String && actual.text.eq_ignore_ascii_case(part)
+        }) {
+            return false;
+        }
+        matches += 1;
+    }
+    matches == 1
+}
+
 pub fn unbounded_query_reason(sql: &str) -> Option<&'static str> {
     let tokens = sql_tokens(sql);
     query_reason(&tokens)

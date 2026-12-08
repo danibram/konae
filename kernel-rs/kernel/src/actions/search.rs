@@ -13,7 +13,7 @@ use rusqlite::{
 };
 use serde::Deserialize;
 
-use super::{ActionDefinition, SqlTokKind, sql_tokens};
+use super::{ActionDefinition, sql::matches_search_predicate};
 use crate::refusal::{Refusal, refuse};
 
 const MAX_ROWS: usize = 50_000;
@@ -72,7 +72,7 @@ pub(super) fn read(
         return Err(invalid());
     }
     let position = index + 1;
-    if !matches_predicate(&action.statement, position) {
+    if !matches_search_predicate(&action.statement, position) {
         return Err(refuse(
             "search.predicate",
             format!(
@@ -81,68 +81,6 @@ pub(super) fn read(
         ));
     }
     Ok(Some((search, index)))
-}
-
-fn matches_predicate(statement: &str, position: usize) -> bool {
-    let tokens = sql_tokens(statement);
-    let binding = position.to_string();
-    let expected = [
-        "id",
-        "in",
-        "(",
-        "select",
-        "value",
-        "from",
-        "json_each",
-        "(",
-        "?",
-        &binding,
-        ")",
-        ")",
-    ];
-    let mut matches = 0;
-    for (index, token) in tokens.iter().enumerate() {
-        if token.kind != SqlTokKind::Symbol {
-            continue;
-        }
-        let next = tokens.get(index + 1);
-        if [":", "@", "$"].contains(&token.text.as_str())
-            && next.is_some_and(|next| next.kind == SqlTokKind::Word)
-        {
-            return false;
-        }
-        if !token.is_symbol("?") {
-            continue;
-        }
-        let Some(number) = next.filter(|number| {
-            number.kind == SqlTokKind::Symbol
-                && number.start == token.start + 1
-                && number
-                    .text
-                    .bytes()
-                    .next()
-                    .is_some_and(|byte| matches!(byte, b'1'..=b'9'))
-                && number.text.bytes().all(|byte| byte.is_ascii_digit())
-        }) else {
-            return false;
-        };
-        if number.text != binding {
-            continue;
-        }
-        let Some(predicate) = index
-            .checked_sub(8)
-            .and_then(|start| tokens.get(start..start + expected.len()))
-        else {
-            return false;
-        };
-        if !predicate.iter().zip(expected).all(|(actual, part)| {
-            actual.kind != SqlTokKind::String && actual.text.eq_ignore_ascii_case(part)
-        }) {
-            return false;
-        }
-        matches += 1;
-    }
-    matches == 1
 }
 
 pub(crate) fn check_schema(db: &Connection, action: &ActionDefinition, name: &str) -> Result<()> {
