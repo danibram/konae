@@ -124,8 +124,8 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
         target.execute_batch(&sql)?;
         if kind != "table" { continue; }
         let table = quoted(&name);
-        let columns = crate::query_rows(&source, &format!("PRAGMA table_xinfo({table})"),
-            [], |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(6)?)))?.into_iter()
+        let columns = crate::app_data::database::table_xinfo(&source, &name,
+            |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(6)?)))?.into_iter()
             .filter(|(_, hidden)| *hidden == 0).map(|(name, _)| quoted(&name)).collect::<Vec<_>>();
         ensure!(!columns.is_empty(), "Table {name} has no stored columns.");
         let list = columns.join(",");

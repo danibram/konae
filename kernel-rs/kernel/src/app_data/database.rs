@@ -21,6 +21,12 @@ pub fn quote_identifier(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
+pub(crate) fn table_xinfo<T>(
+    db: &Connection, table: &str, map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> rusqlite::Result<Vec<T>> {
+    query_rows(db, &format!("PRAGMA table_xinfo({})", quote_identifier(table)), [], map)
+}
+
 pub fn table_column_names(db: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
     db.prepare("SELECT name FROM pragma_table_info(?1)")?
         .query_map([table], |row| row.get(0))?.collect()
