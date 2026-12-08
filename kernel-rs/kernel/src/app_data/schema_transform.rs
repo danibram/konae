@@ -228,18 +228,13 @@ pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
         let mut identifiers =
             HashSet::from([name.to_ascii_lowercase(), table.to_ascii_lowercase()]);
         let mut default_tokens = HashSet::new();
-        let inspect_error = |error| invalid(format!("Cannot inspect table {table}: {error}"));
-        let table_sql = format!("PRAGMA table_xinfo({})", crate::quote_identifier(&table));
-        let mut columns = connection.prepare(&table_sql).map_err(inspect_error)?;
-        let mut rows = columns.query([]).map_err(inspect_error)?;
-        while let Some(row) = rows.next().map_err(inspect_error)? {
-            let column: String = row.get(1).map_err(inspect_error)?;
+        let columns = super::database::table_xinfo(connection, &table, |row| {
+            Ok((row.get::<_, String>(1)?, if kind == "table" { row.get::<_, Option<String>>(4)? } else { None }))
+        }).map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
+        for (column, default) in columns {
             identifiers.insert(column.to_ascii_lowercase());
-            if kind == "table" {
-                let default: Option<String> = row.get(4).map_err(inspect_error)?;
-                if let Some(default) = default {
-                    default_tokens.extend(schema_change::double_quoted_tokens(&default));
-                }
+            if let Some(default) = default {
+                default_tokens.extend(schema_change::double_quoted_tokens(&default));
             }
         }
         let fields = [

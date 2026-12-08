@@ -532,24 +532,19 @@ struct Schema {
 impl Schema {
     fn read(connection: &Connection) -> Result<Self> {
         let mut schema = Schema::default();
-        let mut statement = connection.prepare(
+        let entries = crate::query_rows(connection,
             &format!("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({0}) AND lower(tbl_name) NOT IN ({0}) AND lower(name) NOT GLOB '__konae_fts_*' AND lower(tbl_name) NOT GLOB '__konae_fts_*' ORDER BY rowid", crate::modules::reserved_sql_names()),
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
         )?;
-        let entries = statement
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
         for (kind, name, sql) in entries {
             if kind == "index" {
                 schema.indexes.push(Index { name, sql });
                 continue;
             }
-            let mut columns = Vec::new();
-            let mut info = connection.prepare(&format!("PRAGMA table_xinfo({})", quote(&name)))?;
-            let mut rows = info.query([])?;
-            while let Some(row) = rows.next()? {
+            let columns = super::database::table_xinfo(connection, &name, |row| {
                 let hidden: i64 = row.get(6)?;
-                columns.push(Column { name: row.get(1)?, declared: row.get(2)?, stored: !matches!(hidden, 2 | 3) });
-            }
+                Ok(Column { name: row.get(1)?, declared: row.get(2)?, stored: !matches!(hidden, 2 | 3) })
+            })?;
             schema.tables.push(Table { name, sql, columns });
         }
         Ok(schema)
