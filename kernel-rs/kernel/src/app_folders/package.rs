@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{Read, Write},
 };
 
@@ -70,6 +70,12 @@ pub struct Manifest {
     pub domain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<crate::path::Carried>,
+}
+
+impl Manifest {
+    fn actions_enabled(&self) -> bool {
+        self.modules.get("actions").is_none_or(|state| state["on"] != false)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -143,12 +149,8 @@ pub fn check_manifest(manifest: &Manifest, files: &file_store::FileLimits) -> Re
             content.name
         );
     }
-    let actions_on = manifest
-        .modules
-        .get("actions")
-        .is_none_or(|state| state["on"] != false);
     ensure!(
-        seen.contains("database") || !actions_on,
+        seen.contains("database") || !manifest.actions_enabled(),
         "The package manifest lists no database. This Kernel requires a database component for apps with actions on."
     );
     if let Some(policy) = &manifest.signup_policy {
@@ -876,11 +878,10 @@ fn materialize_files(
     skip(&mut input, tar_padding(index_bytes.len() as u64) as u64)?;
     let index: Vec<Value> =
         serde_json::from_slice(&index_bytes).context("The file index is not valid JSON.")?;
-    let mut expected: HashMap<String, u64> = HashMap::new();
-    let mut order = Vec::with_capacity(index.len());
+    let mut expected = HashMap::new();
     let mut total = 0u64;
     let mut normalized = Vec::new();
-    for file in &index {
+    for (position, file) in index.iter().enumerate() {
         let id = file["id"]
             .as_str()
             .filter(|id| files::valid_file_id(id))
@@ -892,19 +893,18 @@ fn materialize_files(
             policy.admit(id, declared, &mut total)?;
         }
         ensure!(
-            expected.insert(id.to_owned(), declared).is_none(),
+            expected.insert(id.to_owned(), (position, declared)).is_none(),
             "The file index lists file {id} twice."
         );
-        order.push(id.to_owned());
         if let Some(policy) = &policy {
             normalized.push(policy.entry(file, id, declared)?);
         }
     }
-    let mut additional = HashMap::<String, u64>::new();
+    let mut additional = BTreeMap::new();
     for reference in references {
         let id = &reference.id;
         ensure!(files::valid_file_id(id), "Blob reference {id} has an invalid ID.");
-        if let Some(indexed_size) = expected.get(id) {
+        if let Some((_, indexed_size)) = expected.get(id) {
             ensure!(*indexed_size == reference.size, "The inventory and Files index disagree about blob {id}'s size.");
             continue;
         }
@@ -913,8 +913,6 @@ fn materialize_files(
         }
         ensure!(additional.insert(id.clone(), reference.size).is_none(), "The blob inventory lists {id} twice.");
     }
-    let mut additional_order = additional.keys().cloned().collect::<Vec<_>>();
-    additional_order.sort();
     if let Some((directory, _)) = destination {
         std::fs::create_dir_all(directory)?;
     }
@@ -923,14 +921,15 @@ fn materialize_files(
         let id = name
             .strip_suffix(".blob")
             .context("The files component holds an unexpected entry.")?;
-        let declared = if seen < order.len() {
-            let declared = expected.remove(id).with_context(|| format!("The files component holds data for {id}, which the index does not list."))?;
-            ensure!(order.get(seen).is_some_and(|next| next == id), "The files component is out of index order.");
+        let declared = if seen < index.len() {
+            let (position, declared) = expected.remove(id).with_context(|| format!("The files component holds data for {id}, which the index does not list."))?;
+            ensure!(position == seen, "The files component is out of index order.");
             declared
         } else {
-            let expected = additional.remove(id).with_context(|| format!("The files component holds data for {id}, which the index or any module inventory does not list."))?;
-            ensure!(additional_order.get(seen - order.len()).is_some_and(|next| next == id), "The files component is out of module inventory order.");
-            expected
+            let in_order = additional.first_key_value().is_some_and(|(next, _)| next == id);
+            let declared = additional.remove(id).with_context(|| format!("The files component holds data for {id}, which the index or any module inventory does not list."))?;
+            ensure!(in_order, "The files component is out of module inventory order.");
+            declared
         };
         ensure!(
             size == declared,
@@ -1108,11 +1107,7 @@ pub async fn verify<'a>(
     let total: u64 = uploads.iter().map(|(c, _)| c.size).sum();
     require_volume_space(&state.data_root, total + database, "import this app")?;
     let file_limits = state.files.limits;
-    let actions_on = package
-        .manifest
-        .modules
-        .get("actions")
-        .is_none_or(|state| state["on"] != false);
+    let actions_on = package.manifest.actions_enabled();
     tokio::task::spawn_blocking(move || {
         for (content, path) in &uploads {
             content.check_bytes(copies::checksum_file(path)?)?;
@@ -1209,26 +1204,29 @@ pub fn check_components_for_modules(
     Ok(())
 }
 
+fn inspect_component<T>(
+    path: &Path,
+    label: &str,
+    inspect: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> Result<T> {
+    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|db| inspect(&db))
+        .with_context(|| format!("The {label} component is not a SQLite database."))
+}
+
 fn no_trigger_or_view(path: &Path, label: &str, what: &str) -> Result<()> {
-    let stored = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(
-            |db| match crate::sql_rules::stored_trigger_or_view(&db, what)? {
-                Some(refusal) => Ok(Some(refusal)),
-                None => crate::sql_rules::stored_virtual_table(&db, what),
-            },
-        )
-        .with_context(|| format!("The {label} component is not a SQLite database."))?;
-    match stored {
-        Some(refusal) => anyhow::bail!(refusal),
-        None => Ok(()),
-    }
+    let stored = inspect_component(path, label, |db| {
+        match crate::sql_rules::stored_trigger_or_view(db, what)? {
+            Some(refusal) => Ok(Some(refusal)),
+            None => crate::sql_rules::stored_virtual_table(db, what),
+        }
+    })?;
+    if let Some(refusal) = stored { bail!(refusal); }
+    Ok(())
 }
 
 fn integrity(path: &Path, label: &str) -> Result<()> {
-    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("The {label} component is not a SQLite database."))?;
-    let result = konae_backup::sqlite_files::integrity_check(&db)
-        .with_context(|| format!("The {label} component is not a SQLite database."))?;
+    let result = inspect_component(path, label, konae_backup::sqlite_files::integrity_check)?;
     ensure!(
         result == "ok",
         "The {label} component failed SQLite's integrity check."
