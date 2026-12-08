@@ -6,7 +6,7 @@ use rusqlite::{Connection, params};
 #[cfg(test)]
 use serde_json::json;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
@@ -96,52 +96,27 @@ impl Operation {
 }
 
 enum Message {
-    Count {
-        folder: PathBuf,
-        at: u64,
-        kind: &'static str,
-        name: String,
-    },
+    Record { folder: PathBuf, at: u64, event: Event },
+    Flush(SyncSender<()>),
+}
+
+enum Event {
+    Count { kind: &'static str, name: String },
     Signal {
-        folder: PathBuf,
-        at: u64,
         name: String,
         properties: String,
         committed: Option<tokio::sync::oneshot::Sender<bool>>,
     },
-    Execution {
-        folder: PathBuf,
-        at: u64,
-        name: String,
-        origin: String,
-        outcome: String,
-    },
-    Account {
-        folder: PathBuf,
-        at: u64,
-        account: String,
-        kind: AccountKind,
-    },
+    Execution { name: String, origin: String, outcome: String },
+    Account { account: String, kind: AccountKind },
     #[cfg(test)]
-    FunctionLatency {
-        folder: PathBuf,
-        at: u64,
-        timing: FunctionTiming,
-    },
-    FunctionActionLatencies {
-        folder: PathBuf,
-        at: u64,
-        timings: Vec<FunctionActionTiming>,
-    },
+    FunctionLatency(FunctionTiming),
+    FunctionActionLatencies(Vec<FunctionActionTiming>),
     FunctionCapture {
-        data_root: PathBuf,
-        deployment_id: String,
-        at: u64,
         timing: FunctionTiming,
         trace: crate::functions::trace::TraceBuffer,
         local: bool,
     },
-    Flush(SyncSender<()>),
 }
 
 static QUEUE_SENDER: OnceLock<SyncSender<Message>> = OnceLock::new();
@@ -179,8 +154,9 @@ fn sender() -> &'static SyncSender<Message> {
     })
 }
 
-fn enqueue(message: Message) {
-    if sender().try_send(message).is_err() {
+fn enqueue(data_root: &Path, deployment_id: &str, at: u64, event: Event) {
+    let folder = crate::layout::data(data_root, deployment_id);
+    if sender().try_send(Message::Record { folder, at, event }).is_err() {
         DROPPED.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -189,18 +165,9 @@ pub(super) fn dropped() -> u64 {
     DROPPED.load(Ordering::Relaxed)
 }
 
-fn folder(data_root: &Path, deployment_id: &str) -> PathBuf {
-    crate::layout::data(data_root, deployment_id)
-}
-
 pub fn count(data_root: &Path, deployment_id: &str, operation: Operation) {
     let (kind, name) = operation.parts();
-    enqueue(Message::Count {
-        folder: folder(data_root, deployment_id),
-        at: super::now_ms(),
-        kind,
-        name,
-    });
+    enqueue(data_root, deployment_id, super::now_ms(), Event::Count { kind, name });
 }
 
 pub fn signal(
@@ -239,10 +206,8 @@ pub fn signal(
             sent
         })
         .ok();
-    enqueue(Message::Signal {
+    enqueue(data_root, deployment_id, super::now_ms(), Event::Signal {
         committed,
-        folder: folder(data_root, deployment_id),
-        at: super::now_ms(),
         name: declared.name,
         properties: Value::Object(properties).to_string(),
     });
@@ -267,17 +232,13 @@ pub fn count_account(data_root: &Path, deployment_id: &str, account: &str, kind:
     if account.is_empty() || account == "anonymous" {
         return;
     }
-    enqueue(Message::Account {
-        folder: folder(data_root, deployment_id),
-        at: super::now_ms(),
-        account: account.to_owned(),
-        kind,
-    });
+    enqueue(data_root, deployment_id, super::now_ms(), Event::Account { account: account.to_owned(), kind });
 }
 
 pub fn execution(data_root: &Path, deployment_id: &str, name: &str, origin: &str, outcome: &str) {
-    enqueue(Message::Execution { folder: folder(data_root, deployment_id), at: super::now_ms(),
-        name: name.into(), origin: origin.into(), outcome: outcome.into() });
+    enqueue(data_root, deployment_id, super::now_ms(), Event::Execution {
+        name: name.into(), origin: origin.into(), outcome: outcome.into(),
+    });
 }
 
 pub fn function_action_latency(
@@ -317,11 +278,7 @@ pub fn function_action_latencies(
     if timings.is_empty() {
         return;
     }
-    enqueue(Message::FunctionActionLatencies {
-        folder: folder(data_root, deployment_id),
-        at: super::now_ms(),
-        timings,
-    });
+    enqueue(data_root, deployment_id, super::now_ms(), Event::FunctionActionLatencies(timings));
 }
 
 pub(crate) fn function_capture(
@@ -334,22 +291,10 @@ pub(crate) fn function_capture(
     let at = super::now_ms();
     if !timing.valid() {
         DROPPED.fetch_add(1, Ordering::Relaxed);
-        enqueue(Message::Count {
-            folder: folder(&data_root, &deployment_id),
-            at,
-            kind: "function",
-            name: timing.name,
-        });
+        enqueue(&data_root, &deployment_id, at, Event::Count { kind: "function", name: timing.name });
         return;
     }
-    enqueue(Message::FunctionCapture {
-        data_root,
-        deployment_id,
-        at,
-        timing,
-        trace,
-        local,
-    });
+    enqueue(&data_root, &deployment_id, at, Event::FunctionCapture { timing, trace, local });
 }
 
 pub fn read_function_traces(
@@ -481,109 +426,51 @@ fn writer(receiver: Receiver<Message>) {
         let mut next = first;
         let mut taken = 0;
         while let Some(message) = next.take() {
-            match message {
-                Message::Count {
-                    folder,
-                    at,
-                    kind,
-                    name,
-                } => {
-                    batches.entry(folder).or_default().count(at, kind, name);
+            let (folder, at, event) = match message {
+                Message::Record { folder, at, event } => (folder, at, event),
+                Message::Flush(done) => {
+                    flush = Some(done);
+                    break;
                 }
-                Message::Signal {
-                    folder,
-                    at,
-                    name,
-                    properties,
-                    committed,
-                } => {
-                    let batch = batches.entry(folder.clone()).or_default();
+            };
+            let mut entry = match batches.entry(folder) {
+                Entry::Occupied(entry) => entry,
+                Entry::Vacant(entry) => entry.insert_entry(Batch::default()),
+            };
+            let batch = entry.get_mut();
+            match event {
+                Event::Count { kind, name } => batch.count(at, kind, name),
+                Event::Signal { name, properties, committed } => {
                     batch.signals.push((at, name, properties));
                     batch.commits.extend(committed);
                     signal_waiting = true;
                 }
-                Message::Execution {
-                    folder,
-                    at,
-                    name,
-                    origin,
-                    outcome,
-                } => {
-                    let key = ExecutionKey {
-                        day: at / DAY_MS,
-                        name,
-                        origin,
-                        outcome,
-                    };
-                    let (count, last_at) = batches
-                        .entry(folder)
-                        .or_default()
-                        .executions
-                        .entry(key)
-                        .or_default();
+                Event::Execution { name, origin, outcome } => {
+                    let key = ExecutionKey { day: at / DAY_MS, name, origin, outcome };
+                    let (count, last_at) = batch.executions.entry(key).or_default();
                     *count += 1;
                     *last_at = (*last_at).max(at);
                 }
-                Message::Account {
-                    folder,
-                    at,
-                    account,
-                    kind,
-                } => {
-                    let entry = batches
-                        .entry(folder)
-                        .or_default()
-                        .accounts
-                        .entry((day(at), account, kind))
-                        .or_insert((0, 0));
-                    entry.0 += 1;
-                    entry.1 = entry.1.max(at);
+                Event::Account { account, kind } => {
+                    let (count, last_at) = batch.accounts.entry((day(at), account, kind)).or_default();
+                    *count += 1;
+                    *last_at = (*last_at).max(at);
                 }
                 #[cfg(test)]
-                Message::FunctionLatency { folder, at, timing } => {
-                    batches
-                        .entry(folder)
-                        .or_default()
-                        .record_function(at, timing);
+                Event::FunctionLatency(timing) => batch.record_function(at, timing),
+                Event::FunctionActionLatencies(timings) => {
+                    batch.function_action_timings.extend(timings.into_iter().map(|timing| (at, timing)));
                 }
-                Message::FunctionActionLatencies {
-                    folder,
-                    at,
-                    timings,
-                } => {
-                    batches
-                        .entry(folder)
-                        .or_default()
-                        .function_action_timings
-                        .extend(timings.into_iter().map(|timing| (at, timing)));
-                }
-                Message::FunctionCapture {
-                    data_root,
-                    deployment_id,
-                    at,
-                    timing,
-                    trace,
-                    local,
-                } => {
-                    let folder = folder(&data_root, &deployment_id);
-                    let batch = batches.entry(folder.clone()).or_default();
+                Event::FunctionCapture { timing, trace, local } => {
                     let version = timing.version.clone();
                     batch.record_function(at, timing);
                     if let Some(completed) = trace.completed() {
                         record_completed_trace(batch, at, &version, completed, local);
                     } else {
                         pending_traces.push(PendingFunctionTrace {
-                            folder,
-                            at,
-                            version,
-                            trace,
-                            local,
+                            folder: entry.key().clone(), at, version, trace, local,
                         });
                     }
-                }
-                Message::Flush(done) => {
-                    flush = Some(done);
-                    break;
                 }
             }
             taken += 1;
