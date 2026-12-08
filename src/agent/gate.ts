@@ -14,7 +14,7 @@ import { checkModuleChange, checkModuleRequirements, moduleCheckOrder } from "..
 import { sdkRequired, sourcesUseActions, sourcesUseAuth, sourcesUseCalls, sourcesUseDocuments, sourcesUseFiles, sourcesUseHttp, sourcesUseMcp } from "../lib/module-use";
 import { checkSourceFiles } from "../lib/source-rules";
 import { SCHEMA_TRANSFORMS_FILE, schemaTransformsRefusal } from "./schema-transforms";
-import { parseFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions, type FileIntakeDeclaration } from "../kernel/file-intake";
+import { parseFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions } from "../kernel/file-intake";
 import { parseFtpsDeclaration } from "../kernel/ftps";
 import { parseFileDestinations, validateFileDestinationActions } from "../kernel/file-destinations";
 import type { SourceFiles } from "../lib/source-files";
@@ -98,30 +98,15 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     }
     const SQL = await this.loadSql();
     const schemaSource = files["schema.sql"] ?? "";
-    let intakeDeclaration: FileIntakeDeclaration | undefined;
-    if (files["file-intake.json"] !== undefined) {
-      try {
-        intakeDeclaration = parseFileIntake(files["file-intake.json"]);
-      } catch (error) {
-        return failure({ stage: "actions", message: describe(error), detail: "Declare version 1 sources and consumers in file-intake.json." }, ["sources"]);
-      }
-    }
-    let ftpsDeclaration: ReturnType<typeof parseFtpsDeclaration> | undefined;
-    if (files["ftp.json"] !== undefined) {
-      try {
-        ftpsDeclaration = parseFtpsDeclaration(files["ftp.json"]);
-      } catch (error) {
-        return failure({ stage: "actions", message: describe(error), code: "ftps.invalid", hint: hintOf("ftps.invalid") }, ["sources"]);
-      }
-    }
-    let fileDestinations: ReturnType<typeof parseFileDestinations> | undefined;
-    if (files["files.json"] !== undefined) {
-      try {
-        fileDestinations = parseFileDestinations(files["files.json"]);
-      } catch (error) {
-        return failure({ stage: "actions", message: describe(error), code: "files.destination-invalid", hint: hintOf("files.destination-invalid") }, ["sources"]);
-      }
-    }
+    const intake = readDeclaration(files["file-intake.json"], parseFileIntake, { detail: "Declare version 1 sources and consumers in file-intake.json." });
+    if ("error" in intake) return intake.error;
+    const ftp = readDeclaration(files["ftp.json"], parseFtpsDeclaration, { code: "ftps.invalid", hint: hintOf("ftps.invalid") });
+    if ("error" in ftp) return ftp.error;
+    const destinations = readDeclaration(files["files.json"], parseFileDestinations, { code: "files.destination-invalid", hint: hintOf("files.destination-invalid") });
+    if ("error" in destinations) return destinations.error;
+    const { value: intakeDeclaration } = intake;
+    const { value: ftpsDeclaration } = ftp;
+    const { value: fileDestinations } = destinations;
     const filesCall = sourcesUseFiles(Object.values(files));
     const used = {
       files: filesCall || fileDestinations !== undefined,
@@ -184,24 +169,12 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       }
 
       fresh = new SQL.Database();
-      try {
-        fresh.run(schemaSource);
-      } catch (error) {
-        return failure({
-          stage: "schema",
-          message: "schema.sql does not run on an empty database.",
-          detail: describe(error),
-        }, checked);
-      }
-
-      try {
-        fresh.run(schemaSource);
-      } catch (error) {
-        return failure({
-          stage: "schema",
-          message: "schema.sql is not idempotent: it fails when it is run a second time.",
-          detail: `${describe(error)}. The preview runs schema.sql again on every open, so use CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS.`,
-        }, checked);
+      for (const [message, remedy] of [
+        ["schema.sql does not run on an empty database.", ""],
+        ["schema.sql is not idempotent: it fails when it is run a second time.", ". The preview runs schema.sql again on every open, so use CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS."],
+      ]) {
+        try { fresh.run(schemaSource); }
+        catch (error) { return failure({ stage: "schema", message, detail: describe(error) + remedy }, checked); }
       }
       const reserved = fresh.exec("SELECT name FROM sqlite_master WHERE lower(name) IN ('__konae_schema_state','__konae_schema_history','__konae_function_receipts') OR lower(name) GLOB '__konae_fts_*' ORDER BY lower(name), name LIMIT 1")[0]?.values[0]?.[0];
       if (typeof reserved === "string") return failure({
@@ -304,6 +277,14 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
     warnings.push(...rootRelativeWarnings(files).map(({ message }) => ({ stage: "actions" as const, message })));
     return { ok: errors.length === 0, errors, checked, ...(warnings.length > 0 ? { warnings } : {}) };
   }
+}
+
+function readDeclaration<T>(
+  source: string | undefined, parse: (source: string) => T,
+  diagnostic: Pick<ValidationError, "code" | "hint" | "detail">,
+): { value: T | undefined } | { error: ValidationResult } {
+  try { return { value: source === undefined ? undefined : parse(source) }; }
+  catch (error) { return { error: failure({ stage: "actions", message: describe(error), ...diagnostic }, ["sources"]) }; }
 }
 
 function checkActions(db: Database, program: ServerActionProgram, stage: "actions" | "preview-rows"): ValidationError[] {
