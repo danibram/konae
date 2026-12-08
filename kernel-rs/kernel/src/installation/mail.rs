@@ -814,68 +814,55 @@ impl MailQueue {
 
     fn sync_notice_result(&self, job_id: &str, result: &str) -> Result<()> {
         let connection = self.connection()?;
-        let receipt: Option<(String, String, String)> = connection.query_row(
+        let receipt = connection.query_row(
             "SELECT intent_id, recipient, (SELECT scope FROM jobs WHERE id=notice_receipts.job_id)
              FROM notice_receipts WHERE job_id=?1", [job_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok(NoticeReceiptSync {
+                job_id: job_id.to_owned(), result: result.to_owned(),
+                intent_id: row.get(0)?, recipient: row.get(1)?, scope: row.get(2)?,
+            }),
         ).optional()?;
         drop(connection);
-        if let Some((intent_id, recipient, scope)) = receipt {
-            match crate::notify::record_delivery_result(&self.data_root, &scope, &intent_id, &recipient, result) {
-                Ok(Some(_)) => { self.confirm_notice_result(job_id, result)?; }
-                Ok(None) => { self.defer_notice_result(job_id)?; }
-                Err(error) => {
-                    self.defer_notice_result(job_id)?;
-                    eprintln!("Notice receipt {job_id} is not reflected in its app yet: {error}");
-                }
-            }
+        if let Some(receipt) = receipt {
+            self.try_sync_notice_result(&receipt, false)?;
         }
         Ok(())
     }
 
     fn sync_notice_results(&self, protected_scopes: &str) -> Result<()> {
-        let receipts = self.notice_receipts_to_sync(None, NOTICE_SYNC_BATCH, false, protected_scopes)?;
+        let receipts = self.notice_receipts_to_sync(None, protected_scopes)?;
         for receipt in &receipts {
-            self.try_sync_notice_result(receipt)?;
+            self.try_sync_notice_result(receipt, true)?;
         }
         Ok(())
     }
 
     fn sync_notice_results_for_scope(&self, scope: &str) -> Result<()> {
         loop {
-            let receipts = self.notice_receipts_to_sync(Some(scope), NOTICE_SYNC_BATCH, true, "[]")?;
+            let receipts = self.notice_receipts_to_sync(Some(scope), "[]")?;
             if receipts.is_empty() { return Ok(()); }
             for receipt in receipts {
-                let reflected = crate::notify::record_delivery_result(
-                    &self.data_root,
-                    &receipt.scope,
-                    &receipt.intent_id,
-                    &receipt.recipient,
-                    &receipt.result,
-                )?;
-                anyhow::ensure!(reflected.is_some(), "Notice receipt {} cannot be confirmed because its app database is unavailable.", receipt.job_id);
+                anyhow::ensure!(self.reflect_notice_result(&receipt)?, "Notice receipt {} cannot be confirmed because its app database is unavailable.", receipt.job_id);
                 self.confirm_notice_result(&receipt.job_id, &receipt.result)?;
             }
         }
     }
 
-    fn notice_receipts_to_sync(&self, scope: Option<&str>, limit: i64, ignore_retry_after: bool, protected_scopes: &str) -> Result<Vec<NoticeReceiptSync>> {
+    fn notice_receipts_to_sync(&self, scope: Option<&str>, protected_scopes: &str) -> Result<Vec<NoticeReceiptSync>> {
         let connection = self.connection()?;
-        let retry_after = if ignore_retry_after { i64::MAX } else { now() };
+        let retry_after = scope.map_or_else(now, |_| i64::MAX);
         let query =
             "SELECT r.job_id,r.intent_id,r.recipient,j.scope,
                     CASE WHEN r.outcome <> 'queued' THEN 'refused:' || r.outcome
                          WHEN j.error_kind='delivery-uncertain' THEN 'uncertain'
-                         WHEN j.state='accepted' THEN 'accepted'
-                         WHEN j.state='delivered' THEN 'delivered'
-                         WHEN j.state='failed' THEN 'failed'
+                         WHEN j.state IN ('accepted','delivered','failed') THEN j.state
                          ELSE 'queued' END
              FROM notice_receipts r JOIN jobs j ON j.id=r.job_id
              WHERE r.reflected_result IS NULL AND r.sync_after<=?2 AND (?1 IS NULL OR j.scope=?1)
                AND j.scope NOT IN (SELECT value FROM json_each(?4))
              ORDER BY r.created_at,r.job_id LIMIT ?3"
         ;
-        Ok(crate::query_rows(&connection, query, params![scope, retry_after, limit, protected_scopes], |row| Ok(NoticeReceiptSync {
+        Ok(crate::query_rows(&connection, query, params![scope, retry_after, NOTICE_SYNC_BATCH, protected_scopes], |row| Ok(NoticeReceiptSync {
             job_id: row.get(0)?,
             intent_id: row.get(1)?,
             recipient: row.get(2)?,
@@ -884,13 +871,21 @@ impl MailQueue {
         }))?)
     }
 
-    fn try_sync_notice_result(&self, receipt: &NoticeReceiptSync) -> Result<()> {
-        match crate::notify::record_delivery_result(&self.data_root, &receipt.scope, &receipt.intent_id, &receipt.recipient, &receipt.result) {
-            Ok(Some(_)) => self.confirm_notice_result(&receipt.job_id, &receipt.result),
-            Ok(None) => self.defer_notice_result(&receipt.job_id),
+    fn reflect_notice_result(&self, receipt: &NoticeReceiptSync) -> Result<bool> {
+        Ok(crate::notify::record_delivery_result(&self.data_root, &receipt.scope, &receipt.intent_id, &receipt.recipient, &receipt.result)?.is_some())
+    }
+
+    fn try_sync_notice_result(&self, receipt: &NoticeReceiptSync, batch: bool) -> Result<()> {
+        match self.reflect_notice_result(receipt) {
+            Ok(true) => self.confirm_notice_result(&receipt.job_id, &receipt.result),
+            Ok(false) => self.defer_notice_result(&receipt.job_id),
             Err(error) => {
                 self.defer_notice_result(&receipt.job_id)?;
-                eprintln!("Notice receipt {} for {} is not reflected yet: {error}", receipt.job_id, receipt.scope);
+                if batch {
+                    eprintln!("Notice receipt {} for {} is not reflected yet: {error}", receipt.job_id, receipt.scope);
+                } else {
+                    eprintln!("Notice receipt {} is not reflected in its app yet: {error}", receipt.job_id);
+                }
                 Ok(())
             }
         }
@@ -902,9 +897,7 @@ impl MailQueue {
              WHERE job_id=?2 AND EXISTS (
                SELECT 1 FROM jobs j WHERE j.id=?2 AND ?1=CASE
                  WHEN j.error_kind='delivery-uncertain' THEN 'uncertain'
-                 WHEN j.state='accepted' THEN 'accepted'
-                 WHEN j.state='delivered' THEN 'delivered'
-                 WHEN j.state='failed' THEN 'failed'
+                 WHEN j.state IN ('accepted','delivered','failed') THEN j.state
                  ELSE 'queued' END
              )",
             params![result, job_id],
