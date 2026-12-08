@@ -192,35 +192,31 @@ function parseActionBody(name: string, candidate: Record<string, unknown>): Serv
   if (statementBytes > MAX_STATEMENT_BYTES || bindings.length > MAX_BINDINGS) throw refusal("action.limits-exceeded", `Action ${name} exceeds statement or binding limits.`);
   if (kind === "call") return { name, kind, access, statement: "", bindings, call: parseCall(name, bindings, candidate) };
   assertNoCallKeys(name, kind, candidate);
+  const statement = kind === "signal" ? "" : candidate.statement as string;
   if (kind === "signal") {
     if (candidate.statement !== undefined && !(typeof candidate.statement === "string" && !candidate.statement.trim())) {
       throw refusal("signal.statement", `Action ${name} is a signal action, so it runs no SQL and cannot declare a statement.`);
     }
-    const signal = parseSignal(name, kind, bindings, candidate.signal);
-    const http = candidate.http === undefined ? undefined : parseHttpBinding(name, kind, access, candidate.http, bindings);
-    parseGuard(name, kind, candidate.guard);
-    parseNotify(name, kind, bindings, candidate.notify);
-    assertNoSubscribe(name, candidate);
-    parseSchedule(name, kind, bindings, candidate.schedule);
-    return { name, kind, access, statement: "", bindings, ...(signal ? { signal } : {}), ...(http ? { http } : {}) };
-  }
-  const statement = candidate.statement as string;
-  assertActionStatement(name, kind === "query" ? "query" : "mutation", statement);
-  assertNoReservedKernelTable(name, statement);
-  checkSearchStatement(name, kind, statement);
-  assertRuntimeSql(kind === "query" ? "query" : "execute", statement);
-  if (kind === "query") {
-    const reason = unboundedQueryReason(statement);
-    if (reason) {
-      throw refusal("query.limit-missing", `Action ${name} ${reason} Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.`);
+  } else {
+    assertActionStatement(name, kind === "query" ? "query" : "mutation", statement);
+    assertNoReservedKernelTable(name, statement);
+    checkSearchStatement(name, kind, statement);
+    assertRuntimeSql(kind === "query" ? "query" : "execute", statement);
+    if (kind === "query") {
+      const reason = unboundedQueryReason(statement);
+      if (reason) {
+        throw refusal("query.limit-missing", `Action ${name} ${reason} Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.`);
+      }
     }
   }
   const signal = parseSignal(name, kind, bindings, candidate.signal);
   const http = candidate.http === undefined ? undefined : parseHttpBinding(name, kind, access, candidate.http, bindings);
-  const page = candidate.page == null ? undefined : parsePageBinding(name, kind, access, candidate.page, bindings, http, statement);
+  const page = kind === "signal" || candidate.page == null ? undefined : parsePageBinding(name, kind, access, candidate.page, bindings, http, statement);
   const guard = parseGuard(name, kind, candidate.guard);
+  if (kind === "signal") parseNotify(name, kind, bindings, candidate.notify);
   assertNoSubscribe(name, candidate);
   const schedule = parseSchedule(name, kind, bindings, candidate.schedule);
+  if (kind === "signal") return { name, kind, access, statement, bindings, ...(signal ? { signal } : {}), ...(http ? { http } : {}) };
   const notify = parseNotify(name, kind, bindings, candidate.notify);
   const issue = parseIssue(name, kind, access, bindings, candidate.issue);
   const search = kind === "query" ? readSearch(name, candidate.search, statement, bindings) : undefined;
