@@ -74,35 +74,13 @@ impl ActionLock {
 
 fn execute_sql(path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, execution: SqlExecution) -> Result<Ran> {
     match (action.kind.as_str(), execution) {
-        ("query", SqlExecution::QueryForResponse) => {
-            let connection = crate::app_recovery::open_read_for_response(path)?;
-            crate::app_data::restrict_app_database(&connection, Default::default())?;
-            crate::app_data::arm_deadline(&connection)?;
-            query_answer(|| query_protected(&connection, action, params))
-        }
-        ("query", _) if super::search::declared(action) && crate::app_recovery::protects_path(path) => {
-            let connection = crate::app_recovery::open_read_only(path)?;
-            crate::app_data::restrict_app_database(&connection, Default::default())?;
-            query_answer(|| query_protected(&connection, action, params))
-        }
-        ("query", _) => {
-            let connection = app_db::open(path)?;
-            query_answer(|| run_query_on_connection(&connection, action, params))
+        ("query", mode) => {
+            let (rows, sqlite) = read_query(path, action, params, matches!(mode, SqlExecution::QueryForResponse))?;
+            Ok(Ran { answer: rows.into(), rows: Vec::new(), notify_intent: None, sqlite })
         }
         (_, SqlExecution::MutationWithEffects(context)) => run_mutation(path, action, params, Some(context)),
         _ => run_mutation(path, action, params, None),
     }
-}
-
-fn query_answer(run: impl FnOnce() -> Result<Vec<Value>>) -> Result<Ran> {
-    let started = std::time::Instant::now();
-    let rows = run()?;
-    Ok(Ran {
-        answer: Value::from(rows),
-        rows: Vec::new(),
-        notify_intent: None,
-        sqlite: started.elapsed(),
-    })
 }
 
 pub fn run_query(
@@ -110,13 +88,31 @@ pub fn run_query(
     action: &ActionDefinition,
     params: Vec<SqlValue>,
 ) -> Result<Vec<Value>> {
-    if super::search::declared(action) && crate::app_recovery::protects_path(path) {
-        let connection = crate::app_recovery::open_read_only(path)?;
+    read_query(path, action, params, false).map(|(rows, _)| rows)
+}
+
+fn read_query(
+    path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, for_response: bool,
+) -> Result<(Vec<Value>, std::time::Duration)> {
+    if for_response || super::search::declared(action) && crate::app_recovery::protects_path(path) {
+        let connection = if for_response {
+            crate::app_recovery::open_read_for_response(path)?
+        } else {
+            crate::app_recovery::open_read_only(path)?
+        };
         crate::app_data::restrict_app_database(&connection, Default::default())?;
-        return query_protected(&connection, action, params);
+        if for_response {
+            crate::app_data::arm_deadline(&connection)?;
+        }
+        return timed_rows(|| query_protected(&connection, action, params));
     }
     let connection = app_db::open(path)?;
-    run_query_on_connection(&connection, action, params)
+    timed_rows(|| run_query_on_connection(&connection, action, params))
+}
+
+fn timed_rows(query: impl FnOnce() -> Result<Vec<Value>>) -> Result<(Vec<Value>, std::time::Duration)> {
+    let started = std::time::Instant::now();
+    Ok((query()?, started.elapsed()))
 }
 
 pub(super) fn query_protected(
