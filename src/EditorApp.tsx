@@ -809,7 +809,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           const restoreSeed = stagedRestoreSeedRef.current;
           let dispositionAfterInitialize: import("./agent/durable-checkpoints").CheckpointStatus | null = null;
           let recoveredSavedReadback: { revision: number; project: MiniAppProject } | undefined;
-          let lateApplyCandidate: any = null;
+          let lateApplyCandidate: import("./agent/durable-checkpoints").CheckpointRead | null = null;
           if (stagingRecovery) {
             const [{ createDurableConversation, readDurableConversation, readLatestDurableCheckpoint, listDurableConversations, readDurableLease, openDurableStorage, readDurableBlob }, { openDurableHistory }, { createCheckpointDraft, recoverCheckpoint, reconcileInterruptedApply }, { ToolResultEntry }] = await Promise.all([
               import("./agent/durable-storage"), import("./agent/durable-engine"), import("./agent/durable-checkpoints"), import("@earendil-works/pi-durable"),
@@ -832,16 +832,16 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
             const observedAtOpen = await sources.observeSaved(projectId);
             if (!current()) return null;
             if (!observedAtOpen.project) throw new Error("Saved sources could not be read for proposal recovery.");
-            const savedRevision = observedAtOpen.revision;
+            const { revision: savedRevision, project: savedProject } = observedAtOpen;
             const restoreSeedAtOpen = stagedRestoreSeedRef.current;
             if (restoreSeedAtOpen && restoreSeedAtOpen.sourceRevision !== savedRevision) throw new Error("Saved sources changed while restoring this checkpoint. Its candidate remains in the parent history; restore again against the current source base.");
-            recoveredSavedReadback = { revision: observedAtOpen.revision, project: observedAtOpen.project };
-            sources.markPublished(projectId, savedRevision, observedAtOpen.project);
-            setProject(observedAtOpen.project);
-            projectRef.current = observedAtOpen.project;
-            selectedProject = observedAtOpen.project;
+            recoveredSavedReadback = { revision: savedRevision, project: savedProject };
+            sources.markPublished(projectId, savedRevision, savedProject);
+            setProject(savedProject);
+            projectRef.current = savedProject;
+            selectedProject = savedProject;
             const snapshot = ({ files, encodings }: SourceFiles): SourceFiles => ({ files: { ...files }, encodings });
-            let base = snapshot(observedAtOpen.project);
+            let base = snapshot(savedProject);
             let committedScratch = base;
             let pendingScratch = committedScratch;
             const resetScratch = (files: SourceFiles) => {
@@ -893,46 +893,37 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 const interruptedApply = recovered.status === "applied-unsaved" || recovered.status === "apply-unknown";
                 const interruptedConflict = "The interrupted Apply conflicts with current saved sources. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
                 let staleReason: string | undefined;
-                if (recovered.readable && latest.sequence === info.lastSeq) {
+                if (!recovered.readable || latest.sequence !== info.lastSeq) {
+                  staleReason = recovered.error ?? "Saved sources or conversation history advanced. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
+                } else {
+                  const reconcileApply = () => reconcileInterruptedApply(recovered, { revision: savedRevision, files: savedProject });
                   if (interruptedApply) lateApplyCandidate = recovered;
-                  let acceptedSavedApply = false;
-                  if (interruptedApply && recovered.stale) {
-                    const outcome = await reconcileInterruptedApply(recovered, { revision: observedAtOpen.revision, files: observedAtOpen.project });
-                    if (outcome === "saved") {
-                      checkpointStatus = "saved";
+                  if (recovered.stale) {
+                    if (!interruptedApply) {
+                      staleReason = "Saved sources advanced. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
+                    } else if (await reconcileApply() === "saved") {
                       dispositionAfterInitialize = "saved";
-                      lateApplyCandidate = recovered;
-                      acceptedSavedApply = true;
-                      durableSourceRevisionRef.current = observedAtOpen.revision;
-                      resetBase(observedAtOpen.project);
-                    } else {
-                      staleReason = interruptedConflict;
-                    }
-                  } else if (recovered.stale) {
-                    staleReason = "Saved sources advanced. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
-                  }
-                  if (staleReason === undefined && !acceptedSavedApply) {
+                      checkpointStatus = dispositionAfterInitialize;
+                      durableSourceRevisionRef.current = savedRevision;
+                      resetBase(savedProject);
+                    } else staleReason = interruptedConflict;
+                  } else {
                     if (["working", "proposal", "applied-unsaved", "apply-unknown"].includes(recovered.status)) {
                       restoreScratch(recovered.scratch);
                       checkpointStatus = recovered.status;
                       durableSourceRevisionRef.current = recovered.sourcesRevision;
                     }
-                    const sourceText = textFiles(observedAtOpen.project);
-                    if (recovered.status === "proposal" || interruptedApply || JSON.stringify(recovered.scratch.files) !== JSON.stringify(sourceText)) {
+                    if (recovered.status === "proposal" || interruptedApply || JSON.stringify(recovered.scratch.files) !== JSON.stringify(textFiles(savedProject))) {
                       recoveredProposalRef.current = true;
                       setOperationError(RECOVERED_PREVIEW_RESET_NOTICE);
                     }
                     if (interruptedApply) {
-                      const result = await reconcileInterruptedApply(recovered, { revision: observedAtOpen.revision, files: observedAtOpen.project });
-                      if (result === "saved") { checkpointStatus = "saved"; dispositionAfterInitialize = "saved"; lateApplyCandidate = recovered; }
-                      else if (result === "unchanged") { checkpointStatus = "proposal"; dispositionAfterInitialize = "proposal"; }
-                      else {
-                        staleReason = interruptedConflict;
-                      }
+                      if (await reconcileApply() === "unchanged") {
+                        dispositionAfterInitialize = "proposal";
+                        checkpointStatus = dispositionAfterInitialize;
+                      } else staleReason = interruptedConflict;
                     }
                   }
-                } else {
-                  staleReason = recovered.error ?? "Saved sources or conversation history advanced. This immutable candidate remains inspectable; start a linked attempt from current saved sources without merging it.";
                 }
                 if (staleReason !== undefined) {
                   parentCheckpointId = latest.checkpointId;
