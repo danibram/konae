@@ -193,13 +193,7 @@ pub(super) fn query<T>(
         other_connections: snapshot.query_row("PRAGMA main.data_version", [], |row| row.get(0))?,
         this_connection: snapshot.total_changes(),
     };
-    {
-        let index = cache_slot(connection_key(source)?);
-        let mut cache = index.lock().unwrap_or_else(|error| error.into_inner());
-        params[input] = Value::Text(cached_matches(
-            &mut cache, &snapshot, search, revision, &phrase, deadline,
-        )?);
-    }
+    params[input] = Value::Text(cached_matches(connection_key(source)?, &snapshot, search, revision, &phrase, deadline)?);
     let answer = run(&snapshot, params)?;
     snapshot.commit()?;
     Ok(answer)
@@ -218,18 +212,7 @@ pub(super) fn query_protected<T>(
     };
     let phrase = search_phrase(&params, input)?;
     let deadline = Instant::now() + Duration::from_secs(2);
-    let index = cache_slot(generation);
-    {
-        let mut cache = index.lock().unwrap_or_else(|error| error.into_inner());
-        params[input] = Value::Text(cached_matches(
-            &mut cache,
-            source,
-            search,
-            Revision::Protected(revision),
-            &phrase,
-            deadline,
-        )?);
-    }
+    params[input] = Value::Text(cached_matches(generation, source, search, Revision::Protected(revision), &phrase, deadline)?);
     run(source, params)
 }
 
@@ -245,13 +228,15 @@ fn search_phrase(params: &[Value], input: usize) -> Result<String> {
 }
 
 fn cached_matches(
-    cache: &mut Option<CachedIndex>,
+    generation: uuid::Uuid,
     source: &Connection,
     search: Search,
     revision: Revision,
     phrase: &str,
     deadline: Instant,
 ) -> Result<String> {
+    let index = cache_slot(generation);
+    let mut cache = index.lock().unwrap_or_else(|error| error.into_inner());
     ensure!(
         Instant::now() <= deadline,
         "Search index exceeded its time limit."
@@ -469,10 +454,11 @@ mod tests {
         let source = Connection::open_in_memory()?;
         notes(&source)?;
         let (search, _) = read(&notes_action(), "notes.search")?.unwrap();
-        let mut cache = None;
-        let found = |cache: &mut Option<CachedIndex>, sequence, snapshot: &str| {
+        let generation = uuid::Uuid::new_v4();
+        let cache = cache_slot(generation);
+        let found = |sequence, snapshot: &str| {
             cached_matches(
-                cache,
+                generation,
                 &source,
                 search.clone(),
                 Revision::Protected(ReadRevision {
@@ -483,26 +469,28 @@ mod tests {
                 Instant::now() + Duration::from_secs(2),
             )
         };
-        assert_eq!(found(&mut cache, 10, "a")?, "[1,2]");
+        assert_eq!(found(10, "a")?, "[1,2]");
         cache
+            .lock().unwrap()
             .as_ref()
             .unwrap()
             .index
             .execute_batch("PRAGMA user_version=1")?;
-        assert_eq!(found(&mut cache, 10, "a")?, "[1,2]");
-        let marker = |cache: &Option<CachedIndex>| {
+        assert_eq!(found(10, "a")?, "[1,2]");
+        let marker = || {
             cache
+                .lock().unwrap()
                 .as_ref()
                 .unwrap()
                 .index
                 .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         };
-        assert_eq!(marker(&cache)?, 1);
+        assert_eq!(marker()?, 1);
         source.execute("UPDATE notes SET body='Pear' WHERE id=1", [])?;
-        assert_eq!(found(&mut cache, 11, "a")?, "[2]");
-        assert_eq!(marker(&cache)?, 0);
+        assert_eq!(found(11, "a")?, "[2]");
+        assert_eq!(marker()?, 0);
         source.execute("UPDATE notes SET body='Apple' WHERE id=1", [])?;
-        assert_eq!(found(&mut cache, 11, "b")?, "[1,2]");
+        assert_eq!(found(11, "b")?, "[1,2]");
         Ok(())
     }
 
