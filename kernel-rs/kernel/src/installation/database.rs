@@ -89,9 +89,7 @@ pub fn migrate(root: &Path) -> Result<()> {
     std::fs::write(&marker, serde_json::to_vec(&sources)?)?;
     std::fs::File::open(&marker)?.sync_all()?;
     let temporary = root.join(TEMP);
-    for file in konae_backup::sqlite_files::paths(&temporary) {
-        konae_backup::sqlite_files::remove_if_present(&file)?;
-    }
+    konae_backup::sqlite_files::remove_database(&temporary)?;
     let mut target = Connection::open(&temporary)?;
     target.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=OFF;")?;
     let transaction = target.transaction()?;

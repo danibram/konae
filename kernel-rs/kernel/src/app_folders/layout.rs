@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 pub const SETTINGS_FILE: &str = "konae.json";
+const APP_DATABASE: &str = "database.sqlite";
+const IDENTITY_DATABASE: &str = "identity.sqlite";
 pub const SECRETS_DATABASE: &str = "secrets.sqlite";
+pub(crate) const DEPLOYMENT_DATABASES: [&str; 4] = [APP_DATABASE, IDENTITY_DATABASE, crate::usage::USAGE_DATABASE, SECRETS_DATABASE];
 
 pub fn apps(root: &Path) -> PathBuf {
     root.join("apps")
@@ -31,8 +34,8 @@ paths_under!(folder {
 });
 
 paths_under!(data {
-    database: "database.sqlite",
-    identity: "identity.sqlite",
+    database: APP_DATABASE,
+    identity: IDENTITY_DATABASE,
     usage: crate::usage::USAGE_DATABASE,
     files: "files",
     secrets: SECRETS_DATABASE,
