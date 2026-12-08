@@ -1,5 +1,5 @@
 import { templateCatalog } from "./catalog";
-import { actorId, kernelNow, queryWithActor, templateFiles, templateHelpers, templatePage, templateSession, templateSignIn, templateStart, templateStatus } from "./shared";
+import { actorId, kernelNow, queryWithActor, templateFiles, templatePage, templateScript, templateSession, templateStatus } from "./shared";
 import type { TemplateSource } from "./types";
 
 const schema = `CREATE TABLE IF NOT EXISTS photos (
@@ -61,8 +61,7 @@ const html = templatePage({
   <div class="ui-section-head"><span>Images</span><span id="count"></span></div>
   <div id="photos" class="ui-tiles"></div>`);
 
-const script = `${templateHelpers}
-let mine = new Set();
+const script = templateScript(`let mine = new Set();
 
 async function load() {
   const photos = await miniapp.actions.call('photos.list');
@@ -80,11 +79,7 @@ ${templateSession}
   $('#upload-form').hidden = !signedIn;
   mine = new Set(signedIn ? (await miniapp.actions.call('photos.mine')).map(photo => photo.file_id) : []);
   await load();
-}
-
-${templateSignIn}
-
-$('#upload-form').addEventListener('submit', async (event) => {
+}`, `$('#upload-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const file = $('#file').files[0];
   const title = $('#title').value.trim();
@@ -109,10 +104,7 @@ $('#photos').addEventListener('click', async (event) => {
     mine.delete(button.dataset.remove);
     await load();
   } catch (error) { showError(error); }
-});
-
-${templateStart}
-`;
+});`);
 
 export const galleryTemplate: TemplateSource = {
   ...templateCatalog.gallery,
