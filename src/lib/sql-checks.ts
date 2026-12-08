@@ -43,6 +43,12 @@ export function validSearchIndexFields(fields: string[]): boolean {
   return readSql(fields.join("\0"), (input, length) => check_text(input, length, searchFieldsMode), (_pointer, result) => Boolean(result));
 }
 
+const searchPredicateMode = 9;
+
+export function matchesSearchPredicate(statement: string, position: number): boolean {
+  return readSql(`${position}\0${statement}`, (input, length) => check_text(input, length, searchPredicateMode), (_pointer, result) => Boolean(result));
+}
+
 export function readActionDiagnostic(report: string | null, name: string) {
   if (report === null) return null;
   const separator = report.indexOf("\n");
