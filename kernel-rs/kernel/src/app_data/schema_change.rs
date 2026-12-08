@@ -897,7 +897,7 @@ mod tests {
         for transforms in [None, Some(document.as_str())] {
             let (_root, path) = seeded();
             let connection = Connection::open(&path).unwrap();
-            connection.execute_batch(include_str!("../integrations/calls-app.sql")).unwrap();
+            crate::calls::install_outbox(&connection).unwrap();
             assert_eq!(super::super::schema_transform::fingerprint(&connection).unwrap(), super::super::schema_transform::fingerprint_schema(TASKS).unwrap());
             let continuation = serde_json::json!({"action":"tasks.finish", "definition": {
                 "kind":"mutation", "access":"anonymous", "bindings":[],

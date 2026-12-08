@@ -2703,7 +2703,7 @@ async fn a_pending_call_continuation_blocks_an_incompatible_release_until_finish
     let deployment_a = state.deployments.read().await.values().find(|item| item.id == id).unwrap().clone();
     let database = database_path(&state, id);
     let connection = Connection::open(&database).unwrap();
-    connection.execute_batch(include_str!("integrations/calls-app.sql")).unwrap();
+    crate::calls::install_outbox(&connection).unwrap();
     let continuation = json!({"action":"notes.finish", "definition":{
         "kind":"mutation", "access":"anonymous", "bindings":[],
         "statement":"UPDATE notes SET legacy='finished' WHERE id=1"

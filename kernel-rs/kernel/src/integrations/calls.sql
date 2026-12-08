@@ -1,9 +1,9 @@
 PRAGMA journal_mode = WAL;
-CREATE TABLE IF NOT EXISTS calls (
+CREATE TABLE IF NOT EXISTS {table} (
   id TEXT PRIMARY KEY,
   deployment TEXT NOT NULL,
   action TEXT NOT NULL,
-  input TEXT NOT NULL,
+{release_columns}  input TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('pending', 'delivered', 'failed')),
   attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at INTEGER NOT NULL,
@@ -24,10 +24,5 @@ CREATE TABLE IF NOT EXISTS calls (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS calls_due ON calls(state, next_attempt_at);
-CREATE INDEX IF NOT EXISTS calls_deployment ON calls(deployment, created_at);
-CREATE TABLE IF NOT EXISTS calls_dispatcher (
-  singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-  last_deployment TEXT
-);
-INSERT OR IGNORE INTO calls_dispatcher (singleton, last_deployment) VALUES (1, NULL);
+CREATE INDEX IF NOT EXISTS {table}_due ON {table}(state, next_attempt_at);
+CREATE INDEX IF NOT EXISTS {table}_deployment ON {table}(deployment, created_at);
