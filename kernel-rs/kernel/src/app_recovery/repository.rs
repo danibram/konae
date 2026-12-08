@@ -23,11 +23,6 @@ pub struct RestoredBlob {
     pub sha256: String,
 }
 
-fn app_cut_scratch(root: &Path) -> Result<TemporaryDirectory> {
-    fs::create_dir_all(root)?;
-    Ok(TemporaryDirectory::create(root, ".app-cut-")?)
-}
-
 #[derive(Default)]
 pub(crate) struct BlobChange<'a> {
     pub new_blob: Option<modules::BlobReference>,
@@ -85,7 +80,7 @@ pub(crate) async fn prepare_with_blob_change(
         file_refs.push(blob);
     }
 
-    let scratch = app_cut_scratch(root)?;
+    let scratch = TemporaryDirectory::create_with_parents(root, ".app-cut-")?;
     let captured_app = layout::folder(&scratch.0, app_id);
     copy_app_tree(&app_folder, &captured_app)?;
     snapshot_app_databases(
@@ -511,14 +506,9 @@ fn excluded_database_file(parts: &[&str]) -> bool {
     old_release_image
         || (in_data
             && parts.get(1).is_some_and(|name| {
-                name.ends_with(".sqlite")
-                    || name.ends_with(".sqlite-wal")
-                    || name.ends_with(".sqlite-shm")
-                    || name.ends_with(".sqlite-journal")
+                konae_backup::sqlite_files::sidecar_base(name).unwrap_or(name).ends_with(".sqlite")
             }))
-        || parts.last().is_some_and(|name| {
-            name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with("-journal")
-        })
+        || parts.last().is_some_and(|name| konae_backup::sqlite_files::sidecar_base(name).is_some())
 }
 
 fn snapshot_app_databases(source: &Path, target: &Path) -> Result<()> {
@@ -930,7 +920,7 @@ fn references_for_database(
     let parent = database
         .parent()
         .context("Replayed database has no parent directory.")?;
-    let scratch = app_cut_scratch(parent)?;
+    let scratch = TemporaryDirectory::create_with_parents(parent, ".app-cut-")?;
     let data = scratch.0.join("data");
     fs::create_dir_all(&data)?;
     fs::hard_link(database, data.join("database.sqlite"))
@@ -979,7 +969,7 @@ mod tests {
 
     #[test]
     fn validates_and_installs_a_synthetic_restored_cut() -> Result<()> {
-        let scratch = app_cut_scratch(&std::env::temp_dir())?;
+        let scratch = TemporaryDirectory::create_with_parents(&std::env::temp_dir(), ".app-cut-")?;
         let root = &scratch.0;
         let app_id = "synthetic_recovery";
         let app_folder = layout::folder(root, app_id);
@@ -1129,7 +1119,7 @@ mod tests {
 
     #[test]
     fn identity_snapshot_clears_login_state_and_preserves_app_authority() -> Result<()> {
-        let scratch = app_cut_scratch(&std::env::temp_dir())?;
+        let scratch = TemporaryDirectory::create_with_parents(&std::env::temp_dir(), ".app-cut-")?;
         let identity = scratch.0.join("identity.sqlite");
         let db = Connection::open(&identity)?;
         db.execute_batch(

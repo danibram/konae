@@ -20,6 +20,11 @@ pub fn private_file_options() -> fs::OpenOptions {
 pub(crate) struct TemporaryDirectory(pub(crate) PathBuf);
 
 impl TemporaryDirectory {
+    pub(crate) fn create_with_parents(root: &Path, prefix: &str) -> io::Result<Self> {
+        fs::create_dir_all(root)?;
+        Self::create(root, prefix)
+    }
+
     pub(crate) fn create(root: &Path, prefix: &str) -> io::Result<Self> {
         let path = root.join(format!("{prefix}{}", uuid::Uuid::new_v4()));
         fs::create_dir(&path)?;
