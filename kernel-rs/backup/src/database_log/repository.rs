@@ -1130,12 +1130,7 @@ impl Repository {
     async fn claim_head(&self, mut proposed: Head, etag: Option<&str>) -> Result<Lease> {
         let start = tokio::time::Instant::now();
         self.update_revision(&mut proposed)?;
-        let version = self.replace_head(&proposed, etag).await?;
-        let deadline = start + self.duration;
-        ensure!(
-            tokio::time::Instant::now() < deadline,
-            "Durable database lease expired during acquisition."
-        );
+        let (version, deadline) = self.confirm_lease_head(&proposed, etag, start, "acquisition").await?;
         Ok(Lease {
             scope: self.scope.clone(),
             version,
@@ -1150,14 +1145,7 @@ impl Repository {
         let start = tokio::time::Instant::now();
         self.update_revision(&mut proposed)?;
         lease.usable = false;
-        let version = self
-            .replace_head(&proposed, Some(&lease.version.etag))
-            .await?;
-        let deadline = start + self.duration;
-        ensure!(
-            tokio::time::Instant::now() < deadline,
-            "Durable database lease expired during publication."
-        );
+        let (version, deadline) = self.confirm_lease_head(&proposed, Some(&lease.version.etag), start, "publication").await?;
         lease.version = version;
         lease.deadline = deadline;
         lease.usable = true;
@@ -1218,24 +1206,20 @@ impl Repository {
         Ok(Some(VersionedHead { head, etag }))
     }
 
-    async fn replace_head(&self, proposed: &Head, etag: Option<&str>) -> Result<VersionedHead> {
+    async fn confirm_lease_head(
+        &self, proposed: &Head, etag: Option<&str>, start: tokio::time::Instant, phase: &str,
+    ) -> Result<(VersionedHead, tokio::time::Instant)> {
         let result = self.prepare_conditional_put("head", serde_json::to_vec(proposed)?, etag)?.send().await;
-        if let Ok(response) = &result {
-            if let Some(etag) = response.e_tag() {
-                return Ok(VersionedHead {
-                    head: proposed.clone(),
-                    etag: etag.to_owned(),
-                });
-            }
-        }
-        let observed = self.read_head().await?;
-        if let Some(observed) = observed {
-            if observed.head.revision == proposed.revision && observed.head.owner == proposed.owner
-            {
-                return Ok(observed);
-            }
-        }
-        bail!("Durable database head was not published by this writer.");
+        let version = if let Some(etag) = result.as_ref().ok().and_then(|response| response.e_tag()) {
+            VersionedHead { head: proposed.clone(), etag: etag.to_owned() }
+        } else {
+            self.read_head().await?
+                .filter(|observed| observed.head.revision == proposed.revision && observed.head.owner == proposed.owner)
+                .context("Durable database head was not published by this writer.")?
+        };
+        let deadline = start + self.duration;
+        ensure!(tokio::time::Instant::now() < deadline, "Durable database lease expired during {phase}.");
+        Ok((version, deadline))
     }
 
     fn prepare_conditional_put(
