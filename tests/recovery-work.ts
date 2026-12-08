@@ -99,7 +99,9 @@ export async function seedWork(root: string, id: string) {
   }));
   await Bun.write(path.join(metadata, "hostname.json"), JSON.stringify({ previous: ["old.lab.test"] }));
   const later = Date.now() + 86_400_000;
-  const schema = await Bun.file(path.resolve(import.meta.dir, "../kernel-rs/kernel/src/integrations/calls.sql")).text();
+  const sql = (name: string) => Bun.file(path.resolve(import.meta.dir, "../kernel-rs/kernel/src/integrations", name)).text();
+  const schema = (await sql("calls.sql")).replaceAll("{table}", "calls").replace("{release_columns}", "")
+    + await sql("calls-dispatcher.sql");
   use(path.join(root, "calls.sqlite"), "seed", db => {
     db.exec(schema);
     for (const [call, state, attempts, lease, thenState] of [
