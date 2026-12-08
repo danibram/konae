@@ -122,6 +122,16 @@ pub enum Admission {
     Run(Invocation),
 }
 
+pub(super) fn required_receipt_key<K: AsRef<str>>(key: Option<K>) -> Result<K> {
+    let key = key.filter(|key| !key.as_ref().is_empty())
+        .ok_or_else(|| Failure::new("idempotency_key_required", 400, "Idempotency-Key is required for this function."))?;
+    let bytes = key.as_ref().as_bytes();
+    if bytes.len() > 128 || !bytes.iter().all(|byte| (0x21..=0x7e).contains(byte)) {
+        return Err(Failure::new("invalid_input", 400, "Idempotency-Key must contain 1 to 128 visible ASCII bytes."));
+    }
+    Ok(key)
+}
+
 enum ReceiptSchema {
     ReadOnly,
     Create,
@@ -231,24 +241,7 @@ fn admit_inner(
         return Err(Failure::storage());
     }
     let key = if config.method == "POST" && has_data {
-        let key = config
-            .idempotency_key
-            .filter(|key| !key.is_empty())
-            .ok_or_else(|| {
-                Failure::new(
-                    "idempotency_key_required",
-                    400,
-                    "Idempotency-Key is required for this function.",
-                )
-            })?;
-        if key.len() > 128 || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
-            return Err(Failure::new(
-                "invalid_input",
-                400,
-                "Idempotency-Key must contain 1 to 128 visible ASCII bytes.",
-            ));
-        }
-        Some(key)
+        Some(required_receipt_key(config.idempotency_key)?)
     } else {
         None
     };
