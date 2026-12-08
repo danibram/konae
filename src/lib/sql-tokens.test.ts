@@ -19,6 +19,11 @@ test("the browser SQL checker was generated from the current Rust source", () =>
     "kernel-rs/kernel/src/actions/sql.rs",
     "kernel-rs/kernel/src/actions/sql_policy.rs",
     "kernel-rs/kernel/src/schedule/grammar.rs",
+    "kernel-rs/kernel/src/app_data/search/definitions.rs",
+    "kernel-rs/kernel/src/app_data/search/table.sql",
+    "kernel-rs/kernel/src/app_data/search/trigger.sql",
+    "kernel-rs/kernel/src/app_data/search/insert.sql",
+    "kernel-rs/kernel/src/app_data/search/delete.sql",
     "scripts/sql-checks-browser.rs",
     "scripts/render-sql-checks.sh",
   ];
