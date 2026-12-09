@@ -3,7 +3,7 @@ use std::{fs, path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, ensure};
 use konae_backup::{
     CopyKey, SqliteSnapshot,
-    database_log::{Database, Recovery, Repository},
+    database_log::{Database, HeadClaim, Recovery, Repository},
 };
 
 use super::AppRecovery;
@@ -181,7 +181,7 @@ pub(crate) fn prepare_conversion_seed(root: &Path) -> Result<()> {
 pub(crate) async fn finish_conversion(root: &Path, stores: &AppRecovery, config: &StorageConfig, app: &str) -> Result<()> {
     let mut installation = config.clone();
     installation.bootstrap = !installation.repository(INSTALLATION_ID)?.has_head().await?;
-    start_configured_installation(root, stores, &installation, false).await?;
+    start_configured_installation(root, stores, &installation, HeadClaim::WhenFree).await?;
     let db = crate::installation::database::open(root)?;
     let observed: String = db.query_row("SELECT binding FROM installation_storage_conversion WHERE id=1", [], |row| row.get(0))?;
     db.verify_read()?;
@@ -216,28 +216,24 @@ fn write_marker(root: &Path, name: &str, value: &serde_json::Value) -> Result<()
     Ok(())
 }
 
-pub async fn start_installation(root: &Path, stores: &AppRecovery) -> Result<()> {
-    open_installation(root, stores, false).await
+pub async fn start_installation(root: &Path, stores: &AppRecovery, claim: HeadClaim) -> Result<()> {
+    open_installation(root, stores, claim).await
 }
 
-pub async fn start_installation_at_startup(root: &Path, stores: &AppRecovery) -> Result<()> {
-    open_installation(root, stores, true).await
-}
-
-async fn open_installation(root: &Path, stores: &AppRecovery, at_startup: bool) -> Result<()> {
+async fn open_installation(root: &Path, stores: &AppRecovery, claim: HeadClaim) -> Result<()> {
     let config = StorageConfig::from_env()?;
     validate_admission(root, config.as_ref())?;
     let Some(config) = config else {
         return Ok(());
     };
-    start_configured_installation(root, stores, &config, at_startup).await
+    start_configured_installation(root, stores, &config, claim).await
 }
 
 async fn start_configured_installation(
     root: &Path,
     stores: &AppRecovery,
     config: &StorageConfig,
-    at_startup: bool,
+    claim: HeadClaim,
 ) -> Result<()> {
     fs::create_dir_all(root)?;
     let repository = config.repository(INSTALLATION_ID)?;
@@ -249,10 +245,8 @@ async fn start_configured_installation(
     let mut recovery = if config.bootstrap {
         seed_with_pending_enrollment(root, config, &repository, &staging, &destination, &restored)
             .await?
-    } else if at_startup {
-        repository.begin_recovery_at_startup(&restored).await?
     } else {
-        repository.begin_recovery(&restored).await?
+        repository.begin_recovery(&restored, claim).await?
     };
     recovery.verify_lease().await?;
     enroll(root, &config)?;
@@ -523,7 +517,7 @@ mod tests {
         let path = original.join("konae.sqlite");
         rusqlite::Connection::open(&path)?.execute_batch("CREATE TABLE fixture(value TEXT);")?;
         let stores = AppRecovery::default();
-        start_configured_installation(&original, &stores, &config, false).await?;
+        start_configured_installation(&original, &stores, &config, HeadClaim::WhenFree).await?;
         {
             let connection = super::super::open_read_write(&path)?;
             connection.execute("INSERT INTO fixture VALUES ('confirmed')", [])?;
@@ -592,7 +586,7 @@ mod tests {
         config.bootstrap = false;
         let second = root.join("second");
         assert!(
-            start_configured_installation(&second, &AppRecovery::default(), &config, false)
+            start_configured_installation(&second, &AppRecovery::default(), &config, HeadClaim::WhenFree)
                 .await
                 .is_err()
         );
@@ -604,7 +598,7 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(16)).await;
         let recovered = AppRecovery::default();
         let empty = root.join("empty");
-        start_configured_installation(&empty, &recovered, &config, false).await?;
+        start_configured_installation(&empty, &recovered, &config, HeadClaim::WhenFree).await?;
         let connection = super::super::open_read_only(&empty.join("konae.sqlite"))?;
         let rows: i64 =
             connection.query_row("SELECT count(*) FROM fixture", [], |row| row.get(0))?;

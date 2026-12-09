@@ -317,6 +317,15 @@ impl Recovery {
     }
 }
 
+/// How a process claims an existing durable head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadClaim {
+    /// Take the head now, even when the previous lease is still valid.
+    Startup,
+    /// Refuse while the previous lease has not expired.
+    WhenFree,
+}
+
 #[derive(Clone)]
 pub struct Repository {
     client: Client,
@@ -752,7 +761,8 @@ impl Repository {
             .context("Durable database head is missing.")?;
         let mut proposed = version.head;
         let previous_until = proposed.until_ms;
-        let still_valid = previous_until > now_ms()?;
+        let now = now_ms()?;
+        let still_valid = previous_until > now;
         proposed.owner = id();
         proposed.epoch = proposed
             .epoch
@@ -760,10 +770,10 @@ impl Repository {
             .context("Durable database epoch exhausted.")?;
         let lease = self.claim_head(proposed, Some(&version.etag)).await?;
         if still_valid {
+            let left = (previous_until - now) as f64 / 1000.0;
             eprintln!(
-                "Took over {} from a lease that was still valid until {}. If another Kernel is running against this bucket, stop it.",
-                self.store_label(),
-                format_unix_ms(previous_until)
+                "Took over {} from a lease still valid for {left:.1} s (until {previous_until} ms). If another Kernel is running against this bucket, stop it.",
+                self.store_label()
             );
         }
         Ok(lease)
@@ -914,13 +924,11 @@ impl Repository {
             .await
     }
 
-    pub async fn begin_recovery(&self, destination: &Path) -> Result<Recovery> {
-        let lease = self.claim().await?;
-        self.recover_lease(lease, destination).await
-    }
-
-    pub async fn begin_recovery_at_startup(&self, destination: &Path) -> Result<Recovery> {
-        let lease = self.claim_at_startup().await?;
+    pub async fn begin_recovery(&self, destination: &Path, claim: HeadClaim) -> Result<Recovery> {
+        let lease = match claim {
+            HeadClaim::Startup => self.claim_at_startup().await?,
+            HeadClaim::WhenFree => self.claim().await?,
+        };
         self.recover_lease(lease, destination).await
     }
 
@@ -1435,31 +1443,6 @@ fn validate_image(path: &Path) -> Result<()> {
         "SQLite integrity check refused the durable image."
     );
     Ok(())
-}
-
-fn format_unix_ms(ms: u64) -> String {
-    let secs = ms / 1000;
-    let millis = ms % 1000;
-    let days = (secs / 86_400) as i64;
-    let tod = secs % 86_400;
-    let z = days + 719_468;
-    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let mut year = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    if month <= 2 {
-        year += 1;
-    }
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
-        tod / 3600,
-        (tod % 3600) / 60,
-        tod % 60
-    )
 }
 
 fn id() -> String {
