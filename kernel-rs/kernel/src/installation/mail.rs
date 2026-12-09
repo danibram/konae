@@ -1224,19 +1224,12 @@ pub fn install(connection: &Connection) -> rusqlite::Result<()> {
 
 fn notice_outcome(value: &str) -> NoticeOutcome {
     if value == "queued" { return NoticeOutcome::Queued; }
-    let kind = match value {
-        "installation-limit" => "installation-limit",
-        "creator-limit" => "creator-limit",
-        "app-limit" => "app-limit",
-        "recipient-limit" => "recipient-limit",
-        "owner-has-no-email" => "owner-has-no-email",
-        "no-account" => "no-account",
-        "unverified-email" => "unverified-email",
-        "not-a-verified-account" => "not-a-verified-account",
-        "recipient-cap" => "recipient-cap",
-        _ => "storage-error",
-    };
-    NoticeOutcome::Refused(kind)
+    const KINDS: &[&str] = &[
+        "installation-limit", "creator-limit", "app-limit", "recipient-limit",
+        "owner-has-no-email", "no-account", "unverified-email", "not-a-verified-account",
+        "recipient-cap",
+    ];
+    NoticeOutcome::Refused(KINDS.iter().copied().find(|kind| *kind == value).unwrap_or("storage-error"))
 }
 
 pub struct JobOutbox<'a> {
