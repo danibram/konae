@@ -24,11 +24,11 @@ pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>,
 }
 
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState, extra: Router<AppState>) -> std::io::Result<()> {
-    let exporter = state.otlp.clone();
+    let shutdown = state.clone();
     axum::serve(listener, ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(stack(state, extra)))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
-    if let Some(exporter) = exporter { exporter.shutdown().await; }
+    shutdown.shutdown_exporters().await;
     Ok(())
 }
 
