@@ -194,14 +194,11 @@ fn validate_release_inner(
         crate::file_intake::validate_consumers(&declaration, &program)?;
         crate::file_intake::validate_function_consumers(&declaration, functions.as_ref(), ftps_declaration.as_ref())?;
     }
-    if input.visibility != "public" && !crate::modules::is_on(&candidate_modules, "auth") {
-        return Err(anyhow::Error::new(crate::modules::check_private_auth(false).unwrap_err()));
+    if input.visibility != "public" {
+        crate::modules::check_private_auth(crate::modules::is_on(&candidate_modules, "auth")).map_err(anyhow::Error::new)?;
     }
     crate::modules::check_requirements(&candidate_modules).map_err(anyhow::Error::new)?;
-    if uses_auth && !crate::modules::is_on(&candidate_modules, "auth") {
-        return Err(anyhow::Error::new(crate::modules::require_on(&candidate_modules, "auth").unwrap_err()));
-    }
-    if uses_actions { crate::modules::require_on(&candidate_modules, "actions").map_err(anyhow::Error::new)?; }
+    if uses_auth { crate::modules::require_on(&candidate_modules, "auth").map_err(anyhow::Error::new)?; }
     if let Some(manifest) = &functions {
         crate::functions::validate_function_sources(manifest, &input.project.files).map_err(anyhow::Error::new)?;
         let files = input.project.files.keys().cloned().collect();
