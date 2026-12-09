@@ -149,7 +149,7 @@ An enrolled directory requires its original bucket settings. `KONAE_S3_*` and `K
 2. Start the server. If it reports an existing writer, confirm the original server has stopped. Retry after its lease expires.
 3. If any app is waiting for its published build, follow [Rebuild a recovered publication](#rebuild-a-recovered-publication). Before routing traffic, sign in to each app and check a known row and a private file. On Konae, also inspect projects, saved drafts and conversations.
 
-[ADR-0021](./adr/0021-s3-holds-the-confirmed-sqlite-history.md#verification-and-limits) records the empty-directory recovery checks on both binaries and their limits.
+[ADR-0018](./adr/0018-s3-holds-the-confirmed-sqlite-history.md) records the empty-directory recovery checks on both binaries and their limits.
 
 #### Convert legacy app recovery
 
@@ -188,7 +188,7 @@ The Kernel acknowledges protected app writes after S3 confirms them. When severa
 
 The Kernel splits the write-ahead log at transaction boundaries to fit the 64 MiB segment limit. After a lost response, check the app before retrying. Any commit already recorded in S3 can reappear after recovery. For a retriable mutation, design its SQL around a unique operation ID supplied by the caller.
 
-Recovery retires queued deliveries whose outcome is unknown. Check the recipient service before replacing an uncertain delivery. [Recovery verification and limits](./adr/0021-s3-holds-the-confirmed-sqlite-history.md#verification-and-limits)
+Recovery retires queued deliveries whose outcome is unknown. Check the recipient service before replacing an uncertain delivery. [Recovery verification and limits](./adr/0018-s3-holds-the-confirmed-sqlite-history.md)
 
 
 ### Scheduled copies

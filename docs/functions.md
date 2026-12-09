@@ -470,7 +470,7 @@ Other limits remain independent.
 | All bundles | 8,388,608 bytes |
 | `server/manifest.json` | 262,144 UTF-8 bytes, including hashes |
 
-JSON parsing can allocate the full request and exceed the worker limits. New receipts do not retain response bodies. Uploaded files use their own limits. See [ADR-0019](./adr/0019-functions-stream-request-bodies-with-bounded-ipc.md) and [Limits](./limits.md).
+JSON parsing can allocate the full request and exceed the worker limits. New receipts do not retain response bodies. Uploaded files use their own limits. See [ADR-0017](./adr/0017-typescript-functions-and-wasm-runner.md#bounded-streaming-ipc-and-worker-limits) and [Limits](./limits.md).
 
 Function response bodies must be valid UTF-8. Use text or JSON for responses and the Files module to serve binary files. The runner refuses bytes that cannot be decoded as UTF-8.
 
@@ -488,7 +488,7 @@ Read [Take the app elsewhere](./guides/take-the-app-elsewhere.md) for the full e
 
 The app author chooses exact npm dependency versions. The builder bundles installed packages into ESM. The runtime does not resolve npm packages at request time. Packages that require Node builtins, native addons, host modules, network access, or unsupported Web APIs will not work just because npm can install them. Hono is an optional framework dependency, not a runtime requirement.
 
-The Kernel returns a refusal if Functions are off, a dependency module is off, the runner is unavailable, the IPC pair does not match, the handler calls an undeclared action, the action is refused, the request exceeds a limit, or the execution deadline expires. If a worker fails to acknowledge cancellation, the Kernel kills and reaps it before releasing the app slot. A function app needs a matching Wasm runner, preparer and cache on the default path. The product images configure these. For deno_core, select it explicitly and follow its cgroup requirements. [Operate an installation](./operate.md#typescript-function-workers) lists both policies. Functions remain experimental. [The architecture record](./adr/0018-typescript-functions-load-on-demand-and-use-kernel-services.md) states the implementation boundary and evidence status.
+The Kernel returns a refusal if Functions are off, a dependency module is off, the runner is unavailable, the IPC pair does not match, the handler calls an undeclared action, the action is refused, the request exceeds a limit, or the execution deadline expires. If a worker fails to acknowledge cancellation, the Kernel kills and reaps it before releasing the app slot. A function app needs a matching Wasm runner, preparer and cache on the default path. The product images configure these. For deno_core, select it explicitly and follow its cgroup requirements. [Operate an installation](./operate.md#typescript-function-workers) lists both policies. Functions remain experimental. [The architecture record](./adr/0017-typescript-functions-and-wasm-runner.md) states the implementation boundary and evidence status.
 
 ## For people who change Konae
 

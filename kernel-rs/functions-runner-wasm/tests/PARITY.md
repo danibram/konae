@@ -1,6 +1,6 @@
 # Functions runner parity
 
-The [Functions CI workflow](../../../.github/workflows/functions-runner.yml) runs the same exported app with StarlingMonkey and deno_core from a single image on each Linux architecture. The `functions-parity-*` artifacts record the Kernel version, Functions IPC ABI, image ID, binary hashes and common cases that passed. The two jobs also check processor-specific startup and isolation. The deno_core export runs with development polling. See the [runtime contract](../../../docs/architecture/functions-wasm-runtime-contract.md) for the public contract and diagnostics.
+The [Functions CI workflow](../../../.github/workflows/functions-runner.yml) runs the same exported app with StarlingMonkey and deno_core from a single image on each Linux architecture. The `functions-parity-*` artifacts record the Kernel version, Functions IPC ABI, image ID, binary hashes and common cases that passed. The two jobs also check processor-specific startup and isolation. The deno_core export runs with development polling. See [Server functions](../../../docs/functions.md) and [ADR-0017](../../../docs/adr/0017-typescript-functions-and-wasm-runner.md) for the public contract and diagnostics.
 
 ## Historical cases
 
