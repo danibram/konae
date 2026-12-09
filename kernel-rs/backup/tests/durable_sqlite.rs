@@ -1056,6 +1056,65 @@ async fn a_replaced_head_fails_the_next_read_inside_the_margin() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_startup_claim_takes_a_live_lease_and_keeps_confirmed_rows() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let mut holder = Writer::create(
+        repository(&id)?,
+        &seed_path,
+        &root.0.join("holder.sqlite"),
+    )
+    .await?;
+    holder
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (1)", [])?;
+            Ok(())
+        })
+        .await?;
+
+    let mut startup =
+        Writer::recover_at_startup(repository(&id)?, &root.0.join("startup.sqlite")).await?;
+    let write = holder
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (2)", [])?;
+            Ok(())
+        })
+        .await;
+    let failure = write.unwrap_err();
+    assert!(
+        failure.to_string().contains("not published by this writer"),
+        "{failure:#}"
+    );
+    assert!(holder.renew().await.is_err());
+    assert!(holder.verify_reader().await.is_err());
+    startup
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (3)", [])?;
+            Ok(())
+        })
+        .await?;
+    drop(holder);
+    drop(startup);
+    std::thread::sleep(LEASE + Duration::from_secs(1));
+
+    let mut recovered =
+        Writer::recover(repository(&id)?, &root.0.join("recovered.sqlite")).await?;
+    let seen: Vec<i64> = recovered
+        .read_confirmed(|connection| {
+            let mut query = connection.prepare("SELECT id FROM writes ORDER BY id")?;
+            Ok(query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    assert_eq!(seen, vec![1, 3]);
+    Ok(())
+}
+
 fn write_app_marker(root: &Path, app_id: &str, marker: &str) -> Result<()> {
     let file = root.join(format!("apps/{app_id}/app/index.html"));
     std::fs::create_dir_all(file.parent().context("App marker has no parent.")?)?;

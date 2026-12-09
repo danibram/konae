@@ -2,7 +2,7 @@ pub mod auxiliary;
 pub(crate) mod config;
 pub mod repository;
 pub mod storage;
-pub use storage::{StorageConfig, start_installation};
+pub use storage::{StorageConfig, start_installation, start_installation_at_startup};
 
 use std::{
     collections::{HashMap, HashSet},

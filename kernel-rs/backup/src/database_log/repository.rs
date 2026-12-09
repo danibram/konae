@@ -744,6 +744,37 @@ impl Repository {
         self.claim_head(proposed, Some(&version.etag)).await
     }
 
+    /// Process startup takes the head even when the previous lease has not expired.
+    pub async fn claim_at_startup(&self) -> Result<Lease> {
+        let version = self
+            .read_head()
+            .await?
+            .context("Durable database head is missing.")?;
+        let mut proposed = version.head;
+        let previous_until = proposed.until_ms;
+        let still_valid = previous_until > now_ms()?;
+        proposed.owner = id();
+        proposed.epoch = proposed
+            .epoch
+            .checked_add(1)
+            .context("Durable database epoch exhausted.")?;
+        let lease = self.claim_head(proposed, Some(&version.etag)).await?;
+        if still_valid {
+            eprintln!(
+                "Took over {} from a lease that was still valid until {}. If another Kernel is running against this bucket, stop it.",
+                self.store_label(),
+                format_unix_ms(previous_until)
+            );
+        }
+        Ok(lease)
+    }
+
+    fn store_label(&self) -> &str {
+        self.scope
+            .strip_prefix("sqlite-wal/v1/")
+            .unwrap_or(self.scope.as_str())
+    }
+
     pub async fn renew(&self, lease: &mut Lease) -> Result<()> {
         let proposed = lease.version.head.clone();
         self.advance(lease, proposed).await
@@ -885,6 +916,11 @@ impl Repository {
 
     pub async fn begin_recovery(&self, destination: &Path) -> Result<Recovery> {
         let lease = self.claim().await?;
+        self.recover_lease(lease, destination).await
+    }
+
+    pub async fn begin_recovery_at_startup(&self, destination: &Path) -> Result<Recovery> {
+        let lease = self.claim_at_startup().await?;
         self.recover_lease(lease, destination).await
     }
 
@@ -1399,6 +1435,31 @@ fn validate_image(path: &Path) -> Result<()> {
         "SQLite integrity check refused the durable image."
     );
     Ok(())
+}
+
+fn format_unix_ms(ms: u64) -> String {
+    let secs = ms / 1000;
+    let millis = ms % 1000;
+    let days = (secs / 86_400) as i64;
+    let tod = secs % 86_400;
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        tod / 3600,
+        (tod % 3600) / 60,
+        tod % 60
+    )
 }
 
 fn id() -> String {

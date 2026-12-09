@@ -153,7 +153,16 @@ pub async fn enroll_app(
     config: &StorageConfig,
     app_id: &str,
 ) -> Result<()> {
-    start_app(root, stores, config, app_id, Start::Enroll).await
+    start_app(root, stores, config, app_id, Start::Enroll, false).await
+}
+
+pub async fn enroll_app_at_startup(
+    root: &Path,
+    stores: &AppRecovery,
+    config: &StorageConfig,
+    app_id: &str,
+) -> Result<()> {
+    start_app(root, stores, config, app_id, Start::Enroll, true).await
 }
 
 pub async fn recover_app(
@@ -162,7 +171,16 @@ pub async fn recover_app(
     config: &StorageConfig,
     app_id: &str,
 ) -> Result<()> {
-    start_app(root, stores, config, app_id, Start::Recover).await
+    start_app(root, stores, config, app_id, Start::Recover, false).await
+}
+
+pub async fn recover_app_at_startup(
+    root: &Path,
+    stores: &AppRecovery,
+    config: &StorageConfig,
+    app_id: &str,
+) -> Result<()> {
+    start_app(root, stores, config, app_id, Start::Recover, true).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,6 +195,7 @@ async fn start_app(
     config: &StorageConfig,
     app_id: &str,
     start: Start,
+    at_startup: bool,
 ) -> Result<()> {
     group(stores, app_id)?;
     let result = async {
@@ -199,7 +218,7 @@ async fn start_app(
             begin_enrollment(root, app_id)?;
         }
         for kind in KINDS {
-            start_one(root, stores, config, app_id, kind, start).await?;
+            start_one(root, stores, config, app_id, kind, start, at_startup).await?;
         }
         if !crate::import::has_pending(root, app_id)? {
             super::repository::verify_file_owners_against_identity(root, app_id)?;
@@ -221,6 +240,7 @@ async fn start_one(
     app_id: &str,
     kind: Kind,
     start: Start,
+    at_startup: bool,
 ) -> Result<()> {
     let id = identity(app_id, kind)?;
     let destination = path(root, app_id, kind)?;
@@ -253,7 +273,11 @@ async fn start_one(
     let _cleanup = Staging(staging.clone());
     let restored = staging.join("restored.sqlite");
     let mut recovery = if exists {
-        repository.begin_recovery(&restored).await?
+        if at_startup {
+            repository.begin_recovery_at_startup(&restored).await?
+        } else {
+            repository.begin_recovery(&restored).await?
+        }
     } else {
         if !destination.is_file() {
             ensure!(
