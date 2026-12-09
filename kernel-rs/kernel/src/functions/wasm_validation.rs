@@ -271,7 +271,7 @@ fn host_interface_matches(types: TypesRef<'_>) -> bool {
             types,
             exports.get("op-worker-body-read"),
             &[],
-            Some("bytes"),
+            Some("bytes-done"),
         )
         && function_matches(
             types,
@@ -813,6 +813,10 @@ mod tests {
         let mut host = InstanceType::new();
         host.ty().defined_type().list(EncodedPrimitive::U8);
         host.ty().defined_type().option(EncodedPrimitive::String);
+        host.ty().defined_type().tuple([
+            EncodedValType::Type(0),
+            EncodedValType::Primitive(EncodedPrimitive::Bool),
+        ]);
         host.ty()
             .function()
             .params([(
@@ -824,17 +828,17 @@ mod tests {
                 },
             )])
             .result(Some(EncodedPrimitive::String.into()));
-        host.export("op-worker-call", ComponentTypeRef::Func(2));
+        host.export("op-worker-call", ComponentTypeRef::Func(3));
         host.ty()
             .function()
             .params(std::iter::empty::<(&str, EncodedValType)>())
-            .result(Some(EncodedValType::Type(0)));
-        host.export("op-worker-body-read", ComponentTypeRef::Func(3));
+            .result(Some(EncodedValType::Type(2)));
+        host.export("op-worker-body-read", ComponentTypeRef::Func(4));
         host.ty()
             .function()
             .params([("bytes", EncodedValType::Type(0))])
             .result(Some(EncodedPrimitive::Bool.into()));
-        host.export("op-worker-response-chunk", ComponentTypeRef::Func(4));
+        host.export("op-worker-response-chunk", ComponentTypeRef::Func(5));
         host.ty()
             .function()
             .params([
@@ -842,17 +846,17 @@ mod tests {
                 ("detail", EncodedValType::Type(1)),
             ])
             .result(None);
-        host.export("op-worker-failure", ComponentTypeRef::Func(5));
+        host.export("op-worker-failure", ComponentTypeRef::Func(6));
         host.ty()
             .function()
             .params(std::iter::empty::<(&str, EncodedValType)>())
             .result(Some(EncodedPrimitive::F64.into()));
-        host.export("now-ms", ComponentTypeRef::Func(6));
+        host.export("now-ms", ComponentTypeRef::Func(7));
         host.ty()
             .function()
             .params(std::iter::empty::<(&str, EncodedValType)>())
             .result(Some(EncodedPrimitive::U64.into()));
-        host.export("random-seed", ComponentTypeRef::Func(7));
+        host.export("random-seed", ComponentTypeRef::Func(8));
         host
     }
 

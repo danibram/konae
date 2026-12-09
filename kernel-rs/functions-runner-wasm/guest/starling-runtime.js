@@ -142,9 +142,9 @@ Math.random = () => {
 let bufferedResponse;
 let requestFromHost;
 const runtime = dispatch(opWorkerCall, () => {
-  const bytes = opWorkerBodyRead();
+  const [bytes, done] = opWorkerBodyRead();
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  return { bytes: view, done: view.length === 0 };
+  return { bytes: view, done };
 }, bytes => opWorkerResponseChunk(bytes), opWorkerFailure, {
   call: opWorkerOperation,
   read(handle) {

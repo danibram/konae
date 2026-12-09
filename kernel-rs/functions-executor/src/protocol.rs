@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
-pub const ABI: &str = "konae-functions-ipc/6";
+pub const ABI: &str = "konae-functions-ipc/7";
 pub const STRICT_WORKER_BOOTSTRAP: [u8; 4] = *b"KFS1";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
@@ -328,7 +328,7 @@ pub fn read_parent<R: Read>(reader: &mut R) -> io::Result<ParentMessage> {
     }
     let (header, bytes) = decode_binary(frame)?;
     match (header.kind, header.handle, header.done) {
-        (BinaryKind::BodyChunk, None, Some(done)) if !done || bytes.is_empty() => {
+        (BinaryKind::BodyChunk, None, Some(done)) => {
             Ok(ParentMessage::BodyChunk {
                 capability: header.capability,
                 sequence: header.sequence,
@@ -583,6 +583,45 @@ mod tests {
         assert_ne!(broken, header);
         malformed[9..header_end].copy_from_slice(broken.as_bytes());
         assert!(read_parent(&mut Cursor::new(malformed)).is_err());
+    }
+
+    #[test]
+    fn body_chunk_may_finish_with_bytes_and_still_refuses_an_oversized_frame() {
+        let capability = Capability {
+            generation: "worker-1".into(),
+            request: 1,
+            token: "token".into(),
+        };
+        let message = ParentMessage::BodyChunk {
+            capability: capability.clone(),
+            sequence: 4,
+            body_len: 3,
+            bytes: vec![1, 2, 3],
+            done: true,
+        };
+        let decoded = read_parent(&mut Cursor::new(encode_parent(&message).unwrap())).unwrap();
+        let ParentMessage::BodyChunk {
+            sequence,
+            bytes,
+            done,
+            ..
+        } = decoded
+        else {
+            panic!("unexpected message");
+        };
+        assert_eq!(sequence, 4);
+        assert_eq!(bytes, [1, 2, 3]);
+        assert!(done);
+        assert!(
+            encode_parent(&ParentMessage::BodyChunk {
+                capability,
+                sequence: 5,
+                body_len: BODY_CHUNK_BYTES + 1,
+                bytes: vec![0; BODY_CHUNK_BYTES + 1],
+                done: true,
+            })
+            .is_err()
+        );
     }
 
     #[test]
