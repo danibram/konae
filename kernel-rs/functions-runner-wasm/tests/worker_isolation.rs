@@ -1367,6 +1367,17 @@ fn both_runners_follow_the_portable_web_contract() {
             "appSignal": "fixture"
         })
     );
+    let mut headers = worker(&bundles, timeout);
+    let headers_output = invoke(&mut headers, input("/headers-methods", "alice"), timeout)
+        .unwrap_or_else(|error| panic!("{error}; {}", headers.diagnostics()));
+    assert_eq!(
+        serde_json::from_str::<Value>(&headers_output.body).unwrap(),
+        json!({
+            "get": true, "patch": true, "post": true, "getBody": true, "header": true,
+            "emptyName": true, "spaceName": true, "nonAscii": true, "cr": true, "lf": true,
+            "nul": true, "signal": true, "cloneAborted": true, "contentType": true, "copied": true
+        })
+    );
     for (path, code) in [
         ("/fetch", "unsupported_runtime_api"),
         ("/timeout", "unsupported_runtime_api"),

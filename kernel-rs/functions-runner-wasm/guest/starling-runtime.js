@@ -127,6 +127,7 @@ function seedRandom(seed) {
 }
 Math.random = () => {
   if (!running) refuseInitializationEffect('Math.random');
+  if (!randomState) seedRandom(randomSeed());
   randomState ^= randomState << 13;
   randomState ^= randomState >>> 17;
   randomState ^= randomState << 5;
@@ -158,7 +159,7 @@ export function hostRuntime(app, readBufferedResponse) {
     async handle(input, limit) {
       running = true;
       requestGeneration++;
-      seedRandom(randomSeed());
+      randomState = 0;
       if (typeof app.handle !== 'function') {
         opWorkerFailure('function_handle_missing');
         throw new Error('The bundle must export handle');
