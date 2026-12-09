@@ -515,4 +515,83 @@ fn both_runners_follow_the_portable_web_contract() {
             "{path}: {error:#}"
         );
     }
+
+    use std::sync::Mutex;
+
+    struct Chunks(Mutex<Vec<Vec<u8>>>);
+    impl RequestBody for Chunks {
+        fn read_chunk(&self, maximum: usize) -> Result<RequestBodyChunk, String> {
+            let mut pending = self.0.lock().unwrap();
+            if pending.is_empty() {
+                return Ok(RequestBodyChunk::new(Vec::new(), true));
+            }
+            let mut next = pending.remove(0);
+            if maximum > 0 && next.len() > maximum {
+                let rest = next.split_off(maximum);
+                pending.insert(0, rest);
+            }
+            Ok(RequestBodyChunk::new(next, false))
+        }
+
+        fn complete(&self) -> bool {
+            self.0.lock().unwrap().is_empty()
+        }
+    }
+
+    let mut bodies = worker(&bundles, timeout);
+    let cases = [
+        (
+            "/body?mode=json",
+            vec![br#"{"a":1}"#.to_vec()],
+            json!({"json": true, "bodyUsed": true, "after": false, "locked": true}),
+        ),
+        (
+            "/body?mode=twice",
+            vec![br#"{"a":1}"#.to_vec()],
+            json!({"twice": true}),
+        ),
+        (
+            "/body?mode=cloneUsed",
+            vec![br#"{"a":1}"#.to_vec()],
+            json!({"cloneUsed": true}),
+        ),
+        (
+            "/body?mode=text",
+            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
+            json!({"text": true}),
+        ),
+        (
+            "/body?mode=stream",
+            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
+            json!({"stream": true}),
+        ),
+        (
+            "/body?mode=from",
+            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
+            json!({"from": true}),
+        ),
+        (
+            "/body?mode=clone",
+            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
+            json!({"clone": true}),
+        ),
+    ];
+    for (path, parts, expected) in cases {
+        let mut request = input(path, "alice");
+        request.method = "POST".into();
+        let output = bodies
+            .invoke_with_body(
+                "orders",
+                request,
+                Arc::new(Chunks(Mutex::new(parts))),
+                &Budget::new(timeout),
+                &mut |_, _| Err("forbidden".into()),
+            )
+            .unwrap_or_else(|error| panic!("{path}: {error}; {}", bodies.diagnostics()));
+        assert_eq!(
+            serde_json::from_str::<Value>(&output.body).unwrap(),
+            expected,
+            "{path}"
+        );
+    }
 }
