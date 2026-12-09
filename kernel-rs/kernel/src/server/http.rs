@@ -212,19 +212,16 @@ pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 pub fn same_origin(headers: &HeaderMap) -> bool {
-    let host = header_text(headers, header::HOST);
-    if let Some(site) = header_text(headers, "sec-fetch-site") {
-        if site == "cross-site" {
-            return false;
-        }
+    if header_text(headers, "sec-fetch-site") == Some("cross-site") {
+        return false;
     }
     match (
         header_text(headers, header::ORIGIN),
-        host,
+        header_text(headers, header::HOST),
     ) {
         (Some(origin), Some(host)) => url::Url::parse(origin).ok().is_some_and(|origin| {
-            let expected = url::Url::parse(&format!("{}://{host}", origin.scheme())).ok();
-            expected.is_some_and(|expected| origin.origin() == expected.origin())
+            url::Url::parse(&format!("{}://{host}", origin.scheme()))
+                .is_ok_and(|expected| origin.origin() == expected.origin())
         }),
         (Some(_), None) => false,
         (None, _) => true,

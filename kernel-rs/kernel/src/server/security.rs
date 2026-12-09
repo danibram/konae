@@ -55,12 +55,11 @@ pub fn platform_page_policy(script_hashes: &[String]) -> String {
 }
 
 fn same_origin_sources(additional: &[String]) -> String {
-    let mut sources = String::from("'self'");
-    for source in additional {
+    additional.iter().fold(String::from("'self'"), |mut sources, source| {
         sources.push(' ');
         sources.push_str(source);
-    }
-    sources
+        sources
+    })
 }
 
 pub const PLATFORM_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
