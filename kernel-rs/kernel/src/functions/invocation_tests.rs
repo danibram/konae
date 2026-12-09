@@ -342,7 +342,7 @@ fn get_rejects_mutation_and_uses_read_only_connection() {
             .connection
             .as_ref()
             .unwrap()
-            .db
+            .db()
             .is_readonly("main")
             .unwrap()
     );
@@ -442,7 +442,7 @@ fn deadline_before_commit_rolls_back_and_after_commit_is_unknown() {
         .connection
         .as_ref()
         .unwrap()
-        .db
+        .db()
         .wal_hook(Some(|_, _| {
             thread::sleep(Duration::from_millis(80));
             Ok(())
@@ -622,10 +622,10 @@ fn trusted_receipt_flag_does_not_authorize_trigger_or_view_access() {
     let raw = Connection::open(&fixture.path).unwrap();
     raw.execute_batch("CREATE VIEW receipt_view AS SELECT response_json FROM __konae_function_receipts;
         CREATE TRIGGER receipt_trigger AFTER INSERT ON __konae_function_receipts BEGIN INSERT INTO leaked(secret) SELECT response_json FROM __konae_function_receipts; END;").unwrap();
-    let conn = RequestConnection::open(&fixture.path, false, false, &budget()).unwrap();
+    let conn = RequestConnection::open(&fixture.path, false, false, false, &budget()).unwrap();
     let view: Result<String> = conn.internal(|| {
         conn.sql(|| {
-            conn.db
+            conn.db()
                 .query_row("SELECT response_json FROM receipt_view LIMIT 1", [], |r| {
                     r.get(0)
                 })
@@ -634,7 +634,7 @@ fn trusted_receipt_flag_does_not_authorize_trigger_or_view_access() {
     assert!(view.is_err());
     let insertion = conn.internal(|| {
         conn.sql(|| {
-            conn.db.execute(
+            conn.db().execute(
                 "INSERT INTO __konae_function_receipts VALUES('null','fn','injected','f','{}')",
                 [],
             )
@@ -644,7 +644,7 @@ fn trusted_receipt_flag_does_not_authorize_trigger_or_view_access() {
     raw.execute_batch("DROP TRIGGER receipt_trigger; CREATE TRIGGER receipt_trigger AFTER INSERT ON __konae_function_receipts BEGIN INSERT INTO leaked(secret) VALUES(NEW.response_json); END;").unwrap();
     let direct = conn.internal(|| {
         conn.sql(|| {
-            conn.db.execute(
+            conn.db().execute(
                 "INSERT INTO __konae_function_receipts VALUES('null','fn','new-row','f','{}')",
                 [],
             )
@@ -789,4 +789,54 @@ fn the_same_key_in_another_app_has_an_independent_receipt() {
     assert_eq!(second.state(), (7, 1, 0));
     assert_eq!(first.receipts(), 1);
     assert_eq!(second.receipts(), 1);
+}
+
+#[test]
+fn connection_counter_detection_matches_sqlite_counter_functions_only() {
+    assert!(statement_uses_connection_counters(
+        "SELECT changes() AS c, total_changes() AS t LIMIT 1"
+    ));
+    assert!(statement_uses_connection_counters(
+        "SELECT LAST_INSERT_ROWID() AS id LIMIT 1"
+    ));
+    assert!(!statement_uses_connection_counters(
+        "SELECT id, exchanges, my_changes FROM records LIMIT 20"
+    ));
+    assert!(!statement_uses_connection_counters(
+        "INSERT INTO records (id, value) VALUES (?1, ?2)"
+    ));
+}
+
+#[test]
+fn pooled_function_connections_preserve_zero_sqlite_counters_across_posts() {
+    let fixture = Fixture::new();
+    let mut first = fixture.run("counter-write-1");
+    change(&mut first);
+    first.finish(output(201)).unwrap();
+
+    let mut config = fixture.config("POST", "counter-read-2");
+    let program: ActionProgram = serde_json::from_value(json!({
+        "version": 1,
+        "actions": {
+            "orders.counters": {
+                "kind": "query",
+                "access": "authenticated",
+                "statement": "SELECT changes() AS changes, total_changes() AS total LIMIT 1",
+                "bindings": []
+            }
+        }
+    }))
+    .unwrap();
+    config.program = Arc::new(program);
+    config.function.actions = vec!["orders.counters".into()];
+
+    let mut second = match admit(config, budget()).unwrap() {
+        Admission::Run(invocation) => invocation,
+        Admission::Replay(_) => panic!("fresh key should run"),
+    };
+    let answer = second.action("orders.counters", &json!({})).unwrap();
+    assert_eq!(answer[0]["changes"], 0);
+    assert_eq!(answer[0]["total"], 0);
+    second.finish(output(200)).unwrap();
+    crate::app_db::forget(&fixture.path);
 }
