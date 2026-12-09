@@ -226,7 +226,7 @@ def invoke(proc, case, request_n, probe):
             if body is not None and offset < len(body):
                 chunk = body[offset : offset + message["maximum"]]
                 offset += len(chunk)
-                done = False
+                done = offset == len(body)
             else:
                 chunk = b""
                 done = True

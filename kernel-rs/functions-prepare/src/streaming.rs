@@ -12,6 +12,7 @@ use wirm::{
 };
 
 const CHUNK_BYTES: i32 = 64 * 1024;
+const BODY_RETURN_BYTES: i32 = 12;
 const STACK: GlobalID = GlobalID(0);
 
 pub fn forward_random(core: &[u8]) -> Result<Vec<u8>> {
@@ -147,7 +148,7 @@ pub fn bound_streaming_allocations(core: &[u8]) -> Result<Vec<u8>> {
         Operator::I32Const { value: 0 },
         Operator::I32Const { value: 0 },
         Operator::I32Const { value: 4 },
-        Operator::I32Const { value: 8 },
+        Operator::I32Const { value: BODY_RETURN_BYTES },
         Operator::Call {
             function_index: *realloc,
         },
@@ -157,7 +158,13 @@ pub fn bound_streaming_allocations(core: &[u8]) -> Result<Vec<u8>> {
         .position(|window| window == allocation)
         .context("StarlingMonkey body record allocation changed")?;
     let mut reuse_record = FunctionBuilder::new(&[], &[]);
-    push_reusable_pointer(&mut reuse_record, pointer_length_record, realloc, 4, 8);
+    push_reusable_pointer(
+        &mut reuse_record,
+        pointer_length_record,
+        realloc,
+        4,
+        BODY_RETURN_BYTES,
+    );
     let after = [
         Operator::I32Const { value: 0 },
         Operator::GlobalSet {
