@@ -26,6 +26,25 @@ function byteStream(bytes) {
   });
 }
 
+function hostChunk(chunk) {
+  if (chunk == null) return { bytes: null, done: true };
+  const raw = chunk.bytes;
+  let bytes = null;
+  if (raw instanceof Uint8Array) bytes = raw;
+  else if (raw != null) bytes = new Uint8Array(raw);
+  return { bytes, done: Boolean(chunk.done) };
+}
+
+function hostStream(source) {
+  return new ReadableStream({
+    async pull(controller) {
+      const { bytes, done } = hostChunk(await source.read());
+      if (bytes && bytes.length) controller.enqueue(bytes);
+      if (done || !bytes || !bytes.length) controller.close();
+    },
+  }, { highWaterMark: 0 });
+}
+
 const TOKEN = new Uint8Array(128);
 for (const c of "!#$%&'*+.^_`|~0123456789abcdefghijklmnopqrstuvwxyz-") TOKEN[c.charCodeAt(0)] = 1;
 const NORMALIZED_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT']);
@@ -139,6 +158,7 @@ export class FormData {
 
 let bufferedResponse;
 const ownedHeaders = Symbol();
+const HOST_BODY = Symbol();
 const appendHeader = Headers.prototype.append;
 const headerEntries = Headers.prototype.entries;
 const iterateHeaders = Headers.prototype[Symbol.iterator];
@@ -146,10 +166,15 @@ const iterateHeaders = Headers.prototype[Symbol.iterator];
 class Body {
   #stream;
   #buffer;
+  #source;
   #used = false;
 
   constructor(value, init, adoptHeaders = false) {
     this.headers = adoptHeaders ? init.headers : new Headers(init.headers);
+    if (init[HOST_BODY] != null && value == null) {
+      this.#source = init[HOST_BODY];
+      return;
+    }
     if (value == null) this.#stream = null;
     else if (value instanceof ReadableStream) this.#stream = value;
     else if (value instanceof Blob) {
@@ -187,6 +212,12 @@ class Body {
     if (this.#buffer !== undefined) {
       this.#stream = byteStream(this.#buffer);
       this.#buffer = undefined;
+    } else if (this.#source !== undefined && this.#stream === undefined) {
+      const source = this.#source;
+      this.#source = undefined;
+      this.#stream = hostStream(source);
+    } else if (this.#used && this.#stream === undefined) {
+      this.#stream = byteStream(new Uint8Array());
     }
     return this.#stream;
   }
@@ -213,6 +244,17 @@ class Body {
   }
 
   async bytes() {
+    if (this.#source !== undefined && this.#stream === undefined && !this.#used) {
+      const source = this.#source;
+      this.#used = true;
+      this.#source = undefined;
+      const chunks = [];
+      for (;;) {
+        const { bytes, done } = hostChunk(await source.read());
+        if (bytes && bytes.length) chunks.push(bytes);
+        if (done || !bytes || !bytes.length) return concat(chunks);
+      }
+    }
     this.#materialize();
     if (!this.#stream) return new Uint8Array();
     if (this.#used) throw new TypeError('Body already used');
@@ -275,7 +317,9 @@ export class Request extends Body {
     const upper = method.toUpperCase();
     const body = 'body' in init ? init.body : other?.fork();
     if ((upper === 'GET' || upper === 'HEAD') && body != null) throw new TypeError('Method forbids a body');
-    super(body, { headers: init.headers ?? other?.headers });
+    const forwarded = { headers: init.headers ?? other?.headers };
+    if (HOST_BODY in init) forwarded[HOST_BODY] = init[HOST_BODY];
+    super(body, forwarded);
     this.url = other?.url ?? new URL(input).href;
     this.method = NORMALIZED_METHODS.has(upper) ? upper : method;
     const given = init.signal ?? (other ? other.signal : null);
@@ -286,6 +330,10 @@ export class Request extends Body {
     return this.#signal;
   }
   clone() { return new Request(this); }
+}
+
+export function requestFromHost(url, method, headers, source) {
+  return new Request(url, { method, headers, [HOST_BODY]: source });
 }
 
 export class Response extends Body {
