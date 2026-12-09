@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod declaration;
 mod function_latency;
@@ -57,7 +57,14 @@ pub const MAX_PROPERTY_BYTES: usize = 128;
 const SIGNALS_PAGE: i64 = 100;
 const QUEUE: usize = 16_384;
 const BATCH: usize = 1_024;
-const BATCH_WINDOW: Duration = Duration::from_millis(2);
+const QUIET: Duration = Duration::from_millis(20);
+const MAX_DELAY: Duration = Duration::from_millis(250);
+
+/// None: write the batch now. Some(d): wait up to d for another message.
+fn next_wait(now: Instant, opened: Instant) -> Option<Duration> {
+    let left = (opened + MAX_DELAY).checked_duration_since(now)?;
+    (!left.is_zero()).then(|| left.min(QUIET))
+}
 const DAY_MS: u64 = 86_400_000;
 const MAX_FUNCTION_TRACE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FUNCTION_TRACE_READS: usize = 100;
@@ -126,11 +133,6 @@ enum Message {
         folder: PathBuf,
         at: u64,
         timing: FunctionTiming,
-    },
-    FunctionActionLatencies {
-        folder: PathBuf,
-        at: u64,
-        timings: Vec<FunctionActionTiming>,
     },
     FunctionCapture {
         data_root: PathBuf,
@@ -279,50 +281,6 @@ pub fn execution(data_root: &Path, deployment_id: &str, name: &str, origin: &str
         name: name.into(), origin: origin.into(), outcome: outcome.into() });
 }
 
-pub fn function_action_latency(
-    data_root: &Path,
-    deployment_id: &str,
-    timing: FunctionActionTiming,
-) {
-    function_action_latencies(data_root, deployment_id, vec![timing]);
-}
-
-pub fn function_action_latencies(
-    data_root: &Path,
-    deployment_id: &str,
-    timings: Vec<FunctionActionTiming>,
-) {
-    let timings = timings
-        .into_iter()
-        .filter(|timing| {
-            let valid = !timing.action.is_empty()
-                && timing.action.len() <= 64
-                && !timing.version.is_empty()
-                && timing.version.len() <= 128
-                && matches!(timing.origin.as_str(), "function" | "runtime" | "http")
-                && timing
-                    .error_code
-                    .as_ref()
-                    .is_none_or(|code| !code.is_empty() && code.len() <= 64)
-                && [timing.duration, timing.sqlite]
-                    .iter()
-                    .all(|value| *value <= Duration::from_secs(86_400));
-            if !valid {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
-            }
-            valid
-        })
-        .collect::<Vec<_>>();
-    if timings.is_empty() {
-        return;
-    }
-    enqueue(Message::FunctionActionLatencies {
-        folder: folder(data_root, deployment_id),
-        at: super::now_ms(),
-        timings,
-    });
-}
-
 pub(crate) fn function_capture(
     data_root: PathBuf,
     deployment_id: String,
@@ -398,6 +356,10 @@ pub fn flush() {
     let _ = flush_status();
 }
 
+pub fn drain() -> bool {
+    QUEUE_SENDER.get().is_none() || flush_status()
+}
+
 pub fn flush_status() -> bool {
     let (done, wait) = sync_channel(1);
     send_waiting(Message::Flush(done)).is_ok() && wait.recv_timeout(Duration::from_secs(5)).is_ok()
@@ -467,7 +429,7 @@ fn writer(receiver: Receiver<Message>) {
         let first = match if pending_traces.is_empty() {
             receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
-            receiver.recv_timeout(BATCH_WINDOW)
+            receiver.recv_timeout(QUIET)
         } {
             Ok(message) => Some(message),
             Err(RecvTimeoutError::Timeout) => None,
@@ -475,8 +437,8 @@ fn writer(receiver: Receiver<Message>) {
         };
         let mut batches: HashMap<PathBuf, Batch> = HashMap::new();
         let mut flush = None;
-        let mut signal_waiting = false;
-        let deadline = std::time::Instant::now() + BATCH_WINDOW;
+        let mut receipt_waiting = false;
+        let opened = Instant::now();
         let mut next = first;
         let mut taken = 0;
         while let Some(message) = next.take() {
@@ -498,8 +460,8 @@ fn writer(receiver: Receiver<Message>) {
                 } => {
                     let batch = batches.entry(folder.clone()).or_default();
                     batch.signals.push((at, name, properties));
+                    receipt_waiting |= committed.is_some();
                     batch.commits.extend(committed);
-                    signal_waiting = true;
                 }
                 Message::Execution {
                     folder,
@@ -545,17 +507,6 @@ fn writer(receiver: Receiver<Message>) {
                         .or_default()
                         .record_function(at, timing);
                 }
-                Message::FunctionActionLatencies {
-                    folder,
-                    at,
-                    timings,
-                } => {
-                    batches
-                        .entry(folder)
-                        .or_default()
-                        .function_action_timings
-                        .extend(timings.into_iter().map(|timing| (at, timing)));
-                }
                 Message::FunctionCapture {
                     data_root,
                     deployment_id,
@@ -586,15 +537,13 @@ fn writer(receiver: Receiver<Message>) {
                 }
             }
             taken += 1;
-            if taken < BATCH {
-                next = if signal_waiting {
-                    receiver.try_recv().ok()
-                } else {
-                    receiver
-                        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                        .ok()
-                };
-            }
+            next = if taken >= BATCH {
+                None
+            } else if receipt_waiting {
+                receiver.try_recv().ok()
+            } else {
+                next_wait(Instant::now(), opened).and_then(|wait| receiver.recv_timeout(wait).ok())
+            };
         }
         let mut still_pending = Vec::with_capacity(pending_traces.len());
         for pending in pending_traces.drain(..) {
@@ -857,6 +806,207 @@ mod tests {
         assert_eq!(records.len(), 100);
         assert_eq!(records[0]["at"], now + 105);
         assert_eq!(records[99]["at"], now + 204);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc::sync_channel,
+    };
+
+    fn private_writer() -> SyncSender<Message> {
+        let (sender, receiver) = sync_channel(64);
+        std::thread::Builder::new()
+            .name("konae-usage-test".into())
+            .spawn(move || writer(receiver))
+            .unwrap();
+        sender
+    }
+
+    fn recorded_count(path: &Path, at: u64) -> i64 {
+        let today = day(at);
+        read_usage(path, &today, &today)
+            .ok()
+            .and_then(|usage| usage["totals"].as_array().cloned())
+            .map(|rows| rows.iter().map(|row| row["count"].as_i64().unwrap_or(0)).sum())
+            .unwrap_or(0)
+    }
+
+    fn sample_timing() -> FunctionTiming {
+        FunctionTiming {
+            name: "orders".into(),
+            version: "version-a".into(),
+            budget: Duration::from_millis(100),
+            total: Duration::from_millis(4),
+            queue: Duration::from_millis(1),
+            initialization: Duration::ZERO,
+            execution: Duration::from_millis(3),
+            cold: false,
+            timed_out: false,
+            outcome: FunctionOutcome::Ok,
+            error_code: None,
+            error_detail: None,
+        }
+    }
+
+    #[test]
+    fn a_batch_waits_for_quiet_and_never_past_its_limit() {
+        let opened = Instant::now();
+        assert_eq!(next_wait(opened, opened), Some(QUIET));
+        assert_eq!(
+            next_wait(opened + Duration::from_millis(240), opened),
+            Some(Duration::from_millis(10))
+        );
+        assert_eq!(next_wait(opened + MAX_DELAY, opened), None);
+        assert_eq!(next_wait(opened + MAX_DELAY + Duration::from_millis(1), opened), None);
+    }
+
+    #[test]
+    fn a_lone_record_is_readable_without_a_flush() {
+        let root = scratch("lone-record");
+        let at = crate::now_ms();
+        let path = root.join(USAGE_DATABASE);
+        let sender = private_writer();
+        sender
+            .send(Message::Count {
+                folder: root.clone(),
+                at,
+                kind: "action",
+                name: "orders.place".into(),
+            })
+            .unwrap();
+        let started = Instant::now();
+        while recorded_count(&path, at) < 1 && started.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(recorded_count(&path, at), 1);
+        drop(sender);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_flush_during_a_steady_stream_returns_every_record_sent_before_it() {
+        let root = scratch("flush-stream");
+        let at = crate::now_ms();
+        let path = root.join(USAGE_DATABASE);
+        let sender = private_writer();
+        let sent = Arc::new(AtomicU64::new(0));
+        let sent_by_producer = Arc::clone(&sent);
+        let producer_sender = sender.clone();
+        let folder = root.clone();
+        let started = Instant::now();
+        let producer = std::thread::spawn(move || {
+            while started.elapsed() < Duration::from_millis(150) {
+                producer_sender
+                    .send(Message::Count {
+                        folder: folder.clone(),
+                        at,
+                        kind: "action",
+                        name: "orders.place".into(),
+                    })
+                    .unwrap();
+                sent_by_producer.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        while sent.load(Ordering::SeqCst) < 20 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let before = sent.load(Ordering::SeqCst);
+        let (done, wait) = sync_channel(1);
+        let acked = Instant::now();
+        sender.send(Message::Flush(done)).unwrap();
+        assert!(wait.recv_timeout(Duration::from_secs(1)).is_ok());
+        assert!(acked.elapsed() < Duration::from_secs(1));
+        assert!(recorded_count(&path, at) >= before as i64);
+        producer.join().unwrap();
+        let total = sent.load(Ordering::SeqCst);
+        let (done, wait) = sync_channel(1);
+        sender.send(Message::Flush(done)).unwrap();
+        assert!(wait.recv_timeout(Duration::from_secs(1)).is_ok());
+        assert_eq!(recorded_count(&path, at), total as i64);
+        drop(sender);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_steady_stream_is_written_in_few_transactions() {
+        let root = scratch("few-transactions");
+        let path = root.join(USAGE_DATABASE);
+        let sampling = Arc::new(AtomicU64::new(1));
+        let sampling_flag = Arc::clone(&sampling);
+        let changes = Arc::new(AtomicU64::new(0));
+        let changes_seen = Arc::clone(&changes);
+        let ready = Arc::new(AtomicU64::new(0));
+        let ready_flag = Arc::clone(&ready);
+        let watched = path.clone();
+        let sampler = std::thread::spawn(move || {
+            let watch = Connection::open(&watched).unwrap();
+            ready_flag.store(1, Ordering::SeqCst);
+            let mut last: i64 = watch
+                .query_row("PRAGMA data_version", [], |row| row.get(0))
+                .unwrap();
+            while sampling_flag.load(Ordering::SeqCst) == 1 {
+                let current: i64 = watch
+                    .query_row("PRAGMA data_version", [], |row| row.get(0))
+                    .unwrap();
+                if current != last {
+                    changes_seen.fetch_add(1, Ordering::SeqCst);
+                    last = current;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        while ready.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let sender = private_writer();
+        let at = crate::now_ms();
+        for _ in 0..100 {
+            sender
+                .send(Message::FunctionLatency {
+                    folder: root.clone(),
+                    at,
+                    timing: sample_timing(),
+                })
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (done, wait) = sync_channel(1);
+        sender.send(Message::Flush(done)).unwrap();
+        assert!(wait.recv_timeout(Duration::from_secs(5)).is_ok());
+        sampling.store(0, Ordering::SeqCst);
+        sampler.join().unwrap();
+        let db = Connection::open(&path).unwrap();
+        let rows: i64 = db
+            .query_row("SELECT COUNT(*) FROM function_latency", [], |row| row.get(0))
+            .unwrap();
+        let max_id: i64 = db
+            .query_row("SELECT MAX(id) FROM function_latency", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 100);
+        assert_eq!(max_id, 100);
+        let commits = changes.load(Ordering::SeqCst);
+        assert!(commits <= 5, "data_version changed {commits} times");
+        drop(sender);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_clean_stop_drains_usage() {
+        let root = scratch("clean-stop");
+        let id = "deployment-drain";
+        std::fs::create_dir_all(crate::layout::data(&root, id)).unwrap();
+        count(&root, id, Operation::Action("orders.place".into()));
+        crate::AppState::for_test(&root).shutdown_exporters().await;
+        let path = crate::layout::usage(&root, id);
+        let rows: i64 = Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT count FROM usage_daily", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 

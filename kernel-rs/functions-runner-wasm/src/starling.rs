@@ -100,9 +100,13 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
             Ok(())
         },
     )?;
-    host.func_wrap("op-worker-body-read", |mut store, ()| {
-        Ok((store.data_mut().body(BODY_CHUNK_BYTES)?,))
-    })?;
+    host.func_wrap(
+        "op-worker-body-read",
+        |mut store, ()| -> Result<((Vec<u8>, bool),)> {
+            let chunk = store.data_mut().body(BODY_CHUNK_BYTES)?;
+            Ok(((chunk.bytes, chunk.done),))
+        },
+    )?;
     host.func_wrap(
         "op-worker-response-chunk",
         |mut store, (bytes,): (Vec<u8>,)| -> Result<(bool,)> {

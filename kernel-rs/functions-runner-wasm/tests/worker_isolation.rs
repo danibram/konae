@@ -605,6 +605,45 @@ fn web_api_clones_and_microtasks_match_the_contract() {
 
 #[cfg(feature = "starling-runner")]
 #[test]
+fn buffered_responses_preserve_bytes_and_body_overrides() {
+    let bundle = Bundle::new(
+        r#"
+        export async function handle(request) {
+          const path = new URL(request.url).pathname;
+          if (path === '/overridden') {
+            const response = new Response('original');
+            const alternate = new Response('overridden');
+            Object.defineProperty(response, 'body', { get: () => alternate.body });
+            return response;
+          }
+          if (path === '/exposed') {
+            const response = new Response('observed');
+            if (response.body !== response.body) throw new Error('Body identity changed');
+            const reader = response.body.getReader();
+            reader.releaseLock();
+            return response;
+          }
+          const bytes = new TextEncoder().encode('á🌎');
+          const response = new Response(bytes);
+          bytes.fill(0);
+          return response;
+        }
+    "#,
+    );
+    let timeout = Duration::from_secs(5);
+    let mut worker = worker(&bundle, timeout);
+    for (path, expected) in [
+        ("/overridden", "overridden"),
+        ("/exposed", "observed"),
+        ("/buffered", "á🌎"),
+    ] {
+        let response = invoke(&mut worker, input(path, "alice"), timeout).unwrap();
+        assert_eq!(response.body, expected, "{path}");
+    }
+}
+
+#[cfg(feature = "starling-runner")]
+#[test]
 fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let bundle = Bundle::new(
         r#"
@@ -1328,6 +1367,17 @@ fn both_runners_follow_the_portable_web_contract() {
             "appSignal": "fixture"
         })
     );
+    let mut headers = worker(&bundles, timeout);
+    let headers_output = invoke(&mut headers, input("/headers-methods", "alice"), timeout)
+        .unwrap_or_else(|error| panic!("{error}; {}", headers.diagnostics()));
+    assert_eq!(
+        serde_json::from_str::<Value>(&headers_output.body).unwrap(),
+        json!({
+            "get": true, "patch": true, "post": true, "getBody": true, "header": true,
+            "emptyName": true, "spaceName": true, "nonAscii": true, "cr": true, "lf": true,
+            "nul": true, "signal": true, "cloneAborted": true, "contentType": true, "copied": true
+        })
+    );
     for (path, code) in [
         ("/fetch", "unsupported_runtime_api"),
         ("/timeout", "unsupported_runtime_api"),
@@ -1340,6 +1390,86 @@ fn both_runners_follow_the_portable_web_contract() {
             konae_functions_executor::error_code(&error),
             code,
             "{path}: {error:#}"
+        );
+    }
+
+    use konae_functions_executor::{RequestBody, RequestBodyChunk};
+    use std::sync::{Arc, Mutex};
+
+    struct Chunks(Mutex<Vec<Vec<u8>>>);
+    impl RequestBody for Chunks {
+        fn read_chunk(&self, maximum: usize) -> Result<RequestBodyChunk, String> {
+            let mut pending = self.0.lock().unwrap();
+            if pending.is_empty() {
+                return Ok(RequestBodyChunk::new(Vec::new(), true));
+            }
+            let mut next = pending.remove(0);
+            if maximum > 0 && next.len() > maximum {
+                let rest = next.split_off(maximum);
+                pending.insert(0, rest);
+            }
+            Ok(RequestBodyChunk::new(next, false))
+        }
+
+        fn complete(&self) -> bool {
+            self.0.lock().unwrap().is_empty()
+        }
+    }
+
+    let mut bodies = worker(&bundles, timeout);
+    let cases = [
+        (
+            "/body?mode=json",
+            vec![br#"{"a":1}"#.to_vec()],
+            json!({"json": true, "bodyUsed": true, "after": true, "locked": false}),
+        ),
+        (
+            "/body?mode=twice",
+            vec![br#"{"a":1}"#.to_vec()],
+            json!({"twice": true}),
+        ),
+        (
+            "/body?mode=cloneUsed",
+            vec![br#"{"a":1}"#.to_vec()],
+            json!({"cloneUsed": true}),
+        ),
+        (
+            "/body?mode=text",
+            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
+            json!({"text": true}),
+        ),
+        (
+            "/body?mode=stream",
+            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
+            json!({"stream": true}),
+        ),
+        (
+            "/body?mode=from",
+            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
+            json!({"from": true}),
+        ),
+        (
+            "/body?mode=clone",
+            vec![b"caf\xc3".to_vec(), b"\xa9".to_vec()],
+            json!({"clone": true}),
+        ),
+    ];
+    for (path, parts, expected) in cases {
+        let mut request = input(path, "alice");
+        request.method = "POST".into();
+        let output = bodies
+            .invoke_with_body(
+                "orders",
+                request,
+                Arc::new(Chunks(Mutex::new(parts))),
+                &Budget::new(timeout),
+                &mut |_, _| Err("forbidden".into()),
+            )
+            .unwrap_or_else(|error| panic!("{path}: {error}; {}", bodies.diagnostics()));
+        assert_eq!(
+            serde_json::from_str::<Value>(&output.body).unwrap(),
+            expected,
+            "{path}"
         );
     }
 }

@@ -1,4 +1,4 @@
-use super::{AppCutRef, Lease, PreparedAppCut, Recovery, Repository, WalCursor};
+use super::{AppCutRef, HeadClaim, Lease, PreparedAppCut, Recovery, Repository, WalCursor};
 use crate::SqliteSnapshot;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Transaction, TransactionBehavior, config::DbConfig};
@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -17,6 +17,23 @@ use tokio::sync::OwnedRwLockWriteGuard;
 const SNAPSHOT_BYTES: u64 = 32 * 1024 * 1024;
 const SNAPSHOT_AGE: Duration = Duration::from_secs(300);
 const SNAPSHOT_SEGMENTS: u32 = 128;
+pub const READ_MARGIN: Duration = Duration::from_secs(2);
+
+static LEASE_READS_SKIPPED: AtomicU64 = AtomicU64::new(0);
+static LEASE_READS_VERIFIED: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LeaseReadCounts {
+    pub skipped: u64,
+    pub verified: u64,
+}
+
+pub fn lease_read_counts() -> LeaseReadCounts {
+    LeaseReadCounts {
+        skipped: LEASE_READS_SKIPPED.load(Ordering::Relaxed),
+        verified: LEASE_READS_VERIFIED.load(Ordering::Relaxed),
+    }
+}
 
 thread_local! {
     static COMMITTED_FRAMES: Cell<u32> = const { Cell::new(0) };
@@ -29,6 +46,8 @@ pub(super) struct ExternalState {
     pub uncertain: AtomicBool,
     lost: AtomicBool,
     deadline: Mutex<Option<tokio::time::Instant>>,
+    /// Zero means [`READ_MARGIN`]. Tests store a different margin in milliseconds.
+    read_margin_ms: AtomicU64,
 }
 
 impl ExternalState {
@@ -36,6 +55,43 @@ impl ExternalState {
         if let Ok(mut current) = self.deadline.lock() {
             *current = Some(deadline);
         }
+    }
+
+    fn clear_deadline(&self) {
+        if let Ok(mut current) = self.deadline.lock() {
+            *current = None;
+        }
+    }
+
+    fn read_margin(&self) -> Duration {
+        match self.read_margin_ms.load(Ordering::Relaxed) {
+            0 => READ_MARGIN,
+            millis => Duration::from_millis(millis),
+        }
+    }
+
+    pub(super) fn set_read_margin_for_test(&self, margin: Duration) {
+        self.read_margin_ms.store(
+            u64::try_from(margin.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// The lease can serve a read without a head GET.
+    pub(super) fn fresh(&self) -> bool {
+        let margin = self.read_margin();
+        !self.lost.load(Ordering::Acquire)
+            && !self.uncertain.load(Ordering::Acquire)
+            && self
+                .deadline
+                .lock()
+                .ok()
+                .and_then(|deadline| *deadline)
+                .is_some_and(|deadline| {
+                    tokio::time::Instant::now()
+                        .checked_add(margin)
+                        .is_some_and(|limit| limit < deadline)
+                })
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -47,6 +103,39 @@ impl ExternalState {
                 .ok()
                 .and_then(|deadline| *deadline)
                 .is_some_and(|deadline| tokio::time::Instant::now() < deadline)
+    }
+
+    pub(super) fn record_skipped(&self) {
+        LEASE_READS_SKIPPED.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_verified(&self) {
+        LEASE_READS_VERIFIED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn poison_state(external: &ExternalState) {
+    external.lost.store(true, Ordering::Release);
+    external.clear_deadline();
+}
+
+/// Poisons the shared lease if a publication leaves the writer unusable.
+struct LeaseGuard {
+    external: Arc<ExternalState>,
+    armed: bool,
+}
+
+impl LeaseGuard {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for LeaseGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            poison_state(&self.external);
+        }
     }
 }
 
@@ -92,16 +181,27 @@ impl Writer {
         Self::open(repository, lease, destination, external).await
     }
 
-    pub async fn recover(repository: Repository, destination: &Path) -> Result<Self> {
-        Self::recover_with_state(repository, destination, Arc::new(ExternalState::default())).await
+    pub async fn recover(
+        repository: Repository,
+        destination: &Path,
+        claim: HeadClaim,
+    ) -> Result<Self> {
+        Self::recover_with_state(
+            repository,
+            destination,
+            Arc::new(ExternalState::default()),
+            claim,
+        )
+        .await
     }
 
     pub(super) async fn recover_with_state(
         repository: Repository,
         destination: &Path,
         external: Arc<ExternalState>,
+        claim: HeadClaim,
     ) -> Result<Self> {
-        let recovery = repository.begin_recovery(destination).await?;
+        let recovery = repository.begin_recovery(destination, claim).await?;
         Self::open_recovered(recovery, external).await
     }
 
@@ -169,7 +269,10 @@ impl Writer {
 
     pub async fn renew(&mut self) -> Result<()> {
         self.require_ready()?;
-        self.repository.renew(&mut self.lease).await?;
+        if let Err(failure) = self.repository.renew(&mut self.lease).await {
+            self.poison();
+            return Err(failure);
+        }
         self.external.update_deadline(self.lease.deadline());
         Ok(())
     }
@@ -189,10 +292,13 @@ impl Writer {
 
     pub async fn publish_app_cut(&mut self, cut: PreparedAppCut) -> Result<AppCutRef> {
         self.require_ready()?;
-        let reference = self
-            .repository
-            .publish_app_cut(&mut self.lease, cut)
-            .await?;
+        let reference = match self.repository.publish_app_cut(&mut self.lease, cut).await {
+            Ok(reference) => reference,
+            Err(failure) => {
+                self.poison();
+                return Err(failure);
+            }
+        };
         self.external.update_deadline(self.lease.deadline());
         Ok(reference)
     }
@@ -221,12 +327,35 @@ impl Writer {
 
     pub(super) async fn verify_reader(&mut self) -> Result<()> {
         self.require_ready()?;
+        if self.external.fresh() {
+            self.external.record_skipped();
+            return Ok(());
+        }
+        self.external.record_verified();
         if let Err(failure) = self.repository.verify_lease(&mut self.lease).await {
-            self.external.lost.store(true, Ordering::Release);
+            self.poison();
             return Err(failure);
         }
         self.external.update_deadline(self.lease.deadline());
         Ok(())
+    }
+
+    #[doc(hidden)]
+    pub fn set_read_margin_for_test(&self, margin: Duration) {
+        self.external.set_read_margin_for_test(margin);
+    }
+
+    fn begin_unusable(&mut self) -> LeaseGuard {
+        self.usable = false;
+        LeaseGuard {
+            external: Arc::clone(&self.external),
+            armed: true,
+        }
+    }
+
+    pub(super) fn poison(&mut self) {
+        self.usable = false;
+        poison_state(&self.external);
     }
 
     pub async fn write<T>(
@@ -256,7 +385,7 @@ impl Writer {
             self.snapshot_locked(None).await?;
         }
 
-        self.usable = false;
+        let guard = self.begin_unusable();
         COMMITTED_FRAMES.set(0);
         let transaction = self
             .connection
@@ -272,6 +401,7 @@ impl Writer {
                     "A rejected transaction wrote to the WAL."
                 );
                 self.usable = true;
+                guard.disarm();
                 return Err(failure);
             }
         };
@@ -279,6 +409,7 @@ impl Writer {
         let frames = COMMITTED_FRAMES.replace(0);
         self.capture_and_publish(frames, app_cut).await?;
         self.usable = true;
+        guard.disarm();
         Ok(value)
     }
 
@@ -288,9 +419,10 @@ impl Writer {
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
         self.require_external_commit()?;
-        self.usable = false;
+        let guard = self.begin_unusable();
         let sequence = self.capture_and_publish(frames, app_cut).await?;
         self.usable = true;
+        guard.disarm();
         self.external.update_deadline(self.lease.deadline());
         Ok(sequence)
     }
@@ -301,12 +433,11 @@ impl Writer {
             return Ok(self.sequence());
         }
 
-        self.usable = false;
+        let guard = self.begin_unusable();
         let result = self.publish_external_commits(frames).await;
         if result.is_ok() {
             self.usable = true;
-        } else {
-            self.external.lost.store(true, Ordering::Release);
+            guard.disarm();
         }
         result
     }
@@ -390,7 +521,11 @@ impl Writer {
 
     async fn maintain_lease(&mut self) -> Result<()> {
         self.require_ready()?;
-        self.repository.renew_if_due(&mut self.lease).await?;
+        // Renew at half the lease. A failed renewal is what notices a second Kernel.
+        if let Err(failure) = self.repository.renew_if_due(&mut self.lease).await {
+            self.poison();
+            return Err(failure);
+        }
         self.external.update_deadline(self.lease.deadline());
         ensure!(
             !self.external.uncertain.load(Ordering::Acquire),
@@ -426,12 +561,17 @@ impl Writer {
             .with_extension(format!("snapshot-{}", uuid::Uuid::new_v4()));
         let image = RemoveSnapshot(path);
         SqliteSnapshot::pin(&self.path)?.materialize(&image.0, || Ok(()))?;
-        self.repository
+        if let Err(failure) = self
+            .repository
             .checkpoint_with_app_cut(&mut self.lease, &image.0, app_cut)
-            .await?;
+            .await
+        {
+            self.poison();
+            return Err(failure);
+        }
         self.external.update_deadline(self.lease.deadline());
 
-        self.usable = false;
+        let guard = self.begin_unusable();
         let busy: u32 = self
             .connection
             .as_ref()
@@ -440,6 +580,7 @@ impl Writer {
         ensure!(busy == 0, "SQLite refused to reset the published WAL.");
         self.wal = None;
         self.usable = true;
+        guard.disarm();
         Ok(())
     }
 
@@ -478,7 +619,7 @@ impl Writer {
         File::open(&staged.0)?.sync_all()?;
         validate_closed_image(&staged.0)?;
 
-        self.usable = false;
+        let guard = self.begin_unusable();
         self.repository
             .checkpoint_with_app_cut(&mut self.lease, &staged.0, app_cut)
             .await?;
@@ -501,13 +642,14 @@ impl Writer {
         self.wal = None;
         self.external.update_deadline(self.lease.deadline());
         self.usable = true;
+        guard.disarm();
         Ok(())
     }
 
     pub async fn begin_external_commit(&mut self) -> Result<()> {
         self.require_ready()?;
         if let Err(failure) = self.repository.verify_lease(&mut self.lease).await {
-            self.external.lost.store(true, Ordering::Release);
+            self.poison();
             return Err(failure);
         }
         self.external.update_deadline(self.lease.deadline());
@@ -530,7 +672,7 @@ impl Writer {
     fn require_ready(&self) -> Result<()> {
         ensure!(self.usable, "Durable database writer needs recovery.");
         if !self.external.ready() {
-            self.external.lost.store(true, Ordering::Release);
+            poison_state(&self.external);
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
         ensure!(
@@ -538,6 +680,12 @@ impl Writer {
             "An external SQLite transaction ended without a confirmed outcome."
         );
         self.repository.require_writer(&self.lease)
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.poison();
     }
 }
 

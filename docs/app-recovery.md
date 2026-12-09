@@ -57,7 +57,7 @@ The Kernel confirms a Server Action, Function or Files write only after S3 recor
 
 When the Kernel prepares a new recovery point, it reuses encrypted blocks from the last confirmed point. An indexed file with the same ID, size and SHA-256 keeps its block references. So the Kernel can confirm the change without reading that file again from active storage.
 
-Server Action queries and GET Functions with database access read confirmed data from local SQLite. The Kernel checks the current S3 head once before it replies. Responses ready before the check starts can share it. If the Kernel cannot verify the head, or finds that another Kernel took over, it returns HTTP 503.
+Server Action queries and GET Functions with database access read confirmed data from local SQLite. The Kernel serves the reply while its local lease has more than two seconds left. It reads the S3 head when that margin has passed, or when the lease is lost or uncertain. If that check fails, or another Kernel has taken the head, the Kernel returns HTTP 503.
 
 ## Supported operations
 
