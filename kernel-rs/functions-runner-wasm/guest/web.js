@@ -26,10 +26,31 @@ function byteStream(bytes) {
   });
 }
 
+const TOKEN = new Uint8Array(128);
+for (const c of "!#$%&'*+.^_`|~0123456789abcdefghijklmnopqrstuvwxyz-") TOKEN[c.charCodeAt(0)] = 1;
+const NORMALIZED_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT']);
+
 function headerName(value) {
   const name = String(value).toLowerCase();
-  if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name)) throw new TypeError('Invalid header name');
+  if (name.length === 0) throw new TypeError('Invalid header name');
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code > 127 || !TOKEN[code]) throw new TypeError('Invalid header name');
+  }
   return name;
+}
+
+function headerValue(value) {
+  value = String(value);
+  let start = 0;
+  let end = value.length;
+  while (start < end && (value.charCodeAt(start) === 32 || value.charCodeAt(start) === 9)) start++;
+  while (end > start && (value.charCodeAt(end - 1) === 32 || value.charCodeAt(end - 1) === 9)) end--;
+  if (start !== 0 || end !== value.length) value = value.slice(start, end);
+  if (value.includes('\0') || value.includes('\r') || value.includes('\n')) {
+    throw new TypeError('Invalid header value');
+  }
+  return value;
 }
 
 export class Headers {
@@ -42,8 +63,7 @@ export class Headers {
 
   append(name, value) {
     name = headerName(name);
-    value = String(value).replace(/^[\t ]+|[\t ]+$/g, '');
-    if (/[\u0000\r\n]/.test(value)) throw new TypeError('Invalid header value');
+    value = headerValue(value);
     const values = this.#values.get(name);
     if (values) values.push(value);
     else this.#values.set(name, [value]);
@@ -118,14 +138,18 @@ export class FormData {
 }
 
 let bufferedResponse;
+const ownedHeaders = Symbol();
+const appendHeader = Headers.prototype.append;
+const headerEntries = Headers.prototype.entries;
+const iterateHeaders = Headers.prototype[Symbol.iterator];
 
 class Body {
   #stream;
   #buffer;
   #used = false;
 
-  constructor(value, init) {
-    this.headers = new Headers(init.headers);
+  constructor(value, init, adoptHeaders = false) {
+    this.headers = adoptHeaders ? init.headers : new Headers(init.headers);
     if (value == null) this.#stream = null;
     else if (value instanceof ReadableStream) this.#stream = value;
     else if (value instanceof Blob) {
@@ -244,25 +268,32 @@ class Body {
 }
 
 export class Request extends Body {
+  #signal;
   constructor(input, init = {}) {
     const other = input instanceof Request ? input : null;
     const method = String(init.method ?? other?.method ?? 'GET');
+    const upper = method.toUpperCase();
     const body = 'body' in init ? init.body : other?.fork();
-    if (/^(GET|HEAD)$/i.test(method) && body != null) throw new TypeError('Method forbids a body');
+    if ((upper === 'GET' || upper === 'HEAD') && body != null) throw new TypeError('Method forbids a body');
     super(body, { headers: init.headers ?? other?.headers });
     this.url = other?.url ?? new URL(input).href;
-    this.method = /^(DELETE|GET|HEAD|OPTIONS|POST|PUT)$/i.test(method) ? method.toUpperCase() : method;
-    this.signal = init.signal ?? other?.signal ?? new AbortSignal();
+    this.method = NORMALIZED_METHODS.has(upper) ? upper : method;
+    const given = init.signal ?? (other ? other.signal : null);
+    if (given != null) this.#signal = given;
+  }
+  get signal() {
+    if (this.#signal === undefined) this.#signal = new AbortSignal();
+    return this.#signal;
   }
   clone() { return new Request(this); }
 }
 
 export class Response extends Body {
-  constructor(body = null, init = {}) {
+  constructor(body = null, init = {}, ownership) {
     const status = Number(init.status ?? 200);
     if (!Number.isInteger(status) || status < 200 || status > 599) throw new RangeError('Invalid response status');
     if ([204, 205, 304].includes(status) && body != null) throw new TypeError('Status forbids a body');
-    super(body, init);
+    super(body, init, ownership === ownedHeaders);
     this.status = status;
     this.statusText = init.statusText ?? '';
   }
@@ -271,7 +302,9 @@ export class Response extends Body {
   static json(value, init = {}) {
     const headers = new Headers(init.headers);
     if (!headers.has('content-type')) headers.set('content-type', 'application/json');
-    return new Response(JSON.stringify(value), { ...init, headers });
+    const ownership = headers.append === appendHeader && headers.entries === headerEntries
+      && headers[Symbol.iterator] === iterateHeaders ? ownedHeaders : undefined;
+    return new Response(JSON.stringify(value), { ...init, headers }, ownership);
   }
   static redirect(url, status = 302) {
     if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError('Invalid redirect status');
