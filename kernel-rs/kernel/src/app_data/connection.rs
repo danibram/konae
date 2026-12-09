@@ -27,10 +27,18 @@ const MAX_KEPT: usize = 64;
 const MAX_KEPT_PER_DATABASE: usize = 8;
 const STATEMENT_CACHE: usize = 64;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    App,
+    FunctionRead,
+    FunctionWrite,
+}
+
 struct Kept {
     connection: Connection,
     file: FileId,
     kernel_effects: Arc<std::sync::atomic::AtomicBool>,
+    profile: Profile,
 }
 
 #[derive(Default)]
@@ -116,7 +124,15 @@ impl Drop for AppConnection {
         if !connection.is_autocommit() {
             return;
         }
-        give_back(&self.path, Kept { connection, file, kernel_effects: self.kernel_effects.clone() });
+        give_back(
+            &self.path,
+            Kept {
+                connection,
+                file,
+                kernel_effects: self.kernel_effects.clone(),
+                profile: Profile::App,
+            },
+        );
     }
 }
 
@@ -128,7 +144,7 @@ pub fn open(path: &Path) -> anyhow::Result<AppConnection> {
         (connection, token, durability, None)
     } else {
         let before = file_id(path);
-        match before.and_then(|file| take(path, file)) {
+        match before.and_then(|file| take(path, file, Profile::App)) {
             Some(kept) => (kept.connection, kept.kernel_effects, None, Some(kept.file)),
             None => {
                 let connection = Connection::open(path)?;
@@ -197,7 +213,53 @@ pub(crate) fn read_current_identity<T>(
     result
 }
 
-fn take(path: &Path, file: FileId) -> Option<Kept> {
+pub(crate) struct FunctionPoolSlot {
+    path: PathBuf,
+    file: FileId,
+    profile: Profile,
+}
+
+impl FunctionPoolSlot {
+    pub(crate) fn eligible(path: &Path, read_only: bool) -> Option<Self> {
+        if crate::app_recovery::protects_path(path) {
+            return None;
+        }
+        Some(Self {
+            path: path.to_owned(),
+            file: file_id(path)?,
+            profile: if read_only {
+                Profile::FunctionRead
+            } else {
+                Profile::FunctionWrite
+            },
+        })
+    }
+
+    pub(crate) fn take(&self) -> Option<(Connection, Arc<std::sync::atomic::AtomicBool>)> {
+        let kept = take(&self.path, self.file, self.profile)?;
+        Some((kept.connection, kept.kernel_effects))
+    }
+
+    pub(crate) fn give_back(
+        self,
+        connection: Connection,
+        receipts: Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        if file_id(&self.path) == Some(self.file) {
+            give_back(
+                &self.path,
+                Kept {
+                    connection,
+                    file: self.file,
+                    kernel_effects: receipts,
+                    profile: self.profile,
+                },
+            );
+        }
+    }
+}
+
+fn take(path: &Path, file: FileId, profile: Profile) -> Option<Kept> {
     let mut pool = pool();
     let pool = &mut *pool;
     let kept = pool.by_path.get_mut(path)?;
@@ -207,7 +269,8 @@ fn take(path: &Path, file: FileId) -> Option<Kept> {
         pool.order.retain(|other| other != path);
         return None;
     }
-    let connection = kept.pop()?;
+    let index = kept.iter().rposition(|entry| entry.profile == profile)?;
+    let connection = kept.remove(index);
     pool.total -= 1;
     Some(connection)
 }

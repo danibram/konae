@@ -144,6 +144,23 @@ impl ProtectedConnection {
         })
     }
 
+    pub(crate) fn unguarded(connection: Connection) -> Self {
+        Self {
+            connection: Some(connection),
+            guard: None,
+            read_fence: None,
+            _local_read: None,
+            protected_reader: None,
+        }
+    }
+
+    pub(crate) fn into_unguarded(mut self) -> Option<Connection> {
+        if self.guard.is_some() || self.read_fence.is_some() || self.protected_reader.is_some() {
+            return None;
+        }
+        self.connection.take()
+    }
+
     pub fn attach_protected(&mut self, path: &Path, name: &str) -> Result<()> {
         ensure!(
             name != "main"
