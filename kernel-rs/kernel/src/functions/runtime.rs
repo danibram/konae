@@ -159,6 +159,10 @@ impl Runtime {
         self.config.is_some()
     }
 
+    pub(crate) fn app_slots(&self) -> usize {
+        self.app_slots
+    }
+
     pub(super) fn preparation_enabled(&self) -> bool {
         self.preparation_enabled
     }
