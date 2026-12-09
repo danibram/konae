@@ -57,14 +57,16 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
   const { list: listed, setList: setListed, error, setError } = useAccessList(read, onSignedOut, 0, selectDevice);
   const { busy: saving, run: saveCredential } = useAccessAction(onSignedOut, setError);
 
-  const issue = async (request: () => Promise<FtpsConnection>) => {
-    return saveCredential(async () => {
-      setNotice("");
-      const answer = await ftpsWriteThenReadBack(request, setRevealed, () => listFtpsCredentials(deploymentId));
-      setListed(answer);
-      setError("");
-    });
+  const syncListed = async (request: () => Promise<unknown>, reveal: (connection: FtpsConnection) => void = setRevealed) => {
+    const answer = await ftpsWriteThenReadBack(request as () => Promise<FtpsConnection>, reveal, () => listFtpsCredentials(deploymentId));
+    setListed(answer);
+    setError("");
   };
+
+  const issue = async (request: () => Promise<FtpsConnection>) => saveCredential(async () => {
+    setNotice("");
+    await syncListed(request);
+  });
 
   const create = () => {
     const cleanLabel = label.trim();
@@ -104,13 +106,7 @@ function FtpsCard({ deploymentId, onSignedOut }: { deploymentId: string; onSigne
                         description: "This device will no longer be able to upload with this credential.",
                         action: "Revoke credential",
                         run: async () => {
-                          const answer = await ftpsWriteThenReadBack(
-                            () => revokeFtpsCredential(deploymentId, credential.credentialId),
-                            () => {},
-                            () => listFtpsCredentials(deploymentId),
-                          );
-                          setListed(answer);
-                          setError("");
+                          await syncListed(() => revokeFtpsCredential(deploymentId, credential.credentialId), () => {});
                           setNotice(`Revoked ${credential.label}.`);
                         },
                       })}>Revoke</Button>

@@ -8,6 +8,10 @@ const MAX_LIVE_KEYS: i64 = 50;
 const SECRETS_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS secrets(name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL, use TEXT NOT NULL)";
 pub(super) const KEY_PREFIX: &str = "lbk_";
 
+fn ensure_secrets_schema(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(SECRETS_SCHEMA)
+}
+
 pub fn read_secrets(root: &Path, project: &str) -> Result<crate::app_recovery::ProtectedConnection> {
     if let Some(db) = crate::app_db::read_optional(&crate::layout::secrets(root, project))? {
         if crate::table_exists(&db, "secrets")? { return Ok(db); }
@@ -15,7 +19,7 @@ pub fn read_secrets(root: &Path, project: &str) -> Result<crate::app_recovery::P
         return secrets_store(root, project);
     }
     let db = crate::app_recovery::ProtectedConnection::open_in_memory()?;
-    db.execute_batch(SECRETS_SCHEMA)?;
+    ensure_secrets_schema(&db)?;
     Ok(db)
 }
 
@@ -26,7 +30,7 @@ pub fn secrets_store(root: &Path, project: &str) -> Result<crate::app_recovery::
     }
     let db = crate::app_recovery::open_read_write(&path)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
-    db.execute_batch(SECRETS_SCHEMA)?;
+    ensure_secrets_schema(&db)?;
     Ok(db)
 }
 

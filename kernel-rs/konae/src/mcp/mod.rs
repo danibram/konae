@@ -800,20 +800,22 @@ async fn admin(State(state): State<Konae>, request: Request) -> Result<Response,
             project, conversation, executor, generation, call_id,
             observes: get("x-konae-execution-observes"),
         };
-        match requested.admit(&state, &owner.id, name, &arguments).await {
-            Ok(admitted) => Some(admitted),
+        let admitted = match requested.admit(&state, &owner.id, name, &arguments).await {
+            Ok(admitted) => admitted,
             Err(message) => return Err(rpc_error(id, -32000, &message)),
-        }
+        };
+        Some(admitted)
     } else {
         None
     };
     let (mut result, transfer) = if name.starts_with("transfer_") {
         owner_transfer(&state, &owner, &principal, name, &arguments).await
     } else {
-        let result = match admin_guard(&state, name, &arguments).await {
-            Ok(()) => admin_call(&state, &owner, &principal, name, arguments.clone()).await,
-            Err(error) => Err(error),
-        };
+        let result = async {
+            admin_guard(&state, name, &arguments).await?;
+            admin_call(&state, &owner, &principal, name, arguments.clone()).await
+        }
+        .await;
         (result, None)
     };
     if let Some(admitted) = execution {

@@ -1907,9 +1907,38 @@ pub async fn admin_call(state: &AppState, deployment: &Deployment, a: &Value) ->
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn temp_root(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("{label}-{}", Uuid::new_v4()))
+    }
+
+    async fn apps_state(label: &str, public_origin: &str) -> (AppState, PathBuf) {
+        let root = temp_root(label);
+        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
+        (test_state(&root, public_origin), root)
+    }
+
+    async fn editor_apps_state(label: &str) -> (AppState, PathBuf) {
+        apps_state(label, "https://editor.example.org").await
+    }
+
+    fn notes_pending_calls_db(root: &Path) -> (PathBuf, rusqlite::Connection) {
+        std::fs::create_dir_all(root).unwrap();
+        let database = root.join("database.sqlite");
+        let connection = rusqlite::Connection::open(&database).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE notes (id INTEGER PRIMARY KEY);
+                 CREATE TABLE __konae_calls (id TEXT, continuation TEXT, state TEXT, then_state TEXT, created_at INTEGER);",
+            )
+            .unwrap();
+        (database, connection)
+    }
+
     #[test]
     fn recovery_retires_claimed_calls_without_resending_unconfirmed_outcomes() {
-        let root = std::env::temp_dir().join(format!("konae-recovered-calls-{}", Uuid::new_v4()));
+        let root = temp_root("konae-recovered-calls");
         {
             let db = app_connection(&root, "app").unwrap();
             db.execute_batch("INSERT INTO __konae_calls(id,deployment,action,input,state,next_attempt_at,leased_until,created_at,updated_at)
@@ -1925,8 +1954,6 @@ mod tests {
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
-
-    use super::*;
 
     #[test]
     fn continuation_error_only_classifies_typed_guard_refusals_as_refused() {
@@ -1954,9 +1981,7 @@ mod tests {
 
     #[tokio::test]
     async fn continuation_persistence_requires_a_matching_active_attempt() {
-        let root = std::env::temp_dir().join(format!("konae-continuation-persist-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
+        let (state, root) = editor_apps_state("konae-continuation-persist").await;
         let app = publish(
             &state,
             call_action("https://hooks.invalid/send"),
@@ -1987,9 +2012,7 @@ mod tests {
 
     #[tokio::test]
     async fn call_worker_schedules_the_lease_expiry_of_a_processing_continuation() {
-        let root = std::env::temp_dir().join(format!("konae-continuation-lease-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
+        let (state, root) = editor_apps_state("konae-continuation-lease").await;
         let app = publish(
             &state,
             call_action("https://hooks.invalid/send"),
@@ -2013,7 +2036,7 @@ mod tests {
 
     #[test]
     fn recovering_a_continuation_does_not_restore_the_previous_lease() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("konae-call-lease-{}", Uuid::new_v4()));
+        let root = temp_root("konae-call-lease");
         let db = app_connection(&root, "app")?;
         db.execute(
             "INSERT INTO __konae_calls(id,deployment,action,release,input,state,attempts,next_attempt_at,leased_until,then_state,created_at,updated_at)
@@ -2038,7 +2061,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_calls_do_not_rearm_the_live_worker() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("konae-test-call-deadline-{}", Uuid::new_v4()));
+        let root = temp_root("konae-test-call-deadline");
         let db = app_connection(&root, "app")?;
         db.execute(
             "INSERT INTO __konae_calls(id,deployment,action,input,state,execution_mode,next_attempt_at,created_at,updated_at)
@@ -2067,11 +2090,8 @@ mod tests {
 
     #[test]
     fn pending_continuations_block_schema_removal_until_the_job_finishes() {
-        let root = std::env::temp_dir().join(format!("konae-pending-continuation-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let database = root.join("database.sqlite");
-        let connection = rusqlite::Connection::open(&database).unwrap();
-        connection.execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY); CREATE TABLE __konae_calls (id TEXT, continuation TEXT, state TEXT, then_state TEXT, created_at INTEGER);").unwrap();
+        let root = temp_root("konae-pending-continuation");
+        let (database, connection) = notes_pending_calls_db(&root);
         let continuation = json!({"action":"notes.finish","definition":{"kind":"mutation","access":"anonymous","bindings":[],"statement":"UPDATE notes SET retired = 1 WHERE id = 1"}}).to_string();
         connection.execute("INSERT INTO __konae_calls VALUES ('job-a', ?1, 'pending', NULL, 1)", [&continuation]).unwrap();
         drop(connection);
@@ -2092,11 +2112,8 @@ mod tests {
 
     #[test]
     fn pending_continuation_keeps_columns_used_only_by_its_notice() {
-        let root = std::env::temp_dir().join(format!("konae-pending-notice-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&root).unwrap();
-        let database = root.join("database.sqlite");
-        let connection = rusqlite::Connection::open(&database).unwrap();
-        connection.execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY); CREATE TABLE __konae_calls (id TEXT, continuation TEXT, state TEXT, then_state TEXT, created_at INTEGER);").unwrap();
+        let root = temp_root("konae-pending-notice");
+        let (database, connection) = notes_pending_calls_db(&root);
         let continuation = json!({"action":"notes.finish","definition":{
             "kind":"mutation","access":"anonymous","bindings":[],"statement":"UPDATE notes SET id=1 WHERE id=1",
             "notify":{"to":"owner","changes":["retired"],"subject":"Updated","body":"{changes}"}
@@ -2131,7 +2148,7 @@ mod tests {
         assert!(cases.len() >= 20);
         for case in cases {
             let name = case["case"].as_str().unwrap();
-            let root = std::env::temp_dir().join(format!("konae-release-case-{}", uuid::Uuid::new_v4()));
+            let root = temp_root("konae-release-case");
             let db = crate::http::secrets_store(&root, "project_a").unwrap();
             for (index, secret) in case["secrets"].as_array().unwrap().iter().enumerate() {
                 // A value that is not base64 when the case says it is no svix key.
@@ -2311,7 +2328,7 @@ mod tests {
 
     #[test]
     fn call_claims_give_each_ready_app_one_turn_per_batch() {
-        let root = std::env::temp_dir().join(format!("konae-call-fair-{}", Uuid::new_v4()));
+        let root = temp_root("konae-call-fair");
         std::fs::create_dir_all(&root).unwrap();
         for app in ["app-a", "app-b"] {
             let db = app_connection(&root, app).unwrap();
@@ -2334,7 +2351,7 @@ mod tests {
 
     #[test]
     fn stale_attempts_cannot_commit_a_call_result() {
-        let root = std::env::temp_dir().join(format!("konae-call-stale-{}", Uuid::new_v4()));
+        let root = temp_root("konae-call-stale");
         let db = app_connection(&root, "app").unwrap();
         db.execute(
             "INSERT INTO __konae_calls (id,deployment,action,input,state,next_attempt_at,created_at,updated_at)
@@ -2416,10 +2433,8 @@ mod tests {
 
     #[tokio::test]
     async fn pending_outbox_trace_context_retries_deliver_signed_requests_with_fresh_children() {
-        let root = std::env::temp_dir().join(format!("konae-call-trace-{}", Uuid::new_v4()));
+        let (state, root) = editor_apps_state("konae-call-trace").await;
         std::fs::create_dir_all(&root).unwrap();
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
         let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let action_json = json!({"version":1,"actions":{
             "hook.send":{"kind":"call","access":"anonymous","method":"POST","url":"https://hooks.example.net/hook",
@@ -2466,9 +2481,7 @@ mod tests {
 
     #[tokio::test]
     async fn declared_in_process_trace_context_route_receives_signed_payload_on_retries() {
-        let root = std::env::temp_dir().join(format!("konae-call-in-process-trace-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
+        let (state, root) = editor_apps_state("konae-call-in-process-trace").await;
         let parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let receiver_actions = json!({"version":1,"actions":{
             "hook.receive":{"kind":"mutation","access":"anonymous","statement":"INSERT INTO received(message) VALUES (?1)",
@@ -2509,9 +2522,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_that_keeps_failing_retries_with_backoff_then_fails_and_runs_its_then_once() {
-        let root = std::env::temp_dir().join(format!("konae-calls-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
+        let (state, root) = editor_apps_state("konae-calls-retry").await;
         // .invalid never resolves (RFC 2606), so every attempt fails DNS, which retries.
         let app = publish(&state, call_action("https://hooks.invalid/send"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
         let queued = enqueue(&state, &app, "hook.send", &json!({})).await;
@@ -2556,9 +2567,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_calls_keep_their_declaration_when_calls_is_turned_off() {
-        let root = std::env::temp_dir().join(format!("konae-calls-module-off-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
+        let (state, root) = editor_apps_state("konae-calls-module-off").await;
         let mut app = publish(&state, call_action("https://hooks.invalid/send"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
         assert_eq!(enqueue(&state, &app, "hook.send", &json!({})).await.status(), StatusCode::OK);
         assert_eq!(run_once(&state).await.unwrap(), 1, "the first failed send remains in the outbox for retry");
@@ -2603,9 +2612,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_calls_are_captured_across_restart_and_replies_run_then_once() {
-        let root = std::env::temp_dir().join(format!("konae-captured-calls-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let mut state = test_state(&root, "https://editor.example.org");
+        let (mut state, root) = editor_apps_state("konae-captured-calls").await;
         state.execution_mode = crate::execution::ExecutionMode::Test;
         let actions = json!({"version": 1, "actions": {
             "hook.send": {"kind": "call", "access": "anonymous", "method": "POST", "url": "https://hooks.invalid/send?token=private",
@@ -2687,9 +2694,7 @@ mod tests {
             ("guard", "UPDATE counter SET value=value+1 WHERE id=999", Some("No counter."), false, "refused"),
             ("sql", "UPDATE counter SET value=value+1 WHERE id=1", None, true, "failed"),
         ] {
-            let root = std::env::temp_dir().join(format!("konae-call-atomic-{case}-{}", Uuid::new_v4()));
-            tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-            let mut state = test_state(&root, "https://editor.example.org");
+            let (mut state, root) = editor_apps_state(&format!("konae-call-atomic-{case}")).await;
             state.execution_mode = crate::execution::ExecutionMode::Test;
             let mut continuation = json!({"kind":"mutation","access":"anonymous","statement":statement,"bindings":[],
                 "notify":{"to":"owner","subject":"Call result","body":"A continuation ran."}});
@@ -2725,9 +2730,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_call_survives_a_new_release_and_export_import() {
-        let root = std::env::temp_dir().join(format!("konae-call-portable-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
+        let (state, root) = editor_apps_state("konae-call-portable").await;
         let receiver_actions = json!({"version":1,"actions":{
             "receiver.accept":{"kind":"mutation","access":"anonymous","statement":"INSERT INTO received (message) VALUES (?1)",
                 "bindings":[{"source":"input","key":"message","type":"string"}],
@@ -2794,9 +2797,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_installation_jobs_move_once_into_the_app_database() {
-        let root = std::env::temp_dir().join(format!("konae-call-migration-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let mut state = test_state(&root, "https://editor.example.org");
+        let (mut state, root) = editor_apps_state("konae-call-migration").await;
         state.execution_mode = crate::execution::ExecutionMode::Test;
         let app = publish(&state, call_action("https://hooks.invalid/legacy"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
         let legacy = legacy_connection(&root).unwrap();
@@ -2824,9 +2825,7 @@ mod tests {
 
     #[tokio::test]
     async fn migration_refuses_a_pending_call_without_its_accepted_declaration() {
-        let root = std::env::temp_dir().join(format!("konae-call-migration-preflight-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
+        let (state, root) = editor_apps_state("konae-call-migration-preflight").await;
         let app = publish(&state, call_action("https://hooks.invalid/current"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
         let legacy = legacy_connection(&root).unwrap();
         legacy.execute(
@@ -2845,9 +2844,7 @@ mod tests {
 
     #[tokio::test]
     async fn queue_migration_resumes_without_duplicates_and_rolls_back_from_backup() {
-        let root = std::env::temp_dir().join(format!("konae-queue-migration-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let mut state = test_state(&root, "https://editor.example.org");
+        let (mut state, root) = editor_apps_state("konae-queue-migration").await;
         state.execution_mode = crate::execution::ExecutionMode::Test;
         let app = publish(&state, call_action("https://hooks.invalid/migrate"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
         let legacy = legacy_connection(&root).unwrap();
@@ -2933,9 +2930,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_synthetic_reply_runs_then_with_failure_values() {
-        let root = std::env::temp_dir().join(format!("konae-failed-reply-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let mut state = test_state(&root, "https://editor.example.org");
+        let (mut state, root) = editor_apps_state("konae-failed-reply").await;
         state.execution_mode = crate::execution::ExecutionMode::Test;
         let app = publish(&state, call_action("https://hooks.invalid/send"), "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);").await.unwrap();
         enqueue(&state, &app, "hook.send", &json!({})).await;
@@ -2954,9 +2949,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_reset_retires_unfinished_live_and_test_jobs_without_running_then() {
-        let root = std::env::temp_dir().join(format!("konae-reset-calls-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let mut state = test_state(&root, "https://editor.example.org");
+        let (mut state, root) = editor_apps_state("konae-reset-calls").await;
         let db = app_connection(&root, "app").unwrap();
         for (id, mode, status, then_state) in [("live_pending", "live", "pending", "processing"), ("test_pending", "test", "pending", "processing"), ("done", "test", "delivered", "done")] {
             db.execute("INSERT INTO __konae_calls (id, deployment, action, input, state, execution_mode, next_attempt_at, then_action, then_state, created_at, updated_at) VALUES (?1, 'app', 'hook.send', '{}', ?2, ?3, 0, 'hook.logged', ?4, 1, 1)", rusqlite::params![id, status, mode, then_state]).unwrap();
@@ -2980,9 +2973,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_installation_rules_refuse_at_release_and_a_private_answer_refuses_at_run() {
-        let root = std::env::temp_dir().join(format!("konae-calls-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = test_state(&root, "https://editor.example.org");
+        let (state, root) = editor_apps_state("konae-calls-installation-rules").await;
         let schema = "CREATE TABLE IF NOT EXISTS log (status INTEGER, error TEXT);";
         assert_eq!(
             publish(&state, call_action("https://editor.example.org/oauth2/x"), schema).await.err().unwrap(),
@@ -3017,9 +3008,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_to_a_previous_hostname_reaches_the_moved_app() {
-        let root = std::env::temp_dir().join(format!("konae-call-moved-{}", uuid::Uuid::new_v4()));
-        tokio::fs::create_dir_all(crate::layout::apps(&root)).await.unwrap();
-        let state = AppState { public_origin: "https://konae.example.com".into(), host_suffix: "apps.example.com".into(), ..AppState::for_test(&root) };
+        let (state, root) = apps_state("konae-call-moved", "https://konae.example.com").await;
+        let state = AppState { host_suffix: "apps.example.com".into(), ..state };
         let body = serde_json::json!({
             "project": {"id": "notes", "name": "notes", "slug": "notes", "manifest": {},
                 "files": {"actions.json": "{\"version\":1,\"actions\":{}}", "schema.sql": ""}},

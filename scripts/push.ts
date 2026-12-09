@@ -8,6 +8,8 @@ import { parseSearch, searchIndexObjects, SEARCH_FILE } from "../src/kernel/sear
 import { DATA_FOLDER, SOURCES_FOLDER } from "../src/lib/app-folder";
 import { describeSchemaChange, type SchemaChange } from "../src/deployments/release";
 import { checksumFile, uploadFromFile, writeTarFile } from "./package-files";
+import { errorMessage } from "./events";
+import { exists } from "./pull";
 import { withScratchDirectory } from "./build-scratch";
 
 export type FileLimits = { quotaBytes: number; maxFileBytes: number };
@@ -134,7 +136,9 @@ async function discardDeclaredSearchIndexes(root: string, copy: string) {
   } finally { db.close(); }
 }
 
-async function exists(file: string) { return stat(file).then(() => true, () => false); }
+function mcpArray<T>(answer: T[] | { result: T[] }): T[] {
+  return Array.isArray(answer) ? answer : answer.result;
+}
 
 export async function stageData(root: string, scratch: string, limits: FileLimits, databaseRequired = true): Promise<LocalData> {
   const data = path.join(root, DATA_FOLDER);
@@ -191,7 +195,7 @@ export function pushManifest(deployment: { id: string; projectId: string }, visi
 type Inspected = { name: string; totalRows: number }[];
 async function remoteRows(client: Pick<McpClient, "call">, deploymentId: string) {
   const answer = await client.call<Inspected | { result: Inspected }>("database_execute", { projectId: deploymentId, operation: "inspect" });
-  return new Map((Array.isArray(answer) ? answer : answer.result).map((table) => [table.name, table.totalRows]));
+  return new Map(mcpArray(answer).map((table) => [table.name, table.totalRows]));
 }
 
 export function rowsTable(local: { name: string; rows: number }[], remote: Map<string, number> | undefined, headings: [string, string]) {
@@ -267,7 +271,7 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       backupId = answer.backup!.id;
       log(`Imported. Backup ${backupId} holds the published data as it was before.`);
       const backups = await client.call<{ id: string }[] | { result: { id: string }[] }>("database_execute", { projectId: deployment.id, operation: "list-backups" });
-      if (!(Array.isArray(backups) ? backups : backups.result).some((backup) => backup.id === backupId)) throw Error(`The import answered backup ${backupId}, but list-backups does not show it.`);
+      if (!mcpArray(backups).some((backup) => backup.id === backupId)) throw Error(`The import answered backup ${backupId}, but list-backups does not show it.`);
       const after = actionsOn ? await remoteRows(client, deployment.id) : undefined;
       for (const line of rowsTable(local.tables, after, ["sent", "published"])) log(line);
       const differ = after ? local.tables.filter((table) => after.get(table.name) !== table.rows) : [];
@@ -286,7 +290,7 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       }
     }
     if (failure) {
-      const message = failure instanceof Error ? failure.message : String(failure);
+      const message = errorMessage(failure);
       throw Error(backupId ? `${message} Backup ${backupId} holds the published data as it was before; database_execute restore-backup with that backupId brings it back.` : message);
     }
     if (paused) log("The app was in maintenance before push, so it stays there. Take it out with maintenance_set on false when you are ready.");

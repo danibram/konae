@@ -31,6 +31,10 @@ const WEBHOOK_TOLERANCE_SECONDS: i64 = crate::provider::SVIX_WINDOW_SECONDS as i
 const PREFLIGHT_RETRY_MS: i64 = 10 * 60 * 1000;
 const DAY_MS: i64 = 86_400_000;
 
+fn retry_backoff(attempts: i64) -> i64 {
+    (FIRST_BACKOFF_MS << (attempts - 1).clamp(0, 20)).min(MAX_BACKOFF_MS)
+}
+
 mod transport;
 
 pub use transport::{LOCAL_MAILBOX, MAILBOX_FILE, OutgoingEmail, PreflightResult, ResendTransport,
@@ -742,8 +746,7 @@ impl MailQueue {
                 if job.attempts >= MAX_ATTEMPTS {
                     self.finish_failed(&job.id, "provider-unavailable")?;
                 } else {
-                    let backoff = (FIRST_BACKOFF_MS << (job.attempts - 1).clamp(0, 20)).min(MAX_BACKOFF_MS);
-                    self.release(&job.id, backoff, true, Some("provider-unavailable"))?;
+                    self.release(&job.id, retry_backoff(job.attempts), true, Some("provider-unavailable"))?;
                 }
                 Ok(false)
             }
@@ -1498,16 +1501,25 @@ mod tests {
         }
     }
 
-    struct SmtpNamed(Arc<Scripted>);
+    struct ScriptedAs {
+        inner: Arc<Scripted>,
+        name: &'static str,
+    }
 
-    impl Transport for SmtpNamed {
-        fn name(&self) -> &'static str { "smtp" }
+    impl Transport for ScriptedAs {
+        fn name(&self) -> &'static str {
+            self.name
+        }
         fn send<'a>(&'a self, email: &'a OutgoingEmail) -> BoxFuture<'a, SendOutcome> {
-            Box::pin(async move { self.0.send(email).await })
+            self.inner.send(email)
         }
         fn preflight<'a>(&'a self, sender: &'a str) -> BoxFuture<'a, PreflightResult> {
-            Box::pin(async move { self.0.preflight(sender).await })
+            self.inner.preflight(sender)
         }
+    }
+
+    fn scripted_as(inner: Arc<Scripted>, name: &'static str) -> Arc<dyn Transport> {
+        Arc::new(ScriptedAs { inner, name })
     }
 
     struct Fixture {
@@ -2695,7 +2707,7 @@ mod tests {
     #[tokio::test]
     async fn a_restarted_smtp_worker_keeps_an_expired_inflight_notice_uncertain() {
         let transport = Scripted::new();
-        let fixture = fixture_with(Arc::new(SmtpNamed(transport.clone())), Limits::default()).await;
+        let fixture = fixture_with(scripted_as(transport.clone(), "smtp"), Limits::default()).await;
         let scope = format!("deployment:{}", fixture.app.id);
         let notice = Notice { recipient: "owner@example.test", scope: &scope, creator: "creator-a", app_name: "Tasks", action: "tasks.changed",
             subject: "Changed", text: "A row changed", html: "<p>A row changed</p>", account_id: None, intent_id: Some("intent-crashed-send") };

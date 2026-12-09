@@ -232,7 +232,7 @@ async function renameDirectory(from: string, to: string) {
   await fsRename(from, to);
 }
 
-async function exists(file: string) { try { await stat(file); return true; } catch { return false; } }
+export async function exists(file: string) { try { await stat(file); return true; } catch { return false; } }
 
 export async function readPulled(root: string): Promise<Pulled | undefined> {
   let text: string;

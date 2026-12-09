@@ -13,6 +13,7 @@ import { ModulesSettings } from "./ModulesSettings";
 import { usePublishedSetting } from "./use-published-setting";
 import { isSignedOutError } from "./owner-session";
 import { Badge, Button, Dialog, Field, Input, LoadingBlock, Switch, TabBar } from "./ui";
+import { message as errorText } from "./access-requests";
 import "./app-settings.css";
 
 type Props = {
@@ -239,7 +240,7 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
           if (alive.current && readBack) onMoved(readBack);
         } catch {  }
       }
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
       if (isSignedOutError(cause)) onSignedOut();
     } finally { if (alive.current) setBusy(false); }
   };
@@ -291,7 +292,7 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
       },
       handleRefusal(cause) {
         if (!isSharedOriginRefusal(cause)) return false;
-        setConfirmation({ kind: "accept", change: next, message: cause instanceof Error ? cause.message : String(cause) });
+        setConfirmation({ kind: "accept", change: next, message: errorText(cause) });
         return true;
       },
     });
