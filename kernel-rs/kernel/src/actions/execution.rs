@@ -94,7 +94,10 @@ pub fn run_query(
 fn read_query(
     path: &Path, action: &ActionDefinition, params: Vec<SqlValue>, for_response: bool,
 ) -> Result<(Vec<Value>, std::time::Duration)> {
-    if for_response || super::search::declared(action) && crate::app_recovery::protects_path(path) {
+    if for_response
+        || action.extra.get("search").is_some_and(|value| !value.is_null())
+            && crate::app_recovery::protects_path(path)
+    {
         let connection = if for_response {
             crate::app_recovery::open_read_for_response(path)?
         } else {
