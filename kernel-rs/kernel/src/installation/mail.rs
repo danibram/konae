@@ -8,7 +8,6 @@ use ring::{
 };
 
 use rusqlite::params;
-use sha2::Digest;
 
 use crate::*;
 use accounts::AccountMessage;
@@ -315,7 +314,7 @@ fn purpose_named(name: &str) -> Option<Purpose> {
 }
 
 fn hashed(kind: &str, value: &str) -> String {
-    hex::encode(sha2::Sha256::digest(format!("{kind}:{value}").as_bytes()))
+    digest(format!("{kind}:{value}").as_bytes())
 }
 
 impl MailQueue {
@@ -477,7 +476,7 @@ impl MailQueue {
             return Ok(notice_outcome(&outcome));
         }
         let at = now();
-        let job_id = hex::encode(sha2::Sha256::digest(format!("notify:{intent_id}:{}", notice.recipient).as_bytes()));
+        let job_id = digest(format!("notify:{intent_id}:{}", notice.recipient).as_bytes());
         let (outcome, receipt_job, receipt_kind) = if let Some(kind) = check_notice_budget(&transaction, &self.limits, notice, at)? {
             (NoticeOutcome::Refused(kind), None, kind)
         } else {
