@@ -278,14 +278,7 @@ pub fn read_function_traces(
 }
 
 fn truncate(text: &str, bytes: usize) -> &str {
-    if text.len() <= bytes {
-        return text;
-    }
-    let mut end = bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+    &text[..text.floor_char_boundary(bytes.min(text.len()))]
 }
 
 pub fn flush() {

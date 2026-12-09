@@ -344,12 +344,9 @@ impl Guards {
 }
 
 fn email_key(email: &str) -> String {
-    let email = email.trim().to_lowercase();
-    let mut end = email.len().min(254);
-    while !email.is_char_boundary(end) {
-        end -= 1;
-    }
-    email[..end].to_owned()
+    let mut email = email.trim().to_lowercase();
+    email.truncate(email.floor_char_boundary(email.len().min(254)));
+    email
 }
 
 pub fn client_key(address: IpAddr) -> String {

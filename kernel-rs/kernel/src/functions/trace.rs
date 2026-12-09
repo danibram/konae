@@ -180,10 +180,7 @@ impl InternedName {
     };
 
     fn new(value: &str) -> Self {
-        let mut len = value.len().min(MAX_NAME_BYTES);
-        while !value.is_char_boundary(len) {
-            len -= 1;
-        }
+        let len = value.floor_char_boundary(value.len().min(MAX_NAME_BYTES));
         let mut name = Self::EMPTY;
         name.bytes[..len].copy_from_slice(&value.as_bytes()[..len]);
         name.len = len as u8;
