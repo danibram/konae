@@ -44,7 +44,7 @@ flowchart TB
   RUN -->|"each app's own host"| KE
   KO -->|"calls the library"| KE
   KE -->|"supervisor API"| FX
-  FX -->|"spawn, then bounded IPC/6"| RUNNER
+  FX -->|"spawn, then bounded IPC/7"| RUNNER
   subgraph data["One data directory"]
     STORE[("konae.sqlite<br/>internal installation records")]
     APPS[("apps/#lt;id#gt;/<br/>one app folder per app")]
