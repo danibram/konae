@@ -185,6 +185,11 @@ impl Writer {
         Self::recover_with_state(repository, destination, Arc::new(ExternalState::default())).await
     }
 
+    pub async fn recover_at_startup(repository: Repository, destination: &Path) -> Result<Self> {
+        let recovery = repository.begin_recovery_at_startup(destination).await?;
+        Self::open_recovered(recovery, Arc::new(ExternalState::default())).await
+    }
+
     pub(super) async fn recover_with_state(
         repository: Repository,
         destination: &Path,
@@ -314,7 +319,7 @@ impl Writer {
         Ok(value)
     }
 
-    pub(super) async fn verify_reader(&mut self) -> Result<()> {
+    pub async fn verify_reader(&mut self) -> Result<()> {
         self.require_ready()?;
         if self.external.fresh() {
             self.external.record_skipped();
@@ -511,7 +516,10 @@ impl Writer {
     async fn maintain_lease(&mut self) -> Result<()> {
         self.require_ready()?;
         // A renewal on every heartbeat is what notices a second Kernel.
-        self.repository.renew(&mut self.lease).await?;
+        if let Err(failure) = self.repository.renew(&mut self.lease).await {
+            self.poison();
+            return Err(failure);
+        }
         self.external.update_deadline(self.lease.deadline());
         ensure!(
             !self.external.uncertain.load(Ordering::Acquire),
