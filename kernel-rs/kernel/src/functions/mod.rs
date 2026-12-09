@@ -4,6 +4,7 @@ mod file_resources;
 pub mod http;
 pub mod invocation;
 mod manifest_artifact;
+mod pinned_release;
 pub(crate) mod otlp;
 mod preparation;
 pub mod runtime;
