@@ -439,6 +439,15 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn without_build_metadata(bytes: &[u8]) -> Result<serde_json::Value> {
+        let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+        value.as_object_mut().unwrap().remove("artifactVersion");
+        if let Some(released) = value.get_mut("released").and_then(serde_json::Value::as_object_mut) {
+            released.remove("artifactDigest");
+        }
+        Ok(value)
+    }
+
     #[tokio::test]
     async fn rebuild_restores_only_the_published_build_and_preserves_rows_and_draft() -> Result<()>
     {
@@ -446,11 +455,12 @@ mod tests {
         std::fs::create_dir_all(&root)?;
         let state = AppState::for_test(&root);
         let id = "app_rebuild";
+        let published = "<p>published</p>";
         let input: DeployInput = serde_json::from_value(json!({
             "project": {"id":id,"name":"Published","slug":"rebuild","manifest":{"routing":"pages"},
-                "files":{"index.html":"<p>published</p>","schema.sql":"CREATE TABLE IF NOT EXISTS notes(body TEXT);"}},
+                "files":{"index.html":published,"schema.sql":"CREATE TABLE IF NOT EXISTS notes(body TEXT);"}},
             "visibility":"public",
-            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>published</p>"}}
+            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":published}}
         }))?;
         let response = crate::deploy_input(&state, input.clone()).await;
         let status = response.status();
@@ -540,24 +550,13 @@ mod tests {
             std::fs::read_to_string(layout::sources(&root, id).join("schema.sql"))?,
             "DROP TABLE notes;"
         );
-        let without_build = |bytes: &[u8]| -> Result<serde_json::Value> {
-            let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
-            value.as_object_mut().unwrap().remove("artifactVersion");
-            if let Some(released) = value
-                .get_mut("released")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                released.remove("artifactDigest");
-            }
-            Ok(value)
-        };
         assert_eq!(
-            without_build(&std::fs::read(layout::settings(&root, id))?)?,
-            without_build(&settings_before)?
+            without_build_metadata(&std::fs::read(layout::settings(&root, id))?)?,
+            without_build_metadata(&settings_before)?
         );
         assert_eq!(
-            without_build(&std::fs::read(layout::record(&root, id))?)?,
-            without_build(&record_before)?
+            without_build_metadata(&std::fs::read(layout::record(&root, id))?)?,
+            without_build_metadata(&record_before)?
         );
         let row: String = rusqlite::Connection::open(database)?.query_row(
             "SELECT body FROM notes",

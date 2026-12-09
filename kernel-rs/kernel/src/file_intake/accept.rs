@@ -472,10 +472,9 @@ pub(super) async fn accept(
 ) -> Result<AcceptOutcome> {
     state.app_recovery.ensure_available(&deployment.id)?;
     let path = normalize_relative_path(relative_path)?;
-    let file_limit = if matches!(intake_source, IntakeSource::Email(_, _)) {
-        super::email::event_byte_limit(&state.files.limits)
-    } else {
-        state.files.limits.max_file_bytes
+    let file_limit = match intake_source {
+        IntakeSource::Email(_, _) => super::email::event_byte_limit(&state.files.limits),
+        _ => state.files.limits.max_file_bytes,
     };
     let metadata = tokio::fs::metadata(staged_bytes)
         .await
@@ -545,18 +544,24 @@ pub(super) async fn accept(
     };
 
     let replay = if let Some(key) = delivery_key {
-        let previous: Option<(String, String, String)> = connection.query_row(
-            "SELECT version_id, sha256, path FROM __konae_intake_deliveries WHERE source_id=?1 AND delivery_key=?2",
-            params![delivery_scope, key], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).optional()?;
+        let previous: Option<(String, String, String)> = connection
+            .query_row(
+                "SELECT version_id, sha256, path FROM __konae_intake_deliveries WHERE source_id=?1 AND delivery_key=?2",
+                params![delivery_scope, key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
         previous.map(|(version_id, old_digest, old_path)| {
             (version_id, old_digest == digest && old_path == path)
         })
     } else {
-        let previous: Option<(String, String)> = connection.query_row(
-            "SELECT version_id, sha256 FROM __konae_intake_current WHERE source_id=?1 AND path=?2",
-            params![source_id, path], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
+        let previous: Option<(String, String)> = connection
+            .query_row(
+                "SELECT version_id, sha256 FROM __konae_intake_current WHERE source_id=?1 AND path=?2",
+                params![source_id, path],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
         previous
             .filter(|(_, old_digest)| *old_digest == digest)
             .map(|(version_id, _)| (version_id, true))

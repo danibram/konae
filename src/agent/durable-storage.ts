@@ -37,6 +37,12 @@ function postJson(value: unknown): RequestInit {
   return { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(value) };
 }
 
+function recordListQuery(cursor?: DurableRecordCursor, idsOnly = false) {
+  const query = new URLSearchParams({ limit: "50", ...(idsOnly ? { idsOnly: "true" } : {}) });
+  if (cursor) { query.set("before", String(cursor.before)); query.set("beforeOrdinal", String(cursor.beforeOrdinal)); }
+  return query;
+}
+
 async function conversationJson<T>(fetcher: typeof fetch, url: string, ownerId: string | undefined, failure: string, init?: RequestInit): Promise<T> {
   const response = await requestConversation(fetcher, url, ownerId, init);
   if (!response.ok) throw new Error(`${failure} (${response.status}).`);
@@ -50,15 +56,11 @@ export async function listDurableConversations(projectId: string, ownerId?: stri
 }
 
 export async function readDurableRecords(projectId: string, conversationId: string, ownerId?: string, cursor?: DurableRecordCursor, fetcher: typeof fetch = fetch) {
-  const query = new URLSearchParams({ limit: "50" });
-  if (cursor) { query.set("before", String(cursor.before)); query.set("beforeOrdinal", String(cursor.beforeOrdinal)); }
-  return conversationJson<{ items: DurableRecordSummaryItem[]; nextCursor: DurableRecordCursor | null }>(fetcher, `${conversationPath(projectId, conversationId)}/records?${query}`, ownerId, "Could not read conversation history");
+  return conversationJson<{ items: DurableRecordSummaryItem[]; nextCursor: DurableRecordCursor | null }>(fetcher, `${conversationPath(projectId, conversationId)}/records?${recordListQuery(cursor)}`, ownerId, "Could not read conversation history");
 }
 
 export async function readDurableRecordIds(projectId: string, conversationId: string, ownerId?: string, cursor?: DurableRecordCursor, fetcher: typeof fetch = fetch) {
-  const query = new URLSearchParams({ limit: "50", idsOnly: "true" });
-  if (cursor) { query.set("before", String(cursor.before)); query.set("beforeOrdinal", String(cursor.beforeOrdinal)); }
-  return conversationJson<{ items: Array<{ sequence: number; ordinal: number; id: number | null; type: string }>; nextCursor: DurableRecordCursor | null }>(fetcher, `${conversationPath(projectId, conversationId)}/records?${query}`, ownerId, "Could not verify native conversation entry IDs");
+  return conversationJson<{ items: Array<{ sequence: number; ordinal: number; id: number | null; type: string }>; nextCursor: DurableRecordCursor | null }>(fetcher, `${conversationPath(projectId, conversationId)}/records?${recordListQuery(cursor, true)}`, ownerId, "Could not verify native conversation entry IDs");
 }
 
 export async function readDurableCheckpointSummary(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch) {
@@ -530,7 +532,6 @@ export async function attachLocalHistory(options: {
 export async function readDurableConversation(projectId: string, conversationId: string, ownerId?: string, fetcher: typeof fetch = fetch) {
   return conversationJson<DurableConversationInfo>(fetcher, conversationPath(projectId, conversationId), ownerId, "Could not read conversation");
 }
-
 
 export async function uploadDurableDetail(options: DurableStorageOptions, value: unknown, fetcher: typeof fetch = fetch) {
   const bytes = new TextEncoder().encode(JSON.stringify(value));

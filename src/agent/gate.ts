@@ -92,8 +92,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         }
         if (facts.serverArtifact !== undefined) validateServerArtifact(manifest, facts.serverArtifact);
       } catch (error) {
-        const refused = refusalOf(error);
-        return failure({ stage: "actions", message: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) }, ["sources"]);
+        return refusalFailure("actions", error, ["sources"]);
       }
     }
     const SQL = await this.loadSql();
@@ -202,8 +201,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         if (program) checkSearchActions(search, program.actions, searchEnabled);
         installSearch(fresh, search, searchEnabled);
       } catch (error) {
-        const refused = refusalOf(error);
-        return failure({ stage: "actions", message: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) }, checked);
+        return refusalFailure("actions", error, checked);
       }
       if (program) {
         errors.push(...checkActions(fresh, program, "actions"));
@@ -409,6 +407,11 @@ function userTables(db: Database): string[] {
 
 function failure(error: ValidationError, checked: ValidationStage[] = []): ValidationResult {
   return { ok: false, errors: [error], checked };
+}
+
+function refusalFailure(stage: ValidationStage, error: unknown, checked: ValidationStage[], extra: Omit<ValidationError, "stage" | "message"> = {}) {
+  const refused = refusalOf(error);
+  return failure({ stage, message: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}), ...extra }, checked);
 }
 
 function describe(error: unknown): string {

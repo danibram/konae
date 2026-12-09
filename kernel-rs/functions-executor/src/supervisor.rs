@@ -178,6 +178,11 @@ fn kill_worker_group(pid: u32) {
     }
 }
 
+fn discard_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn set_nonblocking(fd: RawFd) -> std::io::Result<()> {
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
@@ -465,14 +470,12 @@ impl Worker {
         }
         let mut child = spawn_child(child_command)?;
         if let Err(error) = containment.attach(child.id()) {
-            let _ = child.kill();
-            let _ = child.wait();
+            discard_child(&mut child);
             return Err(error);
         }
         let mut input = child.stdin.take().unwrap();
         if strict_linux && input.write_all(&protocol::STRICT_WORKER_BOOTSTRAP).is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
+            discard_child(&mut child);
             containment.kill();
             containment.cleanup();
             return Err(fail("worker_failed"));
@@ -480,8 +483,7 @@ impl Worker {
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr_pipe = child.stderr.take().unwrap();
         if set_nonblocking(input.as_raw_fd()).is_err() {
-            let _ = child.kill();
-            let _ = child.wait();
+            discard_child(&mut child);
             return Err(fail("worker_pipe_failed"));
         }
         let (tx, messages) = mpsc::sync_channel(4);
@@ -1057,8 +1059,7 @@ impl Worker {
         self.containment.kill();
         if let Some(mut child) = self.child.take() {
             kill_worker_group(child.id());
-            let _ = child.kill();
-            let _ = child.wait();
+            discard_child(&mut child);
         }
         self.input.take();
         if let Some(reader) = self.reader.take() {

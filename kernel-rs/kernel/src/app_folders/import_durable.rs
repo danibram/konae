@@ -52,6 +52,12 @@ fn install(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn import_control_db(root: &Path) -> Result<crate::installation::database::ProtectedConnection> {
+    let connection = crate::installation::database::open(root)?;
+    install(&connection)?;
+    Ok(connection)
+}
+
 pub(crate) fn delete_app(db: &Connection, app: &str) -> Result<()> {
     super::local::delete_confirmation(db, app)?;
     crate::app_data::clear_existing_app_rows(db, &["installation_app_imports", "installation_app_import_backups"], app)
@@ -76,8 +82,7 @@ struct ConfirmedImport(Pending);
 impl ConfirmedImport {
     fn register(state: &AppState, pending: Pending) -> Result<Self> {
         let result = (|| {
-            let connection = crate::installation::database::open(&state.data_root)?;
-            install(&connection)?;
+            let connection = import_control_db(&state.data_root)?;
             connection.execute(
                 "INSERT INTO installation_app_imports(app_id,pending) VALUES(?1,?2)",
                 params![pending.app, serde_json::to_string(&pending)?],
@@ -92,8 +97,7 @@ impl ConfirmedImport {
     }
 
     fn recover(root: &Path) -> Result<impl Iterator<Item = Result<Self>>> {
-        let connection = crate::installation::database::open(root)?;
-        install(&connection)?;
+        let connection = import_control_db(root)?;
         let entries = crate::query_rows(&connection,
             "SELECT pending FROM installation_app_imports ORDER BY app_id", [], |row| row.get::<_, String>(0))?;
         Ok(connection.verified_read(entries)?
@@ -111,10 +115,9 @@ fn restore_maintenance(root: &Path, id: &str, previous: Option<&[u8]>) -> Result
     if let Some(bytes) = previous {
         fs::write(&path, bytes)?;
         fs::File::open(&path)?.sync_all()?;
-    } else {
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
+    } else if let Err(error) = fs::remove_file(&path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error.into());
         }
     }
     fs::File::open(path.parent().context("Maintenance path has no parent.")?)?.sync_all()?;
@@ -505,8 +508,7 @@ pub async fn save_backup(
             serde_json::Map::from_iter([("appId".into(), json!(id))]),
         )
         .await?;
-    let connection = crate::installation::database::open(&state.data_root)?;
-    install(&connection)?;
+    let connection = import_control_db(&state.data_root)?;
     connection.execute("INSERT INTO installation_app_import_backups(app_id,backup_id,package,record) VALUES(?1,?2,?3,?4)",params![id,record.id,serde_json::to_string(&package)?,serde_json::to_string(record)?])?;
     connection.verify_read()
 }

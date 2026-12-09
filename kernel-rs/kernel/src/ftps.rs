@@ -33,6 +33,17 @@ const SETTINGS_FILE: &str = "ftp.json";
 const DEFAULT_MAX_UPLOAD_BYTES: u64 = 16 * 1024 * 1024;
 const STAGING_DIR: &str = "transfers/ftps";
 const MAX_SESSIONS: usize = 32;
+const TLS_REQUIRED_BEFORE_USER: &str = "This destination requires TLS. Use AUTH TLS before USER.";
+
+fn legacy_password_matches(password: &str, expected: &str) -> bool {
+    let supplied = Sha256::digest(password.as_bytes());
+    let expected = Sha256::digest(expected.as_bytes());
+    bool::from(supplied.ct_eq(&expected))
+}
+
+fn login_refused_plain() -> LoginError {
+    LoginError::Refused(TLS_REQUIRED_BEFORE_USER.into())
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -278,14 +289,10 @@ impl Backend for BackendState {
         password: &str,
     ) -> std::result::Result<Self::User, LoginError> {
         if !context.encrypted && self.login_requires_tls(username).await? {
-            return Err(LoginError::Refused(
-                "This destination requires TLS. Use AUTH TLS before USER.".into(),
-            ));
+            return Err(login_refused_plain());
         }
         if let Some(credential) = self.credentials.get(username) {
-            let supplied = Sha256::digest(password.as_bytes());
-            let expected = Sha256::digest(credential.password.as_bytes());
-            if !bool::from(supplied.ct_eq(&expected)) {
+            if !legacy_password_matches(password, &credential.password) {
                 return Err(LoginError::Incorrect);
             }
             let deployment = crate::deployment_by_id(&self.state, &credential.app_id).await
@@ -307,11 +314,8 @@ impl Backend for BackendState {
         let target =
             crate::ftps_declaration::published_destination(&deployment, &managed.destination)
                 .ok_or(LoginError::Unavailable)?;
-        if !context.encrypted && target.transport == crate::ftps_declaration::Transport::TlsRequired
-        {
-            return Err(LoginError::Refused(
-                "This destination requires TLS. Use AUTH TLS before USER.".into(),
-            ));
+        if !context.encrypted && target.transport == crate::ftps_declaration::Transport::TlsRequired {
+            return Err(login_refused_plain());
         }
         if target.kind.as_str() != managed.kind {
             return Err(LoginError::Unavailable);
@@ -1144,6 +1148,25 @@ pub async fn owner_credentials_call(
 mod tests {
     use super::*;
 
+    fn settings_json() -> Value {
+        json!({
+            "bind": "127.0.0.1:2121",
+            "passivePorts": [31000, 31010],
+            "certificate": "cert.pem",
+            "privateKey": "key.pem",
+            "credentials": [{
+                "username": "meter",
+                "password": "secret",
+                "appId": "app_meter",
+                "sourceId": "meter-source"
+            }]
+        })
+    }
+
+    fn settings_from_json(value: Value) -> Settings {
+        serde_json::from_value(value).unwrap()
+    }
+
     #[tokio::test]
     async fn abandoned_staging_open_removes_the_temporary_file() {
         let staging = std::env::temp_dir().join(format!("konae-ftps-stage-{}", Uuid::new_v4()));
@@ -1179,6 +1202,9 @@ mod tests {
         assert!(normalize_device_path(&FtpPath::root()).is_err());
         let path = FtpPath::resolve(&FtpPath::root(), "/../../outside.csv").unwrap();
         assert_eq!(normalize_device_path(&path).unwrap(), "outside.csv");
+        assert_eq!(destination_path(Some("inbox"), "a.csv").unwrap(), "inbox/a.csv");
+        assert_eq!(destination_path(None, "a.csv").unwrap(), "a.csv");
+        assert!(destination_path(Some("/abs"), "a.csv").is_err());
     }
 
     #[test]
@@ -1206,45 +1232,18 @@ mod tests {
 
     #[test]
     fn legacy_settings_allow_optional_advertised_address() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({
-            "bind": "127.0.0.1:2121",
-            "passivePorts": [31000, 31010],
-            "certificate": "cert.pem",
-            "privateKey": "key.pem",
-            "credentials": [{
-                "username": "meter",
-                "password": "secret",
-                "appId": "app_meter",
-                "sourceId": "meter-source"
-            }]
-        }))
-        .unwrap();
+        let settings = settings_from_json(settings_json());
         validate(&settings).unwrap();
         assert_eq!(settings.advertised_host, None);
         assert_eq!(settings.advertised_port, None);
-
-        let invalid = Settings {
-            advertised_host: Some("  ".into()),
-            ..settings
-        };
-        assert!(validate(&invalid).is_err());
+        assert!(validate(&Settings { advertised_host: Some("  ".into()), ..settings }).is_err());
     }
 
     #[test]
     fn advertised_address_defaults_to_loopback_for_wildcard_bind() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({
-            "bind": "0.0.0.0:2121",
-            "passivePorts": [31000, 31010],
-            "certificate": "cert.pem",
-            "privateKey": "key.pem",
-            "credentials": [{
-                "username": "meter",
-                "password": "secret",
-                "appId": "app_meter",
-                "sourceId": "meter-source"
-            }]
-        }))
-        .unwrap();
+        let mut value = settings_json();
+        value["bind"] = json!("0.0.0.0:2121");
+        let settings = settings_from_json(value);
         assert_eq!(
             advertised_endpoint(&settings, "0.0.0.0:2121".parse().unwrap()),
             ("localhost".into(), 2121)
@@ -1276,13 +1275,9 @@ mod tests {
 
     #[test]
     fn settings_allow_only_database_managed_credentials() {
-        let settings: Settings = serde_json::from_value(serde_json::json!({
-            "bind": "127.0.0.1:2121",
-            "passivePorts": [31000, 31010],
-            "certificate": "cert.pem",
-            "privateKey": "key.pem"
-        }))
-        .unwrap();
+        let mut value = settings_json();
+        value.as_object_mut().unwrap().remove("credentials");
+        let settings = settings_from_json(value);
         validate(&settings).unwrap();
         assert!(settings.credentials.is_empty());
     }
