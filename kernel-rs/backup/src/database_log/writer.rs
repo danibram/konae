@@ -515,8 +515,8 @@ impl Writer {
 
     async fn maintain_lease(&mut self) -> Result<()> {
         self.require_ready()?;
-        // A renewal on every heartbeat is what notices a second Kernel.
-        if let Err(failure) = self.repository.renew(&mut self.lease).await {
+        // Renew at half the lease. A failed renewal is what notices a second Kernel.
+        if let Err(failure) = self.repository.renew_if_due(&mut self.lease).await {
             self.poison();
             return Err(failure);
         }
