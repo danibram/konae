@@ -6,10 +6,6 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
-### Changed
-
-- Usage records are written 20 ms after the last one, or 250 ms after the first, whichever comes first. A clean stop drains them. A crash can lose the records not yet written.
-
 ## [0.18.0] - 2026-12-07
 
 ### Added

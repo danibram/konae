@@ -87,7 +87,7 @@ Usage counts these kinds:
 
 The app's Usage page shows daily counts by Function and Action name. Function counts start when the Kernel is updated and survive the pruning of individual latency samples. A skipped cron slot adds no Function call.
 
-The Kernel groups counts in memory by UTC day and writes each batch off the request path. The writer writes a batch 20 ms after the last record, or 250 ms after the first, whichever comes first. A Signal that a run waits on is written at once. A clean stop drains the queue. A crash loses the records not yet written. The read tools wait up to five seconds to enqueue a flush and up to five more for the writer to confirm it. Check `coverage` for dropped records, write errors or an incomplete drain.
+The Kernel groups counts in memory by UTC day and writes each batch off the request path. The read tools wait up to five seconds to enqueue a flush and up to five more for the writer to confirm it. Check `coverage` for dropped records, write errors or an incomplete drain.
 
 ### What a summary holds
 
