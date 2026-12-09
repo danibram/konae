@@ -140,9 +140,11 @@ Math.random = () => {
 };
 
 let bufferedResponse;
+let requestFromHost;
 const runtime = dispatch(opWorkerCall, () => {
   const bytes = opWorkerBodyRead();
-  return bytes.length ? bytes : null;
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return { bytes: view, done: view.length === 0 };
 }, bytes => opWorkerResponseChunk(bytes), opWorkerFailure, {
   call: opWorkerOperation,
   read(handle) {
@@ -151,10 +153,11 @@ const runtime = dispatch(opWorkerCall, () => {
   },
   close: opWorkerResourceClose,
   write: opWorkerResourceWrite,
-}, response => bufferedResponse?.(response));
+}, response => bufferedResponse?.(response), (...args) => requestFromHost(...args));
 
-export function hostRuntime(app, readBufferedResponse) {
+export function hostRuntime(app, readBufferedResponse, fromHost) {
   bufferedResponse = readBufferedResponse;
+  requestFromHost = fromHost;
   return {
     async handle(input, limit) {
       running = true;

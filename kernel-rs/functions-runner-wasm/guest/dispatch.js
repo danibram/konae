@@ -1,6 +1,6 @@
 import { attachModuleClients } from '../../functions-guest/module-clients.cjs';
 
-export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse) {
+export function dispatch(call, read, writeResponse, failure, resources, bufferedResponse, requestFromHost) {
   const parse = JSON.parse;
   const stringify = JSON.stringify;
   const freeze = Object.freeze;
@@ -42,14 +42,9 @@ export function dispatch(call, read, writeResponse, failure, resources, buffered
 
   async function invoke(handler, encodedInput, responseLimit) {
     const input = parse(encodedInput);
-    const body = input.method === 'POST' ? new ReadableStream({
-      pull(controller) {
-        const chunk = read();
-        if (chunk === null) controller.close();
-        else controller.enqueue(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
-      },
-    }, { highWaterMark: 0 }) : null;
-    const request = new Request(input.url, { method: input.method, headers: input.headers, body, duplex: 'half' });
+    const request = input.method === 'POST'
+      ? requestFromHost(input.url, input.method, input.headers, { read })
+      : new Request(input.url, { method: input.method, headers: input.headers });
     const context = {
       actor: freeze({ userId: input.actor || null }),
       actions: freeze({

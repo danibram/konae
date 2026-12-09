@@ -20,4 +20,4 @@ Object.assign(globalThis, {
   Response: web.Response,
 });
 
-export const { handle, spin } = hostRuntime(app, web.bufferedResponse);
+export const { handle, spin } = hostRuntime(app, web.bufferedResponse, web.requestFromHost);
