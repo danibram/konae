@@ -64,10 +64,7 @@ pub struct WorkerError {
 }
 impl WorkerError {
     pub fn new(code: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            detail: None,
-        }
+        Self::with_detail(code, None)
     }
     pub fn with_detail(code: impl Into<String>, detail: Option<String>) -> Self {
         Self {
@@ -249,7 +246,7 @@ impl Worker {
             budget,
             limits,
             policy,
-            Some(expected_engine),
+            expected_engine,
         )
     }
 
@@ -266,7 +263,7 @@ impl Worker {
             budget,
             limits,
             policy,
-            Some(crate::protocol::EngineKind::Starlingmonkey),
+            crate::protocol::EngineKind::Starlingmonkey,
         )
     }
 
@@ -276,7 +273,7 @@ impl Worker {
         budget: &impl ExecutionBudget,
         limits: WorkerLimits,
         policy: MemoryPolicy,
-        expected_engine: Option<crate::protocol::EngineKind>,
+        expected_engine: crate::protocol::EngineKind,
     ) -> Result<Self> {
         remaining(budget)?;
         if !limits.validate() {
@@ -530,8 +527,7 @@ impl Worker {
                     engine,
                 } if abi == protocol::ABI
                     && generation == worker.generation
-                    && engine.is_some()
-                    && expected_engine.is_none_or(|expected| engine == Some(expected)) =>
+                    && engine == Some(expected_engine) =>
                 {
                     Ok(())
                 }
