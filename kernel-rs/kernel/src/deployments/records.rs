@@ -64,11 +64,7 @@ async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_dig
     let record_path = layout::record(&state.data_root, &deployment.id);
     let installed = match crate::optional_file(tokio::fs::read(&record_path).await)? {
         Some(bytes) => serde_json::from_slice::<Installed>(&bytes).context("The installed Deployment record is malformed.")?,
-        None => Installed {
-            hostname: deployment.hostname.clone(), created_at: deployment.created_at,
-            released_at: Some(deployment.released_at), source_digest: deployment.source_digest.clone(),
-            actions: deployment.actions.clone(), artifact_version: deployment.artifact_version.clone(), released: None,
-        },
+        None => installed(deployment, None),
     };
     let recovered = crate::sources::capture_released_state(&state.data_root, &deployment.id, &settings, &installed)?;
     settings.signup_policy = deployment.signup_policy.clone();
@@ -115,11 +111,7 @@ pub(crate) async fn persist_settings_and_record(root: &Path, deployment: &Deploy
     let settings_before = crate::optional_file(tokio::fs::read(&settings_path).await)?;
     let record_before = crate::optional_file(tokio::fs::read(&record_path).await)?;
     let settings_bytes = settings.folder_bytes()?;
-    let installed = Installed {
-        hostname: deployment.hostname.clone(), created_at: deployment.created_at,
-        released_at: Some(deployment.released_at), source_digest: deployment.source_digest.clone(),
-        actions: deployment.actions.clone(), artifact_version: deployment.artifact_version.clone(), released: Some(released),
-    };
+    let installed = installed(deployment, Some(released));
     let record_bytes = serde_json::to_vec_pretty(&installed)?;
     tokio::fs::create_dir_all(layout::private(root, &deployment.id)).await?;
     write_atomic(&settings_path, &settings_bytes).await?;
@@ -133,17 +125,17 @@ pub(crate) async fn persist_settings_and_record(root: &Path, deployment: &Deploy
     Ok(())
 }
 
+fn installed(deployment: &Deployment, released: Option<ReleasedSettings>) -> Installed {
+    Installed {
+        hostname: deployment.hostname.clone(), created_at: deployment.created_at,
+        released_at: Some(deployment.released_at), source_digest: deployment.source_digest.clone(),
+        actions: deployment.actions.clone(), artifact_version: deployment.artifact_version.clone(), released,
+    }
+}
+
 #[cfg(any(test, feature = "testing"))]
 pub fn write_record_for_test(root: &Path, deployment: &Deployment) {
-    let installed = Installed {
-        hostname: deployment.hostname.clone(),
-        created_at: deployment.created_at,
-        released_at: Some(deployment.released_at),
-        source_digest: deployment.source_digest.clone(),
-        actions: deployment.actions.clone(),
-        artifact_version: deployment.artifact_version.clone(),
-        released: Some(released_settings(deployment)),
-    };
+    let installed = installed(deployment, Some(released_settings(deployment)));
     std::fs::create_dir_all(layout::private(root, &deployment.id)).unwrap();
     std::fs::write(layout::settings(root, &deployment.id), Settings::of(deployment).folder_bytes().unwrap()).unwrap();
     std::fs::write(layout::record(root, &deployment.id), serde_json::to_vec(&installed).unwrap()).unwrap();
