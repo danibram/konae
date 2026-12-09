@@ -74,21 +74,19 @@ pub(super) fn insert(
 }
 
 pub(super) fn append(tx: &Transaction<'_>, job: &super::Job, event: &Value) -> Result<()> {
-    let seq = job.last_seq + 1;
+    let mut seq = job.last_seq + 1;
     let mut event = event.clone();
     identify(&mut event, &job.id, &job.candidate_digest, seq);
     if event["kind"] == "output" && serde_json::to_vec(&event)?.len() > EVENT_BYTES {
         let text = event["text"].as_str().context("Missing build output text.")?;
         let (start, end) = text.split_at(text.floor_char_boundary(text.len() / 2));
-        let start = json!(start);
         let end = json!(end);
-        event["text"] = start;
+        event["text"] = json!(start);
         insert(tx, &job.id, &job.candidate_digest, seq, event.clone())?;
         event["text"] = end;
-        insert(tx, &job.id, &job.candidate_digest, seq + 1, event)
-    } else {
-        insert(tx, &job.id, &job.candidate_digest, seq, event)
+        seq += 1;
     }
+    insert(tx, &job.id, &job.candidate_digest, seq, event)
 }
 
 fn remember_diagnostic(tx: &Transaction<'_>, build_id: &str, event: Value) -> Result<()> {
@@ -120,12 +118,9 @@ fn remember_diagnostic(tx: &Transaction<'_>, build_id: &str, event: Value) -> Re
 
 pub(super) fn trim_result_diagnostics(result: &mut Value) -> Result<()> {
     while serde_json::to_vec(result)?.len() > RESULT_BYTES {
-        let Some(diagnostics) = result.get_mut("diagnostics").and_then(Value::as_array_mut) else {
+        let Some(diagnostics) = result.get_mut("diagnostics").and_then(Value::as_array_mut).filter(|d| !d.is_empty()) else {
             break;
         };
-        if diagnostics.is_empty() {
-            break;
-        }
         diagnostics.remove(0);
     }
     Ok(())
