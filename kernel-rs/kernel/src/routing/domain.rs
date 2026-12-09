@@ -92,7 +92,7 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
     if labels.last().is_some_and(|label| label.bytes().all(|b| b.is_ascii_digit())) {
         return Err(refuse("domain.ip", format!("{hostname} is an IP address. Name a hostname under a domain you control.")));
     }
-    if !rules.suffix.is_empty() && (hostname == rules.suffix || hostname.ends_with(&format!(".{}", rules.suffix))) {
+    if in_namespace(&rules.suffix, &hostname) {
         return Err(refuse("domain.app-suffix", format!(
             "{hostname} is under this installation's app suffix {}, where Konae names apps itself. Move the app's generated hostname there with hostname_set, or name a hostname outside the suffix.",
             rules.suffix)));
