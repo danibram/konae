@@ -134,10 +134,7 @@ fn link_worker_imports(linker: &mut Linker<Bridge>) -> Result<()> {
             );
         }
         let mut bytes = [0u8; 8];
-        let result = unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) };
-        if result != 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
+        fill_entropy(&mut bytes)?;
         Ok((u64::from_le_bytes(bytes),))
     })?;
     link_request_web_imports(linker)?;
@@ -309,15 +306,12 @@ impl Invocation {
         let unsupported = imports
             .iter()
             .filter(|name| !ALLOWED_COMPONENT_IMPORTS.contains(&name.as_str()))
+            .map(|name| name.as_str())
             .collect::<Vec<_>>();
         ensure!(
             unsupported.is_empty(),
             "Prepared component imports unsupported host interfaces: {}",
-            unsupported
-                .iter()
-                .map(|name| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            unsupported.join(", ")
         );
         ensure!(
             ["0.2.10", "0.2.12"].iter().any(|version| {
