@@ -58,10 +58,8 @@ fn capture(root: &Path) -> Result<Snapshot> {
     let mut remaining = MAX_BYTES;
     for name in FILES {
         let path = root.join(name);
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
+        let Some(metadata) = crate::optional_file(fs::symlink_metadata(&path))? else {
+            continue;
         };
         ensure!(metadata.is_file(), "Installation configuration {name} must be a regular file.");
         let mut bytes = Vec::new();
@@ -158,12 +156,7 @@ fn materialize(root: &Path, snapshot: &Snapshot) -> Result<()> {
     for name in FILES {
         let destination = root.join(name);
         if !snapshot.files.contains_key(*name) {
-            match fs::remove_file(&destination) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            }
+            crate::optional_file(fs::remove_file(&destination)).map(|_| ())?;
         }
     }
     for (name, bytes) in &snapshot.files {
