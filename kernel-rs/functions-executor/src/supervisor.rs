@@ -466,10 +466,8 @@ impl Worker {
                 }
                 let mut tail = captured.lock().unwrap();
                 tail.extend_from_slice(&chunk[..n]);
-                if tail.len() > 65536 {
-                    let excess = tail.len() - 65536;
-                    tail.drain(..excess);
-                }
+                let excess = tail.len().saturating_sub(65536);
+                tail.drain(..excess);
             }
         });
         let mut worker = Self {
@@ -573,8 +571,7 @@ impl Worker {
                 None => return Err(self.crash_error("worker_failed")),
             };
             match write_result {
-                Ok(0) => return Err(self.crash_error("worker_failed")),
-                Ok(n) => offset += n,
+                Ok(n) if n > 0 => offset += n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if let Err(error) = poll_writable(
                         self.input
@@ -590,7 +587,7 @@ impl Worker {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return Err(self.crash_error("worker_failed")),
+                _ => return Err(self.crash_error("worker_failed")),
             }
         }
         Ok(())
