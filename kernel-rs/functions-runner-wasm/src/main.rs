@@ -1,25 +1,11 @@
 mod bridge;
-#[cfg(feature = "starling-runner")]
 mod crypto;
 mod engine_config;
-#[cfg(any(
-    all(feature = "quickjs-runner", feature = "starling-runner"),
-    not(any(feature = "quickjs-runner", feature = "starling-runner"))
-))]
-compile_error!("select exactly one runner feature");
-#[cfg(feature = "quickjs-runner")]
-mod runtime;
-#[cfg(feature = "starling-runner")]
 mod starling;
 
 use anyhow::{Result, bail};
 use bridge::{Bridge, Request};
-#[cfg(feature = "quickjs-runner")]
-use konae_functions_executor::WorkerError;
 use konae_functions_executor::protocol::{self, ChildMessage, ParentMessage};
-#[cfg(feature = "quickjs-runner")]
-use runtime::{Compiler, Invocation};
-#[cfg(feature = "starling-runner")]
 use starling::{Compiler, Invocation, PreparedComponents};
 use std::{
     io,
@@ -32,29 +18,20 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--function-worker") => worker(),
-        #[cfg(feature = "starling-runner")]
         Some("--functions-ipc-abi") => {
             println!("{}", protocol::ABI);
             Ok(())
         }
-        #[cfg(feature = "starling-runner")]
         Some("--native-target") => native_target(),
-        #[cfg(feature = "starling-runner")]
         Some("--compile-component") => compile_component(std::path::Path::new(
             &args
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("expected output path"))?,
         )),
-        #[cfg(feature = "quickjs-runner")]
-        Some("--engine-size") => {
-            println!("{}", runtime::EMBEDDED_QUICKJS_ENGINE.len());
-            Ok(())
-        }
         _ => bail!("expected --function-worker"),
     }
 }
 
-#[cfg(feature = "starling-runner")]
 fn native_target() -> Result<()> {
     let engine = wasmtime::Engine::new(&engine_config::starling())?;
     println!(
@@ -67,7 +44,6 @@ fn native_target() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "starling-runner")]
 fn native_fingerprint(engine: &wasmtime::Engine) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hash = DefaultHasher::new();
@@ -75,7 +51,7 @@ fn native_fingerprint(engine: &wasmtime::Engine) -> String {
     format!("{:016x}", hash.finish())
 }
 
-#[cfg(all(test, feature = "starling-runner"))]
+#[cfg(test)]
 #[test]
 fn native_fingerprint_tracks_engine_configuration() {
     let mut config = engine_config::starling();
@@ -89,7 +65,6 @@ fn native_fingerprint_tracks_engine_configuration() {
     assert_ne!(native_fingerprint(&first), native_fingerprint(&second));
 }
 
-#[cfg(feature = "starling-runner")]
 fn compile_component(output: &std::path::Path) -> Result<()> {
     use std::io::Read;
     anyhow::ensure!(output.is_absolute(), "output path must be absolute");
@@ -131,7 +106,6 @@ fn worker() -> Result<()> {
         bail!("the Wasm runner requires the Wasm launch policy");
     }
     let mut input = io::stdin();
-    #[cfg(feature = "starling-runner")]
     let (abi, generation, limits, components) = match protocol::read_parent(&mut input)? {
         ParentMessage::InitPrepared {
             abi,
@@ -141,24 +115,9 @@ fn worker() -> Result<()> {
         } => (abi, generation, limits, components),
         _ => bail!("init_prepared_required"),
     };
-    #[cfg(feature = "quickjs-runner")]
-    let (abi, generation, limits, bundles) = match protocol::read_parent(&mut input)? {
-        ParentMessage::Init {
-            abi,
-            generation,
-            limits,
-            bundles,
-        } => (abi, generation, limits, bundles),
-        _ => bail!("init_required"),
-    };
     if let Err(code) = protocol::validate_worker_init(&abi, &limits, || {
-        #[cfg(feature = "starling-runner")]
         {
             PreparedComponents::accepts(&components)
-        }
-        #[cfg(feature = "quickjs-runner")]
-        {
-            protocol::validate_bundles(&bundles).is_ok() && !bundles.values().any(String::is_empty)
         }
     }) {
         send(&ChildMessage::Failure {
@@ -225,28 +184,8 @@ fn worker() -> Result<()> {
             engine.increment_epoch();
         }
     });
-    #[cfg(feature = "starling-runner")]
     let mut prepared = PreparedComponents::open(components, &limits)?;
-    #[cfg(feature = "quickjs-runner")]
-    let prepared = {
-        let mut prepared = std::collections::BTreeMap::new();
-        for (name, source) in &bundles {
-            let compile_bridge = Bridge::new(
-                store_limits(limits.heap_bytes),
-                None,
-                replies.clone(),
-                0,
-                limits.response_bytes,
-            );
-            let component = Invocation::pack(&compiler, compile_bridge, &limits, source)?;
-            prepared.insert(name.clone(), component);
-        }
-        prepared
-    };
-    #[cfg(feature = "starling-runner")]
     let engine_kind = protocol::EngineKind::Starlingmonkey;
-    #[cfg(feature = "quickjs-runner")]
-    let engine_kind = protocol::EngineKind::Quickjs;
     send(&ChildMessage::Ready {
         abi,
         generation,
@@ -269,18 +208,7 @@ fn worker() -> Result<()> {
         let result = (|| {
             bridge.check()?;
             let function = input.as_ref().map(|(name, _)| name.as_str());
-            #[cfg(feature = "starling-runner")]
             let component = prepared.load(&compiler, function)?;
-            #[cfg(feature = "quickjs-runner")]
-            let component = match function {
-                Some(name) => prepared
-                    .get(name)
-                    .ok_or_else(|| WorkerError::new("invalid_function_name"))?,
-                None => prepared
-                    .values()
-                    .next()
-                    .ok_or_else(|| WorkerError::new("invalid_init"))?,
-            };
             let guest = instance.insert(Invocation::new(&compiler, bridge, &limits, component)?);
             if let Some((_, input)) = input {
                 guest.invoke(input, limits.response_bytes)
@@ -301,10 +229,7 @@ fn send(message: &ChildMessage) -> io::Result<()> {
     protocol::write(&mut io::stdout(), message)
 }
 
-#[cfg(feature = "quickjs-runner")]
-use runtime::store_limits;
 
-#[cfg(feature = "starling-runner")]
 fn store_limits(heap: usize) -> wasmtime::StoreLimits {
     wasmtime::StoreLimitsBuilder::new()
         .memory_size(heap)

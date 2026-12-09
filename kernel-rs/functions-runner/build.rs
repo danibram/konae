@@ -49,6 +49,51 @@ fn op_worker_resource_write(
     Err(JsErrorBox::generic("snapshot_op_unavailable"))
 }
 
+#[op2]
+#[buffer]
+fn op_crypto_digest(#[string] _name: String, #[buffer] _data: &[u8]) -> Result<Vec<u8>, JsErrorBox> {
+    Err(JsErrorBox::generic("snapshot_op_unavailable"))
+}
+#[op2]
+#[buffer]
+fn op_crypto_random_bytes(_length: u32) -> Result<Vec<u8>, JsErrorBox> {
+    Err(JsErrorBox::generic("snapshot_op_unavailable"))
+}
+#[op2]
+#[string]
+fn op_crypto_import_key(#[string] _options: String, #[buffer] _bytes: &[u8]) -> Result<String, JsErrorBox> {
+    Err(JsErrorBox::generic("snapshot_op_unavailable"))
+}
+#[op2]
+#[buffer]
+fn op_crypto_export_key(_id: u32, #[string] _format: String) -> Result<Vec<u8>, JsErrorBox> {
+    Err(JsErrorBox::generic("snapshot_op_unavailable"))
+}
+#[op2]
+#[buffer]
+fn op_crypto_sign(
+    _id: u32,
+    #[string] _algorithm: String,
+    #[string] _hash: String,
+    _salt: u32,
+    #[buffer] _data: &[u8],
+) -> Result<Vec<u8>, JsErrorBox> {
+    Err(JsErrorBox::generic("snapshot_op_unavailable"))
+}
+#[op2(fast)]
+fn op_crypto_verify(
+    _id: u32,
+    #[string] _algorithm: String,
+    #[string] _hash: String,
+    _salt: u32,
+    #[buffer] _data: &[u8],
+    #[buffer] _signature: &[u8],
+) -> Result<bool, JsErrorBox> {
+    Err(JsErrorBox::generic("snapshot_op_unavailable"))
+}
+#[op2(fast)]
+fn op_crypto_clear() {}
+
 deno_core::extension!(
     functions_bridge,
     ops = [
@@ -56,11 +101,19 @@ deno_core::extension!(
         op_worker_failure,
         op_worker_body_read,
         op_worker_resource,
-        op_worker_resource_write
+        op_worker_resource_write,
+        op_crypto_digest,
+        op_crypto_random_bytes,
+        op_crypto_import_key,
+        op_crypto_export_key,
+        op_crypto_sign,
+        op_crypto_verify,
+        op_crypto_clear
     ]
 );
 
 fn main() {
+    println!("cargo:rerun-if-changed=../functions-runner-wasm/guest/starling-crypto.js");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set"));
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set");
     let extensions = vec![
@@ -71,7 +124,6 @@ fn main() {
             false,
             Default::default(),
         ),
-        deno_crypto::deno_crypto::init(None),
         deno_net::deno_net::init(None, None),
         deno_fetch::deno_fetch::init(Default::default()),
         functions_bridge::init(),
@@ -88,8 +140,14 @@ fn main() {
                     .replace("delete globalThis.Deno;", "")
                     .replace("delete globalThis.__bootstrap;", "");
                 let guest_runtime = include_str!("../functions-guest/runtime.cjs");
+                let starling_crypto = include_str!("../functions-runner-wasm/guest/starling-crypto.js")
+                    .lines()
+                    .skip(2)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .replace("export function installCrypto", "function installCrypto");
                 let bootstrap_source = format!(
-                    "(() => {{ const module = {{ exports: {{}} }}; {{ {guest_runtime} }} const {{ actionContext, attachModuleClients, cryptoHashes, installDate, keyFormat, responseHeaders, uint32 }} = module.exports; return {bootstrap_source}; }})()"
+                    "(() => {{ const module = {{ exports: {{}} }}; {{ {guest_runtime} }} const {{ actionContext, attachModuleClients, cryptoHashes, installDate, keyFormat, responseHeaders, uint32 }} = module.exports; const createInstallCrypto = ({{ digest, importKey, exportKey, sign, verify, randomBytes }}) => {{ {starling_crypto}; return installCrypto; }}; return {bootstrap_source}; }})()"
                 );
                 let bootstrap = runtime
                     .execute_script("worker:bootstrap", bootstrap_source)

@@ -1,13 +1,46 @@
-#[cfg(feature = "quickjs-runner")]
-pub fn config() -> wasmtime::Config {
-    let mut config = wasmtime::Config::new();
-    config
-        .epoch_interruption(true)
-        .memory_reservation(64 * 1024 * 1024);
-    config
+struct MprotectCodeMemory;
+
+impl wasmtime::CustomCodeMemory for MprotectCodeMemory {
+    fn required_alignment(&self) -> usize {
+        unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
+    }
+
+    fn publish_executable(&self, ptr: *const u8, len: usize) -> anyhow::Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        unsafe {
+            unsafe extern "C" {
+                fn sys_icache_invalidate(start: *mut libc::c_void, len: usize);
+            }
+            sys_icache_invalidate(ptr.cast_mut().cast(), len);
+        }
+        let rc = unsafe {
+            libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ | libc::PROT_EXEC)
+        };
+        anyhow::ensure!(
+            rc == 0,
+            "mprotect(PROT_READ|PROT_EXEC) failed: {}",
+            std::io::Error::last_os_error()
+        );
+        Ok(())
+    }
+
+    fn unpublish_executable(&self, ptr: *const u8, len: usize) -> anyhow::Result<()> {
+        if len == 0 {
+            return Ok(());
+        }
+        let rc = unsafe { libc::mprotect(ptr.cast_mut().cast(), len, libc::PROT_READ) };
+        anyhow::ensure!(
+            rc == 0,
+            "mprotect(PROT_READ) failed: {}",
+            std::io::Error::last_os_error()
+        );
+        Ok(())
+    }
 }
 
-#[cfg(feature = "starling-runner")]
 pub fn starling() -> wasmtime::Config {
     let mut pool = wasmtime::PoolingAllocationConfig::new();
     pool.total_component_instances(1)
@@ -20,6 +53,7 @@ pub fn starling() -> wasmtime::Config {
         .epoch_interruption(true)
         .memory_init_cow(true)
         .force_memory_init_memfd(false)
+        .with_custom_code_memory(Some(std::sync::Arc::new(MprotectCodeMemory)))
         .allocation_strategy(wasmtime::InstanceAllocationStrategy::Pooling(pool));
     #[cfg(target_os = "macos")]
     config.native_unwind_info(false);

@@ -10,7 +10,6 @@ on:
       - kernel-rs/functions-runner/**
       - kernel-rs/functions-runner-wasm/**
       - kernel-rs/functions-prepare/**
-      - kernel-rs/vendor/wasmtime/**
       - kernel-rs/kernel/src/actions/**
       - kernel-rs/kernel/src/app_accounts/**
       - kernel-rs/kernel/src/deployments/**
