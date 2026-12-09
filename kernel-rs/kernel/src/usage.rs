@@ -127,11 +127,6 @@ enum Message {
         at: u64,
         timing: FunctionTiming,
     },
-    FunctionActionLatencies {
-        folder: PathBuf,
-        at: u64,
-        timings: Vec<FunctionActionTiming>,
-    },
     FunctionCapture {
         data_root: PathBuf,
         deployment_id: String,
@@ -277,50 +272,6 @@ pub fn count_account(data_root: &Path, deployment_id: &str, account: &str, kind:
 pub fn execution(data_root: &Path, deployment_id: &str, name: &str, origin: &str, outcome: &str) {
     enqueue(Message::Execution { folder: folder(data_root, deployment_id), at: super::now_ms(),
         name: name.into(), origin: origin.into(), outcome: outcome.into() });
-}
-
-pub fn function_action_latency(
-    data_root: &Path,
-    deployment_id: &str,
-    timing: FunctionActionTiming,
-) {
-    function_action_latencies(data_root, deployment_id, vec![timing]);
-}
-
-pub fn function_action_latencies(
-    data_root: &Path,
-    deployment_id: &str,
-    timings: Vec<FunctionActionTiming>,
-) {
-    let timings = timings
-        .into_iter()
-        .filter(|timing| {
-            let valid = !timing.action.is_empty()
-                && timing.action.len() <= 64
-                && !timing.version.is_empty()
-                && timing.version.len() <= 128
-                && matches!(timing.origin.as_str(), "function" | "runtime" | "http")
-                && timing
-                    .error_code
-                    .as_ref()
-                    .is_none_or(|code| !code.is_empty() && code.len() <= 64)
-                && [timing.duration, timing.sqlite]
-                    .iter()
-                    .all(|value| *value <= Duration::from_secs(86_400));
-            if !valid {
-                DROPPED.fetch_add(1, Ordering::Relaxed);
-            }
-            valid
-        })
-        .collect::<Vec<_>>();
-    if timings.is_empty() {
-        return;
-    }
-    enqueue(Message::FunctionActionLatencies {
-        folder: folder(data_root, deployment_id),
-        at: super::now_ms(),
-        timings,
-    });
 }
 
 pub(crate) fn function_capture(
@@ -544,17 +495,6 @@ fn writer(receiver: Receiver<Message>) {
                         .entry(folder)
                         .or_default()
                         .record_function(at, timing);
-                }
-                Message::FunctionActionLatencies {
-                    folder,
-                    at,
-                    timings,
-                } => {
-                    batches
-                        .entry(folder)
-                        .or_default()
-                        .function_action_timings
-                        .extend(timings.into_iter().map(|timing| (at, timing)));
                 }
                 Message::FunctionCapture {
                     data_root,
