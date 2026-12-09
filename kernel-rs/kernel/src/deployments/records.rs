@@ -62,14 +62,13 @@ async fn persist_applied(state: &AppState, deployment: &Deployment, artifact_dig
         Err(error) => return Err(error),
     };
     let record_path = layout::record(&state.data_root, &deployment.id);
-    let installed = match tokio::fs::read(&record_path).await {
-        Ok(bytes) => serde_json::from_slice::<Installed>(&bytes).context("The installed Deployment record is malformed.")?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Installed {
+    let installed = match crate::optional_file(tokio::fs::read(&record_path).await)? {
+        Some(bytes) => serde_json::from_slice::<Installed>(&bytes).context("The installed Deployment record is malformed.")?,
+        None => Installed {
             hostname: deployment.hostname.clone(), created_at: deployment.created_at,
             released_at: Some(deployment.released_at), source_digest: deployment.source_digest.clone(),
             actions: deployment.actions.clone(), artifact_version: deployment.artifact_version.clone(), released: None,
         },
-        Err(error) => return Err(error.into()),
     };
     let recovered = crate::sources::capture_released_state(&state.data_root, &deployment.id, &settings, &installed)?;
     settings.signup_policy = deployment.signup_policy.clone();
