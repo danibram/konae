@@ -1374,7 +1374,7 @@ mod recovery_write_tests {
 
 pub(super) fn inviter_email(state: &Konae, owner_id: &str) -> Option<String> {
     let db = kernel::installation::database::open_with_flags(state.data_root.join("konae.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    db.query_row("SELECT email FROM app_users WHERE id = ?1", [owner_id], |row| row.get(0)).optional().ok().flatten()
+    db.query_row("SELECT email FROM app_users WHERE id = ?1", [owner_id], |row| row.get(0)).ok()
 }
 
 fn sign_in_methods_value(state: &Konae, deployment: &Deployment) -> Value {

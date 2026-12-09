@@ -666,9 +666,7 @@ fn owner_email(state: &Konae, owner: &str) -> Option<String> {
         [owner],
         |row| row.get(0),
     )
-    .optional()
     .ok()
-    .flatten()
 }
 
 #[cfg(test)]
