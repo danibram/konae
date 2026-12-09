@@ -15,9 +15,9 @@ import {
 import { describeSchemaChange, planProject, publishProject, readRelease, ReleaseOutcomeUnknown, type ConfirmSchema, type ReleasePlan } from "../src/deployments/release";
 import { publishManagedLocal, type ManagedReleaseSelection } from "./managed-release";
 import { type ProjectTemplates } from "./project-templates";
-import type { AppEvent, ReadRecord } from "./events";
+import { errorMessage, type AppEvent, type ReadRecord } from "./events";
 import { localResetSummary, readReplyFile, readReplyInput, resolveScenarioPath, runScenario, ScenarioRefusal, testCalls, testControls, testReply, testSchedule } from "./local-test";
-import { PULL_DIRECTORY, describePulled, downloadPackage, extractVerifiedPulledData, pullLocal, readPulled, type Pulled } from "./pull";
+import { PULL_DIRECTORY, describePulled, downloadPackage, exists, extractVerifiedPulledData, pullLocal, readPulled, type Pulled } from "./pull";
 import { writeFolderEntries } from "./package-files";
 import { pushData } from "./push";
 import {
@@ -241,9 +241,16 @@ export function isLoopbackUrl(url: string) {
 }
 
 
+type MailboxJson = { to?: string; scope?: string; purpose?: string; link?: string };
+
+function mailboxEntries(mailbox: string, seen = 0): MailboxJson[] {
+  return mailbox.split("\n").filter(Boolean).slice(seen).map((line) => {
+    try { return JSON.parse(line) as MailboxJson; } catch { return {}; }
+  });
+}
+
 export function creatorVerificationToken(mailbox: string, email: string, seen = 0): string | undefined {
-  const lines = mailbox.split("\n").filter(Boolean).slice(seen);
-  const message = lines.map((line) => { try { return JSON.parse(line) as { to?: string; scope?: string; purpose?: string; link?: string }; } catch { return {}; } })
+  const message = mailboxEntries(mailbox, seen)
     .filter((item) => item.scope === "creator" && item.purpose === "verification" && item.to?.toLowerCase() === email.toLowerCase() && item.link)
     .at(-1);
   return message ? new URLSearchParams(new URL(message.link!).hash.slice(1)).get("verification") ?? undefined : undefined;
@@ -273,8 +280,7 @@ async function verifyFromMailbox(url: string, file: string, email: string, passw
 export const TEST_ACCOUNT_EMAIL = "test@example.com";
 
 export function invitationLink(mailbox: string, email: string, seen = 0): string | undefined {
-  return mailbox.split("\n").filter(Boolean).slice(seen)
-    .map((line) => { try { return JSON.parse(line) as { to?: string; scope?: string; purpose?: string; link?: string }; } catch { return {}; } })
+  return mailboxEntries(mailbox, seen)
     .filter((item) => item.purpose === "invitation" && item.scope !== "creator" && item.to?.toLowerCase() === email.toLowerCase() && item.link)
     .at(-1)?.link;
 }
@@ -287,7 +293,7 @@ export async function holdsAppAccounts(kernel: Pick<LocalKernel, "run">) {
 export async function inviteTestAccount(kernel: Pick<LocalKernel, "run">, mailbox: string, seconds = 15): Promise<{ line?: string; failed?: string }> {
   if (await holdsAppAccounts(kernel)) return {};
   const seen = await mailboxLines(mailbox);
-  try { await kernel.run(["invite", TEST_ACCOUNT_EMAIL]); } catch (error) { return { failed: error instanceof Error ? error.message : String(error) }; }
+  try { await kernel.run(["invite", TEST_ACCOUNT_EMAIL]); } catch (error) { return { failed: errorMessage(error) }; }
   const link = await waitForMailbox(mailbox, (text) => invitationLink(text, TEST_ACCOUNT_EMAIL, seen), seconds);
   return link
     ? { line: `Test account: open ${link} and choose a password.` }
@@ -498,7 +504,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
         observedSourcesRevision: scopedMarker?.sourcesRevision ?? (first && remote.sourcesRevision === 0 ? 0 : undefined),
       };
     },
-    onCancelFailed: (error: unknown) => warn(`Could not release the upload: ${error instanceof Error ? error.message : error}`),
+    onCancelFailed: (error: unknown) => warn(`Could not release the upload: ${errorMessage(error)}`),
     onPlan: (plan: ReleasePlan) => {
       if (plan.firstRelease && plan.url) warn(firstReleaseAddress(plan.url, project.id));
     },
@@ -552,7 +558,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
     await writeFile(path.join(stateDir, "source-revision.json"), JSON.stringify(marker, null, 2), { mode: 0o600 });
     await writeFile(path.join(stateDir, "published.json"), JSON.stringify(receipt, null, 2));
   } catch (error) {
-    warn(`Konae returned a release receipt for ${receipt.url}, but the local release records in ${stateDir} could not be saved: ${error instanceof Error ? error.message : error}`);
+    warn(`Konae returned a release receipt for ${receipt.url}, but the local release records in ${stateDir} could not be saved: ${errorMessage(error)}`);
   }
   if (!first && Object.keys(config.modules ?? {}).length > 0) {
     warn("konae.json modules apply only to the first publish. This release keeps the Deployment's module state. Read it with modules_read and change it with module_set.");
@@ -565,7 +571,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
   }
   if (!first && config.contactEmail) {
     const current = await client.call<{ contactEmail: string | null }>("contact_email_read", { projectId: project.id }).catch((error) => {
-      warn(`Publish succeeded, but contact_email_read failed: ${error instanceof Error ? error.message : error}`);
+      warn(`Publish succeeded, but contact_email_read failed: ${errorMessage(error)}`);
       return undefined;
     });
     if (current && current.contactEmail?.trim().toLowerCase() !== config.contactEmail.trim().toLowerCase()) {
@@ -1021,7 +1027,7 @@ export async function resetData(root: string, kernel: Pick<LocalKernel, "run" | 
       return record;
     } catch (error) {
       try { await restoreLocalState(root, kernel.data, backup); }
-      catch (restoreError) { throw Error(`Reset failed (${error instanceof Error ? error.message : String(error)}); restoring its data and delivery queues also failed (${restoreError instanceof Error ? restoreError.message : String(restoreError)}). Backup ${backup} remains available.`); }
+      catch (restoreError) { throw Error(`Reset failed (${errorMessage(error)}); restoring its data and delivery queues also failed (${errorMessage(restoreError)}). Backup ${backup} remains available.`); }
       throw error;
     }
   } finally {
@@ -1083,8 +1089,6 @@ async function emptyReset(root: string) {
   } finally { await rm(staged, { recursive: true, force: true }); }
 }
 
-async function exists(file: string) { try { await stat(file); return true; } catch { return false; } }
-
 export async function pendingPull(root: string): Promise<Pulled | undefined> {
   const pulled = await readPulled(root);
   if (!pulled) return undefined;
@@ -1126,6 +1130,24 @@ export async function domainLocal(client: Pick<McpClient, "call">, deploymentId:
 }
 
 
+function positionalIn(args: readonly string[], flags: readonly string[]) {
+  const prefixed = new Set(flags.map((flag) => `--${flag}`));
+  return args.filter((arg, index) => !arg.startsWith("--") && !prefixed.has(args[index - 1]!));
+}
+
+function cliFlags(args: readonly string[]) {
+  return {
+    option(name: string, fallback?: string) {
+      const i = args.indexOf(`--${name}`);
+      if (i < 0) return fallback;
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith("--")) throw Error(`--${name} needs a value.`);
+      return value;
+    },
+    positional: (flags: readonly string[]) => positionalIn(args, flags),
+  };
+}
+
 export function toolArguments(text?: string, piped?: { key: string; value: string }): Record<string, unknown> {
   let value: unknown = {};
   if (text !== undefined) {
@@ -1161,13 +1183,7 @@ export async function main() {
   }
   if (SERVER_COMMANDS.includes(command)) throw Error(serverCommandMessage(command));
   if (!["login", "init", "build", "dependencies-edit", "contract", "conform", "export", "publish", "dev", "pull", "rehearse", "schema", "sql", "events", "test", "domain", "hostname", "push", "secret", "tool"].includes(command)) throw Error(`Unknown command ${command}.\n\n${HELP}`);
-  const option = (name: string, fallback?: string) => {
-    const i = args.indexOf(`--${name}`);
-    if (i < 0) return fallback;
-    const value = args[i + 1];
-    if (value === undefined || value.startsWith("--")) throw Error(`--${name} needs a value.`);
-    return value;
-  };
+  const { option, positional: positionalArgs } = cliFlags(args);
   if (command === "build" && args.includes("--remote")) {
     const jsonl = args.includes("--jsonl");
     try {
@@ -1181,7 +1197,7 @@ export async function main() {
     } catch (error) {
       const { BuildConsole } = await import("./guest-console");
       const output = new BuildConsole(jsonl);
-      output.diagnostic(error instanceof Error ? error.message : String(error));
+      output.diagnostic(errorMessage(error));
       output.result({ status: "failed", cause: "admission", exitCode: 1 });
       process.exitCode = 1;
     }
@@ -1259,7 +1275,7 @@ export async function main() {
     return;
   }
   if (command === "tool") {
-    const [name, text] = args.filter((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--stdin"].includes(args[i - 1]));
+    const [name, text] = positionalArgs(["dir", "url", "stdin"]);
     if (!name) throw Error("Name the tool: tool <name> ['<json arguments>']. docs/mcp-tools.md lists the tools, and tool session_inspect shows what this credential may call.");
     const key = option("stdin");
     const piped = key === undefined ? undefined : { key, value: await Bun.stdin.text() };
@@ -1317,7 +1333,7 @@ export async function main() {
       return;
     }
     if (action !== "set") throw Error("Use secret set <name> or secret list.");
-    const name = rest.find((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--use"].includes(rest[i - 1]));
+    const name = positionalIn(rest, ["dir", "url", "use"])[0];
     if (!name) throw Error("Name the secret: secret set <name>, then give its value on stdin.");
     const use = option("use");
     if (use && !(SECRET_USES as readonly string[]).includes(use)) throw Error(`--use takes ${SECRET_USES.join(", ")}.`);
@@ -1340,7 +1356,7 @@ export async function main() {
   };
   if (command === "sql") {
     const file = option("file");
-    const inline = args.find((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--file"].includes(args[i - 1]));
+    const inline = positionalArgs(["dir", "url", "file"])[0];
     const sql = file ? await readFile(path.resolve(file), "utf8") : inline;
     if (!sql?.trim()) throw Error("Give the statement in quotes or with --file <file.sql>.");
     const found = await target();
@@ -1350,7 +1366,7 @@ export async function main() {
   }
   if (command === "test") {
     if (args.includes("--prod")) throw Error("konae test only runs against the local test Kernel.");
-    const positional = args.filter((arg, index) => !arg.startsWith("--") && !["--dir", "--file", "--url", "--path", "--delivery-key"].includes(args[index - 1]));
+    const positional = positionalArgs(["dir", "file", "url", "path", "delivery-key"]);
     const [action, ...rest] = positional;
     const settings = await readSettings(root);
     const kernel = await localKernel(root, settings, { build: false });
@@ -1418,7 +1434,7 @@ export async function main() {
       if (printed.size === 0 && !asJson) console.log(`Nothing yet in the last ${days} days: no email, call, scheduled run, route or Signal.`);
       return;
     }
-    for (;;) { await Bun.sleep(1000); await read().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exit(1); }); }
+    for (;;) { await Bun.sleep(1000); await read().catch((error) => { console.error(errorMessage(error)); process.exit(1); }); }
   }
   if (command === "pull") {
     const { url, token } = await connection();
@@ -1520,7 +1536,7 @@ export async function main() {
           await view.discard(snapshot);
         } catch (recoveryError) {
           await stop();
-          const detail = recoveryError instanceof Error ? recoveryError.message : String(recoveryError);
+          const detail = errorMessage(recoveryError);
           throw Error(`The development Kernel could not restore its previous build. ${detail}`, { cause: error });
         }
         throw error;
@@ -1569,7 +1585,7 @@ export async function main() {
               const updated = await start(view);
               if (!shuttingDown && updated) console.log(`Updated ${updated}. Reload the app to see changes.`);
             } catch (error) {
-              if (!shuttingDown) console.error(error instanceof Error ? error.message : error);
+              if (!shuttingDown) console.error(errorMessage(error));
             }
           } while (queueRestart && !shuttingDown);
         })().finally(() => { restartTask = undefined; });
@@ -1606,7 +1622,7 @@ export async function main() {
         const envFile = path.join(folder, ".konae/kernel.env");
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         const mailbox = kernel.mailbox;
-        const test = await inviteTestAccount(kernel, mailbox).catch((error) => ({ failed: error instanceof Error ? error.message : String(error) }));
+        const test = await inviteTestAccount(kernel, mailbox).catch((error) => ({ failed: errorMessage(error) }));
         if (test.line) console.log(test.line);
         if (test.failed) console.warn(`Could not invite the test account. ${test.failed}`);
         console.log(`The Signup Policy is ${policy}. To invite another address, run this, and open the link that lands in ${mailbox}:`);

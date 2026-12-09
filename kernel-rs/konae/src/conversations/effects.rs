@@ -10,16 +10,15 @@ pub(super) async fn list_effects(
 ) -> Result<Response, Response> {
     let active = readable_effects()?;
     let sql = "SELECT call_id,executor_id,generation,tool,effect_class,state,observation_call_id,created_at,updated_at,intent,refusal FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 ORDER BY created_at DESC,call_id DESC LIMIT 50";
-    Ok(match query_rows(&db, sql, params![owner, project, conversation], |r| {
+    let items = query_rows(&db, sql, params![owner, project, conversation], |r| {
         let call_id: String = r.get(0)?;
         let intent: Option<String> = r.get(9)?;
         let stored_state: String = r.get(5)?;
         let visible_state = visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
         Ok(json!({"callId":call_id,"executorId":r.get::<_,String>(1)?,"generation":r.get::<_,i64>(2)? ,"tool":r.get::<_,String>(3)? ,"effectClass":r.get::<_,String>(4)? ,"state":visible_state,"observationCallId":r.get::<_,Option<String>>(6)? ,"createdAt":r.get::<_,i64>(7)? ,"updatedAt":r.get::<_,i64>(8)? ,"intent":intent.and_then(|value|serde_json::from_str::<Value>(&value).ok()),"refusal":r.get::<_,Option<String>>(10)?}))
-    }) {
-        Ok(items) => json_response(json!({"items":items,"limit":50})),
-        Err(error) => internal(error),
     })
+    .map_err(internal)?;
+    Ok(json_response(json!({"items":items,"limit":50})))
 }
 
 #[derive(Deserialize)]
@@ -37,14 +36,19 @@ pub(super) async fn read_effect(
     OwnerProject { owner, db }: OwnerProject,
 ) -> Result<Response, Response> {
     let active = readable_effects()?;
-    Ok(match db.query_row("SELECT tool,effect_class,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4",params![owner,project,conversation,call_id],|r|{
-        let stored_state: String = r.get(2)?;
-        let visible_state = visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
-        Ok(json!({"callId":call_id,"tool":r.get::<_,String>(0)? ,"effectClass":r.get::<_,String>(1)? ,"state":visible_state,"result":r.get::<_,Option<String>>(3)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(4)? ,"observationCallId":r.get::<_,Option<String>>(5)? ,"createdAt":r.get::<_,i64>(6)? ,"updatedAt":r.get::<_,i64>(7)?}))
-    }) {
-        Ok(value) => json_response(value),
-        Err(_) => fail(StatusCode::NOT_FOUND, "Effect receipt is not available."),
-    })
+    let value = db
+        .query_row(
+            "SELECT tool,effect_class,state,result,refusal,observation_call_id,created_at,updated_at FROM conversation_effects WHERE owner=?1 AND project=?2 AND conversation=?3 AND call_id=?4",
+            params![owner, project, conversation, call_id],
+            |r| {
+                let stored_state: String = r.get(2)?;
+                let visible_state =
+                    visible_effect_state(&active, &stored_state, &state, &owner, &project, &call_id);
+                Ok(json!({"callId":call_id,"tool":r.get::<_,String>(0)? ,"effectClass":r.get::<_,String>(1)? ,"state":visible_state,"result":r.get::<_,Option<String>>(3)?.and_then(|s|serde_json::from_str::<Value>(&s).ok()),"refusal":r.get::<_,Option<String>>(4)? ,"observationCallId":r.get::<_,Option<String>>(5)? ,"createdAt":r.get::<_,i64>(6)? ,"updatedAt":r.get::<_,i64>(7)?}))
+            },
+        )
+        .map_err(|_| fail(StatusCode::NOT_FOUND, "Effect receipt is not available."))?;
+    Ok(json_response(value))
 }
 pub(super) async fn settle_effect(
     State(state): State<Konae>,
@@ -54,7 +58,9 @@ pub(super) async fn settle_effect(
 ) -> Response {
     let (input, _) = match read_json::<EffectSettlement>(
         request, BODY_LIMIT, "Effect settlement exceeds 4 MiB.", "Invalid effect settlement.",
-    ).await {
+    )
+    .await
+    {
         Ok(decoded) => decoded,
         Err(response) => return response,
     };

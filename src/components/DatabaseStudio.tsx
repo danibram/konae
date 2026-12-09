@@ -31,6 +31,7 @@ import type {
 import { Badge, Button, Dialog, EmptyState, LoadingBlock, Segmented, TabBar } from "./ui";
 import { SqlEditor } from "./SqlEditor";
 import { classifySql } from "./sql-statements";
+import { message as errorText } from "./access-requests";
 
 type StudioTab = "data" | "sql" | "schema" | "backups";
 type SortState = { column: string; direction: "ASC" | "DESC" } | null;
@@ -62,7 +63,7 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
       });
       setTableError("");
     } catch (cause) {
-      setTableError(cause instanceof Error ? cause.message : String(cause));
+      setTableError(errorText(cause));
     } finally {
       setTablesReady(true);
     }
@@ -202,7 +203,7 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
       }
       setData(next);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     } finally {
       setLoading(false);
     }
@@ -225,7 +226,7 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
       finish();
       onMutated();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     }
   };
 
@@ -362,7 +363,7 @@ function SqlConsole({ host, tables, onMutated }: {
       if (!kind.read || next.changes > 0) onMutated();
     } catch (cause) {
       setResult(null);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
       setHistory((current) => [{ sql: query, elapsedMs: performance.now() - started, ok: false }, ...current].slice(0, 30));
       if (!kind.read) onMutated();
     } finally {
@@ -451,7 +452,7 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
     setBackups(await host.listDatabaseBackups());
   };
 
-  useEffect(() => { void loadBackups().catch((cause) => setError(String(cause))); }, [host]);
+  useEffect(() => { void loadBackups().catch((cause) => setError(errorText(cause))); }, [host]);
 
   const saveBackup = async (change: () => Promise<unknown>, success: string, afterReadBack?: () => void) => {
     setBusy(true);
@@ -463,7 +464,7 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
       afterReadBack?.();
       setMessage(success);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     } finally {
       setBusy(false);
     }

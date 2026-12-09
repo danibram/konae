@@ -12,6 +12,7 @@ import { useSourceDigests } from "../deployments/source-digest";
 import { groupProjects, listOrder, nameFromDescription, projectEntries, uniqueName, type ProjectEntry, type ProjectSort } from "./project-list";
 import { exactTime } from "../lib/relative-time";
 import { defaultTemplate, templateChoices, type TemplateId } from "../lib/templates/catalog";
+import { message as errorText } from "./access-requests";
 import "./project-list.css";
 
 type Props = {
@@ -81,7 +82,7 @@ export function ProjectDashboard({ projects, deployments, ownerSession, missing,
       URL.revokeObjectURL(url);
       toast(exportedMessage(result.filename, Boolean(entry.deployment), result.sourcesAhead, result.sourcesOnly));
     } catch (error) {
-      toast(`Export failed: ${error instanceof Error ? error.message : String(error)}`, "danger");
+      toast(`Export failed: ${errorText(error)}`, "danger");
     } finally {
       setExporting("");
     }
@@ -343,7 +344,7 @@ function DeleteProjectDialog({ project, published, onClose, onDelete, onDeleted,
       onDeleted(project.name);
       onClose();
     } catch (error) {
-      setFailure(error instanceof Error ? error.message : String(error));
+      setFailure(errorText(error));
       setBusy(false);
     }
   };

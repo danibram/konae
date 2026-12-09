@@ -3,6 +3,7 @@ import type {
   ProjectBuildDiagnostic, ProjectBuildLogPage, ProjectBuildOutput, ProjectBuildRun, ProjectBuildState, ProjectDependencyEdit,
 } from "../mcp/project-build";
 import { Badge, Button, Dialog, Field, Input, Select } from "./ui";
+import { message as errorText } from "./access-requests";
 import "./build-console.css";
 
 type DependencyEdit = Pick<ProjectDependencyEdit, "root" | "package" | "version">;
@@ -217,7 +218,7 @@ function BuildOutput({ run, onReadLogPage }: { run: ProjectBuildRun; onReadLogPa
       const page = await onReadLogPage(run.buildId, starts.at(-1) ?? 0, controller.signal);
       if (!controller.signal.aborted) setHistory({ page, starts });
     } catch (cause) {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+      if (!controller.signal.aborted) setError(errorText(cause));
     } finally {
       if (!controller.signal.aborted) setReading(false);
     }
@@ -326,7 +327,7 @@ function Diagnostics({ buildId, diagnostics, onReadSource }: {
       if (currentRequest === request.current) setSource({ ...snapshot, state: "ready", text });
     } catch (error) {
       if (currentRequest === request.current) {
-        setSource({ ...snapshot, state: "failed", error: error instanceof Error ? error.message : String(error) });
+        setSource({ ...snapshot, state: "failed", error: errorText(error) });
       }
     }
   }

@@ -1209,6 +1209,10 @@ async fn serve_file_for_caller(
 mod tests {
     use super::*;
 
+    fn temp_root(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("{label}-{}", Uuid::new_v4()))
+    }
+
     #[test]
     fn api_key_scope_requires_only_the_modules_it_uses() {
         let mut modules = crate::modules::defaults();
@@ -1254,7 +1258,7 @@ mod tests {
 
     #[test]
     fn a_signature_verifies_once_inside_its_window_and_the_store_remembers_it() {
-        let root = std::env::temp_dir().join(format!("konae-signatures-{}", Uuid::new_v4()));
+        let root = temp_root("konae-signatures");
         std::fs::create_dir_all(&root).unwrap();
         let file = root.join("identity.sqlite");
         let open = || Connection::open(&file).unwrap();
@@ -1306,126 +1310,39 @@ mod tests {
             SignatureCheck::Valid
         );
         let db = open();
-        assert_eq!(
-            verify(&db, &post("/hooks/other"), secret, Some(&header), now),
-            SignatureCheck::Invalid,
-            "the path is signed"
-        );
-        let get = SignedRequest {
-            method: "GET",
-            path: "/hooks/orders",
-            query: "",
-            body,
+        let post_fresh = || post("/hooks/fresh");
+        let check = |request: &SignedRequest<'_>, secret: &str, header: Option<&str>, at: u64| {
+            verify(&db, request, secret, header, at)
         };
+        assert_eq!(check(&post("/hooks/other"), secret, Some(&header), now), SignatureCheck::Invalid, "the path is signed");
+        let get = SignedRequest { method: "GET", path: "/hooks/orders", query: "", body };
+        assert_eq!(check(&get, secret, Some(&header), now), SignatureCheck::Invalid, "the method is signed");
+        let fresh = |n: &str| sign(secret, now, n, &post_fresh());
+        assert_eq!(check(&post_fresh(), secret, Some(&fresh("a")), now + 301), SignatureCheck::Stale, "stale");
+        assert_eq!(check(&post_fresh(), secret, Some(&fresh("a")), now - 301), SignatureCheck::Stale, "future");
         assert_eq!(
-            verify(&db, &get, secret, Some(&header), now),
-            SignatureCheck::Invalid,
-            "the method is signed"
-        );
-        let fresh = |n: &str| sign(secret, now, n, &post("/hooks/fresh"));
-        assert_eq!(
-            verify(
-                &db,
-                &post("/hooks/fresh"),
-                secret,
-                Some(&fresh("a")),
-                now + 301
-            ),
-            SignatureCheck::Stale,
-            "stale"
-        );
-        assert_eq!(
-            verify(
-                &db,
-                &post("/hooks/fresh"),
-                secret,
-                Some(&fresh("a")),
-                now - 301
-            ),
-            SignatureCheck::Stale,
-            "future"
-        );
-        assert_eq!(
-            verify(
-                &db,
-                &post("/hooks/fresh"),
-                "another-secret-0123",
-                Some(&fresh("a")),
-                now + 301
-            ),
+            check(&post_fresh(), "another-secret-0123", Some(&fresh("a")), now + 301),
             SignatureCheck::Stale,
             "a stale t is refused before the MAC"
         );
-        assert_eq!(
-            verify(
-                &db,
-                &post("/hooks/fresh"),
-                "another-secret-0123",
-                Some(&fresh("a")),
-                now
-            ),
-            SignatureCheck::Invalid,
-            "wrong secret"
-        );
-        let tampered = SignedRequest {
-            body: br#"{"id":"A-1","total":99}"#,
-            ..post("/hooks/fresh")
-        };
-        assert_eq!(
-            verify(&db, &tampered, secret, Some(&fresh("a")), now),
-            SignatureCheck::Invalid,
-            "tampered body"
-        );
+        assert_eq!(check(&post_fresh(), "another-secret-0123", Some(&fresh("a")), now), SignatureCheck::Invalid, "wrong secret");
+        let tampered = SignedRequest { body: br#"{"id":"A-1","total":99}"#, ..post_fresh() };
+        assert_eq!(check(&tampered, secret, Some(&fresh("a")), now), SignatureCheck::Invalid, "tampered body");
         let moved = fresh("a").replacen(&format!("t={now}"), &format!("t={}", now + 1), 1);
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, Some(&moved), now),
-            SignatureCheck::Invalid,
-            "t is signed"
-        );
+        assert_eq!(check(&post_fresh(), secret, Some(&moved), now), SignatureCheck::Invalid, "t is signed");
         let renonced = fresh("a").replacen("n=a", "n=b", 1);
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, Some(&renonced), now),
-            SignatureCheck::Invalid,
-            "the nonce is signed"
-        );
+        assert_eq!(check(&post_fresh(), secret, Some(&renonced), now), SignatureCheck::Invalid, "the nonce is signed");
         let no_nonce = fresh("a").replacen("n=a,", "", 1);
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, Some(&no_nonce), now),
-            SignatureCheck::Invalid,
-            "a nonce is required"
-        );
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, None, now),
-            SignatureCheck::Invalid,
-            "missing"
-        );
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, Some("n=a,v1=00"), now),
-            SignatureCheck::Invalid,
-            "no timestamp"
-        );
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, Some(&fresh("a")), now),
-            SignatureCheck::Valid
-        );
+        assert_eq!(check(&post_fresh(), secret, Some(&no_nonce), now), SignatureCheck::Invalid, "a nonce is required");
+        assert_eq!(check(&post_fresh(), secret, None, now), SignatureCheck::Invalid, "missing");
+        assert_eq!(check(&post_fresh(), secret, Some("n=a,v1=00"), now), SignatureCheck::Invalid, "no timestamp");
+        assert_eq!(check(&post_fresh(), secret, Some(&fresh("a")), now), SignatureCheck::Valid);
         let crowded = fresh("c").replacen("v1=", &format!("{}v1=", "v1=,v1=00,".repeat(5000)), 1);
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, Some(&crowded), now),
-            SignatureCheck::Valid,
-            "short values are ignored"
-        );
+        assert_eq!(check(&post_fresh(), secret, Some(&crowded), now), SignatureCheck::Valid, "short values are ignored");
         let third = fresh("d").replacen("v1=", &format!("v1={0},v1={0},v1=", "ab".repeat(32)), 1);
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, Some(&third), now),
-            SignatureCheck::Invalid,
-            "three tags"
-        );
+        assert_eq!(check(&post_fresh(), secret, Some(&third), now), SignatureCheck::Invalid, "three tags");
         let rotated = fresh("d").replacen("v1=", &format!("v1={},v1=", "ab".repeat(32)), 1);
-        assert_eq!(
-            verify(&db, &post("/hooks/fresh"), secret, Some(&rotated), now),
-            SignatureCheck::Valid,
-            "two tags, the second one valid"
-        );
+        assert_eq!(check(&post_fresh(), secret, Some(&rotated), now), SignatureCheck::Valid, "two tags, the second one valid");
         let stored = |db: &Connection| {
             db.query_row("SELECT COUNT(*) FROM route_signatures", [], |row| {
                 row.get::<_, i64>(0)
@@ -1448,35 +1365,11 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         let secret = "feed-secret-0123456";
         let now = 1_800_000_000;
-        let get = |query: &'static str| SignedRequest {
-            method: "GET",
-            path: "/api/events",
-            query,
-            body: b"",
-        };
+        let get = |query: &'static str| SignedRequest { method: "GET", path: "/api/events", query, body: b"" };
         let header = sign(secret, now, "q1", &get("after=1&severity=critical"));
-        assert_eq!(
-            verify_signature(
-                &db,
-                &get("after=4&severity=critical"),
-                secret,
-                Some(&header),
-                now
-            )
-            .unwrap(),
-            SignatureCheck::Invalid
-        );
-        assert_eq!(
-            verify_signature(
-                &db,
-                &get("severity=critical&after=1"),
-                secret,
-                Some(&header),
-                now
-            )
-            .unwrap(),
-            SignatureCheck::Valid
-        );
+        let check = |query: &'static str| verify_signature(&db, &get(query), secret, Some(&header), now).unwrap();
+        assert_eq!(check("after=4&severity=critical"), SignatureCheck::Invalid);
+        assert_eq!(check("severity=critical&after=1"), SignatureCheck::Valid);
         assert_eq!(
             canonical_query("b=caf%C3%A9+au+lait&a=x%2Ay~"),
             "a=x*y%7E&b=caf%C3%A9+au+lait"
@@ -1523,7 +1416,7 @@ mod tests {
 
     #[tokio::test]
     async fn both_post_entries_enforce_the_same_body_limit() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("konae-route-limit-{}", Uuid::new_v4()));
+        let root = temp_root("konae-route-limit");
         tokio::fs::create_dir_all(crate::layout::apps(&root)).await?;
         let state = test_state(&root);
         let app = "post_limit";

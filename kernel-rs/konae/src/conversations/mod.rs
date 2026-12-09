@@ -224,20 +224,17 @@ impl FromRequestParts<Konae> for OwnerProject {
                 "Conversation history requires an owner browser session.",
             ));
         }
-        let owner = match super::mcp::authenticate_owner(state, headers) {
-            Ok(Some(owner)) if owner.session => owner,
-            Ok(_) => {
-                return Err(fail(
-                    StatusCode::UNAUTHORIZED,
-                    "An owner browser session is required.",
-                ))
-            }
-            Err(_) => {
-                return Err(fail(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Owner identity is unavailable.",
-                ))
-            }
+        let Ok(auth) = super::mcp::authenticate_owner(state, headers) else {
+            return Err(fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Owner identity is unavailable.",
+            ));
+        };
+        let Some(owner) = auth.filter(|owner| owner.session) else {
+            return Err(fail(
+                StatusCode::UNAUTHORIZED,
+                "An owner browser session is required.",
+            ));
         };
         if headers
             .get("x-konae-owner-id")
@@ -300,10 +297,9 @@ fn raw_response(body: String) -> Response {
 }
 
 fn serialized_response(value: &impl Serialize) -> Response {
-    match serde_json::to_string(value) {
-        Ok(body) => raw_response(body),
-        Err(error) => internal(error),
-    }
+    serde_json::to_string(value)
+        .map(raw_response)
+        .unwrap_or_else(internal)
 }
 
 fn decode_stored_json(payload: String, column: usize) -> rusqlite::Result<Box<RawValue>> {
@@ -410,18 +406,17 @@ async fn create(
     if existing_metadata.saturating_add(bytes.len() as i64) > OWNER_METADATA_LIMIT {
         return Err(fail(StatusCode::INSUFFICIENT_STORAGE, "Owner conversation metadata quota is 16 MiB. Delete or download conversations before creating another conversation."));
     }
-    let inserted=tx.execute("INSERT OR IGNORE INTO conversations(id,owner,project,project_epoch,format_version,pi_version,registry_version,title,created_at,updated_at,byte_size) SELECT ?1,?2,?3,(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3),?4,?5,?6,?7,?8,?8,?9 WHERE EXISTS(SELECT 1 FROM projects WHERE id=?3 AND owner=?2) AND NOT EXISTS(SELECT 1 FROM conversation_tombstones WHERE owner=?2 AND project=?3 AND conversation=?1)",params![input.id,owner,project,input.format_version,input.pi_version,input.registry_version,input.title.unwrap_or_default(),now,bytes.len() as i64]);
-    match inserted {
-        Ok(1) => {
-            tx.commit().map_err(internal)?;
-            Ok(json_response(json!({"id":input.id,"createdAt":now,"lastSeq":0,"generation":0})))
-        }
-        Ok(_) => Err(fail(
+    let inserted = tx.execute("INSERT OR IGNORE INTO conversations(id,owner,project,project_epoch,format_version,pi_version,registry_version,title,created_at,updated_at,byte_size) SELECT ?1,?2,?3,(SELECT epoch FROM conversation_project_epochs WHERE owner=?2 AND project=?3),?4,?5,?6,?7,?8,?8,?9 WHERE EXISTS(SELECT 1 FROM projects WHERE id=?3 AND owner=?2) AND NOT EXISTS(SELECT 1 FROM conversation_tombstones WHERE owner=?2 AND project=?3 AND conversation=?1)",params![input.id,owner,project,input.format_version,input.pi_version,input.registry_version,input.title.unwrap_or_default(),now,bytes.len() as i64]).map_err(internal)?;
+    if inserted != 1 {
+        return Err(fail(
             StatusCode::CONFLICT,
             "Conversation ID already exists or is tombstoned.",
-        )),
-        Err(e) => Err(internal(e)),
+        ));
     }
+    tx.commit().map_err(internal)?;
+    Ok(json_response(
+        json!({"id":input.id,"createdAt":now,"lastSeq":0,"generation":0}),
+    ))
 }
 
 async fn read(
@@ -1641,26 +1636,29 @@ mod tests {
         (root, state, konae, alice, bob)
     }
 
-    async fn call(
+    fn owner_host(state: &AppState) -> String {
+        let authority = url::Url::parse(&state.public_origin).unwrap();
+        let host = authority.host_str().unwrap();
+        authority
+            .port()
+            .map(|port| format!("{host}:{port}"))
+            .unwrap_or_else(|| host.to_owned())
+    }
+
+    async fn owner_request(
         state: &AppState,
         konae: &Konae,
         session: &kernel::auth::AuthSession,
         owner: &str,
         method: &str,
         path: &str,
-        body: Option<Value>,
+        body: Body,
         extra: Option<(&str, &str)>,
     ) -> Response {
-        let authority = url::Url::parse(&state.public_origin).unwrap();
-        let host = authority.host_str().unwrap();
-        let host = authority
-            .port()
-            .map(|p| format!("{host}:{p}"))
-            .unwrap_or_else(|| host.to_owned());
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
-            .header(header::HOST, host)
+            .header(header::HOST, owner_host(state))
             .header(header::ORIGIN, &state.public_origin)
             .header(header::CONTENT_TYPE, "application/json")
             .header(
@@ -1675,13 +1673,26 @@ mod tests {
         if let Some((name, value)) = extra {
             builder = builder.header(name, value);
         }
-        let payload = body
-            .map(|v| Body::from(v.to_string()))
-            .unwrap_or_else(Body::empty);
         crate::stack(state.clone(), crate::owner_routes(konae.clone()))
-            .oneshot(builder.body(payload).unwrap())
+            .oneshot(builder.body(body).unwrap())
             .await
             .unwrap()
+    }
+
+    async fn call(
+        state: &AppState,
+        konae: &Konae,
+        session: &kernel::auth::AuthSession,
+        owner: &str,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        extra: Option<(&str, &str)>,
+    ) -> Response {
+        let body = body
+            .map(|value| Body::from(value.to_string()))
+            .unwrap_or_else(Body::empty);
+        owner_request(state, konae, session, owner, method, path, body, extra).await
     }
 
     async fn call_raw(
@@ -1693,33 +1704,17 @@ mod tests {
         path: &str,
         body: &str,
     ) -> Response {
-        let authority = url::Url::parse(&state.public_origin).unwrap();
-        let host = authority.host_str().unwrap();
-        let host = authority
-            .port()
-            .map(|p| format!("{host}:{p}"))
-            .unwrap_or_else(|| host.to_owned());
-        let request = Request::builder()
-            .method(method)
-            .uri(path)
-            .header(header::HOST, host)
-            .header(header::ORIGIN, &state.public_origin)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(
-                header::COOKIE,
-                format!(
-                    "{}={}",
-                    super::super::mcp::owner_cookie_name(konae),
-                    session.token
-                ),
-            )
-            .header("x-konae-owner-id", owner)
-            .body(Body::from(body.to_owned()))
-            .unwrap();
-        crate::stack(state.clone(), crate::owner_routes(konae.clone()))
-            .oneshot(request)
-            .await
-            .unwrap()
+        owner_request(
+            state,
+            konae,
+            session,
+            owner,
+            method,
+            path,
+            Body::from(body.to_owned()),
+            None,
+        )
+        .await
     }
 
     async fn json(response: Response) -> Value {

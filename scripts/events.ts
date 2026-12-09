@@ -20,6 +20,14 @@ export type AppEvent = {
 
 type MailboxLine = { to?: string; purpose?: string; scope?: string; action?: string; subject?: string; text?: string; link?: string; expiresAt?: number };
 
+export function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function errorResponse(error: unknown, status: number, headers: Record<string, string>) {
+  return Response.json({ error: errorMessage(error) }, { status, headers });
+}
+
 export function mailEvents(mailbox: string, deploymentId: string, seen = new Map<number, number>(), now = Date.now()): AppEvent[] {
   const events: AppEvent[] = [];
   mailbox.split("\n").forEach((text, index) => {
@@ -237,18 +245,18 @@ export function serveEvents(read: ReadRecord, deploymentId: string, mailbox: str
         const days = Number(url.searchParams.get("days") ?? 7);
         try {
           return Response.json(await readEvents(read, deploymentId, { mailbox, seen, days: Number.isInteger(days) && days >= 1 && days <= 400 ? days : 7 }), { headers });
-        } catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502, headers }); }
+        } catch (error) { return errorResponse(error, 502, headers); }
       }
       if (controls && request.method === "GET" && ["/test/status", "/test/calls"].includes(url.pathname)) {
         try { return Response.json(url.pathname.endsWith("status") ? await controls.status() : await controls.calls(), { headers }); }
-        catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502, headers }); }
+        catch (error) { return errorResponse(error, 502, headers); }
       }
       const match = /^\/test\/(reply|schedule)\/([^/]+)$/.exec(url.pathname);
       if (controls && match && request.method === "POST") {
         if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return Response.json({ error: "Content-Type must be application/json." }, { status: 415, headers });
         let body: string;
         try { body = await readBoundedText(request.body, 65536, "Request body"); }
-        catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 413, headers }); }
+        catch (error) { return errorResponse(error, 413, headers); }
         try {
           if (match[1] === "schedule") {
             const value = JSON.parse(body);
@@ -256,7 +264,7 @@ export function serveEvents(read: ReadRecord, deploymentId: string, mailbox: str
           }
           const result = match[1] === "reply" ? await controls.reply(decodeURIComponent(match[2]), body) : await controls.schedule(decodeURIComponent(match[2]));
           return Response.json(result, { headers });
-        } catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400, headers }); }
+        } catch (error) { return errorResponse(error, 400, headers); }
       }
       if (url.pathname.startsWith("/test/")) return Response.json({ error: controls ? "Method refused." : "Local test controls are unavailable." }, { status: controls ? 405 : 404, headers });
       return new Response("Not found", { status: 404, headers });

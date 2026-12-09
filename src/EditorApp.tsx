@@ -89,6 +89,7 @@ import { changedSourcePaths, isEncoded, sourceBytes, textFiles, type SourceFiles
 import { formatBytes } from "./lib/usage";
 import { createDirectory, createFile, normalizeProjectPath, pathContains, protectedProjectPaths, removePath, renamedPath } from "./lib/project-files";
 import { actionReadout, refusedSpot } from "./components/action-readiness";
+import { message as errorText } from "./components/access-requests";
 import { loadWorkspaceState, persistWorkspace, resetWorkspaceProject } from "./lib/workspace";
 import { ProjectSources, SaveSupersededError, type ProjectMetadata } from "./lib/project-sources";
 import { createPreviewDocument } from "./runtime/preview";
@@ -405,7 +406,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       try {
         persistWorkspace(projects, project.id, deployments, workspaceStorage);
       } catch (error) {
-        setSaveError(error instanceof Error ? error.message : String(error));
+        setSaveError(errorText(error));
       }
     }, 350);
     return () => window.clearTimeout(timeout);
@@ -428,7 +429,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           if (error instanceof SaveSupersededError) return;
           failedSave.current = true;
           failedProjects.current.add(item.id);
-          setSaveError(error instanceof Error ? error.message : String(error));
+          setSaveError(errorText(error));
         }).finally(() => {
           pendingSaves.current--;
           if (pendingSaves.current === 0 && !failedSave.current) setSaved(true);
@@ -540,7 +541,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         cancelOnFailure: true,
       });
     } catch (error) {
-      setSaveError(`Could not reload saved sources: ${error instanceof Error ? error.message : String(error)}`);
+      setSaveError(`Could not reload saved sources: ${errorText(error)}`);
     }
   };
 
@@ -641,7 +642,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setSelectedPath(destination);
       setTreeEdit(null);
     } catch (error) {
-      setTreeEdit({ ...treeEdit, error: error instanceof Error ? error.message : String(error) });
+      setTreeEdit({ ...treeEdit, error: errorText(error) });
     }
   };
 
@@ -668,7 +669,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     } catch (error) {
       if (version === previewBuildVersion.current) {
         setFailedPreviewProjectId(snapshot.id);
-        setOperationError(`Build failed: ${error instanceof Error ? error.message : String(error)}`);
+        setOperationError(`Build failed: ${errorText(error)}`);
       }
       return null;
     }
@@ -720,7 +721,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       if (loadedProject) acceptProjectSelection(loadedProject, version, true);
       else setProjectLoadError("This project no longer has saved sources.");
     } catch (error) {
-      if (current()) setProjectLoadError(error instanceof Error ? error.message : String(error));
+      if (current()) setProjectLoadError(errorText(error));
     }
   };
 
@@ -731,8 +732,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         if (!compiled || !draftStillMatches(snapshot)) return;
         installPreviewFrame(compiled);
         if (reveal && shownSection !== "code") show("preview");
-      })
-      .catch((error) => setOperationError(`Build failed: ${error instanceof Error ? error.message : String(error)}`));
+      });
   };
 
   useEffect(() => {
@@ -1012,7 +1012,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                 nativeSnapshot: inspectedNativeSnapshot,
                 onLeaseLost: (error) => {
                   leaseLost = true;
-                  setOperationError(`Shared execution is stopping. ${error instanceof Error ? error.message : String(error)}`);
+                  setOperationError(`Shared execution is stopping. ${errorText(error)}`);
                   agentRef.current?.interrupt();
                 },
                 onAcknowledged(sequence) { acknowledgedSequence = sequence; },
@@ -1154,7 +1154,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
                     ? await platformMcp.callForAgent<{ can?: Record<string, unknown> }>("session_inspect", {}, execution)
                     : await platformMcp.call<{ can?: Record<string, unknown> }>("session_inspect");
                   if (inspect.can?.publish !== true) return { status: "failed", error: "session_inspect.can.publish is no longer granted. The Deploy dialog was not opened." };
-                } catch (error) { return { status: "failed", error: error instanceof Error ? error.message : String(error) }; }
+                } catch (error) { return { status: "failed", error: errorText(error) }; }
                 if (!current()) return { status: "declined" };
                 return new Promise<PublishOutcome>((resolve) => {
                   settleAgentPublish({ status: "declined" });
@@ -1185,7 +1185,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           return handle;
         })
         .catch((error) => {
-          if (stagingRecovery && agentLoad.current === initialization) setOperationError(error instanceof Error ? error.message : String(error));
+          if (stagingRecovery && agentLoad.current === initialization) setOperationError(errorText(error));
           return null;
         });
       agentLoad.current = initialization;
@@ -1238,7 +1238,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setOperationError("");
       setDurableApplyBlocked(false);
       setPendingDurableContinue(conversationId);
-    }).catch((error) => setOperationError(error instanceof Error ? error.message : String(error)));
+    }).catch((error) => setOperationError(errorText(error)));
   };
 
   const recoveryReadTool = async (effect: DurableEffectReceipt) => {
@@ -1396,7 +1396,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setStaleRecoveryReview(null);
       setDurableApplyBlocked(false);
     } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error));
+      setOperationError(errorText(error));
     }
   };
 
@@ -1474,7 +1474,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           if (created.lastSeq === 0) await deleteDurableConversation(expectedProjectId, createdConversationId, expectedOwnerId);
         } catch {}
       }
-      setOperationError(error instanceof Error ? error.message : String(error));
+      setOperationError(errorText(error));
     } finally {
       restoreInFlightRef.current = false;
     }
@@ -1491,7 +1491,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         throw new Error("A browser still holds the project writer lease. Use Conversation history → Ask it to stop and release, then choose Redo again.");
       }
       await restoreDurableCheckpoint(provenance.parentConversationId, provenance.parentCheckpointId, provenance.parentSequence);
-    } catch (error) { setOperationError(error instanceof Error ? error.message : String(error)); }
+    } catch (error) { setOperationError(errorText(error)); }
   };
 
   const applyAgentProposal = async (proposal: AgentProposal): Promise<boolean | { applied: false; message: string; preserveProposal: true }> => {
@@ -1514,7 +1514,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       try { await agentRef.current.recordDisposition("applied-unsaved", proposal.files); }
       catch (error) {
         setDurableApplyBlocked(true);
-        const message = `Apply was not sent because its checkpoint was not acknowledged. The saved sources are unchanged. ${error instanceof Error ? error.message : String(error)}`;
+        const message = `Apply was not sent because its checkpoint was not acknowledged. The saved sources are unchanged. ${errorText(error)}`;
         setOperationError(message);
         return { applied: false, preserveProposal: true, message };
       }
@@ -1557,11 +1557,11 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
           message = reason;
         } else if (reconciled === "unknown" || dispositionError) {
           setDurableApplyBlocked(true);
-          message = `Apply outcome is unobserved. Do not retry until current saved sources have been read back and the conversation checkpoint is reconciled. ${saveError instanceof Error ? saveError.message : saveError ? String(saveError) : ""}${dispositionError instanceof Error ? ` ${dispositionError.message}` : ""}`;
+          message = `Apply outcome is unobserved. Do not retry until current saved sources have been read back and the conversation checkpoint is reconciled. ${saveError ? errorText(saveError) : ""}${dispositionError ? ` ${errorText(dispositionError)}` : ""}`;
           setOperationError(message);
         } else {
           setDurableApplyBlocked(false);
-          message = `Apply was not saved; read-back confirms the base revision is still current, so the proposal remains ready for review. ${saveError instanceof Error ? saveError.message : saveError ? String(saveError) : ""}`;
+          message = `Apply was not saved; read-back confirms the base revision is still current, so the proposal remains ready for review. ${saveError ? errorText(saveError) : ""}`;
           setOperationError(message);
         }
         return { applied: false, preserveProposal: true, message };
@@ -1572,7 +1572,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       setDurableApplyBlocked(false);
       setStaleRecoveryReview(null);
       try { await agentRef.current.recordDisposition("saved", proposal.files, { revision: observed.revision, project: observed.project }); }
-      catch (error) { setOperationError(`Saved sources were read back at revision ${observed.revision}, but the saved lifecycle checkpoint did not receive acknowledgement. Recovery will reconcile it on reopen. ${error instanceof Error ? error.message : String(error)}`); }
+      catch (error) { setOperationError(`Saved sources were read back at revision ${observed.revision}, but the saved lifecycle checkpoint did not receive acknowledgement. Recovery will reconcile it on reopen. ${errorText(error)}`); }
       recordSavedSnapshot(next);
     }
     const hostApplied = await hostLifecycle.applyProposal(approvedPreview.id, previewHostSource(next, previewSearchSource(next)));
@@ -1602,7 +1602,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         if (proposal && agentRef.current?.recordDisposition) await agentRef.current.recordDisposition("discarded", proposal.files);
         else agentRef.current?.discard();
       } catch (error) {
-        const message = `Discard could not be saved to conversation history. The proposal and Preview remain available. ${error instanceof Error ? error.message : String(error)}`;
+        const message = `Discard could not be saved to conversation history. The proposal and Preview remain available. ${errorText(error)}`;
         setOperationError(message);
         throw new Error(message);
       }
@@ -1650,7 +1650,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
         }
         setStage("preview");
       } catch (error) {
-        if (current) setProposalPreparation({ proposal, error: error instanceof Error ? error.message : String(error) });
+        if (current) setProposalPreparation({ proposal, error: errorText(error) });
         await hostLifecycle.discardProposal(id);
       }
     })();
@@ -1697,7 +1697,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       toast(exportedMessage(result.filename, Boolean(activeDeployment), result.sourcesAhead, result.sourcesOnly));
       if (result.sourcesAhead) setExportAhead(true);
     } catch (error) {
-      setOperationError(`Export failed: ${error instanceof Error ? error.message : String(error)}`);
+      setOperationError(`Export failed: ${errorText(error)}`);
     } finally {
       setExporting(false);
     }
@@ -1747,7 +1747,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
   }
 
   function recordPublicationReadbackFailure(projectId: string, pending: PublicationReadback, error: unknown) {
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = errorText(error);
     pending.message = pending.observed
       ? `Deployment ${pending.observed.receipt.url} was confirmed and read back. Do not repeat release. The project source baseline still needs reconciliation: ${detail}`
       : detail;
@@ -1907,7 +1907,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     } catch (error) {
       if (error instanceof SchemaChangeDeclined) return;
       if (isSignedOutError(error)) refreshOwnerSession();
-      const detail = error instanceof Error ? error.message : String(error);
+      const detail = errorText(error);
       setDeployError(detail);
       setDeployErrorCode(error instanceof McpError ? error.refusal?.code : undefined);
       if (publication) {
@@ -1976,7 +1976,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
       resetProjectControls("app.js");
       openEditorRoute(next.id);
     } catch (cause) {
-      onWorkspaceNotice(cause instanceof Error ? cause.message : String(cause));
+      onWorkspaceNotice(errorText(cause));
     }
   };
 
@@ -2008,7 +2008,7 @@ function WorkspaceApp({ ownerSession, refreshOwnerSession, sources, loaded, init
     try {
       parseServerActionSource(source);
     } catch (error) {
-      setOperationError(error instanceof Error ? error.message : String(error));
+      setOperationError(errorText(error));
       return;
     }
     const next = {
