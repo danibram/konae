@@ -280,7 +280,7 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
         if let Some(config) = config.as_ref() { super::configuration::preserve(root, config).await?; }
     }
     let recovery = crate::app_recovery::AppRecovery::default();
-    crate::app_recovery::start_installation(root, &recovery).await?;
+    crate::app_recovery::start_installation(root, &recovery, konae_backup::database_log::HeadClaim::WhenFree).await?;
     if let Some(config) = config.as_ref() {
         if crate::installation::historical_restore::resume(root, &recovery, config).await? {
             anyhow::bail!("Historical restore completed. Repeat the command with the recovered installation.");

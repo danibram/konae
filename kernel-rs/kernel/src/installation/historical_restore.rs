@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{Database, PreparedAppCut};
+use konae_backup::database_log::{Database, HeadClaim, PreparedAppCut};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -510,7 +510,7 @@ async fn replace_store(
         let directory = scratch.join(&target.identity);
         fs::create_dir(&directory)?;
         let mut recovery = repository
-            .begin_recovery(&directory.join("current.sqlite"))
+            .begin_recovery(&directory.join("current.sqlite"), HeadClaim::WhenFree)
             .await?;
         ensure!(
             recovery.app_cut_ref().is_some() == target.cut.is_some(),
@@ -602,7 +602,7 @@ mod tests {
     async fn recover_installation(root: &Path, config: &StorageConfig) -> Result<AppRecovery> {
         fs::create_dir_all(root)?;
         let repository = config.repository("installation")?;
-        let recovered = repository.begin_recovery(&database::path(root)).await?;
+        let recovered = repository.begin_recovery(&database::path(root), HeadClaim::WhenFree).await?;
         let writer = Database::open_recovered(recovered).await?;
         let stores = AppRecovery::default();
         stores.install_database(
@@ -812,7 +812,7 @@ mod tests {
                 .map(|kind| auxiliary::identity(app, kind).unwrap()),
         ) {
             let path = latest.join(format!("{identity}.sqlite"));
-            let recovery = config.repository(&identity)?.begin_recovery(&path).await?;
+            let recovery = config.repository(&identity)?.begin_recovery(&path, HeadClaim::WhenFree).await?;
             assert_eq!(
                 Connection::open_with_flags(
                     recovery.destination(),

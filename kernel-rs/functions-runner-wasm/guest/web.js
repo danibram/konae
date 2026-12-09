@@ -1,5 +1,5 @@
 import { AbortController, AbortSignal, DOMException } from './abort.js';
-import { ReadableStream } from 'web-streams-polyfill';
+import { ReadableStream, ReadableStreamDefaultReader } from 'web-streams-polyfill';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -26,10 +26,50 @@ function byteStream(bytes) {
   });
 }
 
+function hostChunk(chunk) {
+  if (chunk == null) return { bytes: null, done: true };
+  const raw = chunk.bytes;
+  let bytes = null;
+  if (raw instanceof Uint8Array) bytes = raw;
+  else if (raw != null) bytes = new Uint8Array(raw);
+  return { bytes, done: Boolean(chunk.done) };
+}
+
+function hostStream(source) {
+  return new ReadableStream({
+    async pull(controller) {
+      const { bytes, done } = hostChunk(await source.read());
+      if (bytes && bytes.length) controller.enqueue(bytes);
+      if (done || !bytes || !bytes.length) controller.close();
+    },
+  }, { highWaterMark: 0 });
+}
+
+const TOKEN = new Uint8Array(128);
+for (const c of "!#$%&'*+.^_`|~0123456789abcdefghijklmnopqrstuvwxyz-") TOKEN[c.charCodeAt(0)] = 1;
+const NORMALIZED_METHODS = new Set(['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT']);
+
 function headerName(value) {
   const name = String(value).toLowerCase();
-  if (!/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name)) throw new TypeError('Invalid header name');
+  if (name.length === 0) throw new TypeError('Invalid header name');
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code > 127 || !TOKEN[code]) throw new TypeError('Invalid header name');
+  }
   return name;
+}
+
+function headerValue(value) {
+  value = String(value);
+  let start = 0;
+  let end = value.length;
+  while (start < end && (value.charCodeAt(start) === 32 || value.charCodeAt(start) === 9)) start++;
+  while (end > start && (value.charCodeAt(end - 1) === 32 || value.charCodeAt(end - 1) === 9)) end--;
+  if (start !== 0 || end !== value.length) value = value.slice(start, end);
+  if (value.includes('\0') || value.includes('\r') || value.includes('\n')) {
+    throw new TypeError('Invalid header value');
+  }
+  return value;
 }
 
 export class Headers {
@@ -42,8 +82,7 @@ export class Headers {
 
   append(name, value) {
     name = headerName(name);
-    value = String(value).replace(/^[\t ]+|[\t ]+$/g, '');
-    if (/[\u0000\r\n]/.test(value)) throw new TypeError('Invalid header value');
+    value = headerValue(value);
     const values = this.#values.get(name);
     if (values) values.push(value);
     else this.#values.set(name, [value]);
@@ -117,12 +156,25 @@ export class FormData {
   [Symbol.iterator]() { return this.entries(); }
 }
 
+let bufferedResponse;
+const ownedHeaders = Symbol();
+const HOST_BODY = Symbol();
+const appendHeader = Headers.prototype.append;
+const headerEntries = Headers.prototype.entries;
+const iterateHeaders = Headers.prototype[Symbol.iterator];
+
 class Body {
   #stream;
+  #buffer;
+  #source;
   #used = false;
 
-  constructor(value, init) {
-    this.headers = new Headers(init.headers);
+  constructor(value, init, adoptHeaders = false) {
+    this.headers = adoptHeaders ? init.headers : new Headers(init.headers);
+    if (init[HOST_BODY] != null && value == null) {
+      this.#source = init[HOST_BODY];
+      return;
+    }
     if (value == null) this.#stream = null;
     else if (value instanceof ReadableStream) this.#stream = value;
     else if (value instanceof Blob) {
@@ -146,14 +198,44 @@ class Body {
       const type = value instanceof URLSearchParams ? 'application/x-www-form-urlencoded;charset=UTF-8'
         : typeof value === 'string' ? 'text/plain;charset=UTF-8' : null;
       if (type && !this.headers.has('content-type')) this.headers.set('content-type', type);
-      this.#stream = byteStream(bytesOf(value).slice());
+      const bytes = bytesOf(value).slice();
+      if (new.target === Response && pristineStreamMethods()) this.#buffer = bytes;
+      else this.#stream = byteStream(bytes);
     }
   }
 
-  get body() { return this.#stream; }
+  get body() {
+    return this.#materialize();
+  }
+
+  #materialize() {
+    if (this.#buffer !== undefined) {
+      this.#stream = byteStream(this.#buffer);
+      this.#buffer = undefined;
+    } else if (this.#source !== undefined && this.#stream === undefined) {
+      const source = this.#source;
+      this.#source = undefined;
+      this.#stream = hostStream(source);
+    } else if (this.#used && this.#stream === undefined) {
+      this.#stream = byteStream(new Uint8Array());
+    }
+    return this.#stream;
+  }
+
+  static {
+    bufferedResponse = response => {
+      if (!(#buffer in response) || Object.getPrototypeOf(response) !== Response.prototype
+        || Object.getOwnPropertyDescriptor(response, 'body')
+        || Object.getOwnPropertyDescriptor(Response.prototype, 'body')
+        || Object.getOwnPropertyDescriptor(Body.prototype, 'body')?.get !== bodyGetter
+        || !pristineStreamMethods()) return undefined;
+      return response.#buffer;
+    };
+  }
   get bodyUsed() { return this.#used; }
 
   fork() {
+    this.#materialize();
     if (this.#used || this.#stream?.locked) throw new TypeError('Body already used');
     if (!this.#stream) return null;
     const [current, copy] = this.#stream.tee();
@@ -162,6 +244,18 @@ class Body {
   }
 
   async bytes() {
+    if (this.#source !== undefined && this.#stream === undefined && !this.#used) {
+      const source = this.#source;
+      this.#used = true;
+      this.#source = undefined;
+      const chunks = [];
+      for (;;) {
+        const { bytes, done } = hostChunk(await source.read());
+        if (bytes && bytes.length) chunks.push(bytes);
+        if (done || !bytes || !bytes.length) return concat(chunks);
+      }
+    }
+    this.#materialize();
     if (!this.#stream) return new Uint8Array();
     if (this.#used) throw new TypeError('Body already used');
     const reader = this.#stream.getReader();
@@ -216,25 +310,38 @@ class Body {
 }
 
 export class Request extends Body {
+  #signal;
   constructor(input, init = {}) {
     const other = input instanceof Request ? input : null;
     const method = String(init.method ?? other?.method ?? 'GET');
+    const upper = method.toUpperCase();
     const body = 'body' in init ? init.body : other?.fork();
-    if (/^(GET|HEAD)$/i.test(method) && body != null) throw new TypeError('Method forbids a body');
-    super(body, { headers: init.headers ?? other?.headers });
+    if ((upper === 'GET' || upper === 'HEAD') && body != null) throw new TypeError('Method forbids a body');
+    const forwarded = { headers: init.headers ?? other?.headers };
+    if (HOST_BODY in init) forwarded[HOST_BODY] = init[HOST_BODY];
+    super(body, forwarded);
     this.url = other?.url ?? new URL(input).href;
-    this.method = /^(DELETE|GET|HEAD|OPTIONS|POST|PUT)$/i.test(method) ? method.toUpperCase() : method;
-    this.signal = init.signal ?? other?.signal ?? new AbortSignal();
+    this.method = NORMALIZED_METHODS.has(upper) ? upper : method;
+    const given = init.signal ?? (other ? other.signal : null);
+    if (given != null) this.#signal = given;
+  }
+  get signal() {
+    if (this.#signal === undefined) this.#signal = new AbortSignal();
+    return this.#signal;
   }
   clone() { return new Request(this); }
 }
 
+export function requestFromHost(url, method, headers, source) {
+  return new Request(url, { method, headers, [HOST_BODY]: source });
+}
+
 export class Response extends Body {
-  constructor(body = null, init = {}) {
+  constructor(body = null, init = {}, ownership) {
     const status = Number(init.status ?? 200);
     if (!Number.isInteger(status) || status < 200 || status > 599) throw new RangeError('Invalid response status');
     if ([204, 205, 304].includes(status) && body != null) throw new TypeError('Status forbids a body');
-    super(body, init);
+    super(body, init, ownership === ownedHeaders);
     this.status = status;
     this.statusText = init.statusText ?? '';
   }
@@ -243,7 +350,9 @@ export class Response extends Body {
   static json(value, init = {}) {
     const headers = new Headers(init.headers);
     if (!headers.has('content-type')) headers.set('content-type', 'application/json');
-    return new Response(JSON.stringify(value), { ...init, headers });
+    const ownership = headers.append === appendHeader && headers.entries === headerEntries
+      && headers[Symbol.iterator] === iterateHeaders ? ownedHeaders : undefined;
+    return new Response(JSON.stringify(value), { ...init, headers }, ownership);
   }
   static redirect(url, status = 302) {
     if (![301, 302, 303, 307, 308].includes(status)) throw new RangeError('Invalid redirect status');
@@ -251,4 +360,15 @@ export class Response extends Body {
   }
 }
 
-export { AbortController, AbortSignal, DOMException, ReadableStream };
+const bodyGetter = Object.getOwnPropertyDescriptor(Body.prototype, 'body').get;
+const defaultGetReader = ReadableStream.prototype.getReader;
+const defaultRead = ReadableStreamDefaultReader.prototype.read;
+const defaultReleaseLock = ReadableStreamDefaultReader.prototype.releaseLock;
+
+function pristineStreamMethods() {
+  return ReadableStream.prototype.getReader === defaultGetReader
+    && ReadableStreamDefaultReader.prototype.read === defaultRead
+    && ReadableStreamDefaultReader.prototype.releaseLock === defaultReleaseLock;
+}
+
+export { AbortController, AbortSignal, DOMException, ReadableStream, bufferedResponse };

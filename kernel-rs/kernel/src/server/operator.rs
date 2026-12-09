@@ -805,7 +805,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         let _lock = file_store::hold_while_stopped(&root, "storage-config-save")?;
         copies::check_activation(&root)?;
         let stores = crate::app_recovery::AppRecovery::default();
-        crate::app_recovery::start_installation(&root, &stores).await?;
+        crate::app_recovery::start_installation(&root, &stores, konae_backup::database_log::HeadClaim::WhenFree).await?;
         if crate::installation::historical_restore::resume(&root, &stores, &config).await? {
             bail!("Historical restore completed. Start the recovered installation before editing its configuration.");
         }

@@ -1605,6 +1605,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "hex",
+ "http-body-util",
  "konae-backup",
  "konae-functions-executor",
  "konae-processing",

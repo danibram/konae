@@ -14,7 +14,7 @@ use aws_sdk_s3::{
 };
 use konae_backup::{
     CopyKey,
-    database_log::{Database, Repository, Writer},
+    database_log::{Database, HeadClaim, Repository, Writer},
 };
 use rusqlite::Connection;
 use std::{
@@ -24,13 +24,35 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
 use uuid::Uuid;
 
 const LEASE: Duration = Duration::from_secs(2);
+
+/// A paused Tokio clock auto-advances to the next timer when the runtime is
+/// idle. An S3 call's operation timeout is that timer, so the call fails
+/// before the socket answers. A live `spawn_blocking` task inhibits the jump.
+async fn hold_clock<T>(future: impl std::future::Future<Output = T>) -> T {
+    let running = Arc::new(AtomicBool::new(true));
+    let (flag, started) = (Arc::clone(&running), Arc::new(AtomicBool::new(false)));
+    let entered = Arc::clone(&started);
+    let blocker = tokio::task::spawn_blocking(move || {
+        entered.store(true, Ordering::Relaxed);
+        while flag.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    while !started.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let result = future.await;
+    running.store(false, Ordering::Relaxed);
+    blocker.await.expect("clock hold");
+    result
+}
 static HALT_ID: AtomicI64 = AtomicI64::new(0);
 static UPLOADING_SEGMENT: AtomicBool = AtomicBool::new(false);
 thread_local! {
@@ -434,12 +456,12 @@ async fn an_expired_writer_is_fenced_and_a_missing_segment_prevents_startup() ->
         .context("Head had no ETag.")?
         .to_owned();
     assert!(
-        Writer::recover(repository(&id)?, &root.0.join("concurrent/db.sqlite"))
+        Writer::recover(repository(&id)?, &root.0.join("concurrent/db.sqlite"), HeadClaim::WhenFree)
             .await
             .is_err()
     );
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
-    let new = Writer::recover(repository(&id)?, &root.0.join("new/db.sqlite")).await?;
+    let new = Writer::recover(repository(&id)?, &root.0.join("new/db.sqlite"), HeadClaim::WhenFree).await?;
     assert_eq!(rows(&new)?, [1]);
     let stale = client
         .put_object()
@@ -473,7 +495,7 @@ async fn an_expired_writer_is_fenced_and_a_missing_segment_prevents_startup() ->
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
     let destination = root.0.join("missing/db.sqlite");
     assert!(
-        Writer::recover(repository(&id)?, &destination)
+        Writer::recover(repository(&id)?, &destination, HeadClaim::WhenFree)
             .await
             .is_err()
     );
@@ -586,7 +608,7 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
 
     let mut recovered = repository
-        .begin_recovery(&root.0.join("recovered.sqlite"))
+        .begin_recovery(&root.0.join("recovered.sqlite"), HeadClaim::WhenFree)
         .await?;
     let reference = recovered.app_cut_ref().context("Missing app cut.")?;
     assert_eq!((reference.sequence, reference.published_revision), (1, 2));
@@ -689,7 +711,7 @@ async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
 
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
     let mut recovery = repository
-        .begin_recovery(&root.0.join("receiver/database.sqlite"))
+        .begin_recovery(&root.0.join("receiver/database.sqlite"), HeadClaim::WhenFree)
         .await?;
     let destination = root.0.join("receiver-app");
     let package = recovery.materialize_app_cut(&destination).await?;
@@ -873,10 +895,224 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
 
     tokio::time::sleep(lease + Duration::from_millis(100)).await;
     let recovery = Repository::new(client, bucket, &id, key, lease)?;
-    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite")).await?;
+    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite"), HeadClaim::WhenFree).await?;
     assert_eq!(recovered.sequence(), expected_rows.len() as u64);
     assert_eq!(rows(&recovered)?, expected_rows);
     drop(guard);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CountHeadGets(Arc<AtomicU64>);
+
+impl Intercept for CountHeadGets {
+    fn name(&self) -> &'static str {
+        "count durable head GETs"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> std::result::Result<(), BoxError> {
+        let request = context.request();
+        let path = request.uri().split('?').next().unwrap_or_default();
+        if request.method() == "GET" && path.ends_with("/head") {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+}
+
+fn counting_repository(name: &str, lease: Duration, gets: &Arc<AtomicU64>) -> Result<Repository> {
+    let (config, bucket) = s3_config()?;
+    let client = Client::from_conf(config.interceptor(CountHeadGets(Arc::clone(gets))).build());
+    Repository::new(
+        client,
+        bucket,
+        name,
+        Arc::new(CopyKey::derive("durable SQLite CI-only encryption secret")),
+        lease,
+    )
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_fresh_lease_serves_one_hundred_reads_without_a_head_get() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let gets = Arc::new(AtomicU64::new(0));
+    let lease = Duration::from_secs(30);
+    let repository = counting_repository(&Uuid::new_v4().simple().to_string(), lease, &gets)?;
+    let database = Database::create(repository, seed_path, root.0.join("database.sqlite")).await?;
+    gets.store(0, Ordering::Relaxed);
+    for _ in 0..100 {
+        database.read(|_| Ok(())).await?;
+    }
+    assert_eq!(
+        gets.load(Ordering::Relaxed),
+        0,
+        "a fresh lease still fetched the head"
+    );
+    database.set_read_margin_for_test(lease);
+    for _ in 0..100 {
+        database.read(|_| Ok(())).await?;
+    }
+    // Each read checks the head before the query and again after it.
+    assert_eq!(gets.load(Ordering::Relaxed), 200);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_read_inside_the_margin_gets_the_head() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let gets = Arc::new(AtomicU64::new(0));
+    let lease = Duration::from_secs(60);
+    let repository = counting_repository(&Uuid::new_v4().simple().to_string(), lease, &gets)?;
+    let mut writer = hold_clock(Writer::create(
+        repository,
+        &seed_path,
+        &root.0.join("database.sqlite"),
+    ))
+    .await?;
+    gets.store(0, Ordering::Relaxed);
+    hold_clock(writer.read_confirmed(|_| Ok(()))).await?;
+    assert_eq!(gets.load(Ordering::Relaxed), 0);
+    tokio::time::advance(lease - konae_backup::database_log::READ_MARGIN).await;
+    hold_clock(writer.read_confirmed(|_| Ok(()))).await?;
+    assert!(
+        gets.load(Ordering::Relaxed) >= 1,
+        "the read inside the margin did not fetch the head"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_replaced_head_fails_the_next_read_inside_the_margin() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let gets = Arc::new(AtomicU64::new(0));
+    let lease = Duration::from_secs(8);
+    let repository = counting_repository(&id, lease, &gets)?;
+    let mut writer = hold_clock(Writer::create(
+        repository,
+        &seed_path,
+        &root.0.join("holder.sqlite"),
+    ))
+    .await?;
+    hold_clock(writer.write(|transaction| {
+        transaction.execute("INSERT INTO writes VALUES (1)", [])?;
+        Ok(())
+    }))
+    .await?;
+    gets.store(0, Ordering::Relaxed);
+    let seen: i64 = hold_clock(writer.read_confirmed(|connection| {
+        Ok(connection.query_row("SELECT id FROM writes", [], |row| row.get(0))?)
+    }))
+    .await?;
+    assert_eq!(seen, 1);
+    assert_eq!(gets.load(Ordering::Relaxed), 0);
+
+    std::thread::sleep(lease + Duration::from_millis(300));
+    let _takeover = hold_clock(Writer::recover(
+        counting_repository(&id, lease, &gets)?,
+        &root.0.join("takeover.sqlite"),
+        HeadClaim::WhenFree,
+    ))
+    .await?;
+    gets.store(0, Ordering::Relaxed);
+    hold_clock(writer.read_confirmed(|_| Ok(()))).await?;
+    assert_eq!(
+        gets.load(Ordering::Relaxed),
+        0,
+        "the holder fetched the head while its local lease was still fresh"
+    );
+
+    let mut failure = None;
+    let steps = (lease.as_secs() as usize) * 2 + 4;
+    for _ in 0..steps {
+        tokio::time::advance(Duration::from_millis(500)).await;
+        match hold_clock(writer.read_confirmed(|_| Ok(()))).await {
+            Ok(()) => ensure!(
+                gets.load(Ordering::Relaxed) == 0,
+                "A read fetched the head and still succeeded."
+            ),
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+    }
+    let failure = failure.context("The replaced head never failed a read.")?;
+    assert!(failure.to_string().contains("replaced"), "{failure:#}");
+    assert!(gets.load(Ordering::Relaxed) >= 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
+async fn a_startup_claim_takes_a_live_lease_and_keeps_confirmed_rows() -> Result<()> {
+    let root = Scratch::new()?;
+    let seed_path = root.0.join("seed.sqlite");
+    seed(&seed_path)?;
+    let id = Uuid::new_v4().simple().to_string();
+    let mut holder = Writer::create(
+        repository(&id)?,
+        &seed_path,
+        &root.0.join("holder.sqlite"),
+    )
+    .await?;
+    holder
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (1)", [])?;
+            Ok(())
+        })
+        .await?;
+
+    let mut startup =
+        Writer::recover(repository(&id)?, &root.0.join("startup.sqlite"), HeadClaim::Startup).await?;
+    let write = holder
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (2)", [])?;
+            Ok(())
+        })
+        .await;
+    let failure = write.unwrap_err();
+    assert!(
+        failure.to_string().contains("not published by this writer"),
+        "{failure:#}"
+    );
+    assert!(holder.renew().await.is_err());
+    assert!(holder.read_confirmed(|_| Ok(())).await.is_err());
+    startup
+        .write(|transaction| {
+            transaction.execute("INSERT INTO writes VALUES (3)", [])?;
+            Ok(())
+        })
+        .await?;
+    drop(holder);
+    drop(startup);
+    std::thread::sleep(LEASE + Duration::from_secs(1));
+
+    let mut recovered =
+        Writer::recover(repository(&id)?, &root.0.join("recovered.sqlite"), HeadClaim::WhenFree).await?;
+    let seen: Vec<i64> = recovered
+        .read_confirmed(|connection| {
+            let mut query = connection.prepare("SELECT id FROM writes ORDER BY id")?;
+            Ok(query
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    assert_eq!(seen, vec![1, 3]);
     Ok(())
 }
 

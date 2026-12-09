@@ -41,6 +41,7 @@ pub struct AppState {
 impl AppState {
     pub async fn shutdown_exporters(&self) {
         if let Some(exporter) = &self.otlp { exporter.shutdown().await; }
+        let _ = tokio::task::spawn_blocking(crate::usage::drain).await;
     }
 }
 

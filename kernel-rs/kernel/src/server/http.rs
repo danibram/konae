@@ -55,11 +55,11 @@ pub async fn listen(startup: &Startup, state: AppState, extra: Router<AppState>,
 }
 
 pub async fn serve(listener: tokio::net::TcpListener, state: AppState, extra: Router<AppState>) -> std::io::Result<()> {
-    let exporter = state.otlp.clone();
+    let shutdown = state.clone();
     axum::serve(listener, ServiceExt::<Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(stack(state, extra)))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
-    if let Some(exporter) = exporter { exporter.shutdown().await; }
+    shutdown.shutdown_exporters().await;
     Ok(())
 }
 
@@ -215,11 +215,13 @@ async fn verify_response(state: &AppState, app_id: Option<&str>, response: Respo
 }
 
 pub async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    let reads = konae_backup::database_log::lease_read_counts();
     Json(json!({"ok": true, "kernel": "konae-rust", "version": 1,
         "copies": state.copies.health(),
         "files": {"store": state.files.store.kind(), "quotaBytes": state.files.limits.quota_bytes,
             "maxFileBytes": state.files.limits.max_file_bytes},
-        "mail": state.accounts.queue.as_ref().map(|queue| queue.health())}))
+        "mail": state.accounts.queue.as_ref().map(|queue| queue.health()),
+        "leaseReads": {"skipped": reads.skipped, "verified": reads.verified}}))
 }
 
 pub fn same_origin(headers: &HeaderMap) -> bool {

@@ -14,7 +14,7 @@ use konae_functions_executor::{
     WorkerLimits,
 };
 use serde_json::Value;
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
 use super::preparation::{self, PreparedPin};
 
@@ -37,7 +37,22 @@ struct Slot {
 
 struct WorkerAllocation {
     worker: Option<Worker>,
-    _allocation: OwnedSemaphorePermit,
+    allocation: Option<OwnedSemaphorePermit>,
+    changed: Arc<Notify>,
+}
+
+impl Drop for WorkerAllocation {
+    fn drop(&mut self) {
+        drop(self.worker.take());
+        drop(self.allocation.take());
+        self.changed.notify_waiters();
+    }
+}
+
+#[derive(Debug)]
+struct DeploymentCapacity {
+    admission: Arc<Semaphore>,
+    workers: Arc<Semaphore>,
 }
 
 #[derive(Default)]
@@ -62,7 +77,8 @@ pub struct Runtime {
     idle: Duration,
     state: Mutex<State>,
     admission: Arc<Semaphore>,
-    deployment_admission: Mutex<HashMap<String, Weak<Semaphore>>>,
+    deployment_capacity: Mutex<HashMap<String, Weak<DeploymentCapacity>>>,
+    slots_changed: Arc<Notify>,
     active: Arc<Semaphore>,
     allocations: Arc<Semaphore>,
     app_slots: usize,
@@ -71,11 +87,12 @@ pub struct Runtime {
     prepared_pins: Mutex<HashMap<String, Option<Arc<Mutex<PreparedPin>>>>>,
 }
 
-struct Reservation(Arc<Slot>);
+struct Reservation(Arc<Slot>, Arc<Notify>);
 impl Drop for Reservation {
     fn drop(&mut self) {
         *self.0.last_used.lock().unwrap() = Instant::now();
         self.0.pins.fetch_sub(1, Ordering::SeqCst);
+        self.1.notify_waiters();
     }
 }
 
@@ -97,6 +114,8 @@ pub struct RunResult {
 pub struct Lease {
     allocation: OwnedMutexGuard<WorkerAllocation>,
     _reservation: Reservation,
+    _app_worker: OwnedSemaphorePermit,
+    _capacity: Arc<DeploymentCapacity>,
     active: Option<OwnedSemaphorePermit>,
     active_limit: Arc<Semaphore>,
     _admission: Option<Admission>,
@@ -110,6 +129,7 @@ pub struct Lease {
 pub(crate) struct Admission {
     _global: OwnedSemaphorePermit,
     _deployment: OwnedSemaphorePermit,
+    capacity: Arc<DeploymentCapacity>,
 }
 
 impl Runtime {
@@ -149,7 +169,8 @@ impl Runtime {
                 "KONAE_FUNCTIONS_ADMISSION",
                 ADMISSION,
             ))),
-            deployment_admission: Mutex::new(HashMap::new()),
+            deployment_capacity: Mutex::new(HashMap::new()),
+            slots_changed: Arc::new(Notify::new()),
             active: Arc::new(Semaphore::new(env_capacity(
                 "KONAE_FUNCTIONS_INSTANCES",
                 INSTANCES,
@@ -167,6 +188,10 @@ impl Runtime {
 
     pub(crate) fn has_runner(&self) -> bool {
         self.config.is_some()
+    }
+
+    pub(crate) fn app_slots(&self) -> usize {
+        self.app_slots
     }
 
     pub(super) fn preparation_enabled(&self) -> bool {
@@ -248,25 +273,28 @@ impl Runtime {
             .clone()
             .try_acquire_owned()
             .map_err(|_| "queue_full".to_owned())?;
-        let per_deployment = {
-            let mut limits = self.deployment_admission.lock().unwrap();
+        let capacity = {
+            let mut limits = self.deployment_capacity.lock().unwrap();
             limits.retain(|_, limit| limit.strong_count() > 0);
             if let Some(limit) = limits.get(deployment).and_then(Weak::upgrade) {
                 limit
             } else {
-                let limit = Arc::new(Semaphore::new(env_capacity(
-                    "KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION",
-                    DEPLOYMENT_ADMISSION,
-                )));
+                let limit = Arc::new(DeploymentCapacity {
+                    admission: Arc::new(Semaphore::new(env_capacity(
+                        "KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION",
+                        DEPLOYMENT_ADMISSION,
+                    ))),
+                    workers: Arc::new(Semaphore::new(self.app_slots)),
+                });
                 limits.insert(deployment.to_owned(), Arc::downgrade(&limit));
                 limit
             }
         };
-        let deployment = match per_deployment.try_acquire_owned() {
+        let deployment = match capacity.admission.clone().try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => return Err("queue_full".into()),
         };
-        Ok(Admission { _global: global, _deployment: deployment })
+        Ok(Admission { _global: global, _deployment: deployment, capacity })
     }
 
     #[cfg(test)]
@@ -288,6 +316,10 @@ impl Runtime {
             Some(Some(pin)) => Some(pin.clone()),
             None => None,
         };
+        let capacity = admission.capacity.clone();
+        let app_worker = wait(budget, capacity.workers.clone().acquire_owned())
+            .await?
+            .map_err(|_| "worker_failed")?;
         let reservation = self.reserve(key, budget).await?;
         self.start_reaper();
         let allocation = wait(budget, reservation.0.allocation.clone().lock_owned()).await?;
@@ -295,6 +327,8 @@ impl Runtime {
         Ok(Lease {
             allocation,
             _reservation: reservation,
+            _app_worker: app_worker,
+            _capacity: capacity,
             active: None,
             active_limit: self.active.clone(),
             _admission: Some(admission),
@@ -320,6 +354,7 @@ impl Runtime {
             .is_some_and(|tail| tail.is_empty() || tail.starts_with([':', '#']));
         let same_function = format!("{key}#");
         loop {
+            let changed = self.slots_changed.notified();
             let retired = {
                 let mut state = self.state.lock().unwrap();
                 check(budget)?;
@@ -328,7 +363,7 @@ impl Runtime {
                         && slot.pins.load(Ordering::SeqCst) == 0
                 }) {
                     slot.pins.fetch_add(1, Ordering::SeqCst);
-                    return Ok(Reservation(slot.clone()));
+                    return Ok(Reservation(slot.clone(), self.slots_changed.clone()));
                 }
                 let app_slots = state.slots.keys().filter(|candidate| app_slot(candidate)).count();
                 let app_full = app_slots >= self.app_slots;
@@ -344,18 +379,19 @@ impl Runtime {
                     let slot = Arc::new(Slot {
                         allocation: Arc::new(AsyncMutex::new(WorkerAllocation {
                             worker: None,
-                            _allocation: allocation,
+                            allocation: Some(allocation),
+                            changed: self.slots_changed.clone(),
                         })),
                         pins: AtomicUsize::new(1),
                         last_used: Mutex::new(Instant::now()),
                     });
                     state.slots.insert(slot_key, slot.clone());
-                    return Ok(Reservation(slot));
+                    return Ok(Reservation(slot, self.slots_changed.clone()));
                 }
                 state.remove_oldest_idle(|candidate| !app_full || app_slot(candidate))
             };
             let Some(retired) = retired else {
-                wait(budget, tokio::time::sleep(Duration::from_millis(5))).await?;
+                wait(budget, changed).await?;
                 continue;
             };
             wait(budget, tokio::task::spawn_blocking(move || retire(retired)))
@@ -1012,6 +1048,50 @@ mod tests {
         assert_eq!(runtime.state.lock().unwrap().slots.len(), 2);
         assert!(second.is_cold());
         assert!(third.is_cold());
+    }
+
+    #[tokio::test]
+    async fn a_released_worker_goes_to_the_first_waiter() {
+        use std::{future::Future, task::{Context, Waker}};
+
+        let runtime = runtime(Duration::from_secs(60));
+        let budget = budget();
+        let first = runtime.lease("a".into(), &budget).await.unwrap();
+        let second = runtime.lease("a".into(), &budget).await.unwrap();
+        let mut oldest = Box::pin(runtime.lease("a".into(), &budget));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(oldest.as_mut().poll(&mut context).is_pending());
+
+        drop(first);
+        let mut newcomer = Box::pin(runtime.lease("a".into(), &budget));
+        assert!(newcomer.as_mut().poll(&mut context).is_pending());
+        let oldest = oldest.await.unwrap();
+        assert!(newcomer.as_mut().poll(&mut context).is_pending());
+
+        drop(oldest);
+        let next = newcomer.await.unwrap();
+        assert_eq!(runtime.state.lock().unwrap().slots.len(), 2);
+        drop((next, second));
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_first_waiter_does_not_hold_the_queue() {
+        use std::{future::Future, task::{Context, Waker}};
+
+        let runtime = runtime(Duration::from_secs(60));
+        let budget = budget();
+        let first = runtime.lease("a".into(), &budget).await.unwrap();
+        let second = runtime.lease("a".into(), &budget).await.unwrap();
+        let mut cancelled = Box::pin(runtime.lease("a".into(), &budget));
+        let mut waiting = Box::pin(runtime.lease("a".into(), &budget));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(cancelled.as_mut().poll(&mut context).is_pending());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        drop(cancelled);
+        drop(first);
+        let next = waiting.await.unwrap();
+        drop((next, second));
+        assert_eq!(runtime.admission.available_permits(), ADMISSION);
     }
 
     #[tokio::test]

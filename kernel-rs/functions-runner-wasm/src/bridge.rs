@@ -225,7 +225,7 @@ impl Bridge {
         Ok(serde_json::to_vec(&result)?)
     }
 
-    pub(crate) fn body(&mut self, maximum: usize) -> Result<Vec<u8>> {
+    pub(crate) fn body(&mut self, maximum: usize) -> Result<protocol::BodyChunk> {
         let capability = self.capability()?;
         if maximum == 0 || maximum > protocol::BODY_CHUNK_BYTES {
             bail!("worker_protocol_error");
@@ -239,7 +239,7 @@ impl Bridge {
         };
         self.exchange(message, &capability)?.body_reply(&capability, sequence, maximum)
             .filter(|(_, chunk)| chunk.done || !chunk.bytes.is_empty())
-            .map(|(_, chunk)| chunk.bytes)
+            .map(|(_, chunk)| chunk)
             .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))
     }
 
@@ -345,9 +345,9 @@ pub fn link(linker: &mut Linker<Bridge>) -> Result<()> {
         "op_worker_body_read",
         |mut caller: Caller<'_, Bridge>, offset: u32, capacity: u32| -> Result<i32> {
             let memory = memory(&mut caller)?;
-            let bytes = caller.data_mut().body(capacity as usize)?;
-            memory.write(&mut caller, offset as usize, &bytes)?;
-            Ok(bytes.len() as i32)
+            let chunk = caller.data_mut().body(capacity as usize)?;
+            memory.write(&mut caller, offset as usize, &chunk.bytes)?;
+            Ok(chunk.bytes.len() as i32)
         },
     )?;
     linker.func_wrap(
