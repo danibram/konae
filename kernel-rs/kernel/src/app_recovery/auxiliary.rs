@@ -1,6 +1,6 @@
 use super::{AppRecovery, ProtectedConnection, StorageConfig};
 use anyhow::{Context, Result, ensure};
-use konae_backup::{SqliteSnapshot, database_log::Database};
+use konae_backup::{SqliteSnapshot, database_log::{Database, HeadClaim}};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     fs,
@@ -152,17 +152,9 @@ pub async fn enroll_app(
     stores: &AppRecovery,
     config: &StorageConfig,
     app_id: &str,
+    claim: HeadClaim,
 ) -> Result<()> {
-    start_app(root, stores, config, app_id, Start::Enroll, false).await
-}
-
-pub async fn enroll_app_at_startup(
-    root: &Path,
-    stores: &AppRecovery,
-    config: &StorageConfig,
-    app_id: &str,
-) -> Result<()> {
-    start_app(root, stores, config, app_id, Start::Enroll, true).await
+    start_app(root, stores, config, app_id, Start::Enroll, claim).await
 }
 
 pub async fn recover_app(
@@ -170,17 +162,9 @@ pub async fn recover_app(
     stores: &AppRecovery,
     config: &StorageConfig,
     app_id: &str,
+    claim: HeadClaim,
 ) -> Result<()> {
-    start_app(root, stores, config, app_id, Start::Recover, false).await
-}
-
-pub async fn recover_app_at_startup(
-    root: &Path,
-    stores: &AppRecovery,
-    config: &StorageConfig,
-    app_id: &str,
-) -> Result<()> {
-    start_app(root, stores, config, app_id, Start::Recover, true).await
+    start_app(root, stores, config, app_id, Start::Recover, claim).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,7 +179,7 @@ async fn start_app(
     config: &StorageConfig,
     app_id: &str,
     start: Start,
-    at_startup: bool,
+    claim: HeadClaim,
 ) -> Result<()> {
     group(stores, app_id)?;
     let result = async {
@@ -218,7 +202,7 @@ async fn start_app(
             begin_enrollment(root, app_id)?;
         }
         for kind in KINDS {
-            start_one(root, stores, config, app_id, kind, start, at_startup).await?;
+            start_one(root, stores, config, app_id, kind, start, claim).await?;
         }
         if !crate::import::has_pending(root, app_id)? {
             super::repository::verify_file_owners_against_identity(root, app_id)?;
@@ -240,7 +224,7 @@ async fn start_one(
     app_id: &str,
     kind: Kind,
     start: Start,
-    at_startup: bool,
+    claim: HeadClaim,
 ) -> Result<()> {
     let id = identity(app_id, kind)?;
     let destination = path(root, app_id, kind)?;
@@ -273,11 +257,7 @@ async fn start_one(
     let _cleanup = Staging(staging.clone());
     let restored = staging.join("restored.sqlite");
     let mut recovery = if exists {
-        if at_startup {
-            repository.begin_recovery_at_startup(&restored).await?
-        } else {
-            repository.begin_recovery(&restored).await?
-        }
+        repository.begin_recovery(&restored, claim).await?
     } else {
         if !destination.is_file() {
             ensure!(
@@ -433,13 +413,13 @@ mod tests {
         let database = Database::create(repository.clone(), seed, main_path.clone()).await?;
         let stores = AppRecovery::default();
         assert_eq!(
-            enroll_app(&original, &stores, &config, app_id).await.unwrap_err().to_string(),
+            enroll_app(&original, &stores, &config, app_id, HeadClaim::WhenFree).await.unwrap_err().to_string(),
             format!("App {app_id} has no registered main database."),
         );
         assert!(!has_enrollment(&original, app_id)?);
         stores.install_database(app_id.into(), main_path, repository, database)?;
         assert!(stores.allow_store_change(app_id, "write account").is_err());
-        enroll_app(&original, &stores, &config, app_id).await?;
+        enroll_app(&original, &stores, &config, app_id, HeadClaim::WhenFree).await?;
         stores.allow_store_change(app_id, "write account")?;
         for kind in KINDS {
             let fence = open_auxiliary(&original, app_id, kind, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -523,7 +503,7 @@ mod tests {
         let main_path = crate::layout::database(&recovered, app_id);
         let database = Database::recover(repository.clone(), main_path.clone()).await?;
         stores.install_database(app_id.into(), main_path, repository, database)?;
-        recover_app(&recovered, &stores, &config, app_id).await?;
+        recover_app(&recovered, &stores, &config, app_id, HeadClaim::WhenFree).await?;
         {
             let connection = open_auxiliary(
                 &recovered,

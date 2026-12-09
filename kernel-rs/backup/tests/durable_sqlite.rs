@@ -14,7 +14,7 @@ use aws_sdk_s3::{
 };
 use konae_backup::{
     CopyKey,
-    database_log::{Database, Repository, Writer},
+    database_log::{Database, HeadClaim, Repository, Writer},
 };
 use rusqlite::Connection;
 use std::{
@@ -456,12 +456,12 @@ async fn an_expired_writer_is_fenced_and_a_missing_segment_prevents_startup() ->
         .context("Head had no ETag.")?
         .to_owned();
     assert!(
-        Writer::recover(repository(&id)?, &root.0.join("concurrent/db.sqlite"))
+        Writer::recover(repository(&id)?, &root.0.join("concurrent/db.sqlite"), HeadClaim::WhenFree)
             .await
             .is_err()
     );
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
-    let new = Writer::recover(repository(&id)?, &root.0.join("new/db.sqlite")).await?;
+    let new = Writer::recover(repository(&id)?, &root.0.join("new/db.sqlite"), HeadClaim::WhenFree).await?;
     assert_eq!(rows(&new)?, [1]);
     let stale = client
         .put_object()
@@ -495,7 +495,7 @@ async fn an_expired_writer_is_fenced_and_a_missing_segment_prevents_startup() ->
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
     let destination = root.0.join("missing/db.sqlite");
     assert!(
-        Writer::recover(repository(&id)?, &destination)
+        Writer::recover(repository(&id)?, &destination, HeadClaim::WhenFree)
             .await
             .is_err()
     );
@@ -608,7 +608,7 @@ async fn recovery_reads_the_app_files_and_external_commit_named_by_one_head() ->
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
 
     let mut recovered = repository
-        .begin_recovery(&root.0.join("recovered.sqlite"))
+        .begin_recovery(&root.0.join("recovered.sqlite"), HeadClaim::WhenFree)
         .await?;
     let reference = recovered.app_cut_ref().context("Missing app cut.")?;
     assert_eq!((reference.sequence, reference.published_revision), (1, 2));
@@ -711,7 +711,7 @@ async fn a_business_commit_and_app_cut_share_one_head_cas() -> Result<()> {
 
     tokio::time::sleep(LEASE + Duration::from_millis(100)).await;
     let mut recovery = repository
-        .begin_recovery(&root.0.join("receiver/database.sqlite"))
+        .begin_recovery(&root.0.join("receiver/database.sqlite"), HeadClaim::WhenFree)
         .await?;
     let destination = root.0.join("receiver-app");
     let package = recovery.materialize_app_cut(&destination).await?;
@@ -895,7 +895,7 @@ async fn verify_external_commit_batch(fail_later_head: bool) -> Result<()> {
 
     tokio::time::sleep(lease + Duration::from_millis(100)).await;
     let recovery = Repository::new(client, bucket, &id, key, lease)?;
-    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite")).await?;
+    let recovered = Writer::recover(recovery, &root.0.join("restored/db.sqlite"), HeadClaim::WhenFree).await?;
     assert_eq!(recovered.sequence(), expected_rows.len() as u64);
     assert_eq!(rows(&recovered)?, expected_rows);
     drop(guard);
@@ -1025,6 +1025,7 @@ async fn a_replaced_head_fails_the_next_read_inside_the_margin() -> Result<()> {
     let _takeover = hold_clock(Writer::recover(
         counting_repository(&id, lease, &gets)?,
         &root.0.join("takeover.sqlite"),
+        HeadClaim::WhenFree,
     ))
     .await?;
     gets.store(0, Ordering::Relaxed);
@@ -1077,7 +1078,7 @@ async fn a_startup_claim_takes_a_live_lease_and_keeps_confirmed_rows() -> Result
         .await?;
 
     let mut startup =
-        Writer::recover_at_startup(repository(&id)?, &root.0.join("startup.sqlite")).await?;
+        Writer::recover(repository(&id)?, &root.0.join("startup.sqlite"), HeadClaim::Startup).await?;
     let write = holder
         .write(|transaction| {
             transaction.execute("INSERT INTO writes VALUES (2)", [])?;
@@ -1090,7 +1091,7 @@ async fn a_startup_claim_takes_a_live_lease_and_keeps_confirmed_rows() -> Result
         "{failure:#}"
     );
     assert!(holder.renew().await.is_err());
-    assert!(holder.verify_reader().await.is_err());
+    assert!(holder.read_confirmed(|_| Ok(())).await.is_err());
     startup
         .write(|transaction| {
             transaction.execute("INSERT INTO writes VALUES (3)", [])?;
@@ -1102,7 +1103,7 @@ async fn a_startup_claim_takes_a_live_lease_and_keeps_confirmed_rows() -> Result
     std::thread::sleep(LEASE + Duration::from_secs(1));
 
     let mut recovered =
-        Writer::recover(repository(&id)?, &root.0.join("recovered.sqlite")).await?;
+        Writer::recover(repository(&id)?, &root.0.join("recovered.sqlite"), HeadClaim::WhenFree).await?;
     let seen: Vec<i64> = recovered
         .read_confirmed(|connection| {
             let mut query = connection.prepare("SELECT id FROM writes ORDER BY id")?;
