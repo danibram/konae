@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -76,7 +75,7 @@ impl BuildArtifact {
 
     pub(crate) fn from_dist(dist: HashMap<String, Vec<u8>>) -> Self {
         let encodings = dist.keys().map(|path| (path.clone(), "base64".to_owned())).collect();
-        let files = dist.into_iter().map(|(path, bytes)| (path, STANDARD.encode(bytes))).collect();
+        let files = dist.into_iter().map(|(path, bytes)| (path, crate::encode_base64(&bytes))).collect();
         Self::new(files, encodings)
     }
 }
