@@ -320,10 +320,9 @@ async fn restore(root: &Path, id: &str, version: &Version) -> Result<()> {
         } else {
             "The published build must be regenerated from its released source version." };
         let marker = layout::private(root, id).join(REBUILD_PENDING);
-        let mut pending = match tokio::fs::read(&marker).await {
-            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-            Err(error) => return Err(error.into()),
+        let mut pending = match crate::optional_file(tokio::fs::read(&marker).await)? {
+            Some(bytes) => serde_json::from_slice::<Value>(&bytes)?,
+            None => serde_json::json!({}),
         };
         if mismatch || pending.get("reason").is_none() {
             pending["reason"] = reason.into();

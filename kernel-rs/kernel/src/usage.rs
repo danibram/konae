@@ -258,10 +258,8 @@ pub fn read_function_traces(
     let from = parse_day(from).ok_or_else(|| anyhow::anyhow!("Invalid event range."))? * 86_400_000;
     let to = (parse_day(to).ok_or_else(|| anyhow::anyhow!("Invalid event range."))? + 1) * 86_400_000;
     let path = crate::layout::function_traces(data_root, deployment_id);
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
+    let Some(text) = crate::optional_file(std::fs::read_to_string(path))? else {
+        return Ok(Vec::new());
     };
     let retained_after = super::now_ms().saturating_sub(86_400_000) as i64;
     let mut traces = text
