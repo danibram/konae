@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use konae_backup::database_log::HeadClaim;
 use tokio::sync::RwLock;
 
 use crate::limits::{Guards, trusted_proxies};
@@ -181,7 +182,7 @@ async fn state_from_configuration(
         }
     }
     if conversion.is_none() {
-        crate::app_recovery::start_installation(&data_root, &app_recovery).await?;
+        crate::app_recovery::start_installation(&data_root, &app_recovery, HeadClaim::Startup).await?;
     }
     if let Some(config) = storage.as_ref() {
         if installation::historical_restore::resume(&data_root, &app_recovery, config).await? {
@@ -258,7 +259,7 @@ async fn state_from_configuration(
             let deployments = load_deployments(&data_root, &public_origin).await?;
             *state.deployments.write().await = deployments;
             for id in published_folders(&data_root)? {
-                enroll_storage_app(&state, &id).await?;
+                enroll_storage_app(&state, &id, HeadClaim::Startup).await?;
             }
         } else {
             let pending = crate::app_recovery::storage::pending_app_enrollments(&data_root)?;
@@ -268,19 +269,19 @@ async fn state_from_configuration(
                 let repository = app.repository()?;
                 if pending.contains(&id) && !repository.has_head().await? {
                     if enrollment_source_matches(&data_root, &id).await? {
-                        enroll_storage_app(&state, &id).await?;
+                        enroll_storage_app(&state, &id, HeadClaim::Startup).await?;
                     } else {
                         state.app_recovery.mark_unavailable(&id);
                         eprintln!("App {id} is waiting for its S3 enrollment to finish. Its original database and published sources are needed.");
                     }
                     continue;
                 }
-                recover_app(&state, &app, repository).await?;
+                recover_app(&state, &app, repository, HeadClaim::Startup).await?;
                 recovered_cuts.insert(id.clone());
                 if pending.contains(&id) {
-                    crate::app_recovery::auxiliary::enroll_app(&data_root, &state.app_recovery, config, &id).await?;
+                    crate::app_recovery::auxiliary::enroll_app(&data_root, &state.app_recovery, config, &id, HeadClaim::Startup).await?;
                 } else {
-                    crate::app_recovery::auxiliary::recover_app(&data_root, &state.app_recovery, config, &id).await?;
+                    crate::app_recovery::auxiliary::recover_app(&data_root, &state.app_recovery, config, &id, HeadClaim::Startup).await?;
                 }
                 crate::app_recovery::storage::register_app(&data_root, &id)?;
             }
@@ -315,7 +316,7 @@ async fn state_from_configuration(
         }
         Some(config) => {
             let repository = config.repository()?;
-            recover_app(&state, config, repository).await?;
+            recover_app(&state, config, repository, HeadClaim::Startup).await?;
             let deployments = crate::deployments::load_deployments_after_recovery(&data_root, &public_origin, Some(&config.app_id)).await?;
             *state.deployments.write().await = deployments;
             let deployment = crate::deployment_by_id(&state, &config.app_id).await
@@ -404,7 +405,7 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
             let config = target.app_config(id.clone())?;
             let repository = config.repository()?;
             if repository.has_head().await? {
-                recover_app(&target_state, &config, repository).await?;
+                recover_app(&target_state, &config, repository, HeadClaim::WhenFree).await?;
             } else {
                 if !crate::layout::database(root, &id).is_file() {
                     crate::initialize_database(&crate::layout::database(root, &id))?;
@@ -412,14 +413,14 @@ pub(crate) async fn convert_storage(startup: &Startup, installation: installatio
                 bootstrap_app(&target_state, &config).await?;
             }
         }
-        auxiliary::enroll_app(root, &state.app_recovery, &target, &id).await?;
+        auxiliary::enroll_app(root, &state.app_recovery, &target, &id, HeadClaim::WhenFree).await?;
         storage::register_app(root, &id)?;
     }
     storage::prepare_conversion_seed(root)?;
     storage::finish_conversion(root, &state.app_recovery, &target, &legacy.app_id).await
 }
 
-pub async fn enroll_storage_app(state: &AppState, id: &str) -> Result<()> {
+pub async fn enroll_storage_app(state: &AppState, id: &str, claim: HeadClaim) -> Result<()> {
     let Some(config) = crate::app_recovery::StorageConfig::from_env()? else { return Ok(()) };
     if state.app_recovery.protects(id) {
         return state.app_recovery.allow_store_change(id, "finish app enrollment");
@@ -429,7 +430,7 @@ pub async fn enroll_storage_app(state: &AppState, id: &str) -> Result<()> {
     if !database.is_file() { crate::initialize_database(&database)?; }
     crate::app_recovery::storage::begin_app_enrollment(&state.data_root, id)?;
     bootstrap_app(state, &app).await?;
-    crate::app_recovery::auxiliary::enroll_app(&state.data_root, &state.app_recovery, &config, id).await?;
+    crate::app_recovery::auxiliary::enroll_app(&state.data_root, &state.app_recovery, &config, id, claim).await?;
     crate::app_recovery::storage::register_app(&state.data_root, id)?;
     Ok(())
 }
@@ -461,13 +462,14 @@ async fn recover_app(
     state: &AppState,
     config: &crate::app_recovery::config::Config,
     repository: konae_backup::database_log::Repository,
+    claim: HeadClaim,
 ) -> Result<()> {
     let staging = crate::temporary::TemporaryDirectory::create(
         &state.data_root, ".s3-app-recovery-",
     )?;
     let staging = &staging.0;
     let replayed_database = staging.join("database.sqlite");
-    let recovery = repository.begin_recovery(&replayed_database).await?;
+    let recovery = repository.begin_recovery(&replayed_database, claim).await?;
     let reference = recovery.app_cut_ref().context("Durable head has no app cut.")?;
     let manifest: serde_json::Value = serde_json::from_slice(
         recovery.app_cut_manifest().context("Durable head has no authenticated app-cut manifest.")?,

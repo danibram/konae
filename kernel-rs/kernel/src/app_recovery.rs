@@ -150,6 +150,10 @@ pub struct ProtectedConnection {
 }
 
 impl ProtectedConnection {
+    pub(crate) fn has_recovery_guard(&self) -> bool {
+        self.guard.is_some() || self.reader.is_some()
+    }
+
     pub fn open_in_memory() -> rusqlite::Result<Self> {
         Connection::open_in_memory().map(Self::unprotected)
     }
@@ -163,6 +167,17 @@ impl ProtectedConnection {
             Some((app, ReadVerification::Connection)) => Some(app),
             _ => None,
         })
+    }
+
+    pub(crate) fn unguarded(connection: Connection) -> Self {
+        Self::unprotected(connection)
+    }
+
+    pub(crate) fn into_unguarded(mut self) -> Option<Connection> {
+        if self.has_recovery_guard() {
+            return None;
+        }
+        self.connection.take()
     }
 
     pub fn attach_protected(&mut self, path: &Path, name: &str) -> Result<()> {

@@ -27,10 +27,18 @@ const MAX_KEPT: usize = 64;
 const MAX_KEPT_PER_DATABASE: usize = 8;
 const STATEMENT_CACHE: usize = 64;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    App,
+    FunctionRead,
+    FunctionWrite,
+}
+
 struct Kept {
     connection: Connection,
     file: FileId,
     kernel_effects: Arc<std::sync::atomic::AtomicBool>,
+    profile: Profile,
 }
 
 #[derive(Default)]
@@ -116,7 +124,15 @@ impl Drop for AppConnection {
         if !connection.is_autocommit() {
             return;
         }
-        give_back(&self.path, Kept { connection, file, kernel_effects: self.kernel_effects.clone() });
+        give_back(
+            &self.path,
+            Kept {
+                connection,
+                file,
+                kernel_effects: self.kernel_effects.clone(),
+                profile: Profile::App,
+            },
+        );
     }
 }
 
@@ -128,7 +144,7 @@ pub fn open(path: &Path) -> anyhow::Result<AppConnection> {
         (connection, token, durability, None)
     } else {
         let before = file_id(path);
-        match before.and_then(|file| take(path, file)) {
+        match before.and_then(|file| take(path, file, Profile::App)) {
             Some(kept) => (kept.connection, kept.kernel_effects, None, Some(kept.file)),
             None => {
                 let connection = Connection::open(path)?;
@@ -160,7 +176,90 @@ pub(crate) fn identity_reader(path: &Path) -> rusqlite::Result<crate::app_recove
     crate::installation::database::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
 }
 
-fn take(path: &Path, file: FileId) -> Option<Kept> {
+struct IdleIdentityReader {
+    path: PathBuf,
+    file: FileId,
+    db: crate::app_recovery::ProtectedConnection,
+}
+
+static IDENTITY_READERS: Mutex<VecDeque<IdleIdentityReader>> = Mutex::new(VecDeque::new());
+
+pub(crate) fn read_current_identity<T>(
+    path: &Path,
+    read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+) -> rusqlite::Result<T> {
+    let Some(file) = file_id(path).filter(|_| !crate::app_recovery::protects_path(path)) else {
+        let db = identity_reader(path)?;
+        return read(&db);
+    };
+    let kept = {
+        let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
+        readers.iter().rposition(|entry| entry.path == path && entry.file == file)
+            .and_then(|index| readers.remove(index))
+    };
+    let db = match kept {
+        Some(kept) => kept.db,
+        None => identity_reader(path)?,
+    };
+    let result = read(&db);
+    if result.is_ok() && db.is_autocommit() && !db.has_recovery_guard() && file_id(path) == Some(file) {
+        let evicted = {
+            let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
+            readers.push_back(IdleIdentityReader { path: path.to_owned(), file, db });
+            (readers.len() > MAX_KEPT).then(|| readers.pop_front()).flatten()
+        };
+        drop(evicted);
+    }
+    result
+}
+
+pub(crate) struct FunctionPoolSlot {
+    path: PathBuf,
+    file: FileId,
+    profile: Profile,
+}
+
+impl FunctionPoolSlot {
+    pub(crate) fn eligible(path: &Path, read_only: bool) -> Option<Self> {
+        if crate::app_recovery::protects_path(path) {
+            return None;
+        }
+        Some(Self {
+            path: path.to_owned(),
+            file: file_id(path)?,
+            profile: if read_only {
+                Profile::FunctionRead
+            } else {
+                Profile::FunctionWrite
+            },
+        })
+    }
+
+    pub(crate) fn take(&self) -> Option<(Connection, Arc<std::sync::atomic::AtomicBool>)> {
+        let kept = take(&self.path, self.file, self.profile)?;
+        Some((kept.connection, kept.kernel_effects))
+    }
+
+    pub(crate) fn give_back(
+        self,
+        connection: Connection,
+        receipts: Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        if file_id(&self.path) == Some(self.file) {
+            give_back(
+                &self.path,
+                Kept {
+                    connection,
+                    file: self.file,
+                    kernel_effects: receipts,
+                    profile: self.profile,
+                },
+            );
+        }
+    }
+}
+
+fn take(path: &Path, file: FileId, profile: Profile) -> Option<Kept> {
     let mut pool = pool();
     let pool = &mut *pool;
     let kept = pool.by_path.get_mut(path)?;
@@ -170,7 +269,8 @@ fn take(path: &Path, file: FileId) -> Option<Kept> {
         pool.order.retain(|other| other != path);
         return None;
     }
-    let connection = kept.pop()?;
+    let index = kept.iter().rposition(|entry| entry.profile == profile)?;
+    let connection = kept.remove(index);
     pool.total -= 1;
     Some(connection)
 }
@@ -209,6 +309,20 @@ pub fn forget(path: &Path) {
         dropped
     };
     drop(dropped);
+    let expired = {
+        let mut readers = IDENTITY_READERS.lock().unwrap_or_else(|error| error.into_inner());
+        let mut expired = Vec::new();
+        let mut index = 0;
+        while index < readers.len() {
+            if readers[index].path == path {
+                expired.extend(readers.remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        expired
+    };
+    drop(expired);
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use super::{
-    AppCutRef, PreparedAppCut, Recovery, Repository, Writer, repository::LeaseHeld,
+    AppCutRef, HeadClaim, PreparedAppCut, Recovery, Repository, Writer, repository::LeaseHeld,
     writer::ExternalState,
 };
 use anyhow::{Context, Result};
@@ -54,10 +54,16 @@ pub struct ExternalCommitGuard {
 
 impl ExternalCommitGuard {
     pub async fn confirm_commits(&self, cumulative_wal_frames: Vec<u32>) -> Result<u64> {
-        let requests = self.requests.upgrade().context("Durable database is unavailable.")?;
-        Database { requests, external: self.external.clone() }
-            .confirm_external_commits(cumulative_wal_frames)
-            .await
+        let requests = self
+            .requests
+            .upgrade()
+            .context("Durable database is unavailable.")?;
+        Database {
+            requests,
+            external: self.external.clone(),
+        }
+        .confirm_external_commits(cumulative_wal_frames)
+        .await
     }
 
     pub fn finish(mut self) {
@@ -71,11 +77,13 @@ impl ExternalCommitGuard {
 impl Drop for ExternalCommitGuard {
     fn drop(&mut self) {
         let external = &self.external;
-        if !self.resolved
-            && external.active.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            external.uncertain.store(true, std::sync::atomic::Ordering::SeqCst);
-            external.active.store(false, std::sync::atomic::Ordering::SeqCst);
+        if !self.resolved && external.active.load(std::sync::atomic::Ordering::SeqCst) {
+            external
+                .uncertain
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            external
+                .active
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -186,6 +194,11 @@ impl Database {
         !self.requests.is_closed() && self.external.ready()
     }
 
+    #[doc(hidden)]
+    pub fn set_read_margin_for_test(&self, margin: std::time::Duration) {
+        self.external.set_read_margin_for_test(margin);
+    }
+
     pub async fn sequence(&self) -> Result<u64> {
         self.run(async |writer| writer.confirmed_sequence()).await
     }
@@ -195,10 +208,18 @@ impl Database {
     }
 
     pub async fn verify_reader(&self) -> Result<()> {
+        if self.external.fresh() {
+            self.external.record_skipped();
+            return Ok(());
+        }
         self.run(async |writer| writer.verify_live_lease().await).await
     }
 
     pub async fn verify_read_response(&self) -> Result<()> {
+        if self.external.fresh() {
+            self.external.record_skipped();
+            return Ok(());
+        }
         let (reply, waiting) = oneshot::channel();
         self.send(Job::VerifyResponse(reply)).await?;
         waiting
@@ -364,7 +385,14 @@ async fn recover_after_takeover(
 ) -> Result<Writer> {
     let stop = tokio::time::Instant::now() + interval * 5;
     loop {
-        match Writer::recover_with_state(repository.clone(), destination, external.clone()).await {
+        match Writer::recover_with_state(
+            repository.clone(),
+            destination,
+            external.clone(),
+            HeadClaim::WhenFree,
+        )
+        .await
+        {
             Err(failure) if failure.is::<LeaseHeld>() && tokio::time::Instant::now() < stop => {
                 tokio::time::sleep(interval).await;
             }
@@ -382,6 +410,7 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
             biased;
             _ = heartbeat.tick() => {
                 if writer.maintain().await.is_err() {
+                    writer.poison();
                     break;
                 }
             }
