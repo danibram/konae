@@ -263,12 +263,10 @@ fn idempotent_schema_statement(kind: &str, sql: &str) -> Result<String> {
 
 pub(crate) fn capture_released_state(root: &Path, id: &str, settings: &crate::Settings, installed: &crate::Installed) -> Result<crate::ReleasedSettings> {
     let mut snapshot = installed.released.clone().or_else(|| settings.released.clone()).unwrap_or_else(|| {
-        let mut manifest = settings.manifest.clone();
-        if let Some(object) = manifest.as_object_mut() { object.remove("runtime"); }
         crate::ReleasedSettings {
             name: settings.name.clone(), slug: settings.slug.clone(), visibility: settings.visibility.clone(),
             signup_policy: settings.signup_policy.clone(), sign_in_methods: settings.sign_in_methods.clone(),
-            contact_email: settings.contact_email.clone(), manifest, actions: installed.actions.clone(), schema_sql: String::new(),
+            contact_email: settings.contact_email.clone(), manifest: settings.manifest.clone(), actions: installed.actions.clone(), schema_sql: String::new(),
             schema_transforms: None, server: None,
             source_digest: installed.source_digest.clone(), artifact_digest: None, released_at: installed.released_at,
         }
