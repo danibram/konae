@@ -23,14 +23,6 @@ struct Snapshot {
     files: BTreeMap<String, Vec<u8>>,
 }
 
-fn install(connection: &Connection) -> Result<()> {
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS installation_configuration (
-        id INTEGER PRIMARY KEY CHECK(id=1), reference TEXT NOT NULL)",
-    )?;
-    Ok(())
-}
-
 fn validate(snapshot: &Snapshot) -> Result<()> {
     ensure!(snapshot.version == 1, "Unsupported installation configuration snapshot.");
     ensure!(
@@ -78,7 +70,10 @@ pub async fn preserve(root: &Path, config: &StorageConfig) -> Result<()> {
     let reference = config.repository("installation")?.put_source_object(&serde_json::to_vec(&snapshot)?).await?;
     let mut connection = database::open(root)?;
     let transaction = connection.transaction()?;
-    install(&transaction)?;
+    transaction.execute_batch(
+        "CREATE TABLE IF NOT EXISTS installation_configuration (
+        id INTEGER PRIMARY KEY CHECK(id=1), reference TEXT NOT NULL)",
+    )?;
     transaction.execute(
         "INSERT INTO installation_configuration(id,reference) VALUES(1,?1)
         ON CONFLICT(id) DO UPDATE SET reference=excluded.reference",
