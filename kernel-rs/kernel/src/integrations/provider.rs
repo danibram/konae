@@ -51,11 +51,11 @@ fn scheme_keys(scheme: &str) -> &'static [&'static str] {
     }
 }
 
-fn quoted_list(keys: &[&str]) -> String {
+fn quoted(keys: &[&str], conjunction: &str) -> String {
     let quoted = keys.iter().map(|key| format!("\"{key}\"")).collect::<Vec<_>>();
     match quoted.split_last() {
         Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        Some((last, rest)) => format!("{} {conjunction} {last}", rest.join(", ")),
         None => String::new(),
     }
 }
@@ -77,15 +77,6 @@ fn presets() -> &'static serde_json::Map<String, Value> {
     TABLE.get_or_init(|| serde_json::from_str(PRESETS).expect("signature-presets.json is an object of long-form signatures"))
 }
 
-fn quoted_choices(keys: &[&str]) -> String {
-    let quoted = keys.iter().map(|key| format!("\"{key}\"")).collect::<Vec<_>>();
-    match quoted.split_last() {
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-        None => String::new(),
-    }
-}
-
 pub fn signature(name: &str, method: &str, value: &Value) -> Result<SignatureBinding, Refusal> {
     let record = value.as_object().ok_or_else(|| refuse("route.invalid", format!("Action {name} has an invalid http binding.")))?;
     let Some(provider) = record.get("provider") else { return long_form(name, method, record) };
@@ -93,13 +84,13 @@ pub fn signature(name: &str, method: &str, value: &Value) -> Result<SignatureBin
     let Some((provider, row)) = provider.as_str().and_then(|provider| table.get_key_value(provider)) else {
         let mut providers = table.keys().map(String::as_str).collect::<Vec<_>>();
         providers.sort();
-        let choices = quoted_choices(&providers);
+        let choices = quoted(&providers, "or");
         return Err(refuse("signature.provider-unknown", format!("Action {name} names an unknown signature provider. Use {choices}.")));
     };
     let mut extra = record.keys().map(String::as_str).filter(|key| !["provider", "secret"].contains(key)).collect::<Vec<_>>();
     if !extra.is_empty() {
         extra.sort();
-        let remove = quoted_list(&extra);
+        let remove = quoted(&extra, "and");
         return Err(refuse("signature.provider-extra-keys", format!(
             r#"Action {name} names the signature provider "{provider}", so its signature takes only "provider" and "secret". Remove {remove}."#
         )));
@@ -124,7 +115,7 @@ fn long_form(name: &str, method: &str, record: &serde_json::Map<String, Value>) 
     let mut problems: Vec<Refusal> = Vec::new();
     let keys = scheme_keys(scheme);
     if record.keys().any(|key| !keys.contains(&key.as_str())) {
-        let takes = quoted_list(keys);
+        let takes = quoted(keys, "and");
         problems.push(refuse("signature.keys-invalid", format!("Action {name} has an invalid {scheme} signature. It takes {takes}.")));
     }
     if method == "GET" && scheme != "konae" {
