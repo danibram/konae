@@ -237,7 +237,7 @@ impl Bridge {
         }
     }
 
-    pub(crate) fn body(&mut self, maximum: usize) -> Result<Vec<u8>> {
+    pub(crate) fn body(&mut self, maximum: usize) -> Result<protocol::BodyChunk> {
         let capability = self.capability()?;
         if maximum == 0 || maximum > protocol::BODY_CHUNK_BYTES {
             bail!("worker_protocol_error");
@@ -256,7 +256,7 @@ impl Bridge {
                 done,
                 ..
             } if received == sequence && bytes.len() <= maximum && (done || !bytes.is_empty()) => {
-                Ok(bytes)
+                Ok(protocol::BodyChunk { bytes, done })
             }
             _ => bail!("worker_protocol_error"),
         }
@@ -377,9 +377,9 @@ pub fn link(linker: &mut Linker<Bridge>) -> Result<()> {
         "op_worker_body_read",
         |mut caller: Caller<'_, Bridge>, offset: u32, capacity: u32| -> Result<i32> {
             let memory = memory(&mut caller)?;
-            let bytes = caller.data_mut().body(capacity as usize)?;
-            memory.write(&mut caller, offset as usize, &bytes)?;
-            Ok(bytes.len() as i32)
+            let chunk = caller.data_mut().body(capacity as usize)?;
+            memory.write(&mut caller, offset as usize, &chunk.bytes)?;
+            Ok(chunk.bytes.len() as i32)
         },
     )?;
     linker.func_wrap(

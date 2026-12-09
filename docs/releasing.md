@@ -88,7 +88,7 @@ The compiled CLI downloads the Kernel that matches its version and verifies it a
 
 For each Linux architecture, the workflow builds both function runners and the Wasm preparer once. It passes them to both image jobs as the `functions-runner` BuildKit context. Each Dockerfile verifies the SHA-256 of all three executables.
 
-The Kernel speaks `konae-functions-ipc/6` to the runner and `konae-functions-wasm/1` to the preparer. Published bundles use `konae-functions/1`. Package the Kernel, runners and preparer from the same build. Restart the service when you upgrade, so the Kernel retires workers from the previous version.
+The Kernel speaks `konae-functions-ipc/7` to the runner and `konae-functions-wasm/1` to the preparer. Published bundles use `konae-functions/1`. Package the Kernel, runners and preparer from the same build. Restart the service when you upgrade, so the Kernel retires workers from the previous version.
 
 | Job | What it does |
 | --- | --- |
