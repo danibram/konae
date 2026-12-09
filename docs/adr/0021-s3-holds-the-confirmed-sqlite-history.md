@@ -1,6 +1,6 @@
 # 0021. S3 holds the confirmed SQLite history
 
-Status: accepted and implemented. Updated on 2026-12-01 after integration checks against MinIO. S3 storage remains an opt-in installation capability.
+Status: accepted and implemented. Updated on 2026-12-09. A read with a fresh local lease does not fetch the S3 head. S3 storage remains an opt-in installation capability.
 
 ## Context
 
@@ -26,11 +26,11 @@ The writer can group up to eight already waiting SQL Server Actions for the same
 
 ### Readers and file blocks
 
-Server Action queries through `actions_invoke` and eligible GET Functions read SQLite on the Kernel's disk. A shared guard keeps those reads away from SQLite transactions that can commit before S3 confirms them. Once the Kernel has built the response, it reads the authenticated S3 head and checks its lease, owner, epoch, revision, and ETag. Responses already queued when the GET starts may share that check. A response that becomes ready during the GET waits for a new check. If the head cannot be verified, the Kernel refuses the response. The check catches a takeover even when the old writer's local lease deadline has not passed.
+Server Action queries through `actions_invoke` and eligible GET Functions read SQLite on the Kernel's disk. A shared guard keeps those reads away from SQLite transactions that can commit before S3 confirms them. Ownership changes only by operator action. A read is served while the local lease is not lost, not uncertain, and more than two seconds remain before its deadline. That path does not read the S3 head. The writer renews the lease with a conditional PUT on every heartbeat, one quarter of the lease duration. If two Kernels run by mistake, the old one stops serving at its next failed renewal or write, within about 4 seconds. Until then it can serve stale reads. It can never publish over the new writer, because every head replacement is conditional on its etag. When the local lease is inside the two second margin, lost, or uncertain, the Kernel reads the head and checks its owner, epoch, revision, and ETag. Responses already queued when that check starts may share it. A response that becomes ready during the check waits for a new one. If the head cannot be verified, the Kernel refuses the response.
 
 An internal write waits for its exclusive SQLite guard before entering the durable writer queue. A reader holding the shared guard can therefore ask the writer to verify its response and finish before the write starts.
 
-A POST Function can look up an idempotency receipt under that same local read guard. The Kernel checks the head before returning a replay or conflict. If the lookup misses, the write transaction checks the writer lease when it opens, then looks for the receipt again while holding the write guard. The Kernel confirms the WAL and checks the head before returning the result.
+A POST Function can look up an idempotency receipt under that same local read guard. The Kernel checks the lease before returning a replay or conflict, and reads the head only when the lease is inside the two second margin, lost, or uncertain. If the lookup misses, the write transaction checks the writer lease when it opens, then looks for the receipt again while holding the write guard. The Kernel confirms the WAL and checks the lease again before returning the result.
 
 When the Kernel prepares an app cut, it authenticates the manifest from the last confirmed head. An indexed file with the same ID, size, and SHA-256 can keep its immutable block references. The Kernel can also reuse a block whose SHA-256 matches a block in that manifest. It stores new blocks before publishing the next manifest and its index under the same conditional head update. The new index determines which files remain in the cut. Recovery still verifies the referenced blocks before opening the app.
 
