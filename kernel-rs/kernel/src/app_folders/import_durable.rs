@@ -683,7 +683,7 @@ impl Drop for Cleanup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use konae_backup::database_log::Database;
+    use konae_backup::database_log::{Database, HeadClaim};
     use std::time::Duration;
 
     async fn seed(root: &Path, id: &str) -> Result<Deployment> {
@@ -828,7 +828,7 @@ mod tests {
             connection.execute_batch("CREATE TABLE import_fixture(value TEXT);")?;
             connection.execute("INSERT INTO import_fixture VALUES (?1)", [value])?;
         }
-        auxiliary::enroll_app(&original, &state.app_recovery, &config, id).await?;
+        auxiliary::enroll_app(&original, &state.app_recovery, &config, id, HeadClaim::WhenFree).await?;
         crate::notify::prepare_transfer(&state, id)?;
         replace_configured(&state, &deployment, Incoming::default(), None, &config, None).await?;
         let usage_path = layout::usage(&original, id);
@@ -907,7 +907,7 @@ mod tests {
         )?;
         let repository = config.repository(id)?;
         let replayed = root.join("main-replayed.sqlite");
-        let mut recovery = repository.begin_recovery(&replayed).await?;
+        let mut recovery = repository.begin_recovery(&replayed, HeadClaim::WhenFree).await?;
         let package = recovery.materialize_app_cut(&recovered.join("cut")).await?;
         crate::app_recovery::repository::validate_restored(
             &recovered.join("cut"),
@@ -929,7 +929,7 @@ mod tests {
             repository,
             database,
         )?;
-        auxiliary::recover_app(&recovered, &state.app_recovery, &config, id).await?;
+        auxiliary::recover_app(&recovered, &state.app_recovery, &config, id, HeadClaim::WhenFree).await?;
         resume_configured(&state, &config).await?;
         assert!(!has_pending(&recovered, id)?);
         assert!(crate::maintenance::pause(&recovered, id).is_none());

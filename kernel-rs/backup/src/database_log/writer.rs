@@ -1,4 +1,4 @@
-use super::{AppCutRef, Lease, PreparedAppCut, Recovery, Repository, WalCursor};
+use super::{AppCutRef, HeadClaim, Lease, PreparedAppCut, Recovery, Repository, WalCursor};
 use crate::SqliteSnapshot;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Transaction, TransactionBehavior, config::DbConfig};
@@ -181,21 +181,27 @@ impl Writer {
         Self::open(repository, lease, destination, external).await
     }
 
-    pub async fn recover(repository: Repository, destination: &Path) -> Result<Self> {
-        Self::recover_with_state(repository, destination, Arc::new(ExternalState::default())).await
-    }
-
-    pub async fn recover_at_startup(repository: Repository, destination: &Path) -> Result<Self> {
-        let recovery = repository.begin_recovery_at_startup(destination).await?;
-        Self::open_recovered(recovery, Arc::new(ExternalState::default())).await
+    pub async fn recover(
+        repository: Repository,
+        destination: &Path,
+        claim: HeadClaim,
+    ) -> Result<Self> {
+        Self::recover_with_state(
+            repository,
+            destination,
+            Arc::new(ExternalState::default()),
+            claim,
+        )
+        .await
     }
 
     pub(super) async fn recover_with_state(
         repository: Repository,
         destination: &Path,
         external: Arc<ExternalState>,
+        claim: HeadClaim,
     ) -> Result<Self> {
-        let recovery = repository.begin_recovery(destination).await?;
+        let recovery = repository.begin_recovery(destination, claim).await?;
         Self::open_recovered(recovery, external).await
     }
 
@@ -319,7 +325,7 @@ impl Writer {
         Ok(value)
     }
 
-    pub async fn verify_reader(&mut self) -> Result<()> {
+    pub(super) async fn verify_reader(&mut self) -> Result<()> {
         self.require_ready()?;
         if self.external.fresh() {
             self.external.record_skipped();

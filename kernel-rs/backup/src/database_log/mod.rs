@@ -4,8 +4,8 @@ mod wal;
 
 pub use database::{Database, ExternalCommitGuard, ReadRevision};
 pub use repository::{
-    AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, Lease, PreparedAppCut,
-    Recovery, Repository,
+    AppCutBlock, AppCutFile, AppCutPackage, AppCutRef, AppCutReuse, HeadClaim, Lease,
+    PreparedAppCut, Recovery, Repository,
 };
 pub use wal::{Segment, WalCursor};
 mod writer;

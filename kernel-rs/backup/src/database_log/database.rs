@@ -1,5 +1,5 @@
 use super::{
-    AppCutRef, PreparedAppCut, Recovery, Repository, Writer, repository::LeaseHeld,
+    AppCutRef, HeadClaim, PreparedAppCut, Recovery, Repository, Writer, repository::LeaseHeld,
     writer::ExternalState,
 };
 use anyhow::{Context, Result};
@@ -490,7 +490,14 @@ async fn recover_after_takeover(
 ) -> Result<Writer> {
     let stop = tokio::time::Instant::now() + interval * 5;
     loop {
-        match Writer::recover_with_state(repository.clone(), destination, external.clone()).await {
+        match Writer::recover_with_state(
+            repository.clone(),
+            destination,
+            external.clone(),
+            HeadClaim::WhenFree,
+        )
+        .await
+        {
             Err(failure) if failure.is::<LeaseHeld>() && tokio::time::Instant::now() < stop => {
                 tokio::time::sleep(interval).await;
             }
