@@ -23,7 +23,7 @@ Before module switches, a static app carried declarations and loaded the SDK eve
 
 - A release is refused when the Capsule uses a module that is off. The Gate uses the project state when it is available. If a dependency state is unknown, publication checks it against the installation. The Gate and Kernel read module dependencies from the generated `modules.json` catalog. Both answer `module.off` with the same sentence, which names the module and says where to turn it on.
 - Turning a module off is refused with `module.in-use` while the published app uses it.
-- Turning a module on is refused with `module.requires` while a module it requires is off. `http`, `calls` and a page route (ADR-0017) require `actions`. OCR requires Files, which requires Auth. This applies when a Function scans an Intake version without a user session. A private app requires `auth`.
+- Turning a module on is refused with `module.requires` while a module it requires is off. `http`, `calls` and a page route (ADR-0016) require `actions`. OCR requires Files, which requires Auth. This applies when a Function scans an Intake version without a user session. A private app requires `auth`.
 - `http` is in use when the installed release declares an HTTP route. `calls` is in use when the installed release declares a call action. A source save after release does not change either decision.
 - An API key needs the modules of its scopes. A key with action scopes needs `actions` and `http`. A key scoped only to files needs `files`. Listing and revoking keys remain available while `http` is off.
 
