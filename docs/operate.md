@@ -746,7 +746,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_FUNCTIONS_UID` / `KONAE_FUNCTIONS_GID` | `10002` in both images | Separate worker identity. The Kernel refuses to start the configured runner if either value matches its own identity or the required capabilities are missing. |
 | `KONAE_FUNCTIONS_DEVELOPMENT` | unset | Set to `1` for loopback development only. Uses RSS polling instead of production containment. |
 | `KONAE_FUNCTIONS_INSTANCES` | `8` | Maximum number of worker processes for the installation. |
-| `KONAE_FUNCTIONS_APP_SLOTS` | `2` | Maximum number of worker processes for one Deployment. A slow request body holds one slot until its deadline. |
+| `KONAE_FUNCTIONS_APP_SLOTS` | `2` | Maximum number of worker processes for one Deployment. Worker reservations queue in arrival order, and mutating Functions with Actions use at most half the Deployment's slots (1 to 4) at once so reads keep headroom. A slow request body holds one slot until its deadline. |
 | `KONAE_FUNCTIONS_ADMISSION` | `64` | Maximum number of authenticated, rate-limited function requests admitted at once, including requests waiting for a body or a worker. |
 | `KONAE_FUNCTIONS_TIMEOUT_MS` | `1000` | Deadline for each function request, including queueing, body upload, worker initialization and handler execution. |
 | `KONAE_OTLP_TRACES_ENDPOINT` | unset | Full OTLP/HTTP traces URL. When set, the Kernel exports sampled function traces as JSON. The Kernel refuses an invalid URL at startup and does not follow redirects. |

@@ -450,7 +450,7 @@ The HTTP request body limit is 100,000,000 bytes (decimal). The Kernel counts by
 
 The Kernel admits up to 64 requests across the installation and eight per Deployment. Set the limits with `KONAE_FUNCTIONS_ADMISSION` and `KONAE_FUNCTIONS_DEPLOYMENT_ADMISSION`. When either limit fills, the Kernel returns `503 queue_full`. Authenticated Functions check access before admission. Anonymous Functions on public apps can reserve admission before reading the body.
 
-`KONAE_FUNCTIONS_INSTANCES` sets the installation worker limit, eight by default. `KONAE_FUNCTIONS_APP_SLOTS` sets the worker limit per Deployment, two by default. A slow upload can hold one worker while its handler waits for body chunks. The other app slot stays available. Admitted requests wait for a worker slot until one becomes free or the request deadline expires.
+`KONAE_FUNCTIONS_INSTANCES` sets the installation worker limit, eight by default. `KONAE_FUNCTIONS_APP_SLOTS` sets the worker limit per Deployment, two by default. A slow upload can hold one worker while its handler waits for body chunks. The other app slot stays available. Admitted requests wait for a worker slot in arrival order until one becomes free or the request deadline expires. Mutating Functions with declared Actions use at most half of a Deployment's worker slots at once (at least one, at most four) so reads keep worker headroom under write load.
 
 See [Konae Functions and Next.js HTTP performance](architecture/functions-next-comparison.md) for measured API latency and the effect of these limits on a local workload.
 
