@@ -987,6 +987,54 @@ async fn published_manifest_edits_are_refused_until_restored() {
 }
 
 #[tokio::test]
+async fn a_manifest_written_in_place_with_the_same_size_is_rechecked() {
+    let root = std::env::temp_dir().join(format!(
+        "konae-function-manifest-inplace-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let state = AppState::for_test(&root);
+    let id = "function_manifest_inplace";
+    let deployed = publish(
+        &state,
+        &release(
+            id,
+            "export function handle() { return new Response('cached'); }",
+        ),
+    )
+    .await;
+    let first = pinned_bundle(&state, &deployed, "orders").unwrap();
+    let manifest_path = crate::layout::server(&root, id).join("manifest.json");
+    let raw = std::fs::read(&manifest_path).unwrap();
+    let mut tampered = raw.clone();
+    let mut flipped = false;
+    let mut index = 0;
+    while index < tampered.len() {
+        let start = index;
+        while index < tampered.len() && tampered[index].is_ascii_hexdigit() {
+            index += 1;
+        }
+        if index - start == 64 {
+            let at = index - 1;
+            tampered[at] = if tampered[at] == b'0' { b'1' } else { b'0' };
+            flipped = true;
+            break;
+        }
+        index += 1;
+    }
+    assert!(flipped);
+    assert_eq!(tampered.len(), raw.len());
+    std::fs::write(&manifest_path, &tampered).unwrap();
+    assert!(pinned_bundle(&state, &deployed, "orders").is_err());
+    std::fs::write(&manifest_path, &raw).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &pinned_bundle(&state, &deployed, "orders").unwrap()
+    ));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
 async fn completed_function_calls_have_one_daily_count() {
     let executable = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap();

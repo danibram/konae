@@ -824,13 +824,7 @@ pub(super) async fn invoke(
             (event.function.clone(), function.clone())
         }
     };
-    let server_digest = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(deployment.server.as_ref().unwrap())
-                .expect("published metadata serializes")
-        )
-    );
+    let server_digest = super::pinned_release::release_digest(&deployment);
     if let Trigger::Cron { id, at, manual: false } = trigger {
         let folder = crate::layout::data(&state.data_root, &deployment.id);
         let name = super::cron::run_name(id);
@@ -1513,51 +1507,12 @@ pub(super) async fn invoke(
     ))
 }
 
-static BUNDLE_CACHE: OnceLock<
-    Mutex<std::collections::HashMap<String, Arc<std::collections::BTreeMap<String, String>>>>,
-> = OnceLock::new();
-
 fn pinned_bundle(
     state: &AppState,
     deployment: &Deployment,
     name: &str,
 ) -> anyhow::Result<Arc<std::collections::BTreeMap<String, String>>> {
-    let published = deployment
-        .server
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Missing published metadata"))?;
-    anyhow::ensure!(
-        published.hashes.contains_key(name),
-        "Missing published bundle hash"
-    );
-    let server_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(published)?));
-    let version_key = format!("{}:{}:", deployment.id, deployment.artifact_version);
-    let cache_key = format!("{version_key}{server_digest}");
-    let server = crate::layout::server(&state.data_root, &deployment.id);
-    let disk_metadata: crate::functions::Published =
-        serde_json::from_slice(&std::fs::read(server.join("manifest.json"))?)?;
-    let disk_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&disk_metadata)?));
-    anyhow::ensure!(
-        disk_digest == server_digest,
-        "Published server artifact changed"
-    );
-    let cache = BUNDLE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    if let Some(bundles) = cache.lock().unwrap().get(&cache_key).cloned() {
-        anyhow::ensure!(bundles.contains_key(name), "Missing function bundle");
-        return Ok(bundles);
-    }
-    let (artifact, checked) =
-        crate::functions::read_artifact_with_metadata(&server, Some(published))?
-            .ok_or_else(|| anyhow::anyhow!("Missing server artifact"))?;
-    anyhow::ensure!(&checked == published, "Published server artifact changed");
-    let source = Arc::new(artifact.bundles);
-    let mut cache = cache.lock().unwrap();
-    cache.retain(|key, _| {
-        !key.starts_with(&format!("{}:", deployment.id)) || key.starts_with(&version_key)
-    });
-    cache.insert(cache_key, source.clone());
-    anyhow::ensure!(source.contains_key(name), "Missing function bundle");
-    Ok(source)
+    super::pinned_release::pinned_bundle(state, deployment, name)
 }
 fn respond(output: Output) -> Response {
     let mut response = Response::new(Body::from(output.body));
