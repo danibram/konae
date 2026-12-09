@@ -600,58 +600,73 @@ fn domain_tools() -> Vec<Value> {
     ]
 }
 
+fn tool_with_fields(
+    name: &str,
+    description: &str,
+    required: &[(&str, &Value)],
+    optional: &[(&str, &Value)],
+    read_only: bool,
+) -> Value {
+    let properties = required.iter().chain(optional)
+        .map(|(key, schema)| ((*key).to_owned(), (**schema).clone())).collect();
+    let required = required.iter().map(|(key, _)| *key).collect::<Vec<_>>();
+    tool(name, description, Value::Object(properties), &required, read_only)
+}
+
 fn invitations_tools() -> Vec<Value> {
     let text = json!({"type": "string", "minLength": 1});
     let key = json!({"type": "string", "minLength": 8, "maxLength": 128});
     let page = json!({"type": "integer", "minimum": 1, "maximum": super::invitations::MAX_PAGE});
+    let project = [("projectId", &text)];
+    let account = [("projectId", &text), ("userId", &text)];
+    let limit = ("limit", &page);
+    let cursor = ("cursor", &text);
     vec![
-        tool(
+        tool_with_fields(
             "app_users_list",
             "List a deployment's app accounts with their state and whether they verified their email, ordered by email. Pass nextCursor back as cursor for the next page.",
-            json!({"projectId": text, "limit": page, "cursor": text, "state": {"type": "string", "enum": ["pending", "active", "suspended"]}}),
-            &["projectId"],
+            &project,
+            &[limit, cursor, ("state", &json!({"type":"string","enum":["pending","active","suspended"]}))],
             true,
         ),
-        tool(
+        tool_with_fields(
             "app_user_suspend",
             "Suspend an app account. Its sessions and open links end at once; its ID, password and rows stay.",
-            json!({"projectId": text, "userId": text}),
-            &["projectId", "userId"],
+            &account, &[],
             false,
         ),
-        tool(
+        tool_with_fields(
             "app_user_resume",
             "Lift a suspension. The account is active again if it ever verified its email, otherwise pending until it does.",
-            json!({"projectId": text, "userId": text}),
-            &["projectId", "userId"],
+            &account, &[],
             false,
         ),
-        tool(
+        tool_with_fields(
             "app_invitations_create",
             "Invite people to a deployment by email. Each recipient gets an email with a link valid for seven days, so call this only when the owner asked for those invitations. Up to 50 recipients, each with its own result. Retrying with the same idempotencyKey returns the first answer and sends nothing.",
-            json!({"projectId": text, "emails": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 254}, "minItems": 1}, "idempotencyKey": key}),
-            &["projectId", "emails", "idempotencyKey"],
+            &[
+                ("projectId", &text), ("emails", &json!({"type":"array","items":{"type":"string","minLength":1,"maxLength":254},"minItems":1})),
+                ("idempotencyKey", &key),
+            ],
+            &[],
             false,
         ),
-        tool(
+        tool_with_fields(
             "app_invitations_list",
             "List a deployment's invitations, newest first, with status (pending, expired, needs-resend, already-member, accepted, revoked), expiry and whether the mail transport took the message. Pass nextCursor back as cursor for the next page.",
-            json!({"projectId": text, "limit": page, "cursor": text}),
-            &["projectId"],
+            &project, &[limit, cursor],
             true,
         ),
-        tool(
+        tool_with_fields(
             "app_invitation_resend",
             "Email a pending, expired or imported invitation again with a new seven-day link. The earlier link stops working. Retrying with the same idempotencyKey sends nothing more.",
-            json!({"projectId": text, "invitationId": text, "idempotencyKey": key}),
-            &["projectId", "invitationId", "idempotencyKey"],
+            &[("projectId", &text), ("invitationId", &text), ("idempotencyKey", &key)], &[],
             false,
         ),
-        tool(
+        tool_with_fields(
             "app_invitation_revoke",
             "Revoke a pending invitation so its link stops working.",
-            json!({"projectId": text, "invitationId": text}),
-            &["projectId", "invitationId"],
+            &[("projectId", &text), ("invitationId", &text)], &[],
             false,
         ),
     ]
