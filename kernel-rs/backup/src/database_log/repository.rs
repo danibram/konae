@@ -395,9 +395,7 @@ impl Repository {
     }
 
     pub(super) async fn create_inner(&self, image: &Path, app_cut: Option<PreparedAppCut>) -> Result<Lease> {
-        if let Some(cut) = &app_cut {
-            self.checked_package(cut).await?;
-        }
+        self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
         ensure!(
             self.read_head().await?.is_none(),
             "Durable database is already initialized."
@@ -716,37 +714,23 @@ impl Repository {
     }
 
     pub async fn claim(&self) -> Result<Lease> {
-        let version = self
-            .read_head()
-            .await?
-            .context("Durable database head is missing.")?;
+        let version = self.versioned_head().await?;
         let mut proposed = version.head;
         if proposed.until_ms > now_ms()? {
             return Err(LeaseHeld.into());
         }
-        proposed.owner = id();
-        proposed.epoch = proposed
-            .epoch
-            .checked_add(1)
-            .context("Durable database epoch exhausted.")?;
+        bump_ownership(&mut proposed)?;
         self.claim_head(proposed, Some(&version.etag)).await
     }
 
     /// Process startup takes the head even when the previous lease has not expired.
     pub async fn claim_at_startup(&self) -> Result<Lease> {
-        let version = self
-            .read_head()
-            .await?
-            .context("Durable database head is missing.")?;
+        let version = self.versioned_head().await?;
         let mut proposed = version.head;
         let previous_until = proposed.until_ms;
         let now = now_ms()?;
         let still_valid = previous_until > now;
-        proposed.owner = id();
-        proposed.epoch = proposed
-            .epoch
-            .checked_add(1)
-            .context("Durable database epoch exhausted.")?;
+        bump_ownership(&mut proposed)?;
         let lease = self.claim_head(proposed, Some(&version.etag)).await?;
         if still_valid {
             let left = (previous_until - now) as f64 / 1000.0;
@@ -812,9 +796,7 @@ impl Repository {
         segment: &Segment,
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
-        if let Some(cut) = app_cut.as_ref() {
-            self.checked_package(cut).await?;
-        }
+        self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
         self.require_recovered(lease)?;
         let mut proposed = lease.version.head.clone();
         let first = proposed
@@ -871,9 +853,7 @@ impl Repository {
         image: &Path,
         app_cut: Option<PreparedAppCut>,
     ) -> Result<()> {
-        if let Some(cut) = app_cut.as_ref() {
-            self.checked_package(cut).await?;
-        }
+        self.ensure_prepared_app_cut(app_cut.as_ref()).await?;
         self.require_recovered(lease)?;
         let snapshot = self
             .put_snapshot(image, lease.sequence(), Some(lease))
@@ -1169,6 +1149,19 @@ impl Repository {
         })
     }
 
+    async fn versioned_head(&self) -> Result<VersionedHead> {
+        self.read_head()
+            .await?
+            .context("Durable database head is missing.")
+    }
+
+    async fn ensure_prepared_app_cut(&self, app_cut: Option<&PreparedAppCut>) -> Result<()> {
+        if let Some(cut) = app_cut {
+            self.checked_package(cut).await?;
+        }
+        Ok(())
+    }
+
     async fn claim_head(&self, mut proposed: Head, etag: Option<&str>) -> Result<Lease> {
         let start = tokio::time::Instant::now();
         self.update_revision(&mut proposed)?;
@@ -1348,6 +1341,15 @@ fn now_ms() -> Result<u64> {
         .duration_since(UNIX_EPOCH)?
         .as_millis()
         .try_into()?)
+}
+
+fn bump_ownership(head: &mut Head) -> Result<()> {
+    head.owner = id();
+    head.epoch = head
+        .epoch
+        .checked_add(1)
+        .context("Durable database epoch exhausted.")?;
+    Ok(())
 }
 
 struct Temporary(PathBuf);

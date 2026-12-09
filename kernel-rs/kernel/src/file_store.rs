@@ -198,10 +198,8 @@ impl FileStore for LocalFolder {
 
         async fn objects<'a>(&'a self, deployment: &'a str) -> Result<Vec<StoredObject>> {
             let mut objects = Vec::new();
-            let mut entries = match tokio::fs::read_dir(crate::layout::files(&self.root, deployment)).await {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(objects),
-                Err(error) => return Err(error.into()),
+            let Some(mut entries) = read_dir_optional(&crate::layout::files(&self.root, deployment)).await? else {
+                return Ok(objects);
             };
             while let Some(entry) = entries.next_entry().await? {
                 if let Some(id) = entry.file_name().to_str().and_then(|name| name.strip_suffix(".blob")) {
@@ -222,10 +220,8 @@ impl FileStore for LocalFolder {
 
         async fn deployments<'a>(&'a self) -> Result<Vec<String>> {
             let mut ids = Vec::new();
-            let mut entries = match tokio::fs::read_dir(crate::layout::apps(&self.root)).await {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ids),
-                Err(error) => return Err(error.into()),
+            let Some(mut entries) = read_dir_optional(&crate::layout::apps(&self.root)).await? else {
+                return Ok(ids);
             };
             while let Some(entry) = entries.next_entry().await? {
                 if entry.file_type().await?.is_dir() {
@@ -377,6 +373,14 @@ impl BlockingFiles {
 
 pub const MARKER_FILE: &str = "files-store.json";
 const ORPHAN_GRACE_MS: u64 = 60 * 60 * 1000;
+
+async fn read_dir_optional(path: &Path) -> Result<Option<tokio::fs::ReadDir>> {
+    match tokio::fs::read_dir(path).await {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
 
 pub(crate) fn describe(settings: Option<&S3Settings>) -> serde_json::Value {
     match settings {

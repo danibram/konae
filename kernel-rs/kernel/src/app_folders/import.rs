@@ -137,6 +137,16 @@ impl Incoming {
             .map(|metadata| metadata.len())
             .sum()
     }
+
+    fn from_backup_folder(folder: &Path) -> Self {
+        let present = |name: &str| Some(folder.join(name)).filter(|path| path.is_file());
+        Self {
+            database: present("database.sqlite"),
+            identity: present("identity.sqlite"),
+            files: present("files.tar"),
+            usage: present(usage::USAGE_DATABASE),
+        }
+    }
 }
 
 fn copy_component(source: Option<&Path>, destination: PathBuf) -> Result<Option<PathBuf>> {
@@ -201,6 +211,20 @@ impl FileImport<'_> {
     }
 }
 
+fn idempotent_create_sql(sql: &str) -> Option<String> {
+    ["CREATE TABLE", "CREATE UNIQUE INDEX", "CREATE INDEX"]
+        .iter()
+        .find_map(|keyword| {
+            let head = sql.get(..keyword.len()).filter(|head| head.eq_ignore_ascii_case(keyword))?;
+            let rest = &sql[head.len()..];
+            Some(if rest.trim_start().get(..13).is_some_and(|word| word.eq_ignore_ascii_case("IF NOT EXISTS")) {
+                sql.to_owned()
+            } else {
+                format!("{keyword} IF NOT EXISTS{rest}")
+            })
+        })
+}
+
 pub fn live_schema(path: &Path) -> Result<String> {
     let connection = crate::app_recovery::open_read_only(path)?;
     let mut statement = connection.prepare(
@@ -210,26 +234,7 @@ pub fn live_schema(path: &Path) -> Result<String> {
     let mut schema = String::new();
     for sql in rows {
         let sql = sql?;
-        let created = ["CREATE TABLE", "CREATE UNIQUE INDEX", "CREATE INDEX"]
-            .iter()
-            .find_map(|keyword| {
-                let head = sql
-                    .get(..keyword.len())
-                    .filter(|head| head.eq_ignore_ascii_case(keyword))?;
-                let rest = &sql[head.len()..];
-                Some(
-                    if rest
-                        .trim_start()
-                        .get(..13)
-                        .is_some_and(|word| word.eq_ignore_ascii_case("IF NOT EXISTS"))
-                    {
-                        sql.clone()
-                    } else {
-                        format!("{keyword} IF NOT EXISTS{rest}")
-                    },
-                )
-            });
-        schema.push_str(&created.with_context(|| {
+        schema.push_str(&idempotent_create_sql(&sql).with_context(|| {
             format!("The live database holds a statement the Kernel cannot read back: {sql}")
         })?);
         schema.push_str(";\n");
@@ -709,17 +714,7 @@ async fn restore_backup_held(
     } else {
         None
     };
-    let incoming = if holds.contains(&HOLDS_DATA) {
-        let path = |name: &str| Some(folder.join(name)).filter(|path| path.exists());
-        Some(Incoming {
-            database: path("database.sqlite"),
-            identity: path("identity.sqlite"),
-            files: path("files.tar"),
-            usage: path(usage::USAGE_DATABASE),
-        })
-    } else {
-        None
-    };
+    let incoming = holds.contains(&HOLDS_DATA).then(|| Incoming::from_backup_folder(&folder));
     if let Some(incoming) = &incoming {
         package::require_volume_space(&state.data_root, incoming.size() * 2, "restore this backup")?;
     }
@@ -1030,6 +1025,25 @@ async fn forget_unlisted(state: &AppState, deployment: &Deployment) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    fn temp_root(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("konae-{label}-{}", Uuid::new_v4()))
+    }
+
+    fn stub_deployment(id: &str, name: &str, slug: &str, host: &str) -> Deployment {
+        serde_json::from_value(json!({"id":id,"projectId":id,"projectName":name,"slug":slug,"url":format!("http://{host}"),"createdAt":1,"releasedAt":1,"manifest":{},"hostname":host,"actions":"{}","artifactVersion":"v1","signupPolicy":{"mode":"open","allowlist":[]},"signInMethods":["password"]})).unwrap()
+    }
+
+    fn empty_target() -> Target {
+        Target { sql: String::new(), program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(), schema_transforms: None, search: Default::default() }
+    }
+
+    fn register_deployment(state: &mut AppState, deployment: &Deployment) {
+        state.deployments = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([
+            (deployment.hostname.clone(), deployment.clone()),
+        ])));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "requires KONAE_TEST_FUNCTION_WORKER"]
@@ -1084,16 +1098,10 @@ mod tests {
 
     #[tokio::test]
     async fn project_import_uses_the_deployment_under_the_publication_lock() {
-        let root = std::env::temp_dir().join(format!("konae-project-import-{}", Uuid::new_v4()));
+        let root = temp_root("project-import");
         std::fs::create_dir_all(&root).unwrap();
         let state = AppState::for_test(&root);
-        let observed: Deployment = serde_json::from_value(json!({
-            "id": "notes", "projectId": "notes", "projectName": "Notes", "slug": "notes",
-            "url": "http://notes.localhost", "createdAt": 1, "releasedAt": 1, "manifest": {},
-            "hostname": "notes.localhost", "actions": "{}", "artifactVersion": "v1",
-            "signupPolicy": {"mode": "open", "allowlist": []}, "signInMethods": ["password"]
-        }))
-        .unwrap();
+        let observed = stub_deployment("notes", "Notes", "notes", "notes.localhost");
         let current = Deployment { artifact_version: "v2".into(), ..observed.clone() };
         state.deployments.write().await.insert(current.hostname.clone(), current);
         let locked = ProjectImport::lock(&state, &observed).await.unwrap();
@@ -1103,7 +1111,7 @@ mod tests {
 
     #[tokio::test]
     async fn importing_a_database_keeps_its_transformation_journal_and_rows() {
-        let root = std::env::temp_dir().join(format!("konae-import-transform-{}", Uuid::new_v4()));
+        let root = temp_root("import-transform");
         std::fs::create_dir_all(&root).unwrap();
         let state = AppState::for_test(&root);
         let incoming = root.join("incoming.sqlite");
@@ -1136,13 +1144,7 @@ mod tests {
             schema_transforms: Some(document),
             search: Default::default(),
         };
-        let deployment: Deployment = serde_json::from_value(serde_json::json!({
-            "id": "notes_app", "projectId": "notes_app", "projectName": "Notes", "slug": "notes",
-            "url": "http://notes.localhost", "createdAt": 1, "releasedAt": 1, "manifest": {},
-            "hostname": "notes.localhost", "actions": "{}", "artifactVersion": "v1",
-            "signupPolicy": {"mode":"open", "allowlist":[]}, "signInMethods": ["password"]
-        }))
-        .unwrap();
+        let deployment = stub_deployment("notes_app", "Notes", "notes", "notes.localhost");
         let files = layout::data(&root, &deployment.id);
         std::fs::create_dir_all(&files).unwrap();
         let incoming_files = Incoming {
@@ -1168,22 +1170,14 @@ mod tests {
 
     #[tokio::test]
     async fn importing_folder_files_turns_on_the_files_module_and_returns_that_state() {
-        let root =
-            std::env::temp_dir().join(format!("konae-import-files-module-{}", Uuid::new_v4()));
+        let root = temp_root("import-files-module");
         std::fs::create_dir_all(&root).unwrap();
         let mut state = AppState::for_test(&root);
         let id = "import_files";
-        let mut deployment: Deployment = serde_json::from_value(serde_json::json!({
-            "id":id,"projectId":id,"projectName":"Import files","slug":"import-files","url":"http://import-files.localhost",
-            "createdAt":1,"releasedAt":1,"manifest":{"visibility":"public"},"hostname":"import-files.localhost","actions":"{}","artifactVersion":"v1",
-            "signupPolicy":{"mode":"open","allowlist":[]},"signInMethods":["password"]
-        })).unwrap();
+        let mut deployment = stub_deployment(id, "Import files", "import-files", "import-files.localhost");
         deployment.modules = crate::modules::defaults();
         deployment.modules.get_mut("files").unwrap()["on"] = serde_json::json!(false);
-        state.deployments =
-            std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([
-                (deployment.hostname.clone(), deployment.clone()),
-            ])));
+        register_deployment(&mut state, &deployment);
         crate::Settings::of(&deployment).write(&root).await.unwrap();
         let live = layout::database(&root, id);
         std::fs::create_dir_all(live.parent().unwrap()).unwrap();
@@ -1207,12 +1201,7 @@ mod tests {
         Connection::open(&incoming_db).unwrap().execute_batch(
             "CREATE TABLE obsolete(text TEXT); INSERT INTO obsolete VALUES('before confirmation');",
         ).unwrap();
-        let target = Target {
-            sql: String::new(),
-            program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(),
-            schema_transforms: None,
-            search: Default::default(),
-        };
+        let target = empty_target();
         let settings_path = layout::settings(&root, id);
         let mut settings: Value =
             serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
@@ -1257,22 +1246,14 @@ mod tests {
 
     #[tokio::test]
     async fn importing_data_without_a_database_keeps_the_live_database_when_actions_are_off() {
-        let root =
-            std::env::temp_dir().join(format!("konae-import-no-database-{}", Uuid::new_v4()));
+        let root = temp_root("import-no-database");
         std::fs::create_dir_all(&root).unwrap();
         let mut state = AppState::for_test(&root);
         let id = "import_no_database";
-        let mut deployment: Deployment = serde_json::from_value(serde_json::json!({
-            "id":id,"projectId":id,"projectName":"No database","slug":"no-database","url":"http://no-database.localhost",
-            "createdAt":1,"releasedAt":1,"manifest":{"visibility":"public"},"hostname":"no-database.localhost","actions":"{}","artifactVersion":"v1",
-            "signupPolicy":{"mode":"open","allowlist":[]},"signInMethods":["password"]
-        })).unwrap();
+        let mut deployment = stub_deployment(id, "No database", "no-database", "no-database.localhost");
         deployment.modules = crate::modules::defaults();
         deployment.modules.get_mut("actions").unwrap()["on"] = serde_json::json!(false);
-        state.deployments =
-            std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::from([
-                (deployment.hostname.clone(), deployment.clone()),
-            ])));
+        register_deployment(&mut state, &deployment);
         crate::Settings::of(&deployment).write(&root).await.unwrap();
         let live = layout::database(&root, id);
         std::fs::create_dir_all(live.parent().unwrap()).unwrap();
@@ -1282,13 +1263,7 @@ mod tests {
         drop(db);
         let folder = root.join("incoming");
         std::fs::create_dir_all(folder.join("data")).unwrap();
-        let target = Target {
-            sql: String::new(),
-            program: serde_json::from_str(r#"{"version":1,"actions":{}}"#).unwrap(),
-            schema_transforms: None,
-            search: Default::default(),
-        };
-        import_folder(&state, &deployment, &folder, &target, None)
+        import_folder(&state, &deployment, &folder, &empty_target(), None)
             .await
             .unwrap();
         let db = Connection::open(&live).unwrap();
@@ -1320,7 +1295,7 @@ mod tests {
 
     #[test]
     fn the_live_schema_runs_twice_and_creates_the_same_tables() {
-        let root = std::env::temp_dir().join(format!("konae-import-{}", Uuid::new_v4()));
+        let root = temp_root("import-schema");
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("live.sqlite");
         let db = Connection::open(&path).unwrap();

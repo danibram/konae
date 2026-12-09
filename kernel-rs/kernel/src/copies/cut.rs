@@ -22,15 +22,11 @@ const PAUSE: Duration = MAX_WRITER_PAUSE.saturating_sub(RELEASE_MARGIN);
 fn regular(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            ensure!(
-                meta.is_file(),
-                "Expected a regular file at {}.",
-                path.display()
-            );
+            ensure!(meta.is_file(), "Expected a regular file at {}.", path.display());
             Ok(true)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 

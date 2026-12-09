@@ -639,11 +639,12 @@ mod persistence_tests {
         let state = AppState::for_test(&root);
         let id = "app_confirm_failure";
         let actions = json!({"version":1,"actions":{"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT body FROM notes LIMIT 10","bindings":[]}}}).to_string();
+        let published = "<p>published</p>";
         let mut input: DeployInput = serde_json::from_value(json!({
             "project":{"id":id,"name":"Published","slug":"confirmed","manifest":{"version":1,"routing":"pages"},
-                "files":{"index.html":"<p>published</p>","schema.sql":"CREATE TABLE IF NOT EXISTS notes(body TEXT);","actions.json":actions}},
+                "files":{"index.html":published,"schema.sql":"CREATE TABLE IF NOT EXISTS notes(body TEXT);","actions.json":actions}},
             "visibility":"public","initialModules":{"actions":{"on":true}},
-            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>published</p>"}}
+            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":published}}
         }))?;
         let response = deploy_input(&state, input.clone()).await;
         crate::runtime::response_value(response).await?;

@@ -465,14 +465,15 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
 function sourceSignature({ files, encodings }: SourceFiles) { return JSON.stringify([files, encodings ?? {}]); }
 
 async function appendDurableEntry(conversation: any, input: { kind: string; content?: string }) {
-  const submission = await conversation.submit({ type: "write", entry: { kind: input.kind, ...(input.content ? { model: [{ role: "user", content: input.content, timestamp: Date.now() }] } : {}) } }, BACKGROUND_CONTEXT);
-  const settled = await submission.wait(BACKGROUND_CONTEXT);
-  if (settled.status !== "done") throw new Error(`Conversation lifecycle write was not stored: ${"reason" in settled ? String(settled.reason) : settled.status}.`);
+  const entry = { kind: input.kind, ...(input.content ? { model: [{ role: "user", content: input.content, timestamp: Date.now() }] } : {}) };
+  await submitDurableWrite(conversation, entry, "Conversation lifecycle write was not stored");
 }
 async function appendDurableModelEntry(conversation: any, kind: string, model: unknown[]) {
-  const submission = await conversation.submit({ type: "write", entry: { kind, model } }, BACKGROUND_CONTEXT);
-  const settled = await submission.wait(BACKGROUND_CONTEXT);
-  if (settled.status !== "done") throw new Error(`Restored model context was not stored: ${"reason" in settled ? String(settled.reason) : settled.status}.`);
+  await submitDurableWrite(conversation, { kind, model }, "Restored model context was not stored");
+}
+async function submitDurableWrite(conversation: any, entry: Record<string, unknown>, failure: string) {
+  const settled = await (await conversation.submit({ type: "write", entry }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+  if (settled.status !== "done") throw new Error(`${failure}: ${"reason" in settled ? String(settled.reason) : settled.status}.`);
 }
 function safeString(value: unknown) {
   return typeof value === "string" ? value : JSON.stringify(redactDurableValue(value)) ?? String(value);
@@ -489,10 +490,7 @@ function durableTool(tool: any, options: DurableEngineOptions, platformBoundarie
     async execute(args, api, context) {
       await options.assertExecution?.();
       if (options.isCurrent?.() === false) throw new Error("The current project or agent execution changed. Continue again from the current saved conversation.");
-      const knownCredentials = ["anthropic", "openai", "openrouter"].flatMap((provider) => {
-        try { const value = options.keyStore.getKey(provider as AgentSessionConfig["provider"]); return value ? [value] : []; }
-        catch { return []; }
-      });
+      const knownCredentials = currentCredentials(options);
       const safeArgs = redactDurableValue(args, knownCredentials);
       let original: unknown;
       const effectiveArgs = safeArgs;
@@ -544,8 +542,8 @@ function emptyKeyStore(): AgentKeyStore {
 }
 
 function currentCredentials(options: DurableEngineOptions) {
-  return ["anthropic", "openai", "openrouter"].flatMap((provider) => {
-    try { const value = options.keyStore.getKey(provider as AgentSessionConfig["provider"]); return value ? [value] : []; }
+  return (["anthropic", "openai", "openrouter"] as const).flatMap((provider) => {
+    try { const value = options.keyStore.getKey(provider); return value ? [value] : []; }
     catch { return []; }
   });
 }

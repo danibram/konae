@@ -505,6 +505,17 @@ mod tests {
         std::env::temp_dir().join(format!("konae-ftps-credentials-{}", Uuid::new_v4()))
     }
 
+    fn reserve_slot(
+        root: &Path,
+        app_id: &str,
+        credential_id: &str,
+        generation: i64,
+        upload_id: &str,
+        user_id: Option<&str>,
+    ) -> bool {
+        reserve(root, app_id, credential_id, generation, upload_id, user_id).unwrap()
+    }
+
     #[test]
     fn verifier_is_salted_and_credentials_are_scoped_revocable_and_one_shot() {
         let root = temp_root();
@@ -531,58 +542,20 @@ mod tests {
                 .is_none()
         );
         let upload_id = member.upload_id.as_deref().unwrap();
-        assert!(
-            !reserve(
-                &root,
-                "app",
-                &member.credential.id,
-                1,
-                upload_id,
-                Some("user-2")
-            )
-            .unwrap()
-        );
-        assert!(
-            reserve(
-                &root,
-                "app",
-                &member.credential.id,
-                1,
-                upload_id,
-                Some("user-1")
-            )
-            .unwrap()
-        );
-        assert!(
-            !reserve(
-                &root,
-                "app",
-                &member.credential.id,
-                1,
-                "another-ticket",
-                Some("user-1")
-            )
-            .unwrap()
-        );
-        assert!(finish(&root, "app", &member.credential.id, upload_id, true).unwrap());
-        assert!(
-            !reserve(
-                &root,
-                "app",
-                &member.credential.id,
-                1,
-                upload_id,
-                Some("user-1")
-            )
-            .unwrap()
-        );
+        let id = &member.credential.id;
+        assert!(!reserve_slot(&root, "app", id, 1, upload_id, Some("user-2")));
+        assert!(reserve_slot(&root, "app", id, 1, upload_id, Some("user-1")));
+        assert!(!reserve_slot(&root, "app", id, 1, "another-ticket", Some("user-1")));
+        assert!(finish(&root, "app", id, upload_id, true).unwrap());
+        assert!(!reserve_slot(&root, "app", id, 1, upload_id, Some("user-1")));
 
         let device = create_device(&root, "app", "app", "meters", "field unit").unwrap();
-        assert!(reserve(&root, "app", &device.credential.id, 1, "device-a", None).unwrap());
-        assert!(finish(&root, "app", &device.credential.id, "device-a", true).unwrap());
-        assert!(reserve(&root, "app", &device.credential.id, 1, "device-b", None).unwrap());
-        assert!(revoke(&root, "app", &device.credential.id).unwrap());
-        assert!(!reserve(&root, "app", &device.credential.id, 1, "device-c", None).unwrap());
+        let device_id = &device.credential.id;
+        assert!(reserve_slot(&root, "app", device_id, 1, "device-a", None));
+        assert!(finish(&root, "app", device_id, "device-a", true).unwrap());
+        assert!(reserve_slot(&root, "app", device_id, 1, "device-b", None));
+        assert!(revoke(&root, "app", device_id).unwrap());
+        assert!(!reserve_slot(&root, "app", device_id, 1, "device-c", None));
         assert!(
             verify(&root, "app", &device.credential.username, &device.password)
                 .unwrap()
@@ -612,7 +585,7 @@ mod tests {
     fn abandoned_reservations_recover_and_rotation_invalidates_old_secret() {
         let root = temp_root();
         let device = create_device(&root, "app", "app", "meters", "sensor").unwrap();
-        assert!(reserve(&root, "app", &device.credential.id, 1, "pending", None).unwrap());
+        assert!(reserve_slot(&root, "app", &device.credential.id, 1, "pending", None));
         database(&root, "app")
             .unwrap()
             .execute(
@@ -620,19 +593,9 @@ mod tests {
                 [&device.credential.id],
             )
             .unwrap();
-        assert!(reserve(&root, "app", &device.credential.id, 1, "interrupted", None).unwrap());
+        assert!(reserve_slot(&root, "app", &device.credential.id, 1, "interrupted", None));
         assert_eq!(clear_stopped_reservations(&root, "app").unwrap(), 1);
-        assert!(
-            reserve(
-                &root,
-                "app",
-                &device.credential.id,
-                1,
-                "after-restart",
-                None
-            )
-            .unwrap()
-        );
+        assert!(reserve_slot(&root, "app", &device.credential.id, 1, "after-restart", None));
         let rotated = rotate_device(&root, "app", "app", &device.credential.id).unwrap();
         assert_eq!(rotated.credential.id, device.credential.id);
         assert_eq!(rotated.credential.username, device.credential.username);

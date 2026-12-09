@@ -66,6 +66,7 @@ export function createKonaeAgent(
 }
 
 const riskyFiles: ProjectFile[] = ["schema.sql", "actions.json"];
+const runChangedMessage = "The agent run changed before your message was submitted.";
 
 class KonaeAgentSession implements KonaeAgentHandle {
   private readonly workspace: CapsuleWorkspace;
@@ -134,14 +135,14 @@ class KonaeAgentSession implements KonaeAgentHandle {
     if (!text) return;
     const queuedFor = this.runToken;
     await this.pending;
-    if (queuedFor !== this.runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
+    if (queuedFor !== this.runToken) throw new AgentSubmissionNotAdmitted(runChangedMessage);
     this.risky = false;
     this.aborted = false;
     this.reported = "";
     if (!this.applyConfig()) return;
     const token = ++this.runToken;
     const tools = await this.toolsForRun(token);
-    if (token !== this.runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
+    if (token !== this.runToken) throw new AgentSubmissionNotAdmitted(runChangedMessage);
     this.agent.state.tools = tools;
     try {
       await this.agent.prompt(this.seeded ? text : this.seedMessage(text));
