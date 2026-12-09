@@ -40,11 +40,7 @@ pub fn resolve_bindings(
                     Ok(SqlValue::Text(text.to_owned()))
                 } else if binding.value_type.as_deref() == Some("number") {
 
-                    value
-                        .as_i64()
-                        .map(SqlValue::Integer)
-                        .or_else(|| value.as_f64().map(SqlValue::Real))
-                        .ok_or_else(|| format!("{key} must be a number."))
+                    sql_number(value).ok_or_else(|| format!("{key} must be a number."))
                 } else if binding.value_type.as_deref() == Some("boolean") {
                     value
                         .as_bool()
@@ -64,11 +60,11 @@ pub fn json_sql(value: &Value) -> std::result::Result<SqlValue, String> {
         Value::Null => Ok(SqlValue::Null),
         Value::String(value) => Ok(SqlValue::Text(value.clone())),
         Value::Bool(value) => Ok(SqlValue::Integer(*value as i64)),
-        Value::Number(value) => value
-            .as_i64()
-            .map(SqlValue::Integer)
-            .or_else(|| value.as_f64().map(SqlValue::Real))
-            .ok_or_else(|| "Invalid number.".into()),
+        Value::Number(_) => sql_number(value).ok_or_else(|| "Invalid number.".into()),
         _ => Err("Literal values must be scalar.".into()),
     }
+}
+
+fn sql_number(value: &Value) -> Option<SqlValue> {
+    value.as_i64().map(SqlValue::Integer).or_else(|| value.as_f64().map(SqlValue::Real))
 }
