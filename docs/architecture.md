@@ -59,7 +59,7 @@ An installation has a main server process and one data directory. Functions may 
 
 ## Kernel, Konae and the functions executor
 
-The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, the processing adapters and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/7` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0020](./adr/0020-wasm-functions-runner.md)
+The Cargo workspace under `kernel-rs` contains the Kernel, Konae, the backup library, the processing adapters and the Functions executor. Each runner and the preparer have their own Cargo workspace and lockfile. The Kernel owns app accounts, app authorization, SQLite, and runtime admission. Konae owns owner accounts and access to Projects. The executor supervises workers and sends bounded `konae-functions-ipc/7` messages. StarlingMonkey is the default runner. The Kernel uses its preparer before serving a published bundle. [ADR-0017](./adr/0017-typescript-functions-and-wasm-runner.md)
 
 ```text
 kernel-rs/
@@ -76,7 +76,7 @@ kernel-rs/
 
 `kernel` runs app folders under `<KONAE_DATA_DIR>/apps/`. With an unchanged artifact it keeps the installed release. When it opens a new folder or applies a changed artifact, it checks the release and plans the schema change if Actions is on. The browser SDK calls its runtime endpoint, `/_konae/mcp`. The standalone binary offers app commands such as `users`, `sql`, `maintenance` and `import` in `server/operator.rs`. Installation commands include `restore`, `reconcile`, `files-migrate` and `files-reconcile`. [Revisions and drafts](./reference/export-and-import.md#revisions-and-drafts)
 
-The Functions interface, actor binding, action allowlist, replay behavior, and export boundary are documented in [Server functions](./functions.md). [Functions research](./architecture/functions-research.md) records earlier experiments.
+The Functions interface, actor binding, action allowlist, replay behavior, and export boundary are documented in [Server functions](./functions.md).
 
 `konae` is the platform. It starts the same Kernel with an `Installation` that adds its own stores. It adds the owner's MCP on `/mcp`, OAuth for MCP clients, owner accounts and their admission, optional Clerk sign-in, the `platform_guide` topics and the project list. When `KONAE_EDITOR_DIR` names it, it also serves the built editor on the editor host. It runs the same installation commands, and adds `owner-code-*` and `owner-account-*` commands that admit and suspend owners.
 

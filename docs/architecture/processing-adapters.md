@@ -6,7 +6,7 @@ OCR y Documents usan la misma interfaz. OCR ofrece un adaptador local y un sidec
 
 OCR ya reúne dos entradas en `scan_input`. La Function HTTP abre Files con el actor real. Intake abre únicamente la versión que originó el evento. Documents pasa las dos entradas a `Adapter<Render>`. Una Function entrega sus datos en memoria. Una emisión pendiente recupera de SQLite la plantilla, el snapshot, los recursos y la versión de Typst. Ambas convergencias quedan después de la autorización y antes de guardar resultados. [OCR](../../kernel-rs/kernel/src/ocr.rs#L36) · [Intake y Functions](../../kernel-rs/kernel/src/functions/file_resources.rs#L133) · [Render de Functions](../../kernel-rs/kernel/src/documents.rs#L291) · [Render de emisiones](../../kernel-rs/kernel/src/documents.rs#L607)
 
-La app sigue usando `await ctx.ocr.scan(id, { language: "spa+eng" })` y `await ctx.documents.render(template, snapshot, options)`. Mantiene las concesiones de `functions.json`, los interruptores de módulos y las reglas de acceso. El adaptador de procesamiento vive detrás de estos clientes y es independiente del runner JavaScript. [ADR-0018](../adr/0018-typescript-functions-load-on-demand-and-use-kernel-services.md#el-conector-typescript-usa-capacidades-del-kernel)
+La app sigue usando `await ctx.ocr.scan(id, { language: "spa+eng" })` y `await ctx.documents.render(template, snapshot, options)`. Mantiene las concesiones de `functions.json`, los interruptores de módulos y las reglas de acceso. El adaptador de procesamiento vive detrás de estos clientes y es independiente del runner JavaScript. [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md#kernel-services-transactions-and-idempotency)
 
 ## Una interfaz de ejecución y un contrato por operación
 
