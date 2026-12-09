@@ -4,7 +4,7 @@ Status: accepted.
 
 An app may be built in the editor's tab, by `konae build` on a laptop, or by any builder its owner prefers. The Kernel holds every app's database and accounts in one process, so it must never run an app's code or its packages to build it, and it must not trust what a builder hands it.
 
-When an installation enables managed builds, the connected editor, agent and CLI review an immutable result from its build worker. Publishing activates that result by reference. The browser build below remains the local draft preview. Imports and restores still validate the static and server artifacts in the app folder. [Managed build decision](0022-konae-builds-the-reviewed-capsule.md)
+When an installation enables managed builds, the connected editor, agent and CLI review an immutable result from its build worker. Publishing activates that result by reference. The browser build below remains the local draft preview. Imports and restores still validate the static and server artifacts in the app folder. [Managed build decision](0019-konae-builds-the-reviewed-capsule.md)
 
 ## Decision
 
