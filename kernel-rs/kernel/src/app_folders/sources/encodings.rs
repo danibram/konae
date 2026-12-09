@@ -20,18 +20,10 @@ pub(crate) fn document_encodings(source: &Value) -> Result<SourceEncodings> {
 }
 
 pub(crate) fn encode_file(bytes: Vec<u8>, binary: bool) -> (String, bool) {
-    let bytes = if binary {
-        bytes
-    } else {
-        match String::from_utf8(bytes) {
-            Ok(text) => return (text, false),
-            Err(error) => error.into_bytes(),
-        }
-    };
-    (
-        crate::encode_base64(&bytes),
-        true,
-    )
+    if !binary && let Ok(text) = std::str::from_utf8(&bytes) {
+        return (text.to_owned(), false);
+    }
+    (crate::encode_base64(&bytes), true)
 }
 
 pub fn decode(
@@ -74,10 +66,8 @@ pub(crate) fn decode_files<'a, Output: FromIterator<(String, Vec<u8>)>>(
 pub fn decode_document(source: &Value) -> Result<Files> {
     let files = HashMap::<String, String>::deserialize(&source["files"])
         .context("The sources' files must map each path to a string.")?;
-    let encodings = match &source["encodings"] {
-        Value::Null => HashMap::new(),
-        value => HashMap::<String, String>::deserialize(value)
-            .context("The sources' encodings must map each path to \"base64\".")?,
-    };
+    let encodings = Option::<HashMap<String, String>>::deserialize(&source["encodings"])
+        .context("The sources' encodings must map each path to \"base64\".")?
+        .unwrap_or_default();
     decode(&files, &encodings).map_err(anyhow::Error::msg)
 }
