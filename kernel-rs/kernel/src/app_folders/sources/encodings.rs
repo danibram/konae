@@ -29,7 +29,7 @@ pub(crate) fn encode_file(bytes: Vec<u8>, binary: bool) -> (String, bool) {
         }
     };
     (
-        base64::engine::general_purpose::STANDARD.encode(bytes),
+        crate::encode_base64(&bytes),
         true,
     )
 }
