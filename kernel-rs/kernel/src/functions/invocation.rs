@@ -134,12 +134,45 @@ pub(super) fn lookup_receipt(
     key: &str,
     budget: &Budget,
 ) -> Result<Option<String>> {
-    let connection = RequestConnection::open(database, true, true, budget)?;
+    let connection = RequestConnection::open(database, true, true, true, budget)?;
     if !connection.check_receipt_schema(ReceiptSchema::ReadOnly)? {
         return Ok(None);
     }
     let actor_scope = serde_json::to_string(&actor).map_err(|_| Failure::storage())?;
     connection.receipt_fingerprint(&actor_scope, function_name, key)
+}
+
+fn statement_uses_connection_counters(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index].is_ascii_alphabetic() || bytes[index] == b'_' {
+            let start = index;
+            index += 1;
+            while index < bytes.len()
+                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+            {
+                index += 1;
+            }
+            let token = &sql[start..index];
+            if token.eq_ignore_ascii_case("changes")
+                || token.eq_ignore_ascii_case("total_changes")
+                || token.eq_ignore_ascii_case("last_insert_rowid")
+            {
+                return true;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    false
+}
+
+fn program_uses_connection_counters(program: &ActionProgram) -> bool {
+    program
+        .actions
+        .values()
+        .any(|action| statement_uses_connection_counters(&action.statement))
 }
 pub struct Invocation {
     context: crate::execution::Context,
@@ -291,7 +324,7 @@ fn admit_inner(
         let conn = invocation.connection.as_ref().unwrap();
         {
             let _phase = trace.map(|trace| trace.phase("konae.function.sqlite_write_begin"));
-            conn.sql(|| conn.db.execute_batch("BEGIN IMMEDIATE"))?;
+            conn.sql(|| conn.db().execute_batch("BEGIN IMMEDIATE"))?;
         }
         conn.check_receipt_schema(ReceiptSchema::Create)?;
         let receipt = conn.receipt_fingerprint(&invocation.actor_scope, &invocation.function_name, &key)?;
@@ -474,9 +507,9 @@ impl Invocation {
         let conn = self.connection.as_ref().unwrap();
         let sqlite_started = std::time::Instant::now();
         let result = if action.kind == "query" {
-            crate::run_query_on_connection(&conn.db, &action, params).map(Value::from)
+            crate::run_query_on_connection(conn.db(), &action, params).map(Value::from)
         } else {
-            crate::run_mutation_on_connection(&conn.db, &action, params).map(|ran| ran.answer)
+            crate::run_mutation_on_connection(conn.db(), &action, params).map(|ran| ran.answer)
         };
         let sqlite_us = sqlite_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         if let Some(trace) = trace {
@@ -509,10 +542,13 @@ impl Invocation {
         if self.connection.is_none() {
             let _phase = trace.map(|trace| trace.phase("konae.function.sqlite_open"));
             let path = self.database.as_ref().ok_or_else(Failure::storage)?;
+            let read_only = self.method == "GET";
+            let allow_pool = read_only || !program_uses_connection_counters(&self.program);
             self.connection = Some(RequestConnection::open(
                 path,
-                self.method == "GET",
+                read_only,
                 self.verify_read_response,
+                allow_pool,
                 &self.budget,
             )?);
         }
@@ -553,7 +589,7 @@ impl Invocation {
                     fingerprint: &self.fingerprint,
                 };
                 conn.internal(|| {
-                    conn.sql(|| crate::execution::prepare_effect(&conn.db, &effect))
+                    conn.sql(|| crate::execution::prepare_effect(conn.db(), &effect))
                 })?;
                 self.budget.commit(|| conn.commit())?;
                 if self.budget.check().is_err() {
@@ -643,13 +679,43 @@ impl Drop for Invocation {
 }
 
 struct RequestConnection {
-    db: crate::app_recovery::ProtectedConnection,
+    db: Option<crate::app_recovery::ProtectedConnection>,
     internal: Arc<AtomicBool>,
     budget: Budget,
+    pool_slot: Option<crate::app_db::FunctionPoolSlot>,
 }
 impl RequestConnection {
-    fn open(path: &PathBuf, read_only: bool, verify_read_response: bool, budget: &Budget) -> Result<Self> {
+    fn db(&self) -> &crate::app_recovery::ProtectedConnection {
+        self.db.as_ref().expect("connection open until drop")
+    }
+
+    fn open(
+        path: &PathBuf,
+        read_only: bool,
+        verify_read_response: bool,
+        allow_pool: bool,
+        budget: &Budget,
+    ) -> Result<Self> {
         budget.check()?;
+        let pool_slot = allow_pool
+            .then(|| crate::app_db::FunctionPoolSlot::eligible(path, read_only))
+            .flatten();
+        if let Some((db, internal)) = pool_slot
+            .as_ref()
+            .and_then(crate::app_db::FunctionPoolSlot::take)
+        {
+            let mut connection = Self {
+                db: Some(crate::app_recovery::ProtectedConnection::unguarded(db)),
+                internal,
+                budget: budget.clone(),
+                pool_slot: None,
+            };
+            connection.arm_hooks()?;
+            unsafe { rusqlite::ffi::sqlite3_set_last_insert_rowid(connection.db().handle(), 0) };
+            budget.check()?;
+            connection.pool_slot = pool_slot;
+            return Ok(connection);
+        }
         let flags = if read_only {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         } else {
@@ -659,30 +725,46 @@ impl RequestConnection {
             crate::app_recovery::open_read_for_response(path)
         } else {
             crate::app_recovery::open_database(path, flags)
-        }.map_err(|_| Failure::storage())?;
-        let progress = budget.clone();
-        db.progress_handler(100, Some(move || progress.check().is_err()))
-            .map_err(|_| Failure::storage())?;
-        let connection = Self {
-            db,
+        }
+        .map_err(|_| Failure::storage())?;
+        let mut connection = Self {
+            db: Some(db),
             internal: Arc::new(AtomicBool::new(false)),
             budget: budget.clone(),
+            pool_slot: None,
         };
+        connection.arm_progress()?;
         connection.sql(|| {
-            crate::restrict_function_database(&connection.db, connection.internal.clone())
+            crate::restrict_function_database(connection.db(), connection.internal.clone())
         })?;
-        let commit = budget.clone();
-        connection
-            .db
+        connection.db().set_prepared_statement_cache_capacity(64);
+        connection.arm_commit_hooks()?;
+        budget.check()?;
+        connection.pool_slot = pool_slot;
+        Ok(connection)
+    }
+
+    fn arm_hooks(&self) -> Result<()> {
+        self.arm_progress()?;
+        self.arm_commit_hooks()
+    }
+
+    fn arm_progress(&self) -> Result<()> {
+        let progress = self.budget.clone();
+        self.db()
+            .progress_handler(100, Some(move || progress.check().is_err()))
+            .map_err(|_| Failure::storage())
+    }
+
+    fn arm_commit_hooks(&self) -> Result<()> {
+        let commit = self.budget.clone();
+        self.db()
             .commit_hook(Some(move || commit.check().is_err()))
             .map_err(|_| Failure::storage())?;
-        let rollback = budget.clone();
-        connection
-            .db
+        let rollback = self.budget.clone();
+        self.db()
             .rollback_hook(Some(move || rollback.rolled_back()))
-            .map_err(|_| Failure::storage())?;
-        budget.check()?;
-        Ok(connection)
+            .map_err(|_| Failure::storage())
     }
     fn sql<T>(&self, mut operation: impl FnMut() -> rusqlite::Result<T>) -> Result<T> {
         loop {
@@ -720,20 +802,20 @@ impl RequestConnection {
     }
     fn check_receipt_schema(&self, mode: ReceiptSchema) -> Result<bool> {
         self.internal(|| {
-            let stored: Option<(String, Option<String>)> = self.sql(|| self.db.query_row(
+            let stored: Option<(String, Option<String>)> = self.sql(|| self.db().query_row(
                 "SELECT type,sql FROM sqlite_schema WHERE lower(name)=lower(?1) LIMIT 1", [RECEIPTS],
                 |row| Ok((row.get(0)?, row.get(1)?))).optional())?;
             match (stored, mode) {
                 (Some((kind, Some(sql))), _) if kind == "table" && normalize_sql(&sql) == normalize_sql(RECEIPT_SCHEMA) => {}
-                (None, ReceiptSchema::Create) => self.sql(|| self.db.execute_batch(RECEIPT_SCHEMA))?,
+                (None, ReceiptSchema::Create) => self.sql(|| self.db().execute_batch(RECEIPT_SCHEMA))?,
                 (None | Some((_, None)), ReceiptSchema::ReadOnly) => return Ok(false),
                 _ => return Err(Failure::schema()),
             }
-            let extras: i64 = self.sql(|| self.db.query_row(
+            let extras: i64 = self.sql(|| self.db().query_row(
                 "SELECT count(*) FROM sqlite_schema WHERE lower(tbl_name)=lower(?1) AND lower(name)!=lower(?1) AND type IN ('trigger','view','index') LIMIT 1", [RECEIPTS], |row| row.get(0)))?;
             if extras != 0 { return Err(Failure::schema()); }
             let columns: Vec<(String, String, bool, i64, i64)> = self.sql(|| {
-                let mut statement = self.db.prepare("PRAGMA table_xinfo(__konae_function_receipts)")?;
+                let mut statement = self.db().prepare_cached("PRAGMA table_xinfo(__konae_function_receipts)")?;
                 statement.query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?, row.get(6)?)))?.collect()
             })?;
             let expected: Vec<_> = ["actor_scope","function_name","idempotency_key","fingerprint","response_json"].into_iter()
@@ -743,7 +825,7 @@ impl RequestConnection {
         })
     }
     fn receipt_fingerprint(&self, actor_scope: &str, function_name: &str, key: &str) -> Result<Option<String>> {
-        self.internal(|| self.sql(|| self.db.query_row(
+        self.internal(|| self.sql(|| self.db().query_row(
             "SELECT fingerprint FROM __konae_function_receipts WHERE actor_scope=?1 AND function_name=?2 AND idempotency_key=?3 LIMIT 1",
             params![actor_scope, function_name, key],
             |row| row.get(0),
@@ -752,7 +834,7 @@ impl RequestConnection {
     fn commit(&self) -> Result<()> {
         loop {
             self.budget.check()?;
-            match self.db.execute_batch("COMMIT") {
+            match self.db().execute_batch("COMMIT") {
                 Ok(()) => return Ok(()),
                 Err(error)
                     if matches!(
@@ -763,7 +845,7 @@ impl RequestConnection {
                     self.budget.wait_retry()?
                 }
                 Err(_) => {
-                    if self.db.is_autocommit()
+                    if self.db().is_autocommit()
                         && self.budget.mutation_outcome() == MutationOutcomeState::Committing
                     {
                         self.budget.uncertain();
@@ -776,11 +858,11 @@ impl RequestConnection {
         }
     }
     fn rollback(&self) -> Result<()> {
-        if !self.db.is_autocommit() {
-            self.db
+        if !self.db().is_autocommit() {
+            self.db()
                 .progress_handler(0, None::<fn() -> bool>)
                 .map_err(|_| Failure::storage())?;
-            if self.db.execute_batch("ROLLBACK").is_err() {
+            if self.db().execute_batch("ROLLBACK").is_err() {
                 self.budget.uncertain();
                 return Err(Failure::unknown());
             }
@@ -790,7 +872,24 @@ impl RequestConnection {
 }
 impl Drop for RequestConnection {
     fn drop(&mut self) {
-        let _ = self.rollback();
+        let rolled_back_cleanly = self.rollback().is_ok();
+        let Some(slot) = self.pool_slot.take() else { return };
+        let Some(protected) = self.db.take() else { return };
+        if !rolled_back_cleanly
+            || self.budget.check().is_err()
+            || self.internal.load(Ordering::Relaxed)
+            || !protected.is_autocommit()
+        {
+            return;
+        }
+        let Some(db) = protected.into_unguarded() else { return };
+        if db.progress_handler(0, None::<fn() -> bool>).is_err()
+            || db.commit_hook(None::<fn() -> bool>).is_err()
+            || db.rollback_hook(None::<fn()>).is_err()
+        {
+            return;
+        }
+        slot.give_back(db, self.internal.clone());
     }
 }
 fn normalize_sql(sql: &str) -> String {
