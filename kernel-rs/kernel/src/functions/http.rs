@@ -216,6 +216,7 @@ struct Timed {
     error_detail: Option<String>,
 }
 struct PreparedRun {
+    _write_slot: Option<tokio::sync::OwnedSemaphorePermit>,
     lease: super::runtime::Lease,
     config: InvocationConfig,
     input: Input,
@@ -966,6 +967,22 @@ pub(super) async fn invoke(
             Some(admission) => admission,
             None => state.functions.admit(&deployment.id, &budget).map_err(|code| executor_failure(&code))?,
         };
+        let write_slot = if has_data && method != "GET" {
+            let _phase = trace.phase("konae.function.write_slot_wait");
+            Some(
+                state
+                    .guards
+                    .function_write_worker_permit(
+                        &deployment.id,
+                        state.functions.app_slots(),
+                        deadline,
+                    )
+                    .await
+                    .map_err(|code| executor_failure(code))?,
+            )
+        } else {
+            None
+        };
         let lease = {
             let _phase = trace.phase("konae.function.worker_wait");
             state.functions.lease_admitted(cache_key, &budget, admission).await
@@ -1012,6 +1029,7 @@ pub(super) async fn invoke(
             operations,
         };
         Ok(Prepared::Run(PreparedRun {
+            _write_slot: write_slot,
             lease,
             config,
             input,
@@ -1036,12 +1054,14 @@ pub(super) async fn invoke(
         Ok(Err(response)) => Timed::refusal(response, started.elapsed()),
         Ok(Ok(Prepared::Replay(timed))) => timed,
         Ok(Ok(Prepared::Run(PreparedRun {
+            _write_slot,
             mut lease,
             config,
             input,
             body,
             body_pump,
         }))) => {
+            let _write_slot = _write_slot;
             let _body_pump = body_pump;
             let intake = match trigger {
                 Trigger::Intake(event) => Some(event.clone()),
@@ -1477,6 +1497,7 @@ pub(super) async fn invoke(
                     }
                 };
                 drop(action_resources);
+                drop(_write_slot);
                 Timed {
                     response,
                     queue,
