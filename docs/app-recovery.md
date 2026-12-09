@@ -79,7 +79,7 @@ Scheduled work, notices and Calls stay paused.
 
 ## Keep installation copies
 
-App recovery opens the latest confirmed point for one app. Scheduled installation copies keep earlier points and include installation state such as the owner catalog. Use an installation copy to recover the full installation or to return to an earlier point. See [Restore an installation](operate.md#restore) and the [storage decision](adr/0021-s3-holds-the-confirmed-sqlite-history.md).
+App recovery opens the latest confirmed point for one app. Scheduled installation copies keep earlier points and include installation state such as the owner catalog. Use an installation copy to recover the full installation or to return to an earlier point. See [Restore an installation](operate.md#restore) and the [storage decision](adr/0018-s3-holds-the-confirmed-sqlite-history.md).
 
 ## Read next
 

@@ -28,7 +28,7 @@ Running the handler twice inside one request took 41 ms for the first pass and 0
 
 `TrieRouter` inserts each route when the app registers it. The routes are then part of the prepared snapshot, and a match only searches them. The documentation and the build agent now create Hono with `new Hono({ router: new TrieRouter() })`. The contract text says that work a library defers to its first call repeats on every request.
 
-The runner and the Kernel did not change. The preparation step still runs no handler, and neither the Kernel nor the runner knows about Hono, as ADR-0018 requires.
+The runner and the Kernel did not change. The preparation step still runs no handler, and neither the Kernel nor the runner knows about Hono, as ADR-0017 requires.
 
 ## Result
 
@@ -59,7 +59,7 @@ Warm GET and POST used 200 samples per session. The alternating case used 100 pe
 
 The follow-up [keeps several components linked per worker](https://github.com/danibram/konae/pull/65). On that VM, alternating p50 fell from 37.6–38.6 ms to 17.3–17.6 ms in a separate comparison. Cold p50 went from 139.8–167.3 ms to 35.0–35.2 ms. Worker spawns reuse verified file descriptors and map native code and memory images from them. [IPC/4 removes `shutdown`](https://github.com/danibram/konae/pull/64), so each request ends with its Store.
 
-The Functions runner workflow runs a synthetic Hono fixture on native Ubuntu 24.04 amd64 and arm64. It compares the two packaged runners on HTTP GET, POST and alternating function paths, checks every response against the expected SQLite count, and verifies that the worker retires before each cold sample. The workflow uploads the samples for [ADR-0020](../adr/0020-wasm-functions-runner.md).
+The Functions runner workflow runs a synthetic Hono fixture on native Ubuntu 24.04 amd64 and arm64. It compares the two packaged runners on HTTP GET, POST and alternating function paths, checks every response against the expected SQLite count, and verifies that the worker retires before each cold sample. The workflow uploads the samples for [ADR-0017](../adr/0017-typescript-functions-and-wasm-runner.md).
 
 ### Native Ubuntu results
 

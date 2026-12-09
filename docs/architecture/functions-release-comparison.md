@@ -22,7 +22,7 @@ Five trials per version used an isolated MinIO bucket for each fixture. Each tri
 | 15 ms | 1 | 336 ms | 339 ms | 6 / 6 | 1 / 1 |
 | 15 ms | 8 | 2,535 ms | 1,420 ms | 48 / 24 | 8 / 2 |
 
-The concurrent p95 fell by 41% with no added delay and by 44% with 15 ms added. At 15 ms the five concurrent trial p95s ranged from 2,050 to 2,563 ms in 0.13.0 and from 1,075 to 1,448 ms in the current Kernel. The isolated-write ranges overlapped. The writer groups queued eligible mutations, so the eight replies wait on two head publications in this workload. The proxy reproduces a controlled delay in the VM. [Write confirmation and recovery](../adr/0021-s3-holds-the-confirmed-sqlite-history.md#ownership-and-publication)
+The concurrent p95 fell by 41% with no added delay and by 44% with 15 ms added. At 15 ms the five concurrent trial p95s ranged from 2,050 to 2,563 ms in 0.13.0 and from 1,075 to 1,448 ms in the current Kernel. The isolated-write ranges overlapped. The writer groups queued eligible mutations, so the eight replies wait on two head publications in this workload. The proxy reproduces a controlled delay in the VM. [Write confirmation and recovery](../adr/0018-s3-holds-the-confirmed-sqlite-history.md#authoritative-wal-history-and-conditional-head)
 
 ## Functions and Next.js on local storage
 
@@ -49,7 +49,7 @@ The current separate layout prepared four native components totaling 191.2 MiB. 
 | Boot with an empty native cache | 68.2 to 68.3 s | 16.3 s |
 | Boot after changing one entry | 17.6 to 18.0 s | 18.7 s |
 
-The shared layout has one boot sample in each case. Each separate-layout range has two. Both layouts produced one new native component after the edit. The cache object count and size come from the verified artifacts. The boot timings include startup and preparation. [Sharing an entry](../adr/0020-wasm-functions-runner.md#decision)
+The shared layout has one boot sample in each case. Each separate-layout range has two. Both layouts produced one new native component after the edit. The cache object count and size come from the verified artifacts. The boot timings include startup and preparation. [Sharing an entry](../adr/0017-typescript-functions-and-wasm-runner.md#engine-independent-adapters-and-starlingmonkey-default)
 
 ## Packaged runners on native Linux
 

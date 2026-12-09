@@ -138,7 +138,7 @@ Each app retains at most 10,000 latency samples and at most 400 days. A summary 
 
 Latency records contain no actor, request body, cookie or application error text. They use the existing bounded Usage queue, so `coverage` still reports dropped records and write errors. A timeout and an uncertain write are separate facts. An uncertain write needs a retry with the same idempotency key to resolve the durable result.
 
-This panel does not enable functions. The [function ADR](../adr/0018-typescript-functions-load-on-demand-and-use-kernel-services.md) describes the experimental runner and its adoption conditions.
+This panel does not enable functions. The [function ADR](../adr/0017-typescript-functions-and-wasm-runner.md) describes the experimental runner and its adoption conditions.
 
 ### Signals
 
