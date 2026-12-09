@@ -570,11 +570,7 @@ pub async fn forget_deployment(store: &dyn FileStore, deployment: &str) {
 }
 
 pub async fn save_blob(blob: Blob, target: &Path) -> Result<(u64, String)> {
-    save_blob_to(blob, tokio::fs::File::create(target).await?).await
-}
-
-async fn save_blob_to(blob: Blob, output: tokio::fs::File) -> Result<(u64, String)> {
-    measure_blob(blob, Some(output)).await
+    measure_blob(blob, Some(tokio::fs::File::create(target).await?)).await
 }
 
 pub(crate) async fn blob_digest(blob: Blob) -> Result<(u64, String)> {
