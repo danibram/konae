@@ -29,7 +29,7 @@ Las Server Actions actuales expresan consultas y mutaciones declarativas. Alguna
 ### El conector TypeScript usa capacidades del Kernel
 
 - El conector expone la identidad verificada y `context.actions.call(name, input)` para consultas y mutaciones declaradas sin efectos externos. Las Functions declaran en `operations` qué métodos necesitan de Files, Documents y OCR. Cada módulo aplica las reglas de la app. Los clientes reciben el actor y las concesiones al iniciar la invocación.
-- El Kernel y Gate leen las concesiones desde la Capsule. El módulo valida cada llamada y sus datos. IPC/6 entrega los streams por tramos binarios. La instalación actualiza el Kernel, el runner y el preparador juntos. El formato público de artefactos conserva su versión.
+- El Kernel y Gate leen las concesiones desde la Capsule. El módulo valida cada llamada y sus datos. IPC/7 entrega los streams por tramos binarios. La instalación actualiza el Kernel, el runner y el preparador juntos. El formato público de artefactos conserva su versión.
 - El Kernel fija la app y el actor. Un argumento de JavaScript no permite seleccionar otra app ni suplantar a otra cuenta. Las credenciales de propietario y las herramientas MCP no están disponibles para las funciones.
 - Cada función es privada salvo declaración explícita de acceso público. La admisión HTTP no sustituye la autorización de filas que define la app.
 - La app valida entradas y aplica sus reglas de negocio. Las operaciones nativas vuelven a comprobar los límites que les corresponden, incluso si el código evita el conector.
