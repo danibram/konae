@@ -31,13 +31,10 @@ pub(super) fn check_materialized(root: &Path, files: &[super::ManifestFile]) -> 
 
 pub(super) fn check_cut(root: &Path, installation: &Installation) -> Result<()> {
     (installation.check_catalog)(root)?;
-    let apps = layout::apps(root);
-    if !apps.try_exists()? {
-        return Ok(());
-    }
+    let Some(entries) = crate::optional_file(fs::read_dir(layout::apps(root)))? else { return Ok(()) };
     let mut hosts = HashMap::new();
     let mut paths = HashMap::new();
-    for entry in fs::read_dir(apps)? {
+    for entry in entries {
         let name = entry?.file_name();
         let id = name.to_str().filter(|id| crate::runtime::valid_app_id(id)).context("Invalid app folder name.")?;
         let private = layout::private(root, id);
@@ -50,8 +47,7 @@ pub(super) fn check_cut(root: &Path, installation: &Installation) -> Result<()> 
             let settings = settings.context("Published app has no settings.")?;
             let dist = layout::dist(root, id);
             ensure!(dist.join("index.html").is_file(), "Published app {id} has no dist/index.html.");
-            let released = record.released.as_ref().or(settings.released.as_ref());
-            if let Some(digest) = released.and_then(|r| r.artifact_digest.as_ref()) {
+            if let Some(digest) = record.released.as_ref().or(settings.released.as_ref()).and_then(|r| r.artifact_digest.as_ref()) {
                 ensure!(crate::folder::version_of(&crate::folder::read_dist(&dist)?) == *digest,
                     "App {id} has different bytes from its released artifact.");
             }
@@ -82,9 +78,6 @@ pub(super) fn check_cut(root: &Path, installation: &Installation) -> Result<()> 
 fn check_files(root: &Path, id: &str) -> Result<()> {
     let files = layout::files(root, id);
     let references = crate::modules::blob_references(root, id)?;
-    if references.is_empty() && !files.try_exists()? {
-        return Ok(());
-    }
     let index: Vec<Value> = optional_json(&files.join("index.json"))?.unwrap_or_default();
     let mut indexed = std::collections::HashSet::new();
     let mut accounts = None;
@@ -116,10 +109,12 @@ fn check_files(root: &Path, id: &str) -> Result<()> {
             ensure!(fs::metadata(&blob)?.len() == reference.size, "Referenced size differs for file {key}.");
         }
     }
-    for entry in fs::read_dir(files)? {
-        let name = entry?.file_name();
-        if let Some(key) = name.to_str().and_then(|s| s.strip_suffix(".blob")) {
-            ensure!(indexed.contains(key), "File {key} is absent from the index.");
+    if let Some(entries) = crate::optional_file(fs::read_dir(files))? {
+        for entry in entries {
+            let name = entry?.file_name();
+            if let Some(key) = name.to_str().and_then(|s| s.strip_suffix(".blob")) {
+                ensure!(indexed.contains(key), "File {key} is absent from the index.");
+            }
         }
     }
     Ok(())
