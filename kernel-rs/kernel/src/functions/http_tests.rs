@@ -933,6 +933,60 @@ async fn validated_bundle_text_is_cached_by_deployment_version_and_digest() {
 }
 
 #[tokio::test]
+async fn published_manifest_edits_are_refused_until_restored() {
+    let root = std::env::temp_dir().join(format!(
+        "konae-function-manifest-guard-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let state = AppState::for_test(&root);
+    let id = "function_manifest_guard";
+    let deployed = publish(
+        &state,
+        &release(
+            id,
+            "export function handle() { return new Response('cached'); }",
+        ),
+    )
+    .await;
+    let first = pinned_bundle(&state, &deployed, "orders").unwrap();
+    let manifest_path = crate::layout::server(&root, id).join("manifest.json");
+    let raw = std::fs::read(&manifest_path).unwrap();
+
+    let mut whitespace = raw.clone();
+    whitespace.push(b'\n');
+    std::fs::write(&manifest_path, &whitespace).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &pinned_bundle(&state, &deployed, "orders").unwrap()
+    ));
+
+    let mut changed: Value = serde_json::from_slice(&raw).unwrap();
+    changed["hashes"]["orders"] = json!("invalid");
+    std::fs::write(&manifest_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(pinned_bundle(&state, &deployed, "orders").is_err());
+
+    changed = serde_json::from_slice(&raw).unwrap();
+    changed["abi"] = json!("konae-functions-ipc/not-this");
+    std::fs::write(&manifest_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(pinned_bundle(&state, &deployed, "orders").is_err());
+
+    std::fs::write(&manifest_path, &raw).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &pinned_bundle(&state, &deployed, "orders").unwrap()
+    ));
+
+    let copy = manifest_path.with_file_name("manifest.json.copy");
+    std::fs::write(&copy, &raw).unwrap();
+    std::fs::rename(&copy, &manifest_path).unwrap();
+    let replaced = pinned_bundle(&state, &deployed, "orders").unwrap();
+    assert!(replaced["orders"].contains("cached"));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires KONAE_TEST_FUNCTION_WORKER pointing to the built external JavaScript worker"]
 async fn completed_function_calls_have_one_daily_count() {
     let executable = std::env::var_os("KONAE_TEST_FUNCTION_WORKER").unwrap();
