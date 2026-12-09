@@ -20,13 +20,11 @@ impl ActionLock {
 }
 
 pub async fn action_lock(state: &AppState, id: &str, kind: &str) -> ActionLock {
-    let database = named_lock(state, id, state.app_recovery.protects(id)).await;
-    let write = if kind == "query" { None } else { Some(named_lock(state, &format!("write:{id}"), true).await) };
     ActionLock {
         _held: Arc::new(HeldLocks {
             path: crate::database_path(state, id),
-            _write: write,
-            _database: database,
+            _database: named_lock(state, id, state.app_recovery.protects(id)).await,
+            _write: if kind == "query" { None } else { Some(named_lock(state, &format!("write:{id}"), true).await) },
         }),
     }
 }

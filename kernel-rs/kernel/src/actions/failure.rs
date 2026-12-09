@@ -27,9 +27,7 @@ impl ActionFailure {
             | Self::Unavailable(message)
             | Self::Internal(message) => anyhow::Error::msg(message),
             Self::Refused(refused) => refused.into(),
-            Self::Busy(wait) => {
-                crate::limits::Busy(Duration::from_secs(wait.as_secs().max(1))).into()
-            }
+            Self::Busy(wait) => crate::limits::Busy(Duration::from_secs(wait.as_secs().max(1))).into(),
             Self::CallQueueFull(_) => crate::limits::Busy(Duration::from_secs(1)).into(),
         }
     }
