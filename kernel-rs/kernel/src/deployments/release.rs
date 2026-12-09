@@ -404,7 +404,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
                 state.app_recovery.publish_app_cut(&state.data_root, &id, state.files.store.as_ref()).await?;
             }
         } else if storage {
-            crate::enroll_storage_app(state, &id).await?;
+            crate::enroll_storage_app(state, &id, konae_backup::database_log::HeadClaim::WhenFree).await?;
         }
         if let Some(publication) = publication {
             release_step(&id, "confirm_publication_catalogue")?;

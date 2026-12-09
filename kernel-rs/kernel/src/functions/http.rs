@@ -41,7 +41,7 @@ fn function_body_budget() -> Arc<tokio::sync::Semaphore> {
 }
 
 enum BodyFrame {
-    Data(Vec<u8>, tokio::sync::OwnedSemaphorePermit),
+    Data(Vec<u8>, bool, tokio::sync::OwnedSemaphorePermit),
 }
 struct BodyState {
     length: usize,
@@ -52,21 +52,26 @@ struct BodyState {
 struct IngressBody {
     receiver: Mutex<tokio::sync::mpsc::Receiver<BodyFrame>>,
     state: Mutex<BodyState>,
+    #[cfg(test)]
+    reads: std::sync::atomic::AtomicUsize,
 }
 impl konae_functions_executor::RequestBody for IngressBody {
     fn read_chunk(
         &self,
         maximum: usize,
     ) -> Result<konae_functions_executor::RequestBodyChunk, String> {
+        #[cfg(test)]
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match self.receiver.lock().unwrap().blocking_recv() {
-            Some(BodyFrame::Data(bytes, permit)) if bytes.len() <= maximum => {
+            Some(BodyFrame::Data(bytes, last, permit)) if bytes.len() <= maximum => {
                 Ok(konae_functions_executor::RequestBodyChunk::retaining(
                     bytes,
-                    false,
+                    last,
                     Box::new(permit),
                 ))
             }
-            Some(BodyFrame::Data(_, _)) => Err("worker_protocol_error".into()),
+            Some(BodyFrame::Data(_, _, _)) => Err("worker_protocol_error".into()),
             None => {
                 let state = self.state.lock().unwrap();
                 match state.error {
@@ -96,6 +101,8 @@ impl IngressBody {
                 complete,
                 error: None,
             }),
+            #[cfg(test)]
+            reads: std::sync::atomic::AtomicUsize::new(0),
         });
         (sender, ingress)
     }
@@ -129,18 +136,27 @@ impl Drop for BodyPump {
     }
 }
 
+#[cfg(test)]
 fn start_body_pump(body: Body, budget: Budget) -> (Arc<IngressBody>, BodyPump) {
+    start_body_pump_with_length(body, budget, None)
+}
+
+fn start_body_pump_with_length(
+    body: Body,
+    budget: Budget,
+    declared: Option<usize>,
+) -> (Arc<IngressBody>, BodyPump) {
     let (sender, ingress) = IngressBody::channel(false);
     let state = ingress.clone();
     let task = tokio::spawn(async move {
-        let mut stream = body.into_data_stream();
+        let mut body = body;
         loop {
             let item = tokio::time::timeout_at(
                 tokio::time::Instant::from_std(budget.deadline()),
-                stream.next(),
+                http_body_util::BodyExt::frame(&mut body),
             )
             .await;
-            let chunk = match item {
+            let frame = match item {
                 Err(_) => {
                     state.state.lock().unwrap().error = Some("deadline_exceeded");
                     return;
@@ -153,9 +169,18 @@ fn start_body_pump(body: Body, budget: Budget) -> (Arc<IngressBody>, BodyPump) {
                     state.state.lock().unwrap().error = Some("invalid_body");
                     return;
                 }
-                Ok(Some(Ok(chunk))) => chunk,
+                Ok(Some(Ok(frame))) => frame,
             };
-            for bytes in chunk.chunks(konae_functions_executor::protocol::BODY_CHUNK_BYTES) {
+            let Ok(chunk) = frame.into_data() else {
+                continue;
+            };
+            let size = konae_functions_executor::protocol::BODY_CHUNK_BYTES;
+            let received = state.state.lock().unwrap().length.saturating_add(chunk.len());
+            let ended = axum::body::HttpBody::is_end_stream(&body)
+                || declared.is_some_and(|length| received == length);
+            let total = chunk.len().div_ceil(size);
+            for (index, bytes) in chunk.chunks(size).enumerate() {
+                let last = ended && index + 1 == total;
                 {
                     let mut state = state.state.lock().unwrap();
                     if state.length.saturating_add(bytes.len()) > MAX_FUNCTION_BODY_BYTES {
@@ -164,6 +189,9 @@ fn start_body_pump(body: Body, budget: Budget) -> (Arc<IngressBody>, BodyPump) {
                     }
                     state.length += bytes.len();
                     state.digest.update(bytes);
+                    if last {
+                        state.complete = true;
+                    }
                 }
                 let permit = match function_body_budget().try_acquire_many_owned(bytes.len() as u32)
                 {
@@ -173,7 +201,7 @@ fn start_body_pump(body: Body, budget: Budget) -> (Arc<IngressBody>, BodyPump) {
                         return;
                     }
                 };
-                let frame = BodyFrame::Data(bytes.to_vec(), permit);
+                let frame = BodyFrame::Data(bytes.to_vec(), last, permit);
                 if !matches!(
                     tokio::time::timeout_at(
                         tokio::time::Instant::from_std(budget.deadline()),
@@ -825,13 +853,7 @@ pub(super) async fn invoke(
             (event.function.clone(), function.clone())
         }
     };
-    let server_digest = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(deployment.server.as_ref().unwrap())
-                .expect("published metadata serializes")
-        )
-    );
+    let server_digest = super::pinned_release::release_digest(&deployment);
     if let Trigger::Cron { id, at, manual: false } = trigger {
         let folder = crate::layout::data(&state.data_root, &deployment.id);
         let name = super::cron::run_name(id);
@@ -865,13 +887,12 @@ pub(super) async fn invoke(
             }
             Trigger::Cron { .. } | Trigger::Intake(_) => None,
         };
-        if request
+        let declared_length = request
             .headers()
             .get(header::CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<usize>().ok())
-            .is_some_and(|length| length > MAX_FUNCTION_BODY_BYTES)
-        {
+            .and_then(|value| value.parse::<usize>().ok());
+        if declared_length.is_some_and(|length| length > MAX_FUNCTION_BODY_BYTES) {
             return Err(failure(
                 413,
                 "body_too_large",
@@ -990,7 +1011,11 @@ pub(super) async fn invoke(
         };
         let (body, body_pump) = match trigger {
             Trigger::Http | Trigger::Intake(_) => {
-                let (body, pump) = start_body_pump(request_body.unwrap(), budget.clone());
+                let (body, pump) = start_body_pump_with_length(
+                    request_body.unwrap(),
+                    budget.clone(),
+                    declared_length,
+                );
                 (body, Some(pump))
             }
             Trigger::Cron { .. } => (IngressBody::channel(true).1, None),
@@ -1534,51 +1559,12 @@ pub(super) async fn invoke(
     ))
 }
 
-static BUNDLE_CACHE: OnceLock<
-    Mutex<std::collections::HashMap<String, Arc<std::collections::BTreeMap<String, String>>>>,
-> = OnceLock::new();
-
 fn pinned_bundle(
     state: &AppState,
     deployment: &Deployment,
     name: &str,
 ) -> anyhow::Result<Arc<std::collections::BTreeMap<String, String>>> {
-    let published = deployment
-        .server
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("Missing published metadata"))?;
-    anyhow::ensure!(
-        published.hashes.contains_key(name),
-        "Missing published bundle hash"
-    );
-    let server_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(published)?));
-    let version_key = format!("{}:{}:", deployment.id, deployment.artifact_version);
-    let cache_key = format!("{version_key}{server_digest}");
-    let server = crate::layout::server(&state.data_root, &deployment.id);
-    let disk_metadata: crate::functions::Published =
-        serde_json::from_slice(&std::fs::read(server.join("manifest.json"))?)?;
-    let disk_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&disk_metadata)?));
-    anyhow::ensure!(
-        disk_digest == server_digest,
-        "Published server artifact changed"
-    );
-    let cache = BUNDLE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    if let Some(bundles) = cache.lock().unwrap().get(&cache_key).cloned() {
-        anyhow::ensure!(bundles.contains_key(name), "Missing function bundle");
-        return Ok(bundles);
-    }
-    let (artifact, checked) =
-        crate::functions::read_artifact_with_metadata(&server, Some(published))?
-            .ok_or_else(|| anyhow::anyhow!("Missing server artifact"))?;
-    anyhow::ensure!(&checked == published, "Published server artifact changed");
-    let source = Arc::new(artifact.bundles);
-    let mut cache = cache.lock().unwrap();
-    cache.retain(|key, _| {
-        !key.starts_with(&format!("{}:", deployment.id)) || key.starts_with(&version_key)
-    });
-    cache.insert(cache_key, source.clone());
-    anyhow::ensure!(source.contains_key(name), "Missing function bundle");
-    Ok(source)
+    super::pinned_release::pinned_bundle(state, deployment, name)
 }
 fn respond(output: Output) -> Response {
     let mut response = Response::new(Body::from(output.body));

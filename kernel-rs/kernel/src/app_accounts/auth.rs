@@ -1085,21 +1085,22 @@ fn current_session(
     verification: Verification,
     token: &str,
 ) -> rusqlite::Result<Option<Option<AuthUser>>> {
-    let connection = crate::app_db::identity_reader(path)?;
-    let mut query = connection.prepare_cached(
-        "SELECT u.id, u.email, s.entered_by, s.expires_at
-           FROM account_meta m
-           LEFT JOIN app_sessions s ON s.token_hash = ?1
-           LEFT JOIN app_users u ON u.id = s.user_id AND u.state = 'active'
-          WHERE m.key = 'verification' AND m.value = ?2",
-    )?;
-    query.query_row(params![hash_token(token), verification.as_str()], |row| {
-        let Some(user_id) = row.get::<_, Option<String>>(0)? else { return Ok(None); };
-        if row.get::<_, i64>(3)? <= now_seconds() {
-            return Ok(None);
-        }
-        Ok(Some(AuthUser { user_id, name: row.get(1)?, entered_by: row.get(2)? }))
-    }).optional()
+    crate::app_db::read_current_identity(path, |connection| {
+        let mut query = connection.prepare_cached(
+            "SELECT u.id, u.email, s.entered_by, s.expires_at
+               FROM account_meta m
+               LEFT JOIN app_sessions s ON s.token_hash = ?1
+               LEFT JOIN app_users u ON u.id = s.user_id AND u.state = 'active'
+              WHERE m.key = 'verification' AND m.value = ?2",
+        )?;
+        query.query_row(params![hash_token(token), verification.as_str()], |row| {
+            let Some(user_id) = row.get::<_, Option<String>>(0)? else { return Ok(None); };
+            if row.get::<_, i64>(3)? <= now_seconds() {
+                return Ok(None);
+            }
+            Ok(Some(AuthUser { user_id, name: row.get(1)?, entered_by: row.get(2)? }))
+        }).optional()
+    })
 }
 
 fn immediate(connection: &mut Connection) -> Result<rusqlite::Transaction<'_>, AuthError> {
@@ -1241,6 +1242,29 @@ mod tests {
             .unwrap();
         assert_eq!(first.user.user_id, second.user.user_id);
         assert_ne!(first.token, second.token);
+    }
+
+    #[test]
+    fn runtime_session_observes_revocation_and_identity_replacement() {
+        let app = TempDb::new();
+        let next = TempDb::new();
+        let scope = deployment_scope("reader-cache");
+        let auth = app.scoped(&scope, Verification::Local);
+        let first = auth.signup("first@example.test", PASSWORD).unwrap();
+        let check = |token| runtime_session(&app.0, &scope, Verification::Local, token).unwrap();
+
+        assert!(check(&first.token).is_some());
+        auth.logout(Some(&first.token)).unwrap();
+        assert!(check(&first.token).is_none());
+        let second = auth.login("first@example.test", PASSWORD).unwrap();
+        assert!(check(&second.token).is_some());
+
+        let replacement = next.scoped(&scope, Verification::Local);
+        let restored = replacement.signup("restored@example.test", PASSWORD).unwrap();
+        crate::replace_database_file(&next.0, &app.0).unwrap();
+        assert!(check(&second.token).is_none());
+        assert_eq!(check(&restored.token).unwrap().user_id, restored.user.user_id);
+        crate::app_db::forget(&app.0);
     }
 
     #[test]

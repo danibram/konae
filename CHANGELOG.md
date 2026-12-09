@@ -6,6 +6,13 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+
+- S3-backed installations skip per-read head checks while the local SQLite lease stays more than two seconds from expiry, claim the S3 head directly at process startup instead of waiting out the previous lease, and rely on half-life conditional renewal to detect a second Kernel. [ADR-0021](docs/adr/0021-s3-holds-the-confirmed-sqlite-history.md)
+- Functions reserve worker slots in arrival order, cap concurrent mutating Functions per Deployment so reads keep worker headroom under write load, reuse local SQLite and session connections safely (preserving SQLite counter parity), and pin verified published manifests per release.
+- StarlingMonkey Functions avoid eager request and response streams and per-request adapter regexes, and finish `Content-Length` POST bodies in a single IPC chunk.
+- Usage records are written 20 ms after the last one, or 250 ms after the first, whichever comes first. A clean stop drains them. A crash can lose the records not yet written.
+
 ## [0.18.0] - 2026-12-07
 
 ### Added

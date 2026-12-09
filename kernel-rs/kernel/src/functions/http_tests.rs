@@ -321,6 +321,92 @@ async fn request_body_pump_keeps_a_small_queue_and_enforces_real_byte_eof() {
 }
 
 #[tokio::test]
+async fn content_length_post_ends_on_one_read() {
+    let _serial = BODY_PUMP_TEST_LOCK.lock().await;
+    let app = axum::Router::new()
+        .route(
+            "/probe",
+            axum::routing::post(|request: Request| async move {
+                let mut body = request.into_body();
+                let before = axum::body::HttpBody::is_end_stream(&body);
+                let frame = http_body_util::BodyExt::frame(&mut body)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let bytes = frame.into_data().unwrap();
+                let after = axum::body::HttpBody::is_end_stream(&body);
+                format!("{before} {after} {}", bytes.len())
+            }),
+        )
+        .route(
+            "/pump",
+            axum::routing::post(|request: Request| async move {
+                let declared = request
+                    .headers()
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.parse().ok());
+                let (ingress, pump) = start_body_pump_with_length(
+                    request.into_body(),
+                    Budget::new(Duration::from_secs(2)),
+                    declared,
+                );
+                let first = ingress.clone();
+                let chunk = tokio::task::spawn_blocking(move || {
+                    first.read_chunk(konae_functions_executor::protocol::BODY_CHUNK_BYTES)
+                })
+                .await
+                .unwrap()
+                .unwrap();
+                let reads = ingress
+                    .reads
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let again = ingress.clone();
+                let extra = tokio::task::spawn_blocking(move || {
+                    again.read_chunk(konae_functions_executor::protocol::BODY_CHUNK_BYTES)
+                })
+                .await
+                .unwrap()
+                .unwrap();
+                drop(pump);
+                format!(
+                    "{reads} {} {} {} {}",
+                    chunk.done,
+                    chunk.bytes.len(),
+                    extra.done,
+                    extra.bytes.len()
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let post = |path: &'static str| {
+        let address = address;
+        async move {
+            let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+            let body = "hello";
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(request.as_bytes()).await.unwrap();
+            let mut response = Vec::new();
+            socket.read_to_end(&mut response).await.unwrap();
+            let text = String::from_utf8(response).unwrap();
+            text.split("\r\n\r\n").nth(1).unwrap_or("").trim().to_owned()
+        }
+    };
+    let probe = post("/probe").await;
+    let pumped = post("/pump").await;
+    server.abort();
+    assert_eq!(probe, "false true 5", "is_end_stream after the last data frame");
+    assert_eq!(pumped, "1 true 5 true 0");
+}
+
+#[tokio::test]
 async fn receipt_prelookup_refuses_matching_v2_and_v3_without_returning_old_bodies() {
     let root =
         std::env::temp_dir().join(format!("konae-function-prelookup-{}", uuid::Uuid::new_v4()));
@@ -929,6 +1015,108 @@ async fn validated_bundle_text_is_cached_by_deployment_version_and_digest() {
     let mut next_version = deployed.clone();
     next_version.artifact_version.push_str("-next");
     assert!(pinned_bundle(&state, &next_version, "orders").is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn published_manifest_edits_are_refused_until_restored() {
+    let root = std::env::temp_dir().join(format!(
+        "konae-function-manifest-guard-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let state = AppState::for_test(&root);
+    let id = "function_manifest_guard";
+    let deployed = publish(
+        &state,
+        &release(
+            id,
+            "export function handle() { return new Response('cached'); }",
+        ),
+    )
+    .await;
+    let first = pinned_bundle(&state, &deployed, "orders").unwrap();
+    let manifest_path = crate::layout::server(&root, id).join("manifest.json");
+    let raw = std::fs::read(&manifest_path).unwrap();
+
+    let mut whitespace = raw.clone();
+    whitespace.push(b'\n');
+    std::fs::write(&manifest_path, &whitespace).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &pinned_bundle(&state, &deployed, "orders").unwrap()
+    ));
+
+    let mut changed: Value = serde_json::from_slice(&raw).unwrap();
+    changed["hashes"]["orders"] = json!("invalid");
+    std::fs::write(&manifest_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(pinned_bundle(&state, &deployed, "orders").is_err());
+
+    changed = serde_json::from_slice(&raw).unwrap();
+    changed["abi"] = json!("konae-functions-ipc/not-this");
+    std::fs::write(&manifest_path, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(pinned_bundle(&state, &deployed, "orders").is_err());
+
+    std::fs::write(&manifest_path, &raw).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &pinned_bundle(&state, &deployed, "orders").unwrap()
+    ));
+
+    let copy = manifest_path.with_file_name("manifest.json.copy");
+    std::fs::write(&copy, &raw).unwrap();
+    std::fs::rename(&copy, &manifest_path).unwrap();
+    let replaced = pinned_bundle(&state, &deployed, "orders").unwrap();
+    assert!(replaced["orders"].contains("cached"));
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn a_manifest_written_in_place_with_the_same_size_is_rechecked() {
+    let root = std::env::temp_dir().join(format!(
+        "konae-function-manifest-inplace-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let state = AppState::for_test(&root);
+    let id = "function_manifest_inplace";
+    let deployed = publish(
+        &state,
+        &release(
+            id,
+            "export function handle() { return new Response('cached'); }",
+        ),
+    )
+    .await;
+    let first = pinned_bundle(&state, &deployed, "orders").unwrap();
+    let manifest_path = crate::layout::server(&root, id).join("manifest.json");
+    let raw = std::fs::read(&manifest_path).unwrap();
+    let mut tampered = raw.clone();
+    let mut flipped = false;
+    let mut index = 0;
+    while index < tampered.len() {
+        let start = index;
+        while index < tampered.len() && tampered[index].is_ascii_hexdigit() {
+            index += 1;
+        }
+        if index - start == 64 {
+            let at = index - 1;
+            tampered[at] = if tampered[at] == b'0' { b'1' } else { b'0' };
+            flipped = true;
+            break;
+        }
+        index += 1;
+    }
+    assert!(flipped);
+    assert_eq!(tampered.len(), raw.len());
+    std::fs::write(&manifest_path, &tampered).unwrap();
+    assert!(pinned_bundle(&state, &deployed, "orders").is_err());
+    std::fs::write(&manifest_path, &raw).unwrap();
+    assert!(Arc::ptr_eq(
+        &first,
+        &pinned_bundle(&state, &deployed, "orders").unwrap()
+    ));
     std::fs::remove_dir_all(root).unwrap();
 }
 
