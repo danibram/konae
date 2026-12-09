@@ -279,13 +279,16 @@ impl ArtifactCache {
         HeaderValue::from_static(if self.private { "private, no-cache" } else { "public, no-cache" })
     }
 
-    pub fn not_modified(&self, tag: String) -> Response {
-        let mut response = StatusCode::NOT_MODIFIED.into_response();
-        if let Ok(value) = HeaderValue::from_str(&tag) {
+    fn with_cache(&self, mut response: Response, tag: &str) -> Response {
+        if let Ok(value) = HeaderValue::from_str(tag) {
             response.headers_mut().insert(header::ETAG, value);
         }
         response.headers_mut().insert(header::CACHE_CONTROL, self.control());
         response
+    }
+
+    pub fn not_modified(&self, tag: String) -> Response {
+        self.with_cache(StatusCode::NOT_MODIFIED.into_response(), &tag)
     }
 
     pub fn respond(&self, headers: &HeaderMap, bytes: Vec<u8>, path: &str) -> Response {
@@ -293,12 +296,7 @@ impl ArtifactCache {
         if etag_matches(headers, &tag) {
             return self.not_modified(tag);
         }
-        let mut response = artifact_response(bytes, path);
-        if let Ok(value) = HeaderValue::from_str(&tag) {
-            response.headers_mut().insert(header::ETAG, value);
-        }
-        response.headers_mut().insert(header::CACHE_CONTROL, self.control());
-        response
+        self.with_cache(artifact_response(bytes, path), &tag)
     }
 }
 
