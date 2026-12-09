@@ -69,7 +69,7 @@ impl WorkerError {
     pub fn with_detail(code: impl Into<String>, detail: Option<String>) -> Self {
         Self {
             code: code.into(),
-            detail: detail.map(|text| bounded_detail(&text)),
+            detail: detail.map(bounded_detail),
         }
     }
     pub fn code(&self) -> &str {
@@ -95,12 +95,9 @@ pub fn error_detail(error: &anyhow::Error) -> Option<&str> {
         .downcast_ref::<WorkerError>()
         .and_then(WorkerError::detail)
 }
-fn bounded_detail(detail: &str) -> String {
-    let mut end = detail.len().min(4096);
-    while !detail.is_char_boundary(end) {
-        end -= 1;
-    }
-    detail[..end].to_owned()
+fn bounded_detail(mut detail: String) -> String {
+    detail.truncate(detail.floor_char_boundary(4096));
+    detail
 }
 fn fail(code: &str) -> anyhow::Error {
     WorkerError::new(code).into()
@@ -1149,6 +1146,10 @@ mod tests {
         assert_eq!(error, "handler_error");
         let error: anyhow::Error = WorkerError::with_detail("handler_error", Some("x".repeat(4097))).into();
         assert_eq!(error_detail(&error).unwrap().len(), 4096);
+        let split = format!("{}€", "x".repeat(4095));
+        let error: anyhow::Error =
+            WorkerError::with_detail("handler_error", Some(split)).into();
+        assert_eq!(error_detail(&error).unwrap(), "x".repeat(4095));
     }
 
     #[test]
