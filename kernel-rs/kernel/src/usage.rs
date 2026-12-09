@@ -356,6 +356,10 @@ pub fn flush() {
     let _ = flush_status();
 }
 
+pub fn drain() -> bool {
+    QUEUE_SENDER.get().is_none() || flush_status()
+}
+
 pub fn flush_status() -> bool {
     let (done, wait) = sync_channel(1);
     send_waiting(Message::Flush(done)).is_ok() && wait.recv_timeout(Duration::from_secs(5)).is_ok()
@@ -987,6 +991,22 @@ mod tests {
         assert!(commits <= 5, "data_version changed {commits} times");
         drop(sender);
         drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_clean_stop_drains_usage() {
+        let root = scratch("clean-stop");
+        let id = "deployment-drain";
+        std::fs::create_dir_all(crate::layout::data(&root, id)).unwrap();
+        count(&root, id, Operation::Action("orders.place".into()));
+        crate::AppState::for_test(&root).shutdown_exporters().await;
+        let path = crate::layout::usage(&root, id);
+        let rows: i64 = Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT count FROM usage_daily", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 
