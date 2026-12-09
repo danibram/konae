@@ -146,6 +146,7 @@ pub struct Guards {
     trusted_proxies: Vec<IpAddr>,
     statement_wait: Duration,
     statements: Mutex<HashMap<String, Arc<Semaphore>>>,
+    function_write_slots: Mutex<HashMap<String, Arc<Semaphore>>>,
     installation_statements: Arc<Semaphore>,
 }
 
@@ -202,6 +203,7 @@ impl Guards {
             trusted_proxies,
             statement_wait: STATEMENT_WAIT,
             statements: Mutex::new(HashMap::new()),
+            function_write_slots: Mutex::new(HashMap::new()),
             installation_statements: Arc::new(Semaphore::new(STATEMENTS_PER_INSTALLATION)),
         }
     }
@@ -209,6 +211,40 @@ impl Guards {
     pub fn with_statement_wait(mut self, wait: Duration) -> Self {
         self.statement_wait = wait;
         self
+    }
+
+    pub fn function_write_worker_cap(app_slots: usize) -> usize {
+        (app_slots / 2).clamp(1, 4)
+    }
+
+    pub async fn function_write_worker_permit(
+        &self,
+        deployment: &str,
+        app_slots: usize,
+        deadline: tokio::time::Instant,
+    ) -> Result<OwnedSemaphorePermit, &'static str> {
+        let cap = Self::function_write_worker_cap(app_slots);
+        let slots = self.function_write_slots(deployment, cap);
+        tokio::time::timeout_at(deadline, slots.acquire_owned())
+            .await
+            .map_err(|_| "deadline_exceeded")?
+            .map_err(|_| "function.capacity")
+    }
+
+    fn function_write_slots(&self, deployment: &str, cap: usize) -> Arc<Semaphore> {
+        let mut slots = self
+            .function_write_slots
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = slots.get(deployment) {
+            return existing.clone();
+        }
+        if slots.len() >= MAX_TRACKED_DEPLOYMENTS {
+            slots.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
+        }
+        let created = Arc::new(Semaphore::new(cap));
+        slots.insert(deployment.to_owned(), created.clone());
+        created
     }
 
     pub async fn statement_permit(&self, deployment: &str) -> Result<StatementPermit, Duration> {
@@ -686,5 +722,58 @@ mod tests {
                 .is_err(),
             "a Deployment with statements running keeps its slots"
         );
+    }
+
+    #[test]
+    fn function_write_worker_cap_reserves_worker_headroom_for_reads() {
+        assert_eq!(Guards::function_write_worker_cap(1), 1);
+        assert_eq!(Guards::function_write_worker_cap(2), 1);
+        assert_eq!(Guards::function_write_worker_cap(4), 2);
+        assert_eq!(Guards::function_write_worker_cap(6), 3);
+        assert_eq!(Guards::function_write_worker_cap(8), 4);
+        assert_eq!(Guards::function_write_worker_cap(10), 4);
+        assert_eq!(Guards::function_write_worker_cap(16), 4);
+    }
+
+    #[tokio::test]
+    async fn function_write_worker_permits_bound_concurrent_mutations_per_deployment() {
+        let guards = Guards::new(Vec::new());
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(40);
+        let first = guards
+            .function_write_worker_permit("app", 4, deadline)
+            .await
+            .unwrap();
+        let second = guards
+            .function_write_worker_permit("app", 4, deadline)
+            .await
+            .unwrap();
+        let blocked = guards
+            .function_write_worker_permit(
+                "app",
+                4,
+                tokio::time::Instant::now() + Duration::from_millis(25),
+            )
+            .await;
+        assert_eq!(blocked.unwrap_err(), "deadline_exceeded");
+        assert!(
+            guards
+                .function_write_worker_permit("other-app", 4, deadline)
+                .await
+                .is_ok(),
+            "another Deployment has its own write-worker gate"
+        );
+        drop(first);
+        assert!(
+            guards
+                .function_write_worker_permit(
+                    "app",
+                    4,
+                    tokio::time::Instant::now() + Duration::from_millis(40),
+                )
+                .await
+                .is_ok(),
+            "releasing a write permit wakes the next mutating Function"
+        );
+        drop(second);
     }
 }
