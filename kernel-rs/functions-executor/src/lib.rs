@@ -4,6 +4,8 @@ pub mod protocol;
 mod resources;
 pub mod sandbox;
 mod supervisor;
+#[cfg(feature = "webcrypto")]
+pub mod webcrypto;
 
 pub use budget::{Budget, BudgetError, MutationOutcomeState};
 pub use containment::MemoryPolicy;

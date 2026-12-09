@@ -50,7 +50,6 @@ fn try_worker_with_limits(
     timeout: Duration,
     limits: WorkerLimits,
 ) -> anyhow::Result<Worker> {
-    #[cfg(feature = "starling-runner")]
     {
         let components = bundle
             .sources()
@@ -89,10 +88,6 @@ fn try_worker_with_limits(
             MemoryPolicy::DevelopmentPolling,
         )
     }
-    #[cfg(feature = "quickjs-runner")]
-    {
-        spawn_source_worker(bundle, timeout, limits)
-    }
 }
 
 fn function_name(path: &Path) -> String {
@@ -117,7 +112,6 @@ fn spawn_source_worker(
     )
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn runtime_requires_prepared_components() {
     let bundle = Bundle::new("export function handle() { return new Response('ok'); }");
@@ -131,7 +125,6 @@ fn runtime_requires_prepared_components() {
     );
 }
 
-#[cfg(feature = "starling-runner")]
 fn prepare(source: &Path, portable: &Path) -> Value {
     let helper = std::env::var_os("KONAE_FUNCTIONS_PREPARER")
         .expect("Set KONAE_FUNCTIONS_PREPARER to the built Rust helper");
@@ -150,7 +143,6 @@ fn prepare(source: &Path, portable: &Path) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
-#[cfg(feature = "starling-runner")]
 fn starling_launcher(bundle: &Bundle) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
@@ -203,7 +195,6 @@ fn invoke_function(
     })
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn module_clients_save_scan_and_render_binary_resources() {
     let timeout = Duration::from_secs(10);
@@ -211,7 +202,6 @@ fn module_clients_save_scan_and_render_binary_resources() {
     fixtures::verify_module_save(&mut worker, input("/", "alice"), timeout);
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn module_clients_use_binary_resources_and_close_readers() {
     let timeout = Duration::from_secs(10);
@@ -224,7 +214,6 @@ fn module_clients_use_binary_resources_and_close_readers() {
     fixtures::verify_module_clients(&mut worker, input("/", "alice"), timeout);
 }
 
-#[cfg(feature = "starling-runner")]
 fn expected_random_pair(seed: u64) -> Value {
     let mut state = (seed ^ (seed >> 32)) as u32;
     if state == 0 {
@@ -274,7 +263,6 @@ fn handler_throw_reports_text_and_reuses_worker() {
     );
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn handler_error_detail_is_bounded_and_uses_portable_frames() {
     let bundle = Bundle::new(
@@ -311,7 +299,6 @@ fn invoke_selects_the_named_bundle() {
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn six_distinct_components_share_one_worker() {
     let names = [
@@ -345,7 +332,6 @@ fn six_distinct_components_share_one_worker() {
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn alternating_functions_stay_loaded_in_one_worker() {
     let bundle = Bundle::with_sources(fixtures::NAMED_BUNDLES);
@@ -378,22 +364,11 @@ fn static_import_is_refused_before_module_evaluation() {
     let bundle = Bundle::new(
         "import './unused.mjs'; globalThis.marker = true; export function handle() { return new Response('ran'); }",
     );
-    #[cfg(feature = "starling-runner")]
     {
         let portable = bundle.path().join("orders.wasm");
         let reply = prepare(&bundle.path().join("orders.mjs"), &portable);
         assert_eq!(reply["status"], "bundle_contract");
         assert!(!portable.exists());
-    }
-    #[cfg(feature = "quickjs-runner")]
-    {
-        let error = spawn_source_worker(&bundle, Duration::from_secs(2), WorkerLimits::default())
-            .err()
-            .expect("QuickJS accepted an import");
-        assert_eq!(
-            konae_functions_executor::error_code(&error),
-            "function_import_forbidden"
-        );
     }
 }
 
@@ -437,7 +412,6 @@ fn globals_and_context_capabilities_do_not_cross_requests() {
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn snapshot_clock_uses_one_build_time_and_live_handler_time() {
     let bundle = Bundle::new(
@@ -488,7 +462,6 @@ fn snapshot_clock_uses_one_build_time_and_live_handler_time() {
     assert!(second["handlerNow"].as_i64().unwrap() > first["handlerNow"].as_i64().unwrap());
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn random_seed_resets_each_invocation_and_worker() {
     unsafe { std::env::set_var("KONAE_STARLING_TEST_SEED", "305419896") };
@@ -524,7 +497,6 @@ fn random_seed_resets_each_invocation_and_worker() {
     assert_eq!(first_in_second_worker, expected_random_pair(seed));
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn web_api_clones_and_microtasks_match_the_contract() {
     let bundle = Bundle::new(
@@ -603,7 +575,6 @@ fn web_api_clones_and_microtasks_match_the_contract() {
     assert_eq!(globals["structuredClone"], "function");
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn buffered_responses_preserve_bytes_and_body_overrides() {
     let bundle = Bundle::new(
@@ -642,7 +613,6 @@ fn buffered_responses_preserve_bytes_and_body_overrides() {
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     let bundle = Bundle::new(
@@ -767,7 +737,6 @@ fn request_web_apis_use_fresh_clock_entropy_and_cancelled_timers() {
     );
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn webcrypto_vectors_match_on_each_invocation() {
     let source = fixtures::webcrypto_vectors();
@@ -788,7 +757,6 @@ fn webcrypto_vectors_match_on_each_invocation() {
     }
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn request_webcrypto_imports_fixture_jwks_and_verifies_signatures() {
     let keys: Value = serde_json::from_str(
@@ -832,7 +800,6 @@ fn request_webcrypto_imports_fixture_jwks_and_verifies_signatures() {
     );
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn caught_top_level_timer_and_crypto_effects_refuse_preparation() {
     for source in [
@@ -1039,7 +1006,6 @@ fn response_limit_refuses_an_oversized_body() {
     );
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn reply_chunks_fit_guest_memory_and_preserve_limits() {
     let bundle = Bundle::new(
@@ -1113,7 +1079,6 @@ fn reply_chunks_fit_guest_memory_and_preserve_limits() {
     );
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn reply_limit_and_cancel_are_independent_of_the_http_envelope() {
     let bundle = Bundle::new(
@@ -1154,7 +1119,6 @@ fn reply_limit_and_cancel_are_independent_of_the_http_envelope() {
     );
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn body_chunks_keep_their_bytes_under_the_default_heap() {
     use konae_functions_executor::{RequestBody, RequestBodyChunk};
@@ -1347,7 +1311,6 @@ fn web_apis_preserve_utf8_and_form_data_files() {
     );
 }
 
-#[cfg(feature = "starling-runner")]
 #[test]
 fn both_runners_follow_the_portable_web_contract() {
     let bundles = Bundle::new(include_str!(
