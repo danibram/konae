@@ -35,12 +35,10 @@ pub(crate) fn deployments(data_root: &Path, public_origin: &str) -> Result<Vec<D
         }
         let id = entry.file_name().to_string_lossy().into_owned();
         let path = crate::layout::record(data_root, &id);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("Could not read {}", path.display()));
-            }
+        let Some(bytes) = crate::optional_file(std::fs::read(&path))
+            .with_context(|| format!("Could not read {}", path.display()))?
+        else {
+            continue;
         };
         let installed: crate::Installed = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is not a Deployment record.", path.display()))?;
@@ -201,12 +199,9 @@ pub fn rollback(data_root: &Path, backup: &Path) -> Result<()> {
                 }
                 std::fs::copy(source, target)?;
             }
-            None => match std::fs::remove_file(target) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(error.into());
-                }
-                _ => {}
-            },
+            None => {
+                crate::optional_file(std::fs::remove_file(target)).map(|_| ())?;
+            }
         }
     }
     Ok(())
