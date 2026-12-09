@@ -224,6 +224,9 @@ async fn slow_durable_head_reads_leave_admission_open() -> Result<()> {
     let seed = f.root.join("seed.sqlite");
     fs::rename(&database, &seed)?;
     let durable = Database::create(repository.clone(), seed, database.clone()).await?;
+    // A fresh lease no longer reads the head. This case still has to prove that a
+    // head read inside the margin does not hold writer admission.
+    durable.set_read_margin_for_test(Duration::from_secs(30));
     f.state.app_recovery.install_database("app".into(), database, repository, durable)?;
     let store = S3Store::new(settings.clone());
     let blob = format!("{}.blob", f.file);

@@ -127,6 +127,7 @@ function seedRandom(seed) {
 }
 Math.random = () => {
   if (!running) refuseInitializationEffect('Math.random');
+  if (!randomState) seedRandom(randomSeed());
   randomState ^= randomState << 13;
   randomState ^= randomState >>> 17;
   randomState ^= randomState << 5;
@@ -138,9 +139,12 @@ Math.random = () => {
   return (high * 67108864 + low) / 9007199254740992;
 };
 
+let bufferedResponse;
+let requestFromHost;
 const runtime = dispatch(opWorkerCall, () => {
-  const bytes = opWorkerBodyRead();
-  return bytes.length ? bytes : null;
+  const [bytes, done] = opWorkerBodyRead();
+  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return { bytes: view, done };
 }, bytes => opWorkerResponseChunk(bytes), opWorkerFailure, {
   call: opWorkerOperation,
   read(handle) {
@@ -149,14 +153,16 @@ const runtime = dispatch(opWorkerCall, () => {
   },
   close: opWorkerResourceClose,
   write: opWorkerResourceWrite,
-});
+}, response => bufferedResponse?.(response), (...args) => requestFromHost(...args));
 
-export function hostRuntime(app) {
+export function hostRuntime(app, readBufferedResponse, fromHost) {
+  bufferedResponse = readBufferedResponse;
+  requestFromHost = fromHost;
   return {
     async handle(input, limit) {
       running = true;
       requestGeneration++;
-      seedRandom(randomSeed());
+      randomState = 0;
       if (typeof app.handle !== 'function') {
         opWorkerFailure('function_handle_missing');
         throw new Error('The bundle must export handle');
