@@ -241,10 +241,25 @@ impl Writer {
         })
     }
 
+    pub(super) fn store_label(&self) -> &str {
+        self.repository.store_label()
+    }
+
+    pub(super) fn can_retry_lease(&self) -> bool {
+        self.usable
+            && self.lease.is_still_valid()
+            && !self.external.uncertain.load(Ordering::Acquire)
+            && !self.external.lost.load(Ordering::Acquire)
+    }
+
+    pub(super) fn lease_remaining(&self) -> Duration {
+        self.lease.remaining()
+    }
+
     pub async fn renew(&mut self) -> Result<()> {
         self.require_ready()?;
         let result = self.repository.renew(&mut self.lease).await;
-        self.after_lease(result)?;
+        self.after_lease_check(result)?;
         Ok(())
     }
 
@@ -295,7 +310,7 @@ impl Writer {
         }
         self.external.record_verified();
         let result = self.repository.verify_lease(&mut self.lease).await;
-        self.after_lease(result)?;
+        self.after_lease_check(result)?;
         Ok(())
     }
 
@@ -319,6 +334,15 @@ impl Writer {
 
     fn after_lease<T>(&mut self, result: Result<T>) -> Result<T> {
         if result.is_err() {
+            self.poison();
+        }
+        let value = result?;
+        self.external.update_deadline(self.lease.deadline());
+        Ok(value)
+    }
+
+    fn after_lease_check<T>(&mut self, result: Result<T>) -> Result<T> {
+        if result.is_err() && !self.lease.is_still_valid() {
             self.poison();
         }
         let value = result?;
@@ -474,7 +498,7 @@ impl Writer {
         self.require_ready()?;
         // Renew at half the lease. A failed renewal is what notices a second Kernel.
         let result = self.repository.renew_if_due(&mut self.lease).await;
-        self.after_lease(result)?;
+        self.after_lease_check(result)?;
         ensure!(
             !self.external.uncertain.load(Ordering::Acquire),
             "An external SQLite transaction ended without a confirmed outcome.");
@@ -572,7 +596,7 @@ impl Writer {
     pub async fn begin_external_commit(&mut self) -> Result<()> {
         self.require_ready()?;
         let result = self.repository.verify_lease(&mut self.lease).await;
-        self.after_lease(result)?;
+        self.after_lease_check(result)?;
         ensure!(
             !self.external.active.swap(true, Ordering::AcqRel),
             "An external SQLite transaction is already guarded.");
