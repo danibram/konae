@@ -15,11 +15,14 @@ The published app uses its own database and access rules. You can add file uploa
 
 ## Start
 
-Pick where the app runs first.
+Pick where you want the app to run first:
 
-- **On your computer, with no account.** Download the CLI and run `konae init` and `konae dev`. [Make your first app with the CLI](./guides/edit-files-with-the-cli.md) has the commands. Publishing comes later and needs an installation.
-- **On konae.es.** konae.es is one installation, open by invitation. [Request an invitation](https://konae.app/p/invitation/), create your owner account with the code, then [make your first app in the editor](./guides/first-app-from-the-editor.md) at `https://app.konae.es`. The build agent needs your own API key from Anthropic, OpenAI or OpenRouter.
-- **On your own installation.** One `docker run` of the published image starts the editor and its Kernel, as the repository's [README](../README.md#run-it-in-docker) shows. [Operate an installation](./operate.md) covers the rest. To work on Konae itself, [run it from a checkout](../README.md#run-it-locally).
+| Where | Start here | You need |
+| --- | --- | --- |
+| On your computer (no account) | Download the CLI, run `konae init` and `konae dev` ([CLI guide](./guides/edit-files-with-the-cli.md)) | The `konae` binary. No account, Bun or Rust. |
+| On konae.es | [Request an invitation](https://konae.app/p/invitation/), then [build in the editor](./guides/first-app-from-the-editor.md) at `https://app.konae.es` | An invitation code and an Anthropic, OpenAI or OpenRouter API key. |
+| On your own server | Start the container with `docker run` ([Docker quickstart](../README.md#run-it-in-docker), [Operate an installation](./operate.md)) | Docker. |
+| Contributing to Konae | Clone and run `bun run dev:local` ([Run it locally](../README.md#run-it-locally)) | Bun and Rust. |
 
 ```mermaid
 flowchart TB
@@ -46,17 +49,19 @@ The editor and the CLI both publish through that MCP. An outside agent can call 
 
 ## Words to know
 
-- **Konae** is the platform: the editor, the build agent, the owner accounts and the project list.
-- **An installation** is one running Konae with its data. konae.es is one. Your own is another.
-- **The editor** is the web page where an owner makes and manages apps. Its build agent writes the app's files from plain words.
-- **The CLI** is the `konae` command. It creates an app folder, runs it on your computer and publishes it.
-- **The Kernel** is the server that runs apps. Konae has one inside, and the `kernel` binary runs an app folder with no Konae around it.
-- **An owner** has a Konae account on an installation and makes, publishes and exports apps.
-- **An app user** has an account in one app. The account lives in the app's folder and moves with it. The folder carries no owner.
-- **The [app folder](./architecture.md#the-app-folder)** is the app: `konae.json`, the sources in `app/`, the built pages in `dist/` and the data in `data/`.
-- **The [Capsule](./capsule.md)** is the part you edit, `app/`: pages, scripts, `schema.sql` and `actions.json`.
-- **A [Server Action](./server-actions.md)** is how a page reads or writes the database. It is a named SQL statement in `actions.json`. The page sends the name and the input, and the SQL stays on the server.
-- **The Validation Gate** is the editor's check of a change before **Apply**. The Kernel runs the same rules at publish.
+| Term | Meaning |
+| --- | --- |
+| **Konae** | The platform: editor, build agent, owner accounts, owner MCP (`/mcp`) and project list. |
+| **Installation** | One running Konae and its data. konae.es is one; your own server is another. |
+| **Editor** | The web app where an owner describes or edits apps and deploys them. |
+| **CLI** | The `konae` command for creating, running locally, rehearsing and publishing an app folder. |
+| **Kernel** | The server that runs apps. Konae embeds one; the standalone `kernel` binary runs app folders without Konae. |
+| **Owner** | A person with a Konae account on an installation who creates, publishes and exports apps. |
+| **App user** | A person with an account inside one app. The account lives in the app folder and moves with it. |
+| **[App folder](./architecture.md#the-app-folder)** | Everything an app is: `konae.json`, sources in `app/`, built pages in `dist/` and data in `data/`. |
+| **[Capsule](./capsule.md)** | The editable `app/` folder: pages, scripts, `schema.sql`, `actions.json` and optional Functions. |
+| **[Server Action](./server-actions.md)** | A named SQL statement in `actions.json`. Pages send the name and input; SQL stays on the server. |
+| **Validation Gate** | The editor check before **Apply**. The Kernel enforces the same rules with the same words at publish. |
 
 ## Where the data and the permissions come from
 

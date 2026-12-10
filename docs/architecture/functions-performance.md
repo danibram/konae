@@ -1,6 +1,6 @@
 # Functions performance
 
-Use the [Konae and Next.js reference workload](../../spikes/functions-next/README.md) to compare HTTP reads, writes and uploads against the same app and data. The reference also runs with one Wasm component shared across the same Function declarations.
+The archived Konae and Next.js reference workload (`spikes/functions-next/README.md`, removed from the tree in v0.18.1) compared HTTP reads, writes and uploads against the same app and data, including one Wasm component shared across the same Function declarations.
 
 The [Next.js comparison](functions-next-comparison.md) measures public and authenticated data operations, admission under load, and Files uploads on local storage on macOS.
 
@@ -78,4 +78,4 @@ On the same Linux VM, the protected app sent eight S3 requests per successful PO
 
 After the optimization, the protected Functions drill observed three head GETs and two PUTs to commit a new POST. A retry with a confirmed idempotency receipt used one head GET and created no WAL segment. The recovery drill also checked interrupted commits and writer takeover. [S3 change and proof](https://github.com/danibram/konae/pull/67)
 
-The macOS drivers, Linux VM aggregates and native Linux samples are in [spikes/functions-performance](../../spikes/functions-performance/README.md).
+The macOS drivers, Linux VM aggregates and native Linux samples were archived in git history under `spikes/functions-performance/` before the v0.18.1 cleanup.

@@ -7,7 +7,7 @@ Create an app folder with `init`, run it on your machine with `dev`, then `login
 - **The CLI.** Download `konae` for your platform, `darwin-arm64`, `darwin-x64`, `linux-x64` or `linux-arm64`, from a [Konae release](https://github.com/danibram/konae/releases). It runs without Bun or Rust. Check it against the release's `SHA256SUMS` and put it on your PATH. This example uses a Mac with Apple Silicon.
 
     ```sh
-    v=0.18.0
+    v=0.18.2
     base=https://github.com/danibram/konae/releases/download/v$v
     curl -fLO "$base/konae-$v-darwin-arm64"
     curl -fLO "$base/SHA256SUMS"

@@ -16,7 +16,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="../styles.css?v=2">
 <link rel="stylesheet" href="../home.css?v=25">
-<script type="module" src="../home.js?v=27"></script>
+<script type="module" src="../home.js?v=28"></script>
 </head>
 <body>
 <a class="ui-skip" href="#main" data-t="skip">Saltar al contenido</a>
@@ -43,12 +43,12 @@
     <div class="wrap">
       <p class="chip" data-t="hero.kicker">Para un club, una tienda o un equipo.</p>
       <h1 class="display" id="title" data-t="hero.title"><span>Describe una app.</span> <span>Comparte el enlace.</span> <em>Sigue siendo tuya.</em></h1>
-      <p class="lede hero-lede" data-t="hero.lede">Crea una lista de inscripciones, una app para reservar salas o un área de socios. Descríbela en el editor o edita sus archivos. Cada app tiene su dirección web, una base de datos y sus propias cuentas. Puedes llevártela con sus cuentas, datos y permisos.</p>
+      <p class="lede hero-lede" data-t="hero.lede">Crea una lista de inscripciones, una app para reservar salas o un área de socios. Descríbela en el editor o edita sus archivos. Cada app sale con su propia dirección web, base de datos SQLite e inicio de sesión, y se exporta en una sola carpeta que puedes llevar a cualquier servidor.</p>
       <div class="actions hero-actions">
         <a class="ui-button ui-button-primary btn-lg" href="../p/invitation/" data-link="invite" data-t="cta.invite">Pide una invitación</a>
         <a class="ui-button btn-lg" href="#how" data-t="cta.how">Ver cómo funciona</a>
       </div>
-      <p class="small hero-note" data-t="hero.note">Entra por invitación, <a href="#developers">prueba la CLI en tu ordenador</a> o aloja Konae tú mismo. Para usar el asistente de creación, necesitas una clave de tu proveedor de IA.</p>
+      <p class="small hero-note" data-t="hero.note">Entra en este sitio por invitación, <a href="#developers">prueba la CLI en tu ordenador sin cuenta</a> o aloja Konae con Docker. El asistente del editor usa tu propia clave de IA.</p>
 
       <figure class="studio" data-studio aria-labelledby="studio-caption">
         <div class="studio-bar" aria-hidden="true">
@@ -132,8 +132,8 @@
   <section class="band" id="built-in" aria-labelledby="gets-title">
     <div class="wrap">
       <div class="head head-split" data-reveal>
-        <div><p class="eyebrow" data-t="gets.eyebrow">En cada app</p><h2 class="h2" id="gets-title" data-t="gets.title">Cada app se publica con cuentas, su base de datos y su dirección.</h2></div>
-        <div><p class="lede" data-t="gets.lede">No montas servidor ni construyes página de acceso. Desde la primera publicación la app tiene cuentas, su propia base de datos y su propia dirección, y las fotos, el correo, las tareas con horario y los avisos de otras herramientas se encienden cuando la app los necesita.</p><a class="more" href="../docs/pieces" data-link="pieces" data-t="gets.more">Todas las piezas, y cuándo usar cada una</a></div>
+        <div><p class="eyebrow" data-t="gets.eyebrow">En cada app</p><h2 class="h2" id="gets-title" data-t="gets.title">Cuentas, base de datos y dirección web desde la primera publicación.</h2></div>
+        <div><p class="lede" data-t="gets.lede">Sin servidor que configurar ni pantalla de acceso que programar. Empieza con páginas y datos, y enciende archivos, correo, tareas programadas, búsqueda o webhooks solo cuando la app los necesite.</p><a class="more" href="../docs/what-konae-offers" data-link="offers" data-t="gets.more">Ver todo lo que ofrece Konae</a></div>
       </div>
       <ul class="bento" role="list">
         <li class="tile tile-auth" data-reveal>
@@ -258,7 +258,7 @@
     <div class="wrap">
       <div class="head head-split" data-reveal>
         <div><p class="eyebrow" data-t="dev.eyebrow">Para desarrolladores</p><h2 class="h2" id="devs-title" data-t="dev.title">Archivos normales, SQLite, sin ataduras.</h2></div>
-        <div><p class="lede" data-t="dev.lede">El editor está escrito en TypeScript y el servidor que ejecuta las apps en Rust, los dos en <a href="https://github.com/danibram/konae">GitHub</a> con licencia MIT. Una app son sus páginas, <code class="ui-code">schema.sql</code>, las lecturas y escrituras de <code class="ui-code">actions.json</code> y una base de datos SQLite.</p></div>
+        <div><p class="lede" data-t="dev.lede">El editor está escrito en TypeScript y el servidor que ejecuta las apps en Rust, los dos en <a href="https://github.com/danibram/konae">GitHub</a> con licencia MIT. Una app son sus páginas, <code class="ui-code">schema.sql</code>, las lecturas y escrituras de <code class="ui-code">actions.json</code>, funciones opcionales en TypeScript y una base de datos SQLite.</p></div>
       </div>
       <div class="tabs" data-tabs data-reveal>
         <div class="tab-list" role="tablist" aria-label="Formas de trabajar" data-t-label="dev.ways">
@@ -272,7 +272,7 @@
 konae dev --dir football</pre></figure>
         </article>
         <article class="tab-panel" id="panel-mcp" role="tabpanel" aria-labelledby="tab-mcp">
-          <div><h3 class="h3" data-t="dev.mcp.t">Conecta un agente</h3><p data-t="dev.mcp.p">Conecta un cliente MCP al MCP del dueño. Con write y publish puede crear el proyecto, guardar los archivos y desplegar. Las comprobaciones coinciden con Deploy en el editor. Empieza por la herramienta <code class="ui-code">platform_guide</code>.</p><p class="dev-links"><a class="more" href="../docs/mcp-guide" data-link="mcp-guide" data-t="dev.mcp.more">La referencia</a> <a class="more" href="../llms.txt" data-link="llms">llms.txt</a></p></div>
+          <div><h3 class="h3" data-t="dev.mcp.t">Conecta un agente</h3><p data-t="dev.mcp.p">Conecta un cliente MCP al MCP de propietario. Con write y publish puede crear el proyecto, guardar los archivos y desplegar. Las comprobaciones coinciden con Deploy en el editor. Empieza por la herramienta <code class="ui-code">platform_guide</code>.</p><p class="dev-links"><a class="more" href="../docs/mcp-guide" data-link="mcp-guide" data-t="dev.mcp.more">La referencia</a> <a class="more" href="../llms.txt" data-link="llms">llms.txt</a></p></div>
           <figure class="ui-pre code"><figcaption><span data-t="dev.endpoint">Endpoint MCP</span><button class="ui-button ui-button-sm copy" type="button" data-copy aria-live="polite">Copy</button></figcaption><pre data-text="mcp">https://app.example.com/mcp</pre></figure>
         </article>
         <article class="tab-panel" id="panel-own" role="tabpanel" aria-labelledby="tab-own">
