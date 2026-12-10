@@ -3,10 +3,14 @@ mod layout;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use layout::{FILE_ID, Layout};
-use std::{collections::HashMap, ops::Range, path::Path};
+use std::{collections::HashMap, ops::Range, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use aws_sdk_s3::{Client as S3Client, operation::head_object::builders::HeadObjectFluentBuilder};
+use aws_sdk_s3::{
+    Client as S3Client,
+    config::{retry::RetryConfig, timeout::TimeoutConfig},
+    operation::head_object::builders::HeadObjectFluentBuilder,
+};
 
 use super::{Blob, BoxFuture, FileStore, StoredObject, Vars, env_var};
 
@@ -276,6 +280,17 @@ pub fn s3_client(settings: &S3Settings) -> S3Client {
         .credentials_provider(credentials)
         .endpoint_url(&settings.endpoint)
         .force_path_style(settings.path_style)
+        .retry_config(
+            RetryConfig::standard()
+                .with_max_attempts(3)
+                .with_initial_backoff(Duration::from_millis(200)),
+        )
+        .timeout_config(
+            TimeoutConfig::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .read_timeout(Duration::from_secs(10))
+                .build(),
+        )
         .request_checksum_calculation(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
 .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired).build();
     S3Client::from_conf(config)
@@ -466,5 +481,34 @@ impl FileStore for S3Store {
                 .and_then(|metadata| metadata.get(OWNER_METADATA))
                 .is_some_and(|value| value == OWNER_VERSION))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{S3Settings, s3_client};
+    use std::time::Duration;
+
+    #[test]
+    fn s3_client_sets_standard_retries_and_socket_timeouts() {
+        let client = s3_client(&S3Settings {
+            endpoint: "http://127.0.0.1:9000".into(),
+            region: "us-east-1".into(),
+            bucket: "konae".into(),
+            access_key: "key".into(),
+            secret_key: "secret".into(),
+            path_style: true,
+        });
+        let retry = client
+            .config()
+            .retry_config()
+            .expect("retry config must be set");
+        assert_eq!(retry.max_attempts(), 3);
+        let timeout = client
+            .config()
+            .timeout_config()
+            .expect("timeout config must be set");
+        assert_eq!(timeout.connect_timeout(), Some(Duration::from_secs(5)));
+        assert_eq!(timeout.read_timeout(), Some(Duration::from_secs(10)));
     }
 }

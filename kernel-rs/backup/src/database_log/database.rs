@@ -374,13 +374,25 @@ async fn recover_after_takeover(
 async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: Duration) {
     let mut heartbeat = tokio::time::interval(interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let retry_delay = (interval / 4).clamp(Duration::from_millis(100), Duration::from_secs(1));
+    let mut retry_at: Option<tokio::time::Instant> = None;
     let mut next_job = None;
     loop {
+        let retry_sleep = async {
+            match retry_at {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             biased;
+            _ = retry_sleep => {
+                if !run_maintenance(&mut writer, &mut retry_at, retry_delay).await {
+                    break;
+                }
+            }
             _ = heartbeat.tick() => {
-                if writer.maintain().await.is_err() {
-                    writer.poison();
+                if !run_maintenance(&mut writer, &mut retry_at, retry_delay).await {
                     break;
                 }
             }
@@ -400,6 +412,43 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 }
                 None => break,
             }
+        }
+    }
+}
+
+async fn run_maintenance(
+    writer: &mut Writer,
+    retry_at: &mut Option<tokio::time::Instant>,
+    retry_delay: Duration,
+) -> bool {
+    match writer.maintain().await {
+        Ok(()) => {
+            if retry_at.take().is_some() {
+                eprintln!(
+                    "Durable database {} recovered its S3 writer lease renewal.",
+                    writer.store_label()
+                );
+            }
+            true
+        }
+        Err(failure) if writer.can_retry_lease() => {
+            let remaining = writer.lease_remaining();
+            let delay = retry_delay.min(remaining).max(Duration::from_millis(50));
+            *retry_at = Some(tokio::time::Instant::now() + delay);
+            eprintln!(
+                "Durable database {} lease maintenance failed transiently ({:.1}s remaining): {failure:#}",
+                writer.store_label(),
+                remaining.as_secs_f64()
+            );
+            true
+        }
+        Err(failure) => {
+            eprintln!(
+                "Durable database {} lost its S3 writer lease: {failure:#}",
+                writer.store_label()
+            );
+            writer.poison();
+            false
         }
     }
 }
