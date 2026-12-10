@@ -25,3 +25,5 @@ examples/site/public/llms.txt
 examples/site/seed.sql
 examples/site/konae.json
 examples/kamynando/
+
+.bb/
