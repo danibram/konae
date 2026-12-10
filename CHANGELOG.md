@@ -6,12 +6,21 @@ How a release is cut is in [Releasing](./docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-10
+
 ### Changed
 
 - S3-backed installations skip per-read head checks while the local SQLite lease stays more than two seconds from expiry, claim the S3 head directly at process startup instead of waiting out the previous lease, and rely on half-life conditional renewal to detect a second Kernel. [ADR-0018](docs/adr/0018-s3-holds-the-confirmed-sqlite-history.md)
 - Functions reserve worker slots in arrival order, cap concurrent mutating Functions per Deployment so reads keep worker headroom under write load, reuse local SQLite and session connections safely (preserving SQLite counter parity), and pin verified published manifests per release.
 - StarlingMonkey Functions avoid eager request and response streams and per-request adapter regexes, and finish `Content-Length` POST bodies in a single IPC chunk.
 - Usage records are written 20 ms after the last one, or 250 ms after the first, whichever comes first. A clean stop drains them. A crash can lose the records not yet written.
+- Both Function runners drop vendored `wasmtime` and `deno_crypto` forks in favor of `CustomCodeMemory` + `mmap` and a shared `konae-functions-executor` WebCrypto module.
+
+### Fixed
+
+- Transient S3 errors or slow responses during durable SQLite lease renewal or verification no longer poison the database permanently or stop its maintainer silently. `s3_client` sets standard retries and socket timeouts, head calls are bounded per attempt, uncertain renewals reconcile against S3 (still fencing immediately when another Kernel replaces the head), and the maintainer retries and logs transient failures, recoveries, and lease losses.
+- Background Calls and Notify workers hold the installation copy-operations read lock while writing so scheduled copies do not collide with in-flight background writes.
+- StarlingMonkey Wasm workers disable `wasmtime` CoW memfd under `RLIMIT_FSIZE=0`.
 
 ## [0.18.0] - 2026-12-07
 
