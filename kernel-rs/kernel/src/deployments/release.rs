@@ -29,10 +29,7 @@ pub async fn deploy(state: &AppState, body: &[u8]) -> Response {
         Ok(value) => value,
         Err(error_value) => {
             if let Some(refused) = refusal::of(&error_value) { return refusal_error(refused); }
-            return error(
-                StatusCode::BAD_REQUEST,
-                &format!("Invalid deployment: {error_value}"),
-            );
+            return error(StatusCode::BAD_REQUEST, &format!("Invalid deployment: {error_value}"));
         }
     };
     deploy_input(state, input).await
@@ -97,9 +94,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         ReleaseEntry::Publish(project) => (ReleaseValidation::Publish, project, None),
         ReleaseEntry::HeldImport => (ReleaseValidation::HeldImport, None, None),
         ReleaseEntry::ConfirmImport { switch, journal, owner, revision, metadata } => {
-            (ReleaseValidation::HeldImport, None, Some((switch, journal, owner, revision, metadata)))
-        }
-    };
+            (ReleaseValidation::HeldImport, None, Some((switch, journal, owner, revision, metadata))) } };
     if let Err(failure) = state.app_recovery.ensure_available(&input.project.id) {
         return failed(FailureKind::Unavailable, &failure.to_string());
     }
@@ -113,30 +108,15 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     if storage && !crate::app_recovery::storage::valid_app_identity(&input.project.id) {
         return failed(FailureKind::Invalid, "This app ID is reserved by installation storage.");
     }
-    if let Err(error_value) = validate_candidate(state, &input, None, validation).await {
-        return match refusal::of(&error_value) {
-            Some(refusal) => refused(refusal),
-            None => failed(FailureKind::Invalid, &error_value.to_string()),
-        };
-    }
-    if input.artifact.version != 1
-        || input.artifact.entrypoint != "index.html"
-        || !input.artifact.files.contains_key("index.html")
-    {
-        return failed(FailureKind::Invalid, "Invalid Build Artifact.");
-    }
+    validate_candidate(state, &input, None, validation).await.map_err(ReleaseFailure::invalid_candidate)?;
+    crate::artifact::check_entry(&input.artifact).map_err(ReleaseFailure::invalid_candidate)?;
     if input.visibility != "public" && input.visibility != "private" {
-        return failed(
-            FailureKind::Invalid,
-            "Visibility must be public or private.",
-        );
+        return failed(FailureKind::Invalid, "Visibility must be public or private.");
     }
     let prepared = match functions::prepare_artifact(state, input.server_artifact.as_ref()).await {
         Ok(prepared) => prepared,
         Err(error_value) => {
-            if let Some(refusal) = crate::refusal::of(&error_value) {
-                return refused(refusal);
-            }
+            if let Some(refusal) = crate::refusal::of(&error_value) { return refused(refusal); }
             return failed(FailureKind::Unavailable, &format!("Function preparation failed: {error_value:#}"));
         }
     };
@@ -145,21 +125,13 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         ReleaseValidation::Publish => Some(crate::AppLock::Publication.acquire(state, &input.project.id, true).await),
         ReleaseValidation::HeldImport => None,
     };
-    let validated = match validate_candidate(state, &input, None, validation).await {
-        Ok(validated) => validated,
-        Err(error_value) => return match refusal::of(&error_value) {
-            Some(refusal) => refused(refusal),
-            None => failed(FailureKind::Invalid, &error_value.to_string()),
-        },
-    };
+    let validated = validate_candidate(state, &input, None, validation).await.map_err(ReleaseFailure::invalid_candidate)?;
     let existing = find_project_deployment(&*state.deployments.read().await, &input.project.id);
     let (hostname, _taking) = match existing.as_ref() {
         Some(item) => (item.hostname.clone(), None),
         None => {
             let (hostname, taking) = folder::free_hostname(state, &input.project.slug, &input.project.id).await;
-            (hostname, Some(taking))
-        }
-    };
+            (hostname, Some(taking)) } };
     let url = existing.as_ref().map(|item| item.url.clone())
         .unwrap_or_else(|| deployment_url(&state.public_origin, &hostname));
     let candidate = super::candidate::prepare_candidate(input, validated, existing.as_ref(), hostname, url, storage)?;
@@ -173,16 +145,14 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     }
 
 
-    if let Err(error_value) = stage_local_artifact(&state, &id, &artifact_version, &candidate.artifact_files)
-        .await
-        .and_then(|()| release_step(&id, "stage_local_artifact"))
-    {
-        remove_staged_dist(&state, &id, &artifact_version).await;
+    let staged_artifacts = async {
+        stage_local_artifact(state, &id, artifact_version, &candidate.artifact_files).await?;
+        release_step(&id, "stage_local_artifact")?;
+        functions::stage(&staged_server(state, &id, artifact_version), input.server_artifact.as_ref()).await?;
+        release_step(&id, "stage_server") }.await;
+    if let Err(error_value) = staged_artifacts {
+        remove_staged_dist(state, &id, artifact_version).await;
         return failed(FailureKind::Internal, &error_value.to_string());
-    }
-    if let Err(e) = functions::stage(&staged_server(state, &id, &artifact_version), input.server_artifact.as_ref()).await.and_then(|()| release_step(&id, "stage_server")) {
-        remove_staged_dist(state, &id, &artifact_version).await;
-        return failed(FailureKind::Internal, &e.to_string());
     }
     let subject = format!("{id} revision {artifact_version}");
     let journal_release = || copies::Pending::begin(&state.data_root, &subject, copies::operation::PUBLISHING_APP);
@@ -198,9 +168,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     let mut notices = Vec::new();
     if let Some(package) = input.initial_package.as_ref() {
         if let Err(error_value) = package::install(&state, package, &id)
-            .await
-        {
-            remove_staged_dist(&state, &id, &artifact_version).await;
+.await { remove_staged_dist(&state, &id, &artifact_version).await;
             let _ = tokio::fs::remove_dir_all(&data).await;
             file_store::forget_deployment(state.files.store.as_ref(), &id).await;
             return failed(FailureKind::Invalid, &format!("Package import failed: {error_value:#}"));
@@ -221,18 +189,14 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     if (actions_enabled || storage) && !db_path.exists() {
         if let Err(error_value) = initialize_database(&db_path) {
             remove_staged_dist(&state, &id, &artifact_version).await;
-            return failed(
-                FailureKind::Invalid,
-                &format!("Database initialization failed: {error_value}"),
-            );
+            return failed(FailureKind::Invalid, &format!("Database initialization failed: {error_value}"));
         }
     }
     let identity_path = layout::identity(&state.data_root, &id);
     let identity = if !modules::is_on(&deployment.modules, "auth") || identity_path.exists() {
         Ok(())
     } else {
-        open_auth(state, deployment).map(drop).map_err(|error_value| anyhow::anyhow!(error_value.to_string()))
-    };
+        open_auth(state, deployment).map(drop).map_err(|error_value| anyhow::anyhow!(error_value.to_string())) };
     if let Err(error_value) = identity.and_then(|()| if modules::is_on(&deployment.modules, "auth") { release_step(&id, "open_auth") } else { Ok(()) }) {
         remove_staged_dist(&state, &id, &artifact_version).await;
         return failed(FailureKind::Internal, &error_value.to_string());
@@ -240,16 +204,17 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
 
 
     let release_switch = if import.is_none() {
-        Some(crate::app_data::lock_release_switch(state, &id).await)
-    } else {
-        None
-    };
+        Some(crate::app_data::lock_release_switch(state, &id).await) } else { None };
     let protected = state.app_recovery.protects(&id);
     if let Err(failure) = state.app_recovery.ensure_available(&id) {
         remove_staged_dist(state, &id, &artifact_version).await;
         return failed(FailureKind::Unavailable, &failure.to_string());
     }
     let staged_database = layout::private(&state.data_root, &id).join(format!("release-{artifact_version}.sqlite"));
+    let discard_staged_release = async || {
+        remove_database_files(&staged_database);
+        remove_staged_dist(state, &id, artifact_version).await;
+    };
     let candidate_transforms = candidate.transforms();
     let saved_transforms = std::fs::read_to_string(layout::sources(&state.data_root, &id).join("schema-transforms.json")).ok();
     let search_changed = existing.as_ref().and_then(|current| current.manifest.get(crate::app_data::search::MANIFEST)) != deployment.manifest.get(crate::app_data::search::MANIFEST);
@@ -257,8 +222,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     let search_matches = db_path.exists() && candidate.search.matches_database(&db_path).unwrap_or(false);
     let schema_unchanged = actions_enabled && existing.is_some() && search_matches
         && existing.as_ref().is_some_and(|current| current.released_schema == *schema)
-        && candidate_transforms == saved_transforms.as_deref()
-        && !search_changed && !import_rebuilds_search;
+        && candidate_transforms == saved_transforms.as_deref() && !search_changed && !import_rebuilds_search;
     let staged = if schema_unchanged {
         Ok(schema_change::Change::default())
     } else if actions_enabled { stage_database(&db_path, &staged_database, candidate.target_schema(), input.schema_confirmation.as_deref())
@@ -267,8 +231,7 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     let change = match staged {
         Ok(change) => change,
         Err(error_value) => {
-            remove_database_files(&staged_database);
-            remove_staged_dist(&state, &id, &artifact_version).await;
+            discard_staged_release().await;
             return match refusal::of(&error_value) {
                 Some(refusal) => refused(refusal),
                 None => failed(FailureKind::Invalid, &format!("Schema update failed: {error_value}")),
@@ -279,15 +242,13 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     let staged_sources = match candidate.stage_sources(&state.data_root).await {
         Ok(staged) => staged,
         Err(error_value) => {
-            remove_database_files(&staged_database);
-            remove_staged_dist(&state, &id, &artifact_version).await;
+            discard_staged_release().await;
             return failed(FailureKind::Internal, &format!("The sources of this release could not be written beside app/: {error_value:#}"));
         }
     };
     if let Err(error_value) = release_step(&id, "stage_sources") {
         staged_sources.discard().await;
-        remove_database_files(&staged_database);
-        remove_staged_dist(&state, &id, &artifact_version).await;
+        discard_staged_release().await;
         return failed(FailureKind::Internal, &error_value.to_string());
     }
 
@@ -309,12 +270,10 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
         false
     } else if let Err(error_value) = swap_database(&db_path, &staged_database, &replaced) {
         staged_sources.discard().await;
-        remove_database_files(&staged_database);
-        remove_staged_dist(&state, &id, &artifact_version).await;
+        discard_staged_release().await;
         return failed(FailureKind::Internal, &format!("The changed database could not take the place of the live one: {error_value}"));
     } else {
-        true
-    };
+        true };
     let undo_database = || {
         if swapped {
             if let Err(error_value) = restore_database(&db_path, &replaced) {
@@ -324,14 +283,10 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
     };
     if let Err(error_value) = async {
         candidate.record(&state.data_root).await?;
-        release_step(&id, "persist_deployment")
-    }.await
-    {
-        recorded.put_back().await;
+        release_step(&id, "persist_deployment") }.await { recorded.put_back().await;
         undo_database();
         staged_sources.discard().await;
-        remove_database_files(&staged_database);
-        remove_staged_dist(&state, &id, &artifact_version).await;
+        discard_staged_release().await;
         return failed(FailureKind::Internal, &error_value.to_string());
     }
 
@@ -342,15 +297,13 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             installed.put_back().await;
             return Err(failure);
         }
-        Ok(installed)
-    }.await;
+        Ok(installed) }.await;
     let installed_sources = match swapped_sources {
         Ok(installed) => installed,
         Err(error_value) => {
             recorded.put_back().await;
             undo_database();
-            remove_database_files(&staged_database);
-            remove_staged_dist(&state, &id, &artifact_version).await;
+            discard_staged_release().await;
             return failed(FailureKind::Internal, &format!("The new sources could not take the place of app/: {error_value:#}"));
         }
     };
@@ -360,42 +313,24 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             installed_sources.put_back().await;
             recorded.put_back().await;
             undo_database();
-            remove_database_files(&staged_database);
-            remove_staged_dist(&state, &id, &artifact_version).await;
+            discard_staged_release().await;
             return failed(FailureKind::Internal, &format!("The new files could not take the place of dist/: {error_value}"));
         }
     };
-    let publication = async {
+    let mut confirming_app_state = false;
+    let confirmation = async {
         let mut receipt = serde_json::to_value(deployment)?;
         if !notices.is_empty() {
             receipt["notices"] = json!(notices);
         }
-        let pending = if storage || project.is_some() {
+        release_step(&id, "prepare_publication")?;
+        let publication = if storage || project.is_some() {
             let reference = crate::installation::source_objects::capture(&state.data_root, &id)
-                .await?
-                .map(crate::installation::source_objects::CapturedSource::into_reference);
+.await?.map(crate::installation::source_objects::CapturedSource::into_reference);
             Some(Publication::prepare(&state.data_root, &id, reference.clone(), reference, project, receipt.clone())?)
         } else {
-            None
-        };
-        Ok::<_, anyhow::Error>((receipt, pending))
-    }.await;
-    let (receipt, publication) = match publication {
-        Ok(value) => value,
-        Err(failure) => {
-            let rollback = artifacts.rollback().await;
-            installed_sources.put_back().await;
-            recorded.put_back().await;
-            undo_database();
-            remove_database_files(&staged_database);
-            if let Err(rollback) = rollback {
-                return failed(FailureKind::Unavailable, &format!("The release sources could not be confirmed: {failure:#}. The previous artifacts could not be restored: {rollback}"));
-            }
-            let _ = pending.finish();
-            return failed(FailureKind::Unavailable, &format!("The release sources could not be confirmed: {failure:#}"));
-        }
-    };
-    let confirmed = async {
+            None };
+        confirming_app_state = true;
         release_step(&id, "confirm_app_cut")?;
         if protected {
             if changes_database {
@@ -420,27 +355,33 @@ async fn deploy_input_in(state: &AppState, input: DeployInput, entry: ReleaseEnt
             journal.confirm(&tx)?;
             tx.commit()?;
         }
-        Ok::<(), anyhow::Error>(())
-    }.await;
-    if let Err(failure) = confirmed {
-        if protected || storage { state.app_recovery.mark_unavailable(&id); }
-        let rollback = artifacts.rollback().await;
-        installed_sources.put_back().await;
-        recorded.put_back().await;
-        if !state.app_recovery.protects(&id) { undo_database(); }
-        remove_database_files(&staged_database);
-        if let Err(rollback) = rollback {
-            return failed(FailureKind::Unavailable, &format!("The release could not confirm its app state. Recover the app before serving it: {failure:#}. The previous artifacts could not be restored: {rollback}"));
+        Ok::<_, anyhow::Error>(receipt) }.await;
+    let receipt = match confirmation {
+        Ok(receipt) => receipt,
+        Err(failure) => {
+            if confirming_app_state && (protected || storage) {
+                state.app_recovery.mark_unavailable(&id);
+            }
+            let rollback = artifacts.rollback().await;
+            installed_sources.put_back().await;
+            recorded.put_back().await;
+            if !confirming_app_state || !state.app_recovery.protects(&id) {
+                undo_database();
+            }
+            remove_database_files(&staged_database);
+            let message = if confirming_app_state {
+                format!("The release could not confirm its app state. Recover the app before serving it: {failure:#}")
+            } else {
+                format!("The release sources could not be confirmed: {failure:#}") };
+            if let Err(rollback) = rollback {
+                return failed(FailureKind::Unavailable, &format!("{message}. The previous artifacts could not be restored: {rollback}"));
+            }
+            let _ = pending.finish();
+            return failed(FailureKind::Unavailable, &message);
         }
-        let _ = pending.finish();
-        return failed(FailureKind::Unavailable, &format!("The release could not confirm its app state. Recover the app before serving it: {failure:#}"));
-    }
+    };
     remove_database_files(&staged_database);
-    state
-        .deployments
-        .write()
-        .await
-        .insert(deployment.hostname.clone(), deployment.clone());
+    crate::deployments::register_deployment(state, deployment).await;
     state.functions.retain_prepared(&id, prepared);
     let serve_guard = release_switch.map(crate::app_data::ReleaseSwitch::release_database);
     if swapped {
@@ -493,11 +434,7 @@ struct TreeSwap {
 
 impl TreeSwap {
     async fn restore(&self) -> std::io::Result<()> {
-        match tokio::fs::remove_dir_all(&self.live).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        crate::optional_file(tokio::fs::remove_dir_all(&self.live).await)?;
         if let Some(retired) = &self.retired {
             tokio::fs::rename(retired, &self.live).await?;
         }
@@ -537,17 +474,11 @@ async fn switch_artifacts(
     let mut changed = Vec::new();
     for (live, staged, label, step) in std::iter::once(dist).chain(server) {
         let moved = async {
-            let retired = if tokio::fs::try_exists(&live).await? {
-                let retired = layout::private(root, id).join(format!("{label}-retired-{}", Uuid::new_v4().simple()));
-                tokio::fs::rename(&live, &retired).await?;
-                Some(retired)
-            } else {
-                None
-            };
+            let retired = layout::private(root, id).join(format!("{label}-retired-{}", Uuid::new_v4().simple()));
+            let retired = crate::rename_existing(&live, &retired).await?.then_some(retired);
             changed.push(TreeSwap { live: live.clone(), retired });
             release_step(id, step).map_err(|e| std::io::Error::other(e.to_string()))?;
-            tokio::fs::rename(&staged, &live).await
-        }.await;
+            tokio::fs::rename(&staged, &live).await }.await;
         if let Err(error) = moved {
             if let Err(rollback) = (ArtifactSwap { changed }).rollback().await {
                 return Err(std::io::Error::new(
@@ -600,7 +531,6 @@ pub async fn remove_stale_dist(state: &AppState, id: &str) {
         }
     }
 }
-
 #[cfg(test)]
 mod persistence_tests {
     use super::*;
@@ -623,8 +553,7 @@ mod persistence_tests {
         stage_local_artifact(&state, id, "next", &files).await?;
         functions::stage(&staged_server(&state, id, "next"), None).await?;
         let artifacts = switch_release_artifacts(&state, id, "next").await?;
-        let retired_server = artifacts.changed.iter().find(|tree| tree.live == server)
-            .and_then(|tree| tree.retired.as_ref()).unwrap();
+        let retired_server = artifacts.changed.iter().find(|tree| tree.live == server).and_then(|tree| tree.retired.as_ref()).unwrap();
         tokio::fs::rename(retired_server, root.join("displaced-server")).await?;
 
         let failure = artifacts.rollback().await.unwrap_err();
@@ -652,10 +581,7 @@ mod persistence_tests {
         assert_eq!(tokio::fs::read_to_string(server.join("previous.mjs")).await?, "previous");
 
         stage_local_artifact(&state, id, "next", &files("next")).await?;
-        assert_eq!(
-            switch_release_artifacts(&state, id, "next").await.err().unwrap().kind(),
-            std::io::ErrorKind::NotFound,
-        );
+        assert_eq!(switch_release_artifacts(&state, id, "next").await.err().unwrap().kind(), std::io::ErrorKind::NotFound);
         assert_eq!(tokio::fs::read_to_string(&shell).await?, "static");
         assert_eq!(tokio::fs::read_to_string(server.join("previous.mjs")).await?, "previous");
 
@@ -675,11 +601,12 @@ mod persistence_tests {
         let state = AppState::for_test(&root);
         let id = "app_confirm_failure";
         let actions = json!({"version":1,"actions":{"notes.list":{"kind":"query","access":"anonymous","statement":"SELECT body FROM notes LIMIT 10","bindings":[]}}}).to_string();
+        let published = "<p>published</p>";
         let mut input: DeployInput = serde_json::from_value(json!({
             "project":{"id":id,"name":"Published","slug":"confirmed","manifest":{"version":1,"routing":"pages"},
-                "files":{"index.html":"<p>published</p>","schema.sql":"CREATE TABLE IF NOT EXISTS notes(body TEXT);","actions.json":actions}},
+                "files":{"index.html":published,"schema.sql":"CREATE TABLE IF NOT EXISTS notes(body TEXT);","actions.json":actions}},
             "visibility":"public","initialModules":{"actions":{"on":true}},
-            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":"<p>published</p>"}}
+            "artifact":{"version":1,"entrypoint":"index.html","files":{"index.html":published}}
         }))?;
         let response = deploy_input(&state, input.clone()).await;
         crate::runtime::response_value(response).await?;
@@ -692,18 +619,25 @@ mod persistence_tests {
         input.project.files.insert("schema.sql".into(), "CREATE TABLE IF NOT EXISTS notes(body TEXT, changed INTEGER DEFAULT 0);".into());
         input.project.files.insert("index.html".into(), "<p>unconfirmed source</p>".into());
         input.artifact.files.insert("index.html".into(), "<p>unconfirmed build</p>".into());
-        FAILING_RELEASE_STEPS.lock().unwrap().push((id.into(), "confirm_app_cut"));
-        let response = deploy_input(&state, input).await;
-        FAILING_RELEASE_STEPS.lock().unwrap().retain(|(app, _)| app != id);
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(std::fs::read(layout::settings(&root, id))?, settings_before);
-        assert_eq!(std::fs::read(layout::record(&root, id))?, record_before);
-        assert_eq!(sources::read(&root, id).await?, source_before);
-        assert_eq!(std::fs::read_to_string(layout::dist(&root, id).join("index.html"))?, "<p>published</p>");
-        let db = Connection::open(&db_path)?;
-        assert_eq!(db.query_row("SELECT body FROM notes", [], |row| row.get::<_, String>(0))?, "kept");
-        assert_eq!(db.query_row("SELECT COUNT(*) FROM pragma_table_info('notes')", [], |row| row.get::<_, u64>(0))?, 1);
-        drop(db);
+        for (step, message) in [
+            ("prepare_publication", "The release sources could not be confirmed"),
+            ("confirm_app_cut", "The release could not confirm its app state"),
+        ] {
+            FAILING_RELEASE_STEPS.lock().unwrap().push((id.into(), step));
+            let response = deploy_input(&state, input.clone()).await;
+            FAILING_RELEASE_STEPS.lock().unwrap().retain(|(app, _)| app != id);
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+            assert!(std::str::from_utf8(&body)?.contains(message));
+            assert_eq!(std::fs::read(layout::settings(&root, id))?, settings_before);
+            assert_eq!(std::fs::read(layout::record(&root, id))?, record_before);
+            assert_eq!(sources::read(&root, id).await?, source_before);
+            assert_eq!(std::fs::read_to_string(layout::dist(&root, id).join("index.html"))?, "<p>published</p>");
+            let db = Connection::open(&db_path)?;
+            assert_eq!(db.query_row("SELECT body FROM notes", [], |row| row.get::<_, String>(0))?, "kept");
+            assert_eq!(db.query_row("SELECT COUNT(*) FROM pragma_table_info('notes')", [], |row| row.get::<_, u64>(0))?, 1);
+            drop(db);
+        }
         tokio::fs::remove_dir_all(root).await?;
         Ok(())
     }

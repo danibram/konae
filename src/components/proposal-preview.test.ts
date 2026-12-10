@@ -12,9 +12,7 @@ describe("proposal preview", () => {
     const proposed = project.files["index.html"].replace("<h1", '<p>Proposal</p><h1');
     const preview = proposalPreviewProject(project, {
       files: { ...textFiles(project), "index.html": proposed },
-      changedFiles: ["index.html"],
-      validation: { ok: true, errors: [], checked: ["schema", "actions"] },
-    });
+      changedFiles: ["index.html"], validation: { ok: true, errors: [], checked: ["schema", "actions"] } });
 
     expect(preview?.files["index.html"]).toBe(proposed);
     expect(preview?.files["public/logo.png"]).toBe("iVBORw0KGgo=");
@@ -25,18 +23,14 @@ describe("proposal preview", () => {
     const project = cloneStarter();
     expect(proposalPreviewProject(project, {
       files: { ...textFiles(project), "index.html": `${project.files["index.html"]} ` },
-      changedFiles: ["index.html"],
-      validation: null,
-    })).toBeNull();
+      changedFiles: ["index.html"], validation: null })).toBeNull();
   });
 
   test("refuses a proposal after another file changes", () => {
     const project = cloneStarter();
     const proposal = {
       files: { ...textFiles(project), "index.html": `${project.files["index.html"]} ` },
-      changedFiles: ["index.html"] as const,
-      validation: { ok: true, errors: [], checked: ["schema", "actions"] as ("schema" | "actions")[] },
-    };
+      changedFiles: ["index.html"] as const, validation: { ok: true, errors: [], checked: ["schema", "actions"] as ("schema" | "actions")[] } };
     const changed = { ...project, files: { ...project.files, "actions.json": `${project.files["actions.json"]} ` } };
     expect(proposalPreviewProject(changed, proposal)).toBeNull();
   });

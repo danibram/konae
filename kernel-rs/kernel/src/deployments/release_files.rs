@@ -1,9 +1,10 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use anyhow::Result;
+use konae_backup::sqlite_files::wal_sidecars;
 use rusqlite::Connection;
 
 use crate::{copies, schema_change};
@@ -27,28 +28,14 @@ pub(super) fn stage_database(
 ) -> Result<schema_change::Change> {
     remove_database_files(staged);
     copies::vacuum_into(live, staged)?;
-    let change = schema_change::apply_target(
-        staged,
-        target,
-        schema_change::Mode::Apply(confirmation),
-    )?;
+    let change = schema_change::apply_target(staged, target, schema_change::Mode::Apply(confirmation))?;
 
     Connection::open(staged)?.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
     Ok(change)
 }
 
-fn database_sidecar(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
 pub(super) fn remove_database_files(path: &Path) {
-    for file in [
-        path.to_path_buf(),
-        database_sidecar(path, "-wal"),
-        database_sidecar(path, "-shm"),
-    ] {
+    for file in std::iter::once(path.to_owned()).chain(wal_sidecars(path)) {
         let _ = std::fs::remove_file(file);
     }
 }
@@ -64,10 +51,9 @@ pub(crate) fn swap_database_with(
     between_renames: impl FnOnce(),
 ) -> std::io::Result<()> {
     std::fs::rename(live, replaced)?;
-    for suffix in ["-wal", "-shm"] {
-        let from = database_sidecar(live, suffix);
+    for (from, to) in wal_sidecars(live).zip(wal_sidecars(replaced)) {
         if from.exists() {
-            if let Err(error_value) = std::fs::rename(&from, database_sidecar(replaced, suffix)) {
+            if let Err(error_value) = std::fs::rename(&from, to) {
                 let _ = restore_database(live, replaced);
                 return Err(error_value);
             }
@@ -82,12 +68,11 @@ pub(crate) fn swap_database_with(
 }
 
 pub(super) fn restore_database(live: &Path, replaced: &Path) -> std::io::Result<()> {
-    for suffix in ["-wal", "-shm"] {
-        let from = database_sidecar(replaced, suffix);
+    for (from, to) in wal_sidecars(replaced).zip(wal_sidecars(live)) {
         if from.exists() {
-            std::fs::rename(&from, database_sidecar(live, suffix))?;
+            std::fs::rename(&from, to)?;
         } else {
-            let _ = std::fs::remove_file(database_sidecar(live, suffix));
+            let _ = std::fs::remove_file(to);
         }
     }
     std::fs::rename(replaced, live)

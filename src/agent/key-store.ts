@@ -14,15 +14,10 @@ export function createAgentKeyStore(storage?: KeyStorage, ownerId?: string): Age
     getKey(provider) {
       const stored = read(storage, keyName(provider));
       return stored && stored.length > 0 ? stored : null;
-    },
-    setKey(provider, key) {
-      const trimmed = key.trim();
+    }, setKey(provider, key) { const trimmed = key.trim();
       write(storage, keyName(provider), trimmed.length > 0 ? trimmed : null);
-    },
-    clearKey(provider) {
-      write(storage, keyName(provider), null);
-    },
-  };
+    }, clearKey(provider) { write(storage, keyName(provider), null);
+    } };
 }
 
 export function emptyAgentKeyStore(): AgentKeyStore {

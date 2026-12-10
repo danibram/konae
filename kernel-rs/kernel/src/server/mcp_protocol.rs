@@ -3,7 +3,7 @@ use axum::{
     Json,
     body::Bytes,
     extract::Request,
-    http::{HeaderValue, StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -41,10 +41,7 @@ pub async fn read_body_up_to(
 }
 
 pub fn parse_call(bytes: &[u8]) -> Result<Value, Response> {
-    let call: Value = match serde_json::from_slice(bytes) {
-        Ok(value) => value,
-        Err(_) => return Err(rpc_error(Value::Null, -32700, "Invalid JSON.")),
-    };
+    let call: Value = match serde_json::from_slice(bytes) { Ok(v) => v, Err(_) => return Err(rpc_error(Value::Null, -32700, "Invalid JSON.")) };
     if !call.is_object()
         || call["jsonrpc"] != "2.0"
         || !call["method"].is_string()
@@ -65,6 +62,44 @@ pub fn without_id(method: &str) -> Response {
     }
 }
 
+pub enum McpDispatch<'a> {
+    Tool { id: Value, name: &'a str },
+    Reply(Response),
+}
+
+pub fn dispatch<'a, Tools: serde::Serialize>(
+    call: &'a Value,
+    version: &str,
+    instructions: &str,
+    tools: impl FnOnce() -> Tools,
+) -> McpDispatch<'a> {
+    let method = call["method"].as_str().unwrap();
+    let Some(id) = call.get("id").cloned() else {
+        return McpDispatch::Reply(without_id(method));
+    };
+    let result = match method {
+        "initialize" => initialize(version, instructions),
+        "ping" => json!({}),
+        "tools/list" => json!({"tools": tools()}),
+        "tools/call" => return match call["params"]["name"].as_str() {
+            Some(name) => McpDispatch::Tool { id, name },
+            None => McpDispatch::Reply(rpc_error(id, -32602, "Tool name is required.")),
+        },
+        _ => return McpDispatch::Reply(rpc_error(id, -32601, "Method not found.")),
+    };
+    McpDispatch::Reply(answer(id, Ok(result)))
+}
+
+pub fn initialize(server_version: &str, instructions: &str) -> Value {
+    json!({"protocolVersion":VERSION,"capabilities":{"tools":{}},"serverInfo":{"name":"konae","version":server_version},"instructions":instructions})
+}
+
+pub fn tool_arguments(call: &Value, definition: &Value) -> Result<Value> {
+    let arguments = call["params"].get("arguments").cloned().unwrap_or(json!({}));
+    validate_arguments(&arguments, &definition["inputSchema"])?;
+    Ok(arguments)
+}
+
 pub fn tool_result(result: Result<Value>) -> Value {
     match result {
         Ok(value) => {
@@ -75,14 +110,11 @@ pub fn tool_result(result: Result<Value>) -> Value {
 }
 
 pub fn answer(id: Value, result: Result<Value>) -> Response {
-    let mut response = match result {
+    let response = match result {
         Ok(result) => Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response(),
         Err(e) => rpc_error(id, -32603, &e.to_string()),
     };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    crate::security::no_store(response)
 }
 
 pub fn tool(
@@ -103,16 +135,10 @@ pub fn rpc_error(id: Value, code: i64, message: &str) -> Response {
 pub fn validate_arguments(value: &Value, schema: &Value) -> Result<()> {
     match schema["type"].as_str() {
         Some("object") => {
-            let object = value
-                .as_object()
-                .ok_or_else(|| anyhow::anyhow!("Arguments must be an object."))?;
+            let object = value.as_object().ok_or_else(|| anyhow::anyhow!("Arguments must be an object."))?;
             if let Some(required) = schema["required"].as_array() {
                 for key in required {
-                    anyhow::ensure!(
-                        object.contains_key(key.as_str().unwrap()),
-                        "Missing argument {}.",
-                        key
-                    );
+                    anyhow::ensure!(object.contains_key(key.as_str().unwrap()), "Missing argument {}.", key);
                 }
             }
             if let Some(properties) = schema["properties"].as_object() {
@@ -120,42 +146,30 @@ pub fn validate_arguments(value: &Value, schema: &Value) -> Result<()> {
                     if let Some(property) = properties.get(key) {
                         validate_arguments(value, property)?;
                     } else {
-                        anyhow::ensure!(
-                            schema["additionalProperties"] != false,
-                            "Unknown argument {key}."
-                        );
+                        anyhow::ensure!(schema["additionalProperties"] != false, "Unknown argument {key}.");
                     }
                 }
             }
         }
         Some("string") => {
-            let s = value
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("Expected a string."))?;
+            let s = value.as_str().ok_or_else(|| anyhow::anyhow!("Expected a string."))?;
             anyhow::ensure!(
                 s.len() >= schema["minLength"].as_u64().unwrap_or(0) as usize
                     && s.len() <= schema["maxLength"].as_u64().unwrap_or(120_000) as usize,
-                "String length is outside the allowed range."
-            );
+                "String length is outside the allowed range.");
         }
         Some("integer") => {
-            let n = value
-                .as_u64()
-                .ok_or_else(|| anyhow::anyhow!("Expected a nonnegative integer."))?;
+            let n = value.as_u64().ok_or_else(|| anyhow::anyhow!("Expected a nonnegative integer."))?;
             anyhow::ensure!(
                 n >= schema["minimum"].as_u64().unwrap_or(0)
                     && n <= schema["maximum"].as_u64().unwrap_or(u64::MAX),
-                "Integer is outside the allowed range."
-            );
+                "Integer is outside the allowed range.");
         }
         Some("array") => {
-            let a = value
-                .as_array()
-                .ok_or_else(|| anyhow::anyhow!("Expected an array."))?;
+            let a = value.as_array().ok_or_else(|| anyhow::anyhow!("Expected an array."))?;
             anyhow::ensure!(
                 a.len() >= schema["minItems"].as_u64().unwrap_or(0) as usize && a.len() <= 100,
-                "Invalid array length."
-            );
+                "Invalid array length.");
             for v in a {
                 validate_arguments(v, &schema["items"])?;
             }
@@ -163,10 +177,7 @@ pub fn validate_arguments(value: &Value, schema: &Value) -> Result<()> {
         _ => {}
     }
     if let Some(allowed) = schema["enum"].as_array() {
-        anyhow::ensure!(
-            allowed.contains(value),
-            "Value is outside the allowed choices."
-        );
+        anyhow::ensure!(allowed.contains(value), "Value is outside the allowed choices.");
     }
     Ok(())
 }

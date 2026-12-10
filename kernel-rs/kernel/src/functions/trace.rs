@@ -1,7 +1,7 @@
 use axum::http::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -22,13 +22,7 @@ pub(crate) struct TraceContext {
 impl TraceContext {
     pub(crate) fn from_headers(headers: &HeaderMap, sampled: bool) -> Self {
         let parsed = if headers.get_all(TRACEPARENT).iter().count() == 1 {
-            headers
-                .get(TRACEPARENT)
-                .and_then(|value| value.to_str().ok())
-                .and_then(parse)
-        } else {
-            None
-        };
+            headers.get(TRACEPARENT).and_then(|value| value.to_str().ok()).and_then(parse) } else { None };
         let mut context = parsed.unwrap_or_else(Self::new);
         context.sampled = sampled;
         context
@@ -104,10 +98,7 @@ pub(crate) fn normalize_traceparent(value: &str, sampled: bool) -> Option<String
 
 fn decode<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
     if bytes.len() != N * 2
-        || !bytes.iter().all(u8::is_ascii_hexdigit)
-        || bytes.iter().any(u8::is_ascii_uppercase)
-    {
-        return None;
+        || !bytes.iter().all(u8::is_ascii_hexdigit) || bytes.iter().any(u8::is_ascii_uppercase) { return None;
     }
     let mut result = [0; N];
     for (index, pair) in bytes.chunks_exact(2).enumerate() {
@@ -143,20 +134,37 @@ fn hex_into(output: &mut [u8], bytes: &[u8]) {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct TraceRecord<'a> {
+#[derive(Clone, Copy, Default)]
+pub(super) struct SpanRecord<Name> {
     pub parent: Option<u8>,
     pub name: &'static str,
     pub start_us: u64,
     pub duration_us: u64,
-    pub action_name: Option<&'a str>,
+    pub action_name: Name,
     pub origin: Option<&'static str>,
     pub sequence: Option<u16>,
     pub rows_read: Option<u32>,
     pub rows_written: Option<u32>,
     pub reply_bytes: Option<u32>,
     pub sqlite_us: Option<u64>,
-    pub error_code: Option<&'a str>,
+    pub error_code: Name,
+}
+
+pub(super) type TraceRecord<'a> = SpanRecord<Option<&'a str>>;
+type StoredRecord = SpanRecord<u8>;
+
+impl<'a> TraceRecord<'a> {
+    pub fn action(name: &'a str, sequence: u16, start_us: u64) -> Self {
+        Self {
+            parent: Some(0),
+            name: "konae.action",
+            start_us,
+            action_name: Some(name),
+            origin: Some("function"),
+            sequence: Some(sequence),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -185,22 +193,6 @@ impl InternedName {
     fn as_str(&self) -> &str {
         std::str::from_utf8(&self.bytes[..self.len as usize]).expect("interned UTF-8 name")
     }
-}
-
-#[derive(Clone, Copy)]
-struct StoredRecord {
-    parent: Option<u8>,
-    name: &'static str,
-    start_us: u64,
-    duration_us: u64,
-    action_name: u8,
-    origin: Option<&'static str>,
-    sequence: Option<u16>,
-    rows_read: Option<u32>,
-    rows_written: Option<u32>,
-    reply_bytes: Option<u32>,
-    sqlite_us: Option<u64>,
-    error_code: u8,
 }
 
 impl StoredRecord {
@@ -278,10 +270,8 @@ impl Recorder {
             self.truncated = true;
             return None;
         }
-        let action_name = self.intern(record.action_name);
-        let error_code = self.intern(record.error_code);
         let index = self.record_count as u8;
-        self.records[self.record_count] = StoredRecord::new(record, action_name, error_code);
+        self.records[self.record_count] = self.store(record);
         self.record_count += 1;
         Some(index)
     }
@@ -290,9 +280,15 @@ impl Recorder {
         if index as usize >= self.record_count {
             return;
         }
-        let action_name = self.intern(record.action_name);
-        let error_code = self.intern(record.error_code);
-        self.records[index as usize] = StoredRecord::new(record, action_name, error_code);
+        self.records[index as usize] = self.store(record);
+    }
+
+    fn store(&mut self, record: TraceRecord<'_>) -> StoredRecord {
+        StoredRecord::new(record, self.intern(record.action_name), self.intern(record.error_code))
+    }
+
+    fn rows(&self) -> &[StoredRecord] {
+        &self.records[..self.record_count]
     }
 
     fn name(&self, id: u8) -> Option<&str> {
@@ -329,6 +325,16 @@ struct Inner {
     hook: Mutex<Option<Box<dyn FnOnce(CompletedTrace) + Send>>>,
 }
 
+impl Inner {
+    fn records(&self) -> MutexGuard<'_, Recorder> {
+        self.records.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn completion(&self) -> MutexGuard<'_, CompletionState> {
+        self.completion.lock().unwrap_or_else(|error| error.into_inner())
+    }
+}
+
 #[derive(Default)]
 struct CompletionState {
     pending_native: usize,
@@ -356,19 +362,8 @@ impl TraceBuffer {
             records: Mutex::new({
                 let mut recorder = Recorder::new();
                 recorder.push(TraceRecord {
-                    parent: None,
                     name: "konae.http.server",
-                    start_us: 0,
-                    duration_us: 0,
-                    action_name: None,
-                    origin: None,
-                    sequence: None,
-                    rows_read: None,
-                    rows_written: None,
-                    reply_bytes: None,
-                    sqlite_us: None,
-                    error_code: None,
-                });
+..TraceRecord::default() });
                 recorder
             }),
             completion: Mutex::new(CompletionState::default()),
@@ -395,107 +390,58 @@ impl TraceBuffer {
             name,
             start_us,
             duration_us: self.elapsed_us().saturating_sub(start_us),
-            action_name: None,
-            origin: None,
-            sequence: None,
-            rows_read: None,
-            rows_written: None,
-            reply_bytes: None,
-            sqlite_us: None,
-            error_code: None,
-        });
+..TraceRecord::default() });
     }
     pub fn set_root_error(&self, code: Option<&str>) {
-        let mut records = self
-            .0
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut records = self.0.records();
         if records.record_count > 0 {
             records.records[0].error_code = records.intern(code);
         }
     }
 
     pub(super) fn push(&self, record: TraceRecord<'_>) -> Option<u8> {
-        self.0
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(record)
+        self.0.records().push(record)
     }
 
     pub(super) fn update(&self, index: u8, record: TraceRecord<'_>) {
-        self.0
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .update(index, record);
+        self.0.records().update(index, record);
     }
 
     pub fn retain_native(&self) {
-        self.0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .pending_native += 1;
+        self.0.completion().pending_native += 1;
     }
     pub fn native_finished(&self) {
-        let mut state = self
-            .0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut state = self.0.completion();
         state.pending_native = state.pending_native.saturating_sub(1);
         drop(state);
         self.try_complete();
     }
     #[cfg(test)]
     pub fn set_completion_hook(&self, hook: Box<dyn FnOnce(CompletedTrace) + Send>) {
-        *self
-            .0
-            .hook
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(hook);
+        *self.0.hook.lock().unwrap_or_else(|error| error.into_inner()) = Some(hook);
         self.try_complete();
     }
     pub fn finish(&self, status: u16, outcome: &'static str) {
         {
-            let mut records = self
-                .0
-                .records
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
+            let mut records = self.0.records();
             if records.record_count > 0 {
                 records.records[0].duration_us = self.elapsed_us();
             }
         }
-        self.0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .http = Some((status, outcome));
+        self.0.completion().http = Some((status, outcome));
         self.try_complete();
     }
     fn try_complete(&self) {
-        let mut state = self
-            .0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut state = self.0.completion();
         if state.completed || state.pending_native != 0 {
             return;
         }
-        if state.http.is_none() {
+        let Some((status, outcome)) = state.http else {
             return;
-        }
+        };
         let exporter = self.0.exporter.clone();
         #[cfg(test)]
-        let test_hook = self
-            .0
-            .hook
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
+        let test_hook = self.0.hook.lock().unwrap_or_else(|error| error.into_inner()).take();
         #[cfg(not(test))]
         let test_hook: Option<Box<dyn FnOnce(CompletedTrace) + Send>> = None;
         if exporter.is_none() && test_hook.is_none() {
@@ -505,7 +451,6 @@ impl TraceBuffer {
             }
             return;
         }
-        let (status, outcome) = state.http.expect("completed HTTP status");
         state.completed = true;
         drop(state);
         let completed = CompletedTrace {
@@ -525,11 +470,7 @@ impl TraceBuffer {
 
 impl TraceBuffer {
     pub(crate) fn completed(&self) -> Option<CompletedTrace> {
-        let state = self
-            .0
-            .completion
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let state = self.0.completion();
         if !state.completed {
             return None;
         }
@@ -542,6 +483,7 @@ impl TraceBuffer {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct CompletedTrace {
     inner: Arc<Inner>,
     pub(super) status: u16,
@@ -550,11 +492,7 @@ pub(crate) struct CompletedTrace {
 
 impl CompletedTrace {
     pub(crate) fn span_count(&self) -> usize {
-        self.inner
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .record_count
+        self.inner.records().record_count
     }
 
     pub(crate) fn queued_bytes(&self) -> usize {
@@ -563,35 +501,21 @@ impl CompletedTrace {
 
     pub(crate) fn otlp_spans(&self) -> Vec<Value> {
         use sha2::{Digest, Sha256};
-        let records = self
-            .inner
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let records = self.inner.records();
         let trace_id = hex(&self.inner.context.trace_id);
         let start = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .saturating_sub(self.inner.started.elapsed());
+.duration_since(UNIX_EPOCH).unwrap_or_default().saturating_sub(self.inner.started.elapsed());
         let base_ns = start.as_nanos();
-        let span_ids = (0..records.record_count)
-            .map(|index| {
-                let mut hash = Sha256::new();
+        let span_ids = (0..records.record_count).map(|index| { let mut hash = Sha256::new();
                 hash.update(self.inner.context.trace_id);
                 hash.update((index as u64).to_be_bytes());
                 let digest = hash.finalize();
                 let id: [u8; 8] = if index == 0 {
-                    self.inner.response_span
-                } else {
-                    digest[..8].try_into().unwrap()
-                };
-                hex(&id)
-            })
-            .collect::<Vec<_>>();
-        records.records[..records.record_count].iter().enumerate().map(|(index, row)| {
+                    self.inner.response_span } else { digest[..8].try_into().unwrap() };
+                hex(&id) }).collect::<Vec<_>>();
+        records.rows().iter().enumerate().map(|(index, row)| {
             let parent = row.parent.map(|parent| span_ids[parent as usize].clone()).or_else(|| {
-                self.inner.context.response_seed.is_none().then(|| hex(&self.inner.context.parent_id))
-            });
+                self.inner.context.response_seed.is_none().then(|| hex(&self.inner.context.parent_id)) });
             let mut attributes = vec![
                 json!({"key":"konae.runner.kind","value":{"stringValue":self.inner.runner_kind}}),
                 json!({"key":"http.response.status_code","value":{"intValue":self.status.to_string()}}),
@@ -611,39 +535,21 @@ impl CompletedTrace {
         }).collect()
     }
 
-    fn clone(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
-            status: self.status,
-            outcome: self.outcome,
-        }
-    }
-
     pub(crate) fn local_json(&self, at: u64) -> Value {
-        let records = self
-            .inner
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let spans = records.records[..records.record_count]
-            .iter()
+        let records = self.inner.records();
+        let spans = records.rows().iter()
             .map(|row| json!({
                 "parent": row.parent, "name": row.name, "startUs": row.start_us, "durationUs": row.duration_us,
                 "action": records.name(row.action_name), "origin": row.origin, "sequence": row.sequence,
                 "rowsRead": row.rows_read, "rowsWritten": row.rows_written, "replyBytes": row.reply_bytes,
                 "sqliteUs": row.sqlite_us, "errorCode": records.name(row.error_code),
-            }))
-            .collect::<Vec<_>>();
+            })).collect::<Vec<_>>();
         json!({"at":at,"traceId":hex(&self.inner.context.trace_id),"spanId":hex(&self.inner.response_span),"runnerKind":self.inner.runner_kind,"status":self.status,"outcome":self.outcome,"truncated":records.truncated,"spans":spans})
     }
 
     pub(crate) fn action_timings(&self, version: &str) -> Vec<crate::usage::FunctionActionTiming> {
-        let storage = self
-            .inner
-            .records
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let records = &storage.records[..storage.record_count];
+        let storage = self.inner.records();
+        let records = storage.rows();
         let mut timings = Vec::new();
         for record in records
             .iter()
@@ -656,8 +562,7 @@ impl CompletedTrace {
                 continue;
             }
             let sqlite = records
-                .iter()
-                .find(|child| child.name == "konae.sqlite" && child.sequence == record.sequence);
+.iter().find(|child| child.name == "konae.sqlite" && child.sequence == record.sequence);
             timings.push(crate::usage::FunctionActionTiming {
                 action: action.to_owned(),
                 version: version.to_owned(),
@@ -686,9 +591,7 @@ impl CompletedTrace {
 }
 
 pub(super) fn attach_response(response: &mut axum::response::Response, trace: &TraceBuffer) {
-    response
-        .headers_mut()
-        .insert(TRACEPARENT, trace.response_header());
+    response.headers_mut().insert(TRACEPARENT, trace.response_header());
 }
 
 pub(crate) fn attach_request_response(
@@ -696,11 +599,8 @@ pub(crate) fn attach_request_response(
     response: &mut axum::response::Response,
 ) {
     let context = TraceContext::from_headers(headers, false);
-    response
-        .headers_mut()
-        .insert(TRACEPARENT, context.header(context.child()));
+    response.headers_mut().insert(TRACEPARENT, context.header(context.child()));
 }
-
 #[cfg(test)]
 mod function_trace_tests {
     use super::*;
@@ -709,10 +609,7 @@ mod function_trace_tests {
     #[test]
     fn traceparent_accepts_one_valid_version_zero_header() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            TRACEPARENT,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
+        headers.insert(TRACEPARENT, HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
         let context = TraceContext::from_headers(&headers, true);
         assert_eq!(hex(&context.trace_id), "4bf92f3577b34da6a3ce929d0e0e4736");
         assert_eq!(hex(&context.parent_id), "00f067aa0ba902b7");
@@ -722,10 +619,7 @@ mod function_trace_tests {
     #[test]
     fn incoming_sampling_is_cleared_without_local_capture() {
         let mut headers = HeaderMap::new();
-        headers.insert(
-            TRACEPARENT,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
+        headers.insert(TRACEPARENT, HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
         assert!(!TraceContext::from_headers(&headers, false).sampled);
     }
 
@@ -740,22 +634,12 @@ mod function_trace_tests {
             headers.insert(TRACEPARENT, HeaderValue::from_str(value).unwrap());
             assert_ne!(
                 TraceContext::from_headers(&headers, false).trace_id,
-                decode::<16>(b"4bf92f3577b34da6a3ce929d0e0e4736").unwrap()
-            );
+                decode::<16>(b"4bf92f3577b34da6a3ce929d0e0e4736").unwrap());
         }
         let mut headers = HeaderMap::new();
-        headers.append(
-            TRACEPARENT,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
-        headers.append(
-            TRACEPARENT,
-            HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"),
-        );
-        assert_ne!(
-            TraceContext::from_headers(&headers, false).trace_id,
-            decode::<16>(b"4bf92f3577b34da6a3ce929d0e0e4736").unwrap()
-        );
+        headers.append(TRACEPARENT, HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
+        headers.append(TRACEPARENT, HeaderValue::from_static("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"));
+        assert_ne!(TraceContext::from_headers(&headers, false).trace_id, decode::<16>(b"4bf92f3577b34da6a3ce929d0e0e4736").unwrap());
     }
 
     #[test]
@@ -831,13 +715,7 @@ mod function_trace_tests {
         trace.native_finished();
         let completed = receiver.recv().unwrap();
         assert_eq!(completed.status, 409);
-        assert!(
-            completed.local_json(0)["spans"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|record| record["name"] == "konae.transaction")
-        );
+        assert!(completed.local_json(0)["spans"].as_array().unwrap().iter().any(|record| record["name"] == "konae.transaction"));
     }
 
     #[test]
@@ -935,11 +813,7 @@ mod function_trace_tests {
         assert_eq!(spans[0]["parentSpanId"], hex(&context.parent_id));
         assert_eq!(spans[1]["parentSpanId"], spans[0]["spanId"]);
         assert_eq!(spans[2]["parentSpanId"], spans[1]["spanId"]);
-        assert!(
-            spans
-                .iter()
-                .all(|span| span["traceId"] == hex(&context.trace_id))
-        );
+        assert!(spans.iter().all(|span| span["traceId"] == hex(&context.trace_id)));
         let json = serde_json::to_string(&spans).unwrap();
         for field in [
             "probe.read",
@@ -970,9 +844,6 @@ mod function_trace_tests {
         assert!(first.starts_with("00-4bf92f3577b34da6a3ce929d0e0e4736-"));
         assert_ne!(&first[36..52], &retry[36..52]);
         assert!(first.ends_with("-01"));
-        assert_eq!(
-            unsampled,
-            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
-        );
+        assert_eq!(unsampled, "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00");
     }
 }

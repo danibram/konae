@@ -12,13 +12,10 @@ let alone: ReturnType<typeof Bun.spawn> | undefined;
 
 const actions = { version: 1, actions: {
   "notes.add": { kind: "mutation", access: "anonymous", statement: "INSERT INTO notes(body) VALUES(?1)", bindings: [{ source: "input", key: "body", type: "string", maxLength: 200 }] },
-  "notes.list": { kind: "query", access: "anonymous", statement: "SELECT body FROM notes ORDER BY id LIMIT 50", bindings: [] },
-} };
+  "notes.list": { kind: "query", access: "anonymous", statement: "SELECT body FROM notes ORDER BY id LIMIT 50", bindings: [] } } };
 const payload = (id: string) => ({
   project: { id, name: "Alone", slug: "alone", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);", "actions.json": JSON.stringify(actions) } },
-  visibility: "public",
-  artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Alone</main>" } },
-});
+  visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Alone</main>" } } });
 
 beforeAll(async () => {
   await buildKernel();
@@ -57,8 +54,7 @@ test("the kernel binary alone serves an app folder's Server Actions on the runti
     const response = await appFetch(konae!, receipt.hostname, "/_konae/mcp", {
       method: "POST",
       headers: { accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "actions_invoke", arguments: { name, input } } }),
-    });
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "actions_invoke", arguments: { name, input } } }) });
     expect(response.status).toBe(200);
     const answer = await response.json() as { result: { isError: boolean; structuredContent: { result: unknown } } };
     expect(answer.result.isError).toBe(false);

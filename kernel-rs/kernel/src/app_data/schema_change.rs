@@ -1,12 +1,10 @@
-
 use super::{denied_function, limit_database_size, MAX_APP_DATABASE_BYTES};
-use super::database::MAX_SQLITE_VALUE_BYTES;
-use crate::{actions::ActionProgram, notify, refusal::refuse};
+use super::database::{MAX_SQLITE_VALUE_BYTES, quote_identifier as quote};
+use crate::{actions::{ActionProgram, SqlTokKind, WordRules, scan_tokens}, notify, refusal::refuse};
 use anyhow::Result;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -52,8 +50,23 @@ impl Change {
                     &item.statements, item.max_rows, item.affected_rows, item.baseline_skipped
                 )).collect::<Vec<_>>());
             }
-            hex::encode(Sha256::digest(scope.to_string().as_bytes()))
+            crate::digest(scope.to_string().as_bytes())
         })
+    }
+
+    fn check_confirmation(&self, mode: &Mode<'_>) -> Result<()> {
+        let Mode::Apply(provided) = mode else { return Ok(()); };
+        let Some(expected) = self.confirmation() else { return Ok(()); };
+        if *provided == Some(expected.as_str()) { return Ok(()); }
+        let lead = match (self.transformations.is_some(), provided.is_some()) {
+            (false, false) => "This schema change loses data.",
+            (false, true) => "The schema change differs from the plan that was confirmed.",
+            (true, false) => "The schema transformation writes existing data.",
+            (true, true) => "The schema transformation differs from the plan that was confirmed.",
+        };
+        let details = self.losses.iter().map(|loss| loss.sentence.as_str()).collect::<Vec<_>>().join(" ");
+        let details = if self.transformations.is_some() { String::new() } else { format!(" {details}") };
+        anyhow::bail!(refuse(NEEDS_CONFIRMATION, format!("{lead}{details} Confirm the plan release_plan returns to apply it.")));
     }
 
     pub(crate) fn changes_database(&self) -> bool {
@@ -121,8 +134,7 @@ fn apply_plain(path: &Path, schema: &str, program: &ActionProgram, search: &supe
     connection.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
     connection.execute_batch("PRAGMA foreign_keys=OFF")?;
     let transaction = connection.transaction()?;
-    let search_indexes_rebuilt = super::search::has_indexes(&transaction)? || search.active();
-    super::search::remove(&transaction)?;
+    let search_indexes_rebuilt = detach_search_indexes(&transaction, search)?;
     transaction.authorizer(Some(|context: AuthContext<'_>| match context.action {
         AuthAction::Function { function_name } if denied_function(function_name) => Authorization::Deny,
         AuthAction::CreateTrigger { .. } | AuthAction::CreateTempTrigger { .. } => Authorization::Deny,
@@ -136,18 +148,8 @@ fn apply_plain(path: &Path, schema: &str, program: &ActionProgram, search: &supe
     if foreign_key_violations(&transaction)?.iter().any(|(key, count)| *count > violations_before.get(key).copied().unwrap_or(0)) {
         anyhow::bail!("schema.sql changes a table so that rows no longer match a foreign key. Keep the referenced columns, or change the rows first.");
     }
-    transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
-    search.install(&transaction)?;
-    check_published_actions(&transaction, program)?;
-    if let Mode::Apply(confirmation) = mode {
-        if let Some(expected) = change.confirmation() {
-            if confirmation != Some(expected.as_str()) {
-                let sentences = change.losses.iter().map(|loss| loss.sentence.as_str()).collect::<Vec<_>>().join(" ");
-                let lead = if confirmation.is_some() { "The schema change differs from the plan that was confirmed." } else { "This schema change loses data." };
-                anyhow::bail!(refuse(NEEDS_CONFIRMATION, format!("{lead} {sentences} Confirm the plan release_plan returns to apply it.")));
-            }
-        }
-    }
+    install_search_and_check_actions(&transaction, search, program)?;
+    change.check_confirmation(&mode)?;
     transaction.commit()?;
     connection.execute_batch("PRAGMA foreign_keys=ON")?;
     Ok(change)
@@ -166,6 +168,14 @@ pub fn apply_with_transforms(
         transforms: document,
         search: &super::search::Search::default(),
     }, mode)
+}
+
+pub(crate) fn plan_copy(path: &Path, target: TargetSchema<'_>, prepare: impl FnOnce(&Path) -> Result<()>) -> Result<Change> {
+    let result = prepare(path).and_then(|()| apply_target(path, target, Mode::Plan));
+    for file in konae_backup::sqlite_files::paths(path) {
+        let _ = std::fs::remove_file(file);
+    }
+    result
 }
 
 pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>) -> Result<Change> {
@@ -199,8 +209,7 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let transaction = connection.transaction()?;
     transaction.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
-    let search_indexes_rebuilt = super::search::has_indexes(&transaction)? || search.active();
-    super::search::remove(&transaction)?;
+    let search_indexes_rebuilt = detach_search_indexes(&transaction, search)?;
     let (applied, transformation_confirmation) = if super::schema_transform::user_schema_is_empty(&transaction)?
         && super::schema_transform::load_history(&transaction).map_err(anyhow::Error::new)?.entries.is_empty()
     {
@@ -209,8 +218,7 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
     } else {
         let plan = super::schema_transform::plan(&transaction, &definition).map_err(anyhow::Error::new)?;
         (super::schema_transform::apply_in_transaction(&transaction, &plan, schema)
-            .map_err(anyhow::Error::new)?, plan.requires_confirmation)
-    };
+.map_err(anyhow::Error::new)?, plan.requires_confirmation) };
     transaction.progress_handler(10_000, Some(move || std::time::Instant::now() > deadline))?;
     let change = Change {
         transformations: Some(applied.transitions.iter().filter_map(|applied_transition| {
@@ -224,34 +232,26 @@ pub(crate) fn apply_target(path: &Path, target: TargetSchema<'_>, mode: Mode<'_>
                 max_rows: transition.max_rows,
                 affected_rows: applied_transition.affected_rows,
                 baseline_skipped: applied_transition.baseline_skipped,
-            })
-        }).collect()),
-        transformation_confirmation,
-        search_indexes_rebuilt,
-        ..Change::default()
-    };
+            }) }).collect()), transformation_confirmation, search_indexes_rebuilt,..Change::default() };
     let final_fingerprint = super::schema_transform::fingerprint(&transaction).map_err(anyhow::Error::new)?;
     anyhow::ensure!(final_fingerprint == super::schema_transform::fingerprint_schema(schema).map_err(anyhow::Error::new)?, "schema transformation chain did not produce schema.sql");
-    transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
-    search.install(&transaction)?;
-    check_published_actions(&transaction, program)?;
+    install_search_and_check_actions(&transaction, search, program)?;
     let violations: i64 = transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0))?;
     anyhow::ensure!(violations == 0, "schema transformations leave rows that do not match a foreign key.");
-    let integrity: String = transaction.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let integrity = konae_backup::sqlite_files::integrity_check(&transaction)?;
     anyhow::ensure!(integrity == "ok", "schema transformations fail SQLite integrity_check: {integrity}");
+    change.check_confirmation(&mode)?;
     match mode {
-        Mode::Apply(confirmation) => {
-            if let Some(expected) = change.confirmation() {
-                if confirmation != Some(expected.as_str()) {
-                    let lead = if confirmation.is_some() { "The schema transformation differs from the plan that was confirmed." } else { "The schema transformation writes existing data." };
-                    anyhow::bail!(refuse(NEEDS_CONFIRMATION, format!("{lead} Confirm the plan release_plan returns to apply it.")));
-                }
-            }
-            transaction.commit()?;
-        }
+        Mode::Apply(_) => transaction.commit()?,
         Mode::Plan => transaction.rollback()?,
     }
     Ok(change)
+}
+
+fn detach_search_indexes(transaction: &rusqlite::Transaction<'_>, search: &super::search::Search) -> Result<bool> {
+    let rebuild = super::search::has_indexes(transaction)? || search.active();
+    super::search::remove(transaction)?;
+    Ok(rebuild)
 }
 
 fn configure_schema_change(connection: &Connection) -> Result<()> {
@@ -260,8 +260,11 @@ fn configure_schema_change(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn check_published_actions(transaction: &rusqlite::Transaction<'_>, program: &ActionProgram) -> Result<()> {
+fn install_search_and_check_actions(
+    transaction: &rusqlite::Transaction<'_>, search: &super::search::Search, program: &ActionProgram,
+) -> Result<()> {
     transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)?;
+    search.install(transaction)?;
     for (name, action) in program.actions.iter().filter(|(_, action)| action.kind != "signal") {
         crate::actions::search::check_schema(transaction, action, name)?;
         let statement = transaction.prepare(&action.statement).map_err(|error| anyhow::anyhow!("action {name} does not match the deployed schema: {error}"))?;
@@ -377,9 +380,7 @@ fn rebuild(transaction: &Connection, scratch: &Scratch, current: &Table, wanted:
         .iter()
         .filter(|column| column.stored)
         .filter(|column| current.stored_column(&column.name).is_some())
-        .map(|column| quote(&column.name))
-        .collect::<Vec<_>>()
-        .join(", ");
+.map(|column| quote(&column.name)).collect::<Vec<_>>().join(", ");
     run(transaction, change, create)?;
     if !copied.is_empty() {
         let copy = format!("INSERT INTO {} ({copied}) SELECT {copied} FROM {}", quote(&temporary), quote(&current.name));
@@ -390,8 +391,7 @@ fn rebuild(transaction: &Connection, scratch: &Scratch, current: &Table, wanted:
     }
     let counter: Option<i64> = transaction
         .query_row("SELECT seq FROM sqlite_sequence WHERE name = ?1", [&current.name], |row| row.get(0))
-        .optional()
-        .unwrap_or(None);
+.optional().unwrap_or(None);
     run(transaction, change, format!("DROP TABLE {}", quote(&current.name)))?;
     run(transaction, change, format!("ALTER TABLE {} RENAME TO {}", quote(&temporary), quote(&wanted.name)))?;
     if let Some(counter) = counter {
@@ -402,8 +402,7 @@ fn rebuild(transaction: &Connection, scratch: &Scratch, current: &Table, wanted:
 
 fn run(transaction: &Connection, change: &mut Change, statement: String) -> Result<()> {
     transaction
-        .execute_batch(&statement)
-        .map_err(|error| anyhow::anyhow!("schema change failed at {statement}: {error}"))?;
+.execute_batch(&statement).map_err(|error| anyhow::anyhow!("schema change failed at {statement}: {error}"))?;
     change.statements.push(statement);
     Ok(())
 }
@@ -443,9 +442,7 @@ impl Scratch {
             .and_then(|()| {
                 self.connection
                     .query_row("SELECT sql FROM sqlite_master WHERE type='table' AND name=?1", [to], |row| row.get::<_, String>(0))
-                    .optional()?
-                    .ok_or_else(|| anyhow::anyhow!("SQLite did not rename table {name}."))
-            });
+.optional()?.ok_or_else(|| anyhow::anyhow!("SQLite did not rename table {name}.")) });
         self.connection.execute_batch("ROLLBACK TO konae_rename; RELEASE konae_rename")?;
         renamed
     }
@@ -465,8 +462,7 @@ fn schema_connection(schema: &str) -> Result<Connection> {
             _ => Authorization::Deny,
         }))?;
         connection
-            .execute_batch(schema)
-            .map_err(|error| anyhow::anyhow!("schema may only create tables and indexes: {error}"))?;
+.execute_batch(schema).map_err(|error| anyhow::anyhow!("schema may only create tables and indexes: {error}"))?;
         connection
             .execute_batch(schema)
             .map_err(|error| anyhow::anyhow!("schema.sql is not idempotent: it fails when it is run a second time. {error}"))?;
@@ -523,24 +519,18 @@ struct Schema {
 impl Schema {
     fn read(connection: &Connection) -> Result<Self> {
         let mut schema = Schema::default();
-        let mut statement = connection.prepare(
+        let entries = crate::query_rows(connection,
             &format!("SELECT type, name, sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND lower(name) NOT IN ({0}) AND lower(tbl_name) NOT IN ({0}) AND lower(name) NOT GLOB '__konae_fts_*' AND lower(tbl_name) NOT GLOB '__konae_fts_*' ORDER BY rowid", crate::modules::reserved_sql_names()),
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
         )?;
-        let entries = statement
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
         for (kind, name, sql) in entries {
             if kind == "index" {
                 schema.indexes.push(Index { name, sql });
                 continue;
             }
-            let mut columns = Vec::new();
-            let mut info = connection.prepare(&format!("PRAGMA table_xinfo({})", quote(&name)))?;
-            let mut rows = info.query([])?;
-            while let Some(row) = rows.next()? {
+            let columns = super::database::table_xinfo(connection, &name, |row| {
                 let hidden: i64 = row.get(6)?;
-                columns.push(Column { name: row.get(1)?, declared: row.get(2)?, stored: !matches!(hidden, 2 | 3) });
-            }
+                Ok(Column { name: row.get(1)?, declared: row.get(2)?, stored: !matches!(hidden, 2 | 3) }) })?;
             schema.tables.push(Table { name, sql, columns });
         }
         Ok(schema)
@@ -553,10 +543,6 @@ impl Schema {
     fn index(&self, name: &str) -> Option<&Index> {
         self.indexes.iter().find(|index| index.name.eq_ignore_ascii_case(name))
     }
-}
-
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn count(n: i64, noun: &str) -> String {
@@ -577,59 +563,17 @@ struct Token {
 
 fn tokens(sql: &str) -> Vec<Token> {
     let chars: Vec<(usize, char)> = sql.char_indices().collect();
-    let end_of = |index: usize| chars.get(index).map_or(sql.len(), |(offset, _)| *offset);
-    let mut tokens = Vec::new();
-    let mut index = 0;
-    while index < chars.len() {
-        let (start, char) = chars[index];
-        let next = chars.get(index + 1).map(|(_, char)| *char);
-        if char.is_whitespace() {
-            index += 1;
-        } else if char == '-' && next == Some('-') {
-            while index < chars.len() && chars[index].1 != '\n' { index += 1; }
-        } else if char == '/' && next == Some('*') {
-            index += 2;
-            while index < chars.len() && !(chars[index].1 == '*' && chars.get(index + 1).map(|(_, c)| *c) == Some('/')) { index += 1; }
-            index = (index + 2).min(chars.len());
-        } else if matches!(char, '\'' | '"' | '`' | '[') {
-            let close = if char == '[' { ']' } else { char };
-            let mut text = String::new();
-            index += 1;
-            while index < chars.len() {
-                if chars[index].1 == close {
-                    if close != ']' && chars.get(index + 1).map(|(_, c)| *c) == Some(close) {
-                        text.push(close);
-                        index += 2;
-                        continue;
-                    }
-                    break;
-                }
-                text.push(chars[index].1);
-                index += 1;
-            }
-            index = (index + 1).min(chars.len());
-            let text = if char == '\'' { format!("'{text}'") } else { text.to_lowercase() };
-            tokens.push(Token { text, quote: Some(char), start, end: end_of(index) });
-        } else if char.is_alphanumeric() || char == '_' || char == '$' {
-            let begin = index;
-            while index < chars.len() && (chars[index].1.is_alphanumeric() || chars[index].1 == '_' || chars[index].1 == '$' || chars[index].1 == '.' && index > begin) { index += 1; }
-            let text: String = chars[begin..index].iter().map(|(_, c)| *c).collect();
-            tokens.push(Token { text: text.to_lowercase(), quote: None, start, end: end_of(index) });
-        } else {
-            index += 1;
-            tokens.push(Token { text: char.to_string(), quote: None, start, end: end_of(index) });
-        }
-    }
-    tokens
+    let byte_offset = |index: usize| chars.get(index).map_or(sql.len(), |(offset, _)| *offset);
+    scan_tokens(WordRules::Schema, chars.len(), |index| chars[index].1, |kind, text, _, span, _| {
+        let quote = matches!(kind, SqlTokKind::String | SqlTokKind::Ident).then(|| chars[span.start].1);
+        let text = if quote == Some('\'') { format!("'{text}'") } else { text.to_lowercase() };
+        Token { text, quote, start: byte_offset(span.start), end: byte_offset(span.end) }
+    })
 }
 
 pub(crate) fn canonical_tokens(sql: &str) -> Vec<String> {
     let mut words: Vec<String> = tokens(sql).into_iter().map(|token| token.text).collect();
-    if let Some(at) = words.windows(3).position(|window| window == ["if", "not", "exists"]) {
-        if at <= 3 {
-            words.drain(at..at + 3);
-        }
-    }
+    remove_if_not_exists(&mut words);
     words
 }
 
@@ -638,10 +582,14 @@ pub(crate) fn fingerprint_tokens(sql: &str, identifiers: &std::collections::Hash
         let raw = &sql[token.start..token.end];
         if token.quote == Some('"') && (defaults.contains(raw) || !identifiers.contains(&token.text)) { raw.to_owned() } else { token.text }
     }).collect();
-    if let Some(at) = words.windows(3).position(|window| window == ["if", "not", "exists"]) {
-        if at <= 3 { words.drain(at..at + 3); }
-    }
+    remove_if_not_exists(&mut words);
     words
+}
+
+fn remove_if_not_exists(words: &mut Vec<String>) {
+    if let Some(at) = words.windows(3).take(4).position(|window| window == ["if", "not", "exists"]) {
+        words.drain(at..at + 3);
+    }
 }
 
 pub(crate) fn double_quoted_tokens(sql: &str) -> std::collections::HashSet<String> {
@@ -677,7 +625,6 @@ fn column_definition(sql: &str, column: &str) -> Option<String> {
     }
     None
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,9 +682,7 @@ mod tests {
             .iter()
             .map(|(name, statement)| {
                 let definition: ActionDefinition = serde_json::from_value(json!({"kind": "query", "access": "anonymous", "statement": statement, "bindings": []})).unwrap();
-                ((*name).to_owned(), definition)
-            })
-            .collect();
+                ((*name).to_owned(), definition) }).collect();
         ActionProgram { version: 1, actions }
     }
 
@@ -767,9 +712,7 @@ mod tests {
         let (root, path) = database();
         apply(&path, TASKS, &program(&[]), Mode::Apply(None)).unwrap();
         Connection::open(&path)
-            .unwrap()
-            .execute_batch("INSERT INTO tasks(title, done) VALUES ('first', 0), ('second', 1), ('third', 0);")
-            .unwrap();
+.unwrap().execute_batch("INSERT INTO tasks(title, done) VALUES ('first', 0), ('second', 1), ('third', 0);").unwrap();
         (root, path)
     }
 
@@ -801,8 +744,7 @@ mod tests {
                 "ALTER TABLE \"tasks\" ADD COLUMN priority INTEGER NOT NULL DEFAULT 2".to_owned(),
                 "CREATE TABLE tags (id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), name TEXT NOT NULL)".to_owned(),
                 "CREATE INDEX tasks_done ON tasks(done)".to_owned(),
-            ]
-        );
+            ]);
         assert_eq!(rows(&path, "SELECT id, title, done FROM tasks ORDER BY id"), before);
         assert_eq!(rows(&path, "SELECT DISTINCT priority FROM tasks"), vec![vec!["Integer(2)".to_owned()]]);
         assert_eq!(apply(&path, wanted, &actions, Mode::Apply(None)).unwrap(), Change::default());
@@ -930,12 +872,11 @@ mod tests {
         for transforms in [None, Some(document.as_str())] {
             let (_root, path) = seeded();
             let connection = Connection::open(&path).unwrap();
-            connection.execute_batch(include_str!("../integrations/calls-app.sql")).unwrap();
+            crate::calls::install_outbox(&connection).unwrap();
             assert_eq!(super::super::schema_transform::fingerprint(&connection).unwrap(), super::super::schema_transform::fingerprint_schema(TASKS).unwrap());
             let continuation = serde_json::json!({"action":"tasks.finish", "definition": {
                 "kind":"mutation", "access":"anonymous", "bindings":[],
-                "statement":"UPDATE tasks SET done=1 WHERE id=1"
-            }}).to_string();
+                "statement":"UPDATE tasks SET done=1 WHERE id=1" }}).to_string();
             connection.execute(
                 "INSERT INTO __konae_calls (id,deployment,action,continuation,input,state,next_attempt_at,created_at,updated_at) VALUES ('queued','app','remote',?1,'{}','pending',0,0,0)",
                 [continuation],
@@ -968,9 +909,7 @@ mod tests {
                 "before": fingerprint,
                 "after": super::super::schema_transform::fingerprint_schema(schema).unwrap(),
                 "maxRows": 4,
-                "statements": ["UPDATE parents SET id=2 WHERE id=1"]
-            }]
-        }).to_string();
+                "statements": ["UPDATE parents SET id=2 WHERE id=1"] }] }).to_string();
         let plan = apply_with_transforms(&path, schema, &program(&[]), Some(&document), Mode::Plan).unwrap();
         assert_eq!(plan.to_json()["transformations"][0]["affectedRows"], 4);
         let confirmation = plan.confirmation().unwrap();
@@ -993,9 +932,7 @@ mod tests {
                 "before": format!("sha256:{}", "0".repeat(64)),
                 "after": super::super::schema_transform::fingerprint_schema(schema).unwrap(),
                 "maxRows": 10,
-                "statements": ["CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL)"]
-            }]
-        }).to_string();
+                "statements": ["CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL)"] }] }).to_string();
         let change = apply_with_transforms(&path, schema, &program(&[]), Some(&document), Mode::Apply(None)).unwrap();
         assert_eq!(change.to_json()["transformations"][0]["baselineSkipped"], true);
         assert_eq!(change.to_json()["transformations"][0]["affectedRows"], 0);
@@ -1108,10 +1045,7 @@ mod tests {
                 Some("plan") => {
                     let copy = root.join("copy.sqlite");
                     Connection::open(&path).unwrap().execute("VACUUM INTO ?1", [copy.to_string_lossy().as_ref()]).unwrap();
-                    apply(&copy, schema, &program(&[]), Mode::Plan).unwrap().confirmation()
-                }
-                other => other.map(str::to_owned),
-            };
+                    apply(&copy, schema, &program(&[]), Mode::Plan).unwrap().confirmation() } other => other.map(str::to_owned), };
             let outcome = apply(&path, schema, &program(&[]), Mode::Apply(confirmation.as_deref()))
                 .map_err(|error| crate::refusal::of(&error).cloned().unwrap_or_else(|| panic!("{}: {error}", case["case"])));
             crate::refusal::assert_case(case, outcome);

@@ -28,12 +28,7 @@ export function renderActionTypes(contract: ActionContract): string {
     "  };",
     "  [module: string]: any;",
     "}",
-    "",
-    "declare global {",
-    "  var miniapp: KonaeMiniapp;",
-    "}",
-    "",
-  ];
+    "", "declare global {", "  var miniapp: KonaeMiniapp;", "}", ""];
   return lines.join("\n");
 }
 
@@ -133,9 +128,7 @@ export function renderFunctionContextTypes(contract: ActionContract, manifest: F
     '  import type { FunctionContext, FunctionActionsByName } from "konae:functions";',
     '  export type * from "konae:functions";',
     "  export function actions<Name extends keyof FunctionActionsByName>(context: FunctionContext<Name>): FunctionContext<Name>[\"actions\"];",
-    "}",
-    "",
-  ];
+    "}", ""];
   return lines.join("\n");
 }
 

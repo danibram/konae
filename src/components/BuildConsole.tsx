@@ -3,6 +3,7 @@ import type {
   ProjectBuildDiagnostic, ProjectBuildLogPage, ProjectBuildOutput, ProjectBuildRun, ProjectBuildState, ProjectDependencyEdit,
 } from "../mcp/project-build";
 import { Badge, Button, Dialog, Field, Input, Select } from "./ui";
+import { message as errorText } from "./access-requests";
 import "./build-console.css";
 
 type DependencyEdit = Pick<ProjectDependencyEdit, "root" | "package" | "version">;
@@ -36,8 +37,7 @@ export type BuildConsoleProps = {
 };
 
 const statusLabel: Record<ProjectBuildState, string> = {
-  queued: "Queued", running: "Running", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled",
-};
+  queued: "Queued", running: "Running", succeeded: "Succeeded", failed: "Failed", cancelled: "Cancelled" };
 const statusTone = {
   queued: "neutral", running: "accent", succeeded: "success", failed: "danger", cancelled: "neutral",
 } satisfies Record<ProjectBuildState, ComponentProps<typeof Badge>["tone"]>;
@@ -101,8 +101,7 @@ export function BuildConsole(props: BuildConsoleProps) {
 function SelectedBuild({ run, consoleProps }: { run: ProjectBuildRun; consoleProps: BuildConsoleProps }) {
   const {
     currentDigest, busy, reviewedUrl, dependencyFiles, proposedDependencies, canEditDependencies,
-    onReview, onVisitReview, onReadSource, onApproveDependencies,
-  } = consoleProps;
+    onReview, onVisitReview, onReadSource, onApproveDependencies } = consoleProps;
   const { buildId, candidateDigest, inputDigest, result, phase } = run;
   const current = candidateDigest === currentDigest;
   const review = current && result?.buildRef ? destinationReviewLink(reviewedUrl) : undefined;
@@ -217,7 +216,7 @@ function BuildOutput({ run, onReadLogPage }: { run: ProjectBuildRun; onReadLogPa
       const page = await onReadLogPage(run.buildId, starts.at(-1) ?? 0, controller.signal);
       if (!controller.signal.aborted) setHistory({ page, starts });
     } catch (cause) {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+      if (!controller.signal.aborted) setError(errorText(cause));
     } finally {
       if (!controller.signal.aborted) setReading(false);
     }
@@ -326,7 +325,7 @@ function Diagnostics({ buildId, diagnostics, onReadSource }: {
       if (currentRequest === request.current) setSource({ ...snapshot, state: "ready", text });
     } catch (error) {
       if (currentRequest === request.current) {
-        setSource({ ...snapshot, state: "failed", error: error instanceof Error ? error.message : String(error) });
+        setSource({ ...snapshot, state: "failed", error: errorText(error) });
       }
     }
   }

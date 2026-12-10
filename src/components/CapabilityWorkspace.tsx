@@ -1,14 +1,10 @@
+import { byteSizeLabel } from "../lib/size";
 import {
   File,
-  FileImage,
-  HardDriveUpload,
-  Plug,
-  ShieldCheck,
-  Users,
-} from "lucide-react";
+  FileImage, HardDriveUpload, Plug, ShieldCheck, Users } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { DatabaseAdminHost, MiniAppRuntimeHost, StoredFile } from "../runtime/host";
-import { parseServerActionSource, routeCallers } from "../kernel/actions";
+import { actionsForDisplay, routeCallers } from "../kernel/actions";
 import { Button, Card, EmptyState as UiEmptyState, Field, Select, TabBar } from "./ui";
 import { DatabaseStudio } from "./DatabaseStudio";
 import { AppUsersView, OpenAccessFields } from "./AppUsersView";
@@ -89,7 +85,7 @@ function FilesPanel({ host, onFilesChanged, deployment }: Props) {
       {files.length > 0 && (
         <div className="files-summary">
           <span>{files.length} upload{files.length === 1 ? "" : "s"}</span>
-          <span>{formatBytes(files.reduce((sum, file) => sum + file.size, 0))}</span>
+          <span>{byteSizeLabel(files.reduce((sum, file) => sum + file.size, 0))}</span>
           <Button variant="primary" className="files-upload" disabled={actor === "guest"} onClick={() => inputRef.current?.click()}><HardDriveUpload size={13} /> Upload file</Button>
         </div>
       )}
@@ -98,7 +94,7 @@ function FilesPanel({ host, onFilesChanged, deployment }: Props) {
         {files.length === 0 ? <EmptyState onUpload={() => inputRef.current?.click()} disabled={actor === "guest"} reason={actor === "guest" ? "Choose Alice or Bob under Upload as to upload a file." : undefined} text={previewUploadsNote} /> : files.map((file) => (
           <article key={file.id} className="file-card">
             <div className="file-preview">{file.type.startsWith("image/") ? <img src={file.url} alt="" /> : <File size={27} />}</div>
-            <div><strong>{file.name}</strong><small>{formatBytes(file.size)} · {file.type || "unknown"}</small></div>
+            <div><strong>{file.name}</strong><small>{byteSizeLabel(file.size)} · {file.type || "unknown"}</small></div>
           </article>
         ))}
       </div>
@@ -134,7 +130,7 @@ function RulesView({ host, onFilesChanged, actionsSource, onSetAccess, visibilit
   const [actor, setActor] = useState(host.getPreviewActor());
   const refusal = actionsSource ? deployReadiness({ files: { "actions.json": actionsSource } }).refusal : null;
   const previewName = actor === "alice" ? "a signed-in person" : actor === "bob" ? "another signed-in person" : "someone who has not signed in";
-  const actions = rules(actionsSource);
+  const actions = actionsForDisplay(actionsSource);
   return (
     <div className="access-view rules-view">
       {deployment && accessUndeployed && <p className="access-note access-saved" role="status">Saved. It applies to the live app when you deploy.</p>}
@@ -188,20 +184,6 @@ function EmptyState({ text, onUpload, disabled, reason }: { text: string; onUplo
     <Button variant="primary" disabled={disabled} aria-describedby={reason ? reasonId : undefined} onClick={onUpload}><HardDriveUpload size={15} /> Upload file</Button>
     {reason && <p id={reasonId} className="cap-empty-reason">{reason}</p>}
   </div>} />;
-}
-
-function rules(source: string | undefined) {
-  if (!source) return [];
-  try {
-    return Object.values(parseServerActionSource(source).actions);
-  } catch {
-    return [];
-  }
-}
-
-function formatBytes(bytes: number) {
-  if (bytes < 1_024) return `${bytes} B`;
-  return `${(bytes / 1_024).toFixed(1)} KiB`;
 }
 
 function readFile(file: globalThis.File): Promise<string> {

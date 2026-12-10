@@ -8,8 +8,8 @@ import { McpClient } from "../../../src/mcp/client";
 import { appDir, buildLocal } from "../../../scripts/konae";
 import { KERNEL_VERSION, type AppSettings } from "../../../src/lib/app-folder";
 import { createCapsuleValidator } from "../../../src/agent/gate";
+import { buildKernel, clientWithHeaders, kernelBinary as binary, kernelEnvironment, readMailbox, repo, runCliWithoutKonaeEnv as cli, spawnKernel, waitForKernel } from "../../replay-support";
 
-const repo = path.resolve(import.meta.dir, "../../..");
 const appFiles = ["index.html", "styles.css", "app.js", "schema.sql", "actions.json"];
 const port = Number(process.env.KONAE_SHOWCASE_PORT ?? 21410);
 assert(Number.isInteger(port) && port >= 1024 && port <= 65535, "Set KONAE_SHOWCASE_PORT to a free local port.");
@@ -19,7 +19,6 @@ const dataDir = path.join(scratch, "data");
 const copyDir = path.join(scratch, "second-disk");
 const restoredDir = path.join(scratch, "restored");
 const screenshotDir = process.env.KONAE_SHOWCASE_SCREENSHOTS;
-const binary = path.join(repo, "kernel-rs/target/debug/konae");
 const setupKey = crypto.randomUUID() + crypto.randomUUID();
 const ownerEmail = "owner@habits.test";
 const ownerPassword = `owner-${crypto.randomUUID()}`;
@@ -36,28 +35,20 @@ function check(scenario: string, result: string) {
   console.log(`PASS ${scenario}. ${result}`);
 }
 
-function kernelEnv(data: string, extra: Record<string, string> = {}) {
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_")));
-  return {
-    ...inherited,
-    KONAE_BIND: "127.0.0.1", KONAE_KERNEL_PORT: String(port), KONAE_PUBLIC_ORIGIN: url,
-    KONAE_HOST_SUFFIX: "localhost", KONAE_DATA_DIR: data, KONAE_SETUP_KEY: setupKey,
-    KONAE_TRUSTED_PROXIES: "127.0.0.1",
-    KONAE_ACCOUNT_VERIFICATION: "required", KONAE_MAIL_TRANSPORT: "development",
-    KONAE_SCHEDULE_MIN_SECONDS: "2",
-    ...extra,
-  };
-}
+const verificationEnvironment = {
+  KONAE_ACCOUNT_VERIFICATION: "required",
+  KONAE_SCHEDULE_MIN_SECONDS: "2",
+};
 
 async function startKernel(data: string, extra: Record<string, string> = {}) {
-  const child = Bun.spawn([binary], { cwd: repo, env: kernelEnv(data, extra), stdout: "ignore", stderr: "inherit" });
-  for (let attempt = 0; attempt < 150; attempt++) {
-    if (child.exitCode !== null) throw Error(`The Kernel on port ${port} stopped during startup. Is the port free?`);
-    try { if ((await fetch(`${url}/_konae/health`)).ok) return child; } catch {}
-    await Bun.sleep(100);
+  const child = spawnKernel(url, data, setupKey, { ...verificationEnvironment, ...extra });
+  try {
+    await waitForKernel(child, url, 150);
+    return child;
+  } catch (error) {
+    if (child.exitCode === null) child.kill();
+    throw error;
   }
-  child.kill();
-  throw Error("The Kernel did not start.");
 }
 
 async function stopKernel() {
@@ -67,11 +58,8 @@ async function stopKernel() {
   kernel = undefined;
 }
 
-type Mail = { to: string; purpose: string; link: string };
-async function mailbox(data: string): Promise<Mail[]> {
-  const text = await readFile(path.join(data, "mailbox.jsonl"), "utf8").catch(() => "");
-  return text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
-}
+const mailbox = (data: string) => readMailbox(path.join(data, "mailbox.jsonl"));
+
 async function waitForMail(email: string, seen: number, data = dataDir) {
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
@@ -96,14 +84,7 @@ async function post(route: string, body: unknown, headers: Record<string, string
 }
 const cookieOf = (response: Response) => response.headers.get("set-cookie")?.split(";")[0];
 
-function withHeaders(endpoint: string, headers: Record<string, string>) {
-  return new McpClient(endpoint, { fetch: (input, init) => {
-    const merged = new Headers(init?.headers);
-    for (const [name, value] of Object.entries(headers)) merged.set(name, value);
-    merged.set("x-forwarded-for", freshAddress());
-    return fetch(input, { ...init, headers: merged });
-  } });
-}
+const withHeaders = (endpoint: string, headers: Record<string, string>) => clientWithHeaders(endpoint, headers, freshAddress);
 
 async function readSources(root: string) {
   return Object.fromEntries(await Promise.all(appFiles.map(async (name) => [name, await readFile(path.join(appDir(root), name), "utf8")] as const)));
@@ -112,8 +93,7 @@ async function readSources(root: string) {
 const utcDay = (offset = 0) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
 
 try {
-  const build = Bun.spawn(["cargo", "build", "--offline", "--manifest-path", "kernel-rs/Cargo.toml"], { cwd: repo, stdout: "ignore", stderr: "inherit" });
-  assert.equal(await build.exited, 0, "The Kernel must compile.");
+  await buildKernel();
   const appRoot = path.join(scratch, "habits");
   await mkdir(appDir(appRoot), { recursive: true });
   for (const name of appFiles) await cp(path.join(import.meta.dir, name), path.join(appDir(appRoot), name));
@@ -388,13 +368,6 @@ try {
   const contractDir = path.join(scratch, "contract");
   await mkdir(appDir(contractDir), { recursive: true });
   for (const name of appFiles) await cp(path.join(appDir(appRoot), name), path.join(appDir(contractDir), name));
-  const cli = (args: string[], env: Record<string, string> = {}) => {
-    const child = Bun.spawn(["bun", "run", path.join(repo, "scripts/konae.ts"), ...args], {
-      cwd: repo, stdout: "pipe", stderr: "pipe",
-      env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KONAE_"))), ...env },
-    });
-    return Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  };
   const [contractCode, contractOut, contractErr] = await cli(["contract", "--dir", contractDir]);
   assert.equal(contractCode, 0, contractOut + contractErr);
   const contract = JSON.parse(await readFile(path.join(contractDir, "action-contract.json"), "utf8"));
@@ -446,7 +419,7 @@ try {
   assert(copies!.targets.every((target) => target.lastAttemptAt! > written && target.lastSuccessAt! >= target.lastAttemptAt!), JSON.stringify(copies));
   const signalCountBefore = (await owner.call<{ signals: unknown[]; nextCursor: string | null }>("signals_read", { deploymentId: receipt.id, name: "habit.completed" })).signals.length;
   await stopKernel();
-  const restore = Bun.spawn([binary, "restore", "--from", copyDir], { cwd: repo, env: kernelEnv(restoredDir), stdout: "pipe", stderr: "pipe" });
+  const restore = Bun.spawn([binary, "restore", "--from", copyDir], { cwd: repo, env: kernelEnvironment(url, restoredDir, setupKey, verificationEnvironment), stdout: "pipe", stderr: "pipe" });
   const [restoreCode, restoreOut, restoreErr] = await Promise.all([restore.exited, new Response(restore.stdout).text(), new Response(restore.stderr).text()]);
   assert.equal(restoreCode, 0, restoreOut + restoreErr);
   assert.match(restoreOut + restoreErr, /checksums verified/);

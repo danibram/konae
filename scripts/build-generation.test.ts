@@ -13,9 +13,7 @@ afterEach(async () => { await rm(root, { force: true, recursive: true }); });
 function entries(tag: string) {
   return [
     { path: "server/ping.mjs", contents: tag },
-    { path: "dist/asset.bin", contents: new Uint8Array([0, 0xff]) },
-    { path: "dist/index.html", contents: tag },
-  ];
+    { path: "dist/asset.bin", contents: new Uint8Array([0, 0xff]) }, { path: "dist/index.html", contents: tag }];
 }
 
 const file = (relative: string) => path.join(root, relative);
@@ -31,9 +29,7 @@ test("pins the decoded bytes and orders the inventory by UTF-8 path", async () =
     { path: "dist/asset.bin", size: 2, sha256: sha256(Buffer.from([0, 255])) },
     { path: "dist/index.html", size: 5, sha256: sha256("café") },
     { path: "dist/z", size: 0, sha256: sha256("") },
-    { path: "dist/ño", size: 1, sha256: sha256("x") },
-    { path: "server/ping.mjs", size: 5, sha256: sha256("café") },
-  ];
+    { path: "dist/ño", size: 1, sha256: sha256("x") }, { path: "server/ping.mjs", size: 5, sha256: sha256("café") }];
   expect(generation.inventory).toEqual(inventory);
   expect(generation.artifactDigest).toBe(sha256(JSON.stringify(inventory.map(({ path, sha256, size }) => ({ path, sha256, size })))));
   expect(await readBuildGeneration(root)).toEqual(generation);
@@ -113,11 +109,7 @@ test("cancels a waiting generation without taking over the writer", async () => 
     await expect(pending).rejects.toHaveProperty("name", "AbortError");
     expect(await read("dist/index.html")).toBe("A");
     expect(await read("server/ping.mjs")).toBe("A");
-  } finally {
-    lock.close();
-  }
-  expect(await readBuildGeneration(root)).toEqual(previous);
-});
+  } finally { lock.close(); } expect(await readBuildGeneration(root)).toEqual(previous); });
 
 // Pause a real writer after installing dist and before installing server.
 function worker(tag: string, mode: "pause" | "throw" | "commit" | "cancel", after = "/projection/dist") {
@@ -212,15 +204,7 @@ test("serializes processes while readers keep the old generation until the point
       expect(await read("dist/index.html")).toBe("C");
       expect(await read("server/ping.mjs")).toBe("C");
       await expect(readFile(path.join(previous.directory, "dist/index.html"), "utf8")).rejects.toHaveProperty("code", "ENOENT");
-    } finally {
-      next.kill();
-      await next.exited;
-    }
-  } finally {
-    stalled.kill();
-    await stalled.exited;
-  }
-});
+    } finally { next.kill(); await next.exited; } } finally { stalled.kill(); await stalled.exited; } });
 
 test("rolls back an interrupted first projection before calling the legacy reader", async () => {
   await mkdir(file("dist"));
@@ -230,21 +214,14 @@ test("rolls back an interrupted first projection before calling the legacy reade
   const broken = worker("new", "pause");
   try {
     await waitForLine(broken.stdout, "paused");
-    const snapshot = readBuildGeneration(root, async () => [
-      await read("dist/index.html"),
-      await read("server/ping.mjs"),
-    ]);
+    const snapshot = readBuildGeneration(root, async () => [ await read("dist/index.html"), await read("server/ping.mjs")]);
     try {
       expect(await Promise.race([snapshot, Bun.sleep(150).then(() => "waiting")])).toBe("waiting");
     } finally {
       broken.kill("SIGKILL");
     }
     expect(await snapshot).toEqual(["legacy page", "legacy handler"]);
-  } finally {
-    broken.kill("SIGKILL");
-    await broken.exited;
-  }
-});
+  } finally { broken.kill("SIGKILL"); await broken.exited; } });
 
 test("holds the first commit until a legacy reader has read both trees", async () => {
   await mkdir(file("dist"));
@@ -266,11 +243,7 @@ test("holds the first commit until a legacy reader has read both trees", async (
     expect(await readBuildGeneration(root, async () => {
       throw Error("A pinned reader should skip the legacy folders");
     })).toEqual(current);
-  } finally {
-    next?.kill();
-    await next?.exited;
-  }
-});
+  } finally { next?.kill(); await next?.exited; } });
 
 test("retains a commit when its writer dies just after replacing the pointer", async () => {
   await commitBuildGeneration(root, entries("A"));
@@ -325,9 +298,4 @@ test("lets an export finish reading both trees before pruning the previous produ
     expect(await snapshot).toEqual(["A", "A"]);
     expect(await next.exited).toBe(0);
     await expect(readFile(path.join(prior.directory, "dist/index.html"), "utf8")).rejects.toHaveProperty("code", "ENOENT");
-  } finally {
-    finish.resolve();
-    next.kill();
-    await next.exited;
-  }
-});
+  } finally { finish.resolve(); next.kill(); await next.exited; } });

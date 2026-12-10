@@ -36,11 +36,7 @@ test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("schema fingerprints read sour
     await rm(database);
     await expect(fingerprintLocal(root, true)).rejects.toThrow();
     await expect(stat(database)).rejects.toThrow();
-  } finally {
-    if (previous === undefined) delete process.env.KONAE_KERNEL_BIN;
-    else process.env.KONAE_KERNEL_BIN = previous;
-  }
-});
+  } finally { if (previous === undefined) delete process.env.KONAE_KERNEL_BIN; else process.env.KONAE_KERNEL_BIN = previous; } });
 
 
 test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("test-mode restart applies a schema-only edit with unchanged build files", async () => {
@@ -64,11 +60,7 @@ test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("test-mode restart applies a s
     await bootLocalKernel(kernel);
     const result = JSON.parse(await kernel.run(["sql", "SELECT title, note FROM tasks LIMIT 10"]));
     expect(result.rows).toEqual([{ title: "keep this row", note: null }]);
-  } finally {
-    if (previous === undefined) delete process.env.KONAE_KERNEL_BIN;
-    else process.env.KONAE_KERNEL_BIN = previous;
-  }
-});
+  } finally { if (previous === undefined) delete process.env.KONAE_KERNEL_BIN; else process.env.KONAE_KERNEL_BIN = previous; } });
 
 test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("local startup confirms a data transformation and applies it once across restarts", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "konae-transform-restart-"));
@@ -89,8 +81,7 @@ test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("local startup confirms a data
     const after = await fingerprintLocal(root);
     await writeFile(path.join(root, "app/schema-transforms.json"), JSON.stringify({ version: 1, transitions: [{
       id: "add-note", predecessor: null, before, after, maxRows: 10,
-      statements: ["ALTER TABLE tasks ADD COLUMN note TEXT", "UPDATE tasks SET title=title || '!', note='migrated'"],
-    }] }));
+      statements: ["ALTER TABLE tasks ADD COLUMN note TEXT", "UPDATE tasks SET title=title || '!', note='migrated'"] }] }));
     await buildLocal(root, { development: true });
     let refusal = "";
     try { await bootLocalKernel(kernel); }
@@ -105,8 +96,4 @@ test.skipIf(!process.env.KONAE_SCHEMA_KERNEL_BIN)("local startup confirms a data
     expect(await fingerprintLocal(root, true)).toBe(after);
     expect(JSON.parse(await confirmed.run(["sql", "SELECT title, note FROM tasks LIMIT 10"])).rows).toEqual([{ title: "original!", note: "migrated" }]);
     await expect(stat(path.join(root, "dist/schema-transforms.json"))).rejects.toThrow();
-  } finally {
-    if (previous === undefined) delete process.env.KONAE_KERNEL_BIN;
-    else process.env.KONAE_KERNEL_BIN = previous;
-  }
-});
+  } finally { if (previous === undefined) delete process.env.KONAE_KERNEL_BIN; else process.env.KONAE_KERNEL_BIN = previous; } });

@@ -78,26 +78,19 @@ async function recipe(root: string, version: 1 | 2, code: string, build = "node 
   if (code) await put(root, "app/build/scripts/build.mjs", code);
 }
 
-afterEach(async () => {
-  await Promise.all(folders.splice(0).map(folder => rm(folder, { recursive: true, force: true })));
-});
+afterEach(async () => { await Promise.all(folders.splice(0).map(folder => rm(folder, { recursive: true, force: true }))); });
 
 test("native builds resolve TypeScript extends in the app folder and expire export after a base config edit", async () => {
   const root = await folder();
   await put(root, "tsconfig.json", JSON.stringify({
-    extends: "./config/tsconfig.base.json", references: [{ path: "./types" }],
-  }));
+    extends: "./config/tsconfig.base.json", references: [{ path: "./types" }] }));
   await put(root, "types/tsconfig.json", JSON.stringify({
-    compilerOptions: { composite: true }, files: ["./types.d.ts"],
-  }));
+    compilerOptions: { composite: true }, files: ["./types.d.ts"] }));
   await put(root, "types/types.d.ts", "declare const fixture: string;");
   const config = (noImplicitAny: boolean) => ({
-    compilerOptions: { noImplicitAny, baseUrl: "../app", paths: { "@fixture/label": ["shared.ts"] } },
-    include: ["../app/src"],
-  });
+    compilerOptions: { noImplicitAny, baseUrl: "../app", paths: { "@fixture/label": ["shared.ts"] } }, include: ["../app/src"] });
   await put(root, "config/tsconfig.base.json", JSON.stringify({
-    ...config(false),
-  }));
+...config(false) }));
   await put(root, "app/src/main.tsx", 'import { label } from "@fixture/label"; function render(value) { return String(value); } document.body.dataset.label = render(label);');
   await put(root, "app/functions/beta.ts", 'import { label } from "@fixture/label"; export function handle() { return new Response(label); }');
   for (const development of [true, false]) {
@@ -109,8 +102,7 @@ test("native builds resolve TypeScript extends in the app folder and expire expo
   expect(previous?.provenance?.configDigest).toMatch(/^[a-f0-9]{64}$/);
 
   await put(root, "types/tsconfig.json", JSON.stringify({
-    compilerOptions: { composite: true, strict: true }, files: ["./types.d.ts"],
-  }));
+    compilerOptions: { composite: true, strict: true }, files: ["./types.d.ts"] }));
   await exportLocal(root, path.join(root, "ref-output"));
   const updated = await readBuildGeneration(root);
   expect(updated?.provenance?.configDigest).not.toBe(previous?.provenance?.configDigest);
@@ -125,14 +117,9 @@ test("the portable TypeScript configuration builds aliases in pages and Function
   const root = await folder();
   await put(root, "app/tsconfig.json", JSON.stringify({
     extends: "./config/base.json", compilerOptions: { paths: {
-      "@fixture/label": ["../shared.ts"], "@fixture/suffix": ["${configDir}/suffix.ts"],
-    } },
-  }));
+      "@fixture/label": ["../shared.ts"], "@fixture/suffix": ["${configDir}/suffix.ts"] } } }));
   const config = (baseUrl: string) => JSON.stringify({
-    compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler",
-      baseUrl },
-    include: ["../src", "../functions"],
-  });
+    compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", baseUrl }, include: ["../src", "../functions"] });
   await put(root, "app/config/base.json", config("../src"));
   await put(root, "app/suffix.ts", 'export const suffix = "portable-config-dir";');
   await put(root, "app/src/shared.ts", 'export const label = "changed-via-config";');
@@ -177,9 +164,7 @@ test("the portable config checks JavaScript when it asks for checkJs", async () 
 test.each(["page", "Function"])("native export rebuilds when a %s alias bundled a file outside the source snapshot", async (producer) => {
   const root = await folder();
   await put(root, "tsconfig.json", JSON.stringify({
-    compilerOptions: { paths: { "@fixture/root": ["./local-label.ts"] } },
-    include: ["app/src"],
-  }));
+    compilerOptions: { paths: { "@fixture/root": ["./local-label.ts"] } }, include: ["app/src"] }));
   if (producer === "page") {
     await put(root, "app/src/main.tsx", 'import { label } from "@fixture/root"; document.body.dataset.label = label;');
   } else {
@@ -304,8 +289,7 @@ test.skipIf(!release && !process.env.KONAE_TEST_GUEST_BUILD)("the public CLI rep
 
   const { abi, version, hashes, manifest } = JSON.parse(await readFile(path.join(root, "server/manifest.json"), "utf8"));
   const compact = JSON.stringify({ hashes: { beta: hashes.beta, alpha: hashes.alpha }, manifest: {
-    functions: { beta: manifest.functions.beta, alpha: manifest.functions.alpha }, version: manifest.version,
-  }, abi, version });
+    functions: { beta: manifest.functions.beta, alpha: manifest.functions.alpha }, version: manifest.version }, abi, version });
   await recipe(root, 2, recipeScript(true, `await writeFile("server/manifest.json", ${JSON.stringify(compact)});`));
   const repeat = await publicBuild(root);
   expect(repeat.code, repeat.trace).toBe(0);

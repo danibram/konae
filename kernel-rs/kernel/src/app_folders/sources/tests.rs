@@ -75,8 +75,7 @@ async fn saved_sources_are_the_files_of_app_and_read_back_the_same() {
     write(&root, "app_a", &next).await.unwrap();
     assert_eq!(read(&root, "app_a").await.unwrap().unwrap(), next, "a file the new save leaves out is gone");
     let leftovers = std::fs::read_dir(layout::private(&root, "app_a")).unwrap()
-        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("app-"))
-        .count();
+.filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("app-")).count();
     assert_eq!(leftovers, 0, "no staged or retired sources stay behind");
     let _ = std::fs::remove_dir_all(root);
 }
@@ -86,8 +85,7 @@ async fn metadata_read_does_not_open_saved_files() {
     let root = std::env::temp_dir().join(format!("konae-source-metadata-{}", Uuid::new_v4()));
     let source = json!({
         "id":"app_a", "name":"A", "slug":"a", "files":{"image.png":"AA=="},
-        "encodings":{"image.png":"base64"}, "directories":[], "manifest":{"version":1,"visibility":"private"}, "updatedAt":5
-    });
+        "encodings":{"image.png":"base64"}, "directories":[], "manifest":{"version":1,"visibility":"private"}, "updatedAt":5 });
     setup_settings(&root, "app_a", &source).await;
     write(&root, "app_a", &source).await.unwrap();
     tokio::fs::remove_file(layout::sources(&root, "app_a").join("image.png")).await.unwrap();
@@ -108,8 +106,7 @@ async fn metadata_carries_the_raw_purpose_of_index_html() {
     let page = "<body data-purpose=\"Chores &amp; &quot;rota&quot;\"><main></main></body>";
     let source = json!({
         "id":"app_a", "name":"A", "slug":"a", "files":{"index.html": page},
-        "directories":[], "manifest":{"version":1,"visibility":"private"}, "updatedAt":5
-    });
+        "directories":[], "manifest":{"version":1,"visibility":"private"}, "updatedAt":5 });
     setup_settings(&root, "app_a", &source).await;
     write(&root, "app_a", &source).await.unwrap();
     let metadata = read_metadata(&root, "app_a").await.unwrap().unwrap();
@@ -215,8 +212,7 @@ async fn saving_ahead_sources_keeps_the_released_rules_after_reload() {
     crate::write_record_for_test(&root, &deployment);
     let draft = json!({
         "id":id,"name":"Draft app","slug":"draft-app","files":{"actions.json":"new actions","schema.sql":"CREATE TABLE draft(id INTEGER);","index.html":"<main>draft</main>"},
-        "directories":[],"manifest":{"version":1,"visibility":"public","routing":"spa"},"updatedAt":30
-    });
+        "directories":[],"manifest":{"version":1,"visibility":"public","routing":"spa"},"updatedAt":30 });
     write(&root, id, &draft).await.unwrap();
     let running = crate::load_deployments(&root, "http://localhost").await.unwrap().remove("live-app.localhost").unwrap();
     assert_eq!(running.project_name, "Live app");
@@ -307,8 +303,7 @@ async fn a_release_writes_every_file_into_app_as_its_bytes_and_a_failed_one_puts
     assert_eq!(std::fs::read(layout::sources(&root, "app_a").join("index.html")).unwrap(), b"<main></main>", "a failed release puts the old app/ back");
     assert!(layout::sources(&root, "app_a").join("public/logo.png").exists());
     let leftovers = std::fs::read_dir(layout::private(&root, "app_a")).unwrap()
-        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("app-"))
-        .count();
+.filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with("app-")).count();
     assert_eq!(leftovers, 0, "no staged or retired sources stay behind");
     let _ = std::fs::remove_dir_all(root);
 }
@@ -339,5 +334,8 @@ async fn saved_sources_and_the_digest_skip_dot_entries_and_node_modules() {
     std::fs::write(app.join("node_modules/x/index.js"), "1").unwrap();
     assert_eq!(read(&root, "app_a").await.unwrap().unwrap(), source);
     assert_eq!(digest_folder(&app).await.unwrap(), digest([("index.html", b"<main></main>".as_slice())]));
+    std::fs::create_dir_all(app.join("empty/nested")).unwrap();
+    let opened = read(&root, "app_a").await.unwrap().unwrap();
+    assert_eq!(opened["directories"], json!(["empty/nested"]));
     let _ = std::fs::remove_dir_all(root);
 }

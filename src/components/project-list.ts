@@ -39,8 +39,7 @@ export function groupProjects(entries: readonly ProjectEntry[], query: string, s
     return words.every((word) => text.includes(word));
   };
   const order = (a: ProjectEntry, b: ProjectEntry) => sort === "name"
-    ? a.name.localeCompare(b.name, "en", { sensitivity: "base" })
-    : touchedAt(b) - touchedAt(a);
+    ? a.name.localeCompare(b.name, "en", { sensitivity: "base" }) : touchedAt(b) - touchedAt(a);
   const shown = entries.filter(matches).sort(order);
   return { published: shown.filter((entry) => entry.deployment), drafts: shown.filter((entry) => !entry.deployment) };
 }

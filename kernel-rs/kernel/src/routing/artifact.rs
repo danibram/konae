@@ -6,10 +6,9 @@ use axum::{
     http::{header, HeaderValue, StatusCode},
     response::Response,
 };
-use base64::Engine;
 use serde_json::Value;
 
-use crate::BuildArtifact;
+use crate::{ActionProgram, BuildArtifact, refusal::{Refusal, refuse}};
 
 pub const ROUTING_MESSAGE: &str = "Routing must be \"pages\" or \"spa\".";
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,29 +36,48 @@ pub fn routing(manifest: &Value) -> Routing {
     Routing::parse(manifest).unwrap_or(Routing::Pages)
 }
 
-pub fn decode(artifact: &BuildArtifact) -> Result<HashMap<String, Vec<u8>>, String> {
-    for (path, encoding) in &artifact.encodings {
-        if !artifact.files.contains_key(path) {
-            return Err(format!("The artifact names an encoding for {path}, which it does not hold."));
-        }
-        if encoding != "base64" {
-            return Err(format!("The artifact encodes {path} as {encoding}. The only encoding is base64."));
+pub(crate) fn check_entry(artifact: &BuildArtifact) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        artifact.version == 1 && artifact.entrypoint == "index.html" && artifact.files.contains_key("index.html"),
+        "Invalid Build Artifact.");
+    Ok(())
+}
+
+pub(crate) fn check_paths(artifact: &BuildArtifact, sources: &HashMap<String, String>, reserved: impl Fn(&str) -> bool) -> anyhow::Result<()> {
+    anyhow::ensure!(artifact.files.len() <= 1000, "Artifact has too many files.");
+    for path in artifact.files.keys() {
+        anyhow::ensure!(
+            crate::safe_relative_path(path)
+                && !reserved(path)
+                && !path.starts_with("oauth/")
+                && !path.starts_with(".well-known/")
+                && path != "mcp"
+                && (path != crate::app_data::search::FILE || !sources.contains_key(path))
+                && (path != "crons.json" || !sources.contains_key(path))
+                && (path != crate::files::DECLARATION_FILE || !sources.contains_key(path)),
+            "Invalid or reserved artifact path.");
+    }
+    Ok(())
+}
+
+pub(crate) fn check_page_files<T>(program: &ActionProgram, files: &HashMap<String, T>) -> Result<(), Refusal> {
+    for (name, action) in &program.actions {
+        let Some(file) = action.page.as_ref().and_then(|page| page.get("file")).and_then(Value::as_str) else { continue };
+        if !files.contains_key(file) {
+            return Err(refuse("page.file-missing", format!(
+                "Action {name} names {file} as its page file, but the Build Artifact does not contain it.")));
         }
     }
-    artifact
-        .files
-        .iter()
-        .map(|(path, contents)| {
-            let bytes = if artifact.encodings.contains_key(path) {
-                base64::engine::general_purpose::STANDARD
-                    .decode(contents)
-                    .map_err(|_| format!("Artifact file {path} is marked base64 but is not valid base64."))?
-            } else {
-                contents.clone().into_bytes()
-            };
-            Ok((path.clone(), bytes))
-        })
-        .collect()
+    Ok(())
+}
+
+pub fn decode(artifact: &BuildArtifact) -> Result<HashMap<String, Vec<u8>>, String> {
+    use crate::sources::{EncodingError, decode_files};
+    decode_files(&artifact.files, &artifact.encodings).map_err(|error| match error {
+        EncodingError::Missing(path) => format!("The artifact names an encoding for {path}, which it does not hold."),
+        EncodingError::Unsupported(path, encoding) => format!("The artifact encodes {path} as {encoding}. The only encoding is base64."),
+        EncodingError::Base64(path) => format!("Artifact file {path} is marked base64 but is not valid base64."),
+    })
 }
 
 pub fn kernel_path(path: &str) -> bool {
@@ -92,11 +110,10 @@ pub fn not_found_page() -> Response {
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = StatusCode::NOT_FOUND;
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response = crate::security::no_store(response);
     response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     response
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,16 +154,13 @@ mod tests {
     fn a_bad_encoding_is_refused_with_the_path() {
         assert_eq!(
             decode(&artifact(json!({"index.html": "x"}), json!({"logo.png": "base64"}))).unwrap_err(),
-            "The artifact names an encoding for logo.png, which it does not hold."
-        );
+            "The artifact names an encoding for logo.png, which it does not hold.");
         assert_eq!(
             decode(&artifact(json!({"index.html": "x", "logo.png": "AAAA"}), json!({"logo.png": "hex"}))).unwrap_err(),
-            "The artifact encodes logo.png as hex. The only encoding is base64."
-        );
+            "The artifact encodes logo.png as hex. The only encoding is base64.");
         assert_eq!(
             decode(&artifact(json!({"index.html": "x", "logo.png": "not base64!"}), json!({"logo.png": "base64"}))).unwrap_err(),
-            "Artifact file logo.png is marked base64 but is not valid base64."
-        );
+            "Artifact file logo.png is marked base64 but is not valid base64.");
     }
 
     #[test]

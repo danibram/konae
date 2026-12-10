@@ -1,0 +1,1 @@
+CREATE VIRTUAL TABLE {index} USING fts5({fields}, content='{table}', content_rowid='{key}', tokenize='unicode61 remove_diacritics 2')

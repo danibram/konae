@@ -13,15 +13,12 @@ let kernel: Kernel;
 const schema = "CREATE TABLE IF NOT EXISTS habits(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL CHECK (length(trim(name)) BETWEEN 1 AND 60), state TEXT NOT NULL DEFAULT 'on' CHECK (state IN ('on', 'off')), note TEXT, CONSTRAINT short_note CHECK (note IS NULL OR length(note) < 20));";
 const actions = { version: 1, actions: {
   "habits.add": { kind: "mutation", access: "authenticated", statement: "INSERT INTO habits(name, state) VALUES(?1, ?2)", bindings: [{ source: "input", key: "name", type: "string", maxLength: 200 }, { source: "input", key: "state", type: "string", maxLength: 20 }] },
-  "habits.list": { kind: "query", access: "authenticated", statement: "SELECT name, state FROM habits ORDER BY id LIMIT 50", bindings: [] },
-} };
+  "habits.list": { kind: "query", access: "authenticated", statement: "SELECT name, state FROM habits ORDER BY id LIMIT 50", bindings: [] } } };
 
 function payload(id: string) {
   return {
     project: { id, name: id, slug: id.replaceAll("_", "-"), manifest: { version: 1, visibility: "public" }, files: { "schema.sql": schema, "actions.json": JSON.stringify(actions) } },
-    visibility: "public",
-    artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>habits</main>" } },
-  };
+    visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>habits</main>" } } };
 }
 
 async function publish(id: string) {

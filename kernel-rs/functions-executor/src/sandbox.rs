@@ -106,8 +106,7 @@ mod linux {
                 std::ptr::null::<RulesetAttr>(),
                 0usize,
                 LANDLOCK_CREATE_RULESET_VERSION,
-            )
-        };
+) };
         if version < LANDLOCK_ABI_WITH_REFER {
             return Err(fail());
         }
@@ -115,22 +114,14 @@ mod linux {
             handled_access_fs: landlock_handled_access_fs(version),
         };
         let fd = unsafe {
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                &attr,
-                mem::size_of::<RulesetAttr>(),
-                0u32,
-            )
-        };
+            libc::syscall(libc::SYS_landlock_create_ruleset, &attr, mem::size_of::<RulesetAttr>(), 0u32) };
         if fd < 0 {
             return Err(fail());
         }
         let ruleset = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
         if unsafe { libc::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0
             || unsafe { libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0u32) }
-                != 0
-        {
-            return Err(fail());
+                != 0 { return Err(fail());
         }
         Ok(())
     }
@@ -432,15 +423,10 @@ mod linux {
             unsafe {
                 command.pre_exec(move || {
                     drop_privileges()?;
-                    filter()
-                });
+                    filter() });
             }
             let output = command.output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
         }
 
         #[test]

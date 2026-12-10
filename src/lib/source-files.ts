@@ -1,7 +1,9 @@
-import { decodeBase64, encodeBase64 } from "../mcp/client";
+import { decodeBase64, encodeBase64 } from "./bytes";
 import type { MiniAppProject, ProjectFile } from "./types";
 
 export type SourceFiles = Pick<MiniAppProject, "files" | "encodings">;
+
+export const SOURCES_FOLDER = "app";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -23,6 +25,11 @@ export function sourceFilesFrom(entries: Iterable<readonly [ProjectFile, Uint8Ar
   return Object.keys(encodings).length ? { files, encodings } : { files };
 }
 
+export function changedSourcePaths(base: SourceFiles, next: SourceFiles, priorityPaths: readonly ProjectFile[] = []) {
+  const paths = new Set([...priorityPaths, ...Object.keys(base.files), ...Object.keys(next.files)]);
+  return [...paths].filter(path => base.files[path] !== next.files[path] || base.encodings?.[path] !== next.encodings?.[path]);
+}
+
 export function isEncoded(source: SourceFiles, path: ProjectFile): boolean {
   return source.encodings?.[path] === "base64" && Object.hasOwn(source.files, path);
 }
@@ -32,8 +39,12 @@ export function sourceBytes(source: SourceFiles, path: ProjectFile): Uint8Array 
   return isEncoded(source, path) ? decodeBase64(contents) : new TextEncoder().encode(contents);
 }
 
-export function sourceContents(source: SourceFiles, path: ProjectFile): string | Uint8Array {
-  return isEncoded(source, path) ? decodeBase64(source.files[path]!) : source.files[path]!;
+export function sourceContents(source: SourceFiles, path: ProjectFile, decode = decodeBase64): string | Uint8Array {
+  return isEncoded(source, path) ? decode(source.files[path]!) : source.files[path]!;
+}
+
+export function folderFileEntries(source: SourceFiles, folder = SOURCES_FOLDER, decode = decodeBase64) {
+  return Object.keys(source.files).map(file => ({ path: `${folder}/${file}`, contents: sourceContents(source, file, decode) }));
 }
 
 export function textFiles(source: SourceFiles): Record<ProjectFile, string> {

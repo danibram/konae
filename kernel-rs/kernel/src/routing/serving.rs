@@ -21,9 +21,8 @@ pub async fn login_page(State(state): State<AppState>, headers: HeaderMap) -> Re
     if !modules::is_on(&deployment.modules, "auth") {
         return error(StatusCode::NOT_FOUND, "Authentication is not enabled for this app.");
     }
-    match authenticate_deployment(&state, &deployment, &headers).await {
-        Ok(Some(_)) => (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response(),
-        Ok(None) => private_login_page(&deployment.project_name, &deployment.signup_policy, state.accounts.verification, google::offered_here(&state, &deployment, &headers)),
+    match require_page_session(&state, &deployment, &headers).await {
+        Ok(()) => (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response(),
         Err(response) => response,
     }
 }
@@ -80,12 +79,8 @@ async fn serve_deployment(
     if is_private(&deployment) && path == "robots.txt" {
         return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "User-agent: *\nAllow: /\n").into_response();
     }
-    if is_private(&deployment) {
-        match authenticate_deployment(&state, &deployment, &headers).await {
-            Ok(Some(_)) => {}
-            Ok(None) => return private_login_page(&deployment.project_name, &deployment.signup_policy, state.accounts.verification, google::offered_here(&state, &deployment, &headers)),
-            Err(response) => return response,
-        }
+    if is_private(&deployment) && let Err(response) = require_page_session(&state, &deployment, &headers).await {
+        return response;
     }
     if artifact::kernel_path(&path) {
         return artifact::not_found_page();
@@ -101,8 +96,7 @@ async fn serve_deployment(
             || (routing == artifact::Routing::Spa
                 && (!safe_relative_path(&path) || tokio::fs::metadata(layout::dist(&state.data_root, &deployment.id).join(&path)).await.is_err()))
     } else {
-        false
-    };
+        false };
     let tag = cache.version_tag();
     if !navigation && !seo_document && etag_matches(&headers, &tag) {
         return cache.not_modified(tag);
@@ -147,10 +141,7 @@ async fn serve_deployment(
                 count_page_view(&state, &deployment, &headers, "index.html").await;
                 let mut response = cache.respond(&headers, bytes, "index.html");
                 if address.is_some() { response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex")); }
-                response
-            }
-            Err(_) => {
-                let mut response = error(StatusCode::NOT_FOUND, "Artifact not found.");
+                response } Err(_) => { let mut response = error(StatusCode::NOT_FOUND, "Artifact not found.");
                 if is_private(&deployment) {
                     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
                 }
@@ -172,7 +163,7 @@ pub(super) fn is_html_file(path: &str) -> bool {
 }
 
 fn is_document_navigation(headers: &HeaderMap) -> bool {
-    headers.get("sec-fetch-dest").and_then(|value| value.to_str().ok())
+    crate::server::header_text(headers, "sec-fetch-dest")
         .is_some_and(|value| value.eq_ignore_ascii_case("document"))
 }
 
@@ -180,7 +171,7 @@ pub async fn count_page_view(state: &AppState, deployment: &Deployment, headers:
     if !is_html_file(served_file) || !is_document_navigation(headers) {
         return;
     }
-    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let header = |name: &str| crate::server::header_text(headers, name).unwrap_or("");
     if header("sec-purpose").contains("prefetch") || header("purpose").contains("prefetch") {
         return;
     }
@@ -196,6 +187,18 @@ pub async fn read_artifact(state: &AppState, deployment: &Deployment, path: &str
     }
     let local = layout::dist(&state.data_root, &deployment.id).join(path);
     Ok(tokio::fs::read(local).await?)
+}
+
+pub(crate) async fn require_page_session(
+    state: &AppState, deployment: &Deployment, headers: &HeaderMap,
+) -> Result<(), Response> {
+    if authenticate_deployment(state, deployment, headers).await?.is_some() {
+        return Ok(());
+    }
+    Err(private_login_page(
+        &deployment.project_name, &deployment.signup_policy, state.accounts.verification,
+        google::offered_here(state, deployment, headers),
+    ))
 }
 
 pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::Verification, google: bool) -> Response {
@@ -243,16 +246,10 @@ pub fn private_login_page(app: &str, policy: &SignupPolicy, verification: auth::
             ""
         },
         r#"<p id="error" role="alert"></p><a id="forgot" href="/_konae/account">Forgot your password?</a></form></main><script>{const m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);const prefix=m?'/p/'+m[1]:'';document.querySelector('#forgot').href=prefix+'/_konae/account';document.querySelector('#auth').addEventListener('submit',async e=>{e.preventDefault();const path=prefix+new URL(e.submitter?.formAction||'/_konae/auth/login',location.href).pathname;const form=new FormData(e.currentTarget);const response=await fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:form.get('email'),password:form.get('password')})});const body=await response.json().catch(()=>({}));if(response.status===202){document.querySelector('#error').textContent=body.result.message;return}if(response.ok){location.replace(prefix+'/');return}document.querySelector('#error').textContent=body.error||'Sign in failed.'})}</script></html>"#,
-    ]
-    .concat();
+    ].concat();
     let mut response = Response::new(Body::from(body));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    response = crate::security::no_store(response);
     response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     response
 }
@@ -317,14 +314,8 @@ pub fn etag_matches(headers: &HeaderMap, tag: &str) -> bool {
 
 pub fn artifact_response(bytes: Vec<u8>, path: &str) -> Response {
     let mut response = Response::new(Body::from(bytes));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(content_type(path)),
-    );
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(path)));
+    response.headers_mut().insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response
 }
 
@@ -335,19 +326,13 @@ pub(crate) fn not_found_response(bytes: Option<Vec<u8>>, private: bool, noindex:
     };
     *response.status_mut() = StatusCode::NOT_FOUND;
     if noindex {
-        response
-            .headers_mut()
-            .insert("x-robots-tag", HeaderValue::from_static("noindex"));
+        response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     }
     if private {
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("private, no-store"),
-        );
+        response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     }
     response
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,15 +380,11 @@ mod tests {
         let database_read = tokio::time::timeout(
             std::time::Duration::from_secs(1),
             crate::named_lock(&state, "fixture", false),
-        )
-        .await
-        .expect("a queued publisher must not block a shared database read");
+).await.expect("a queued publisher must not block a shared database read");
         drop(database_read);
         drop(release);
         tokio::time::timeout(std::time::Duration::from_secs(1), publisher)
-            .await
-            .expect("the publisher should continue after the release snapshot ends")
-            .unwrap();
+.await.expect("the publisher should continue after the release snapshot ends").unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 }

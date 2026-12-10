@@ -52,10 +52,7 @@ pub fn describe_three_largest_files<'a>(
     let mut sorted: Vec<(&str, usize)> = files.into_iter().collect();
     sorted.sort_by_key(|&(path, bytes)| (Reverse(bytes), path));
     let named: Vec<String> = sorted
-        .into_iter()
-        .take(3)
-        .map(|(path, bytes)| format!("{path} ({})", bytes_rounded_up(bytes as u64)))
-        .collect();
+.into_iter().take(3).map(|(path, bytes)| format!("{path} ({})", bytes_rounded_up(bytes as u64))).collect();
     match named.as_slice() {
         [] => String::new(),
         [one] => format!("The largest file is {one}."),
@@ -70,9 +67,7 @@ pub(crate) fn check_decoded_artifact(files: &HashMap<String, Vec<u8>>) -> Result
     if total <= MAX_DECODED_ARTIFACT_BYTES {
         return Ok(());
     }
-    let sizes = files
-        .iter()
-        .map(|(path, bytes)| (path.as_str(), bytes.len()));
+    let sizes = files.iter().map(|(path, bytes)| (path.as_str(), bytes.len()));
     Err(artifact_refusal(total, sizes))
 }
 
@@ -116,7 +111,6 @@ fn owner_upload_refusal(bytes: u64) -> String {
         MAX_OWNER_UPLOAD_BYTES / MIB
     )
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,23 +120,13 @@ mod tests {
     fn sizes_and_sentences_match_every_case_the_editor_runs() {
         let file: Value = serde_json::from_str(include_str!("sources-cases.json")).unwrap();
         for case in file["sizes"].as_array().unwrap() {
-            assert_eq!(
-                bytes_rounded_up(case["bytes"].as_u64().unwrap()),
-                case["text"],
-                "{case}"
-            );
+            assert_eq!(bytes_rounded_up(case["bytes"].as_u64().unwrap()), case["text"], "{case}");
         }
         for case in file["sentences"].as_array().unwrap() {
             let refusal = match case["limit"].as_str().unwrap() {
                 "artifact" => {
                     let files = case["files"]
-                        .as_object()
-                        .unwrap()
-                        .iter()
-                        .map(|(path, bytes)| {
-                            (path.clone(), vec![0; bytes.as_u64().unwrap() as usize])
-                        })
-                        .collect();
+.as_object().unwrap().iter().map(|(path, bytes)| { (path.clone(), vec![0; bytes.as_u64().unwrap() as usize]) }).collect();
                     check_decoded_artifact(&files)
                 }
                 "release" => check_release_json_bytes(case["bytes"].as_u64().unwrap()),
@@ -166,7 +150,6 @@ mod tests {
     fn an_owner_upload_refuses_the_full_unsigned_byte_count() {
         assert_eq!(
             check_owner_upload_bytes(u64::MAX).unwrap_err(),
-            "The upload is 17592186044416.0 MiB. An upload holds 1 byte to 32 MiB."
-        );
+            "The upload is 17592186044416.0 MiB. An upload holds 1 byte to 32 MiB.");
     }
 }

@@ -9,13 +9,10 @@ let kernel: Kernel;
 
 const actions = { version: 1, actions: {
   "notes.add": { kind: "mutation", access: "anonymous", statement: "INSERT INTO notes(body) VALUES(?1)", bindings: [{ source: "input", key: "body", type: "string", maxLength: 200 }] },
-  "notes.list": { kind: "query", access: "anonymous", statement: "SELECT body FROM notes ORDER BY id LIMIT 50", bindings: [] },
-} };
+  "notes.list": { kind: "query", access: "anonymous", statement: "SELECT body FROM notes ORDER BY id LIMIT 50", bindings: [] } } };
 const payload = (id: string) => ({
   project: { id, name: "Paused", slug: "paused", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL);", "actions.json": JSON.stringify(actions) } },
-  visibility: "public",
-  artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Paused app</main>" } },
-});
+  visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Paused app</main>" } } });
 
 beforeAll(async () => {
   await buildKernel();
@@ -33,8 +30,7 @@ test("an owner puts an app in maintenance, where it serves its page, refuses wri
   const invoke = (name: string, input: object = {}) => appFetch(kernel, receipt.hostname, "/_konae/mcp", {
     method: "POST",
     headers: { accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "actions_invoke", arguments: { name, input } } }),
-  });
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "actions_invoke", arguments: { name, input } } }) });
   expect((await invoke("notes.add", { body: "before" })).status).toBe(200);
 
   const paused = await kernel.owner.call<{ maintenance: boolean; since: number }>("maintenance_set", { projectId: receipt.id, on: true });

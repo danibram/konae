@@ -35,9 +35,7 @@ export function kernelTarget(options: KernelTargetOptions): ConformanceTarget {
         if (error instanceof McpError) return { ok: false, message: error.message };
         throw error;
       }
-    },
-    async route(request: RouteRequest) {
-      const target = new URL(request.path, connect);
+    }, async route(request: RouteRequest) { const target = new URL(request.path, connect);
       for (const [key, value] of Object.entries(request.query ?? {})) target.searchParams.set(key, value);
       const headers = new Headers(request.headers);
       if (request.session && options.token) {
@@ -50,8 +48,7 @@ export function kernelTarget(options: KernelTargetOptions): ConformanceTarget {
       let body: unknown = text;
       try { body = JSON.parse(text); } catch {}
       return { status: response.status, body };
-    },
-  };
+    } };
 }
 
 async function appSession(url: string, email: string, password: string): Promise<string> {

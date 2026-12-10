@@ -19,15 +19,12 @@ const summary = (totals: { kind: string; name: string; count: number }[]): Usage
 test("a notice the Kernel could not queue counts as not sent, with its reason in words", () => {
   const notices = noticeOutcomes(summary([
     { kind: "notify", name: "messages.send: queued", count: 2 },
-    { kind: "notify", name: "messages.send: no-transport", count: 3 },
-    { kind: "notify", name: "messages.send: some-new-kind", count: 1 },
-  ]));
+    { kind: "notify", name: "messages.send: no-transport", count: 3 }, { kind: "notify", name: "messages.send: some-new-kind", count: 1 }]));
   expect(notices.queued).toBe(2);
   expect(notices.notSent).toBe(4);
   expect(notices.reasons).toEqual([
     { action: "messages.send", reason: "no-transport", label: "this installation has no email service", count: 3 },
-    { action: "messages.send", reason: "some-new-kind", label: "some-new-kind", count: 1 },
-  ]);
+    { action: "messages.send", reason: "some-new-kind", label: "some-new-kind", count: 1 }]);
   const row = featureRows(summary([{ kind: "notify", name: "messages.send: no-transport", count: 3 }])).find((f) => f.id === "notify");
   expect(row?.count).toBe(3);
   expect(row?.notSent).toBe(3);
@@ -42,10 +39,7 @@ test("execution outcomes have one label in every table", () => {
 });
 
 test("the overview's compacted notices keep their reason, and a nameless notice row claims nothing", () => {
-  const notices = noticeOutcomes(summary([
-    { kind: "notify", name: "*: no-transport", count: 3 },
-    { kind: "notify", name: "", count: 5 },
-  ]));
+  const notices = noticeOutcomes(summary([ { kind: "notify", name: "*: no-transport", count: 3 }, { kind: "notify", name: "", count: 5 }]));
   expect(notices).toEqual({ queued: 0, notSent: 3, reasons: [{ action: "All actions", reason: "no-transport", label: "this installation has no email service", count: 3 }] });
 });
 
@@ -64,12 +58,8 @@ test("a daily series has one point per day of the range, zero on a day with noth
 test("daily function calls keep each declared name and count", () => {
   const value = summary([
     { kind: "function", name: "orders", count: 3 },
-    { kind: "function", name: "constructor", count: 2 },
-    { kind: "action", name: "orders", count: 9 },
-  ]);
-  expect(dailyUsage(value, "function").at(-1)).toEqual({
-    day: "2026-11-08", value: 5, parts: { orders: 3, constructor: 2 },
-  });
+    { kind: "function", name: "constructor", count: 2 }, { kind: "action", name: "orders", count: 9 }]);
+  expect(dailyUsage(value, "function").at(-1)).toEqual({ day: "2026-11-08", value: 5, parts: { orders: 3, constructor: 2 } });
 });
 
 test("daily executions keep each result as a part of the day", () => {
@@ -77,8 +67,7 @@ test("daily executions keep each result as a part of the day", () => {
   value.metrics = [
     { day: "2026-11-03", feature: "execution", name: "a", origin: "runtime", outcome: "ok", count: 5, lastAt: 0 },
     { day: "2026-11-03", feature: "execution", name: "b", origin: "route", outcome: "failed", count: 1, lastAt: 0 },
-    { day: "2026-11-03", feature: "signal", name: "x.y", origin: "kernel", outcome: "recorded", count: 7, lastAt: 0 },
-  ];
+    { day: "2026-11-03", feature: "signal", name: "x.y", origin: "kernel", outcome: "recorded", count: 7, lastAt: 0 }];
   const day = dailyExecutions(value).find((p) => p.day === "2026-11-03");
   expect(day).toEqual({ day: "2026-11-03", value: 6, parts: { ok: 5, failed: 1 } });
 });
@@ -95,9 +84,7 @@ test("storage leaves backups out, ranks the parts and warns near a limit", () =>
   const rows = storageRows({ total: 0, files: 2, parts: [
     { part: "database", bytes: 100, limit: 1000, exported: true },
     { part: "files", bytes: 900, limit: 1000, exported: true },
-    { part: "published", bytes: 300, limit: null, exported: true },
-    { part: "backups", bytes: 5000, limit: null, exported: false },
-  ] });
+    { part: "published", bytes: 300, limit: null, exported: true }, { part: "backups", bytes: 5000, limit: null, exported: false }] });
   expect(rows.map((row) => [row.part, row.tone])).toEqual([["files", "warning"], ["published", undefined], ["database", undefined]]);
 });
 

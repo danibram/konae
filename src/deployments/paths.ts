@@ -16,8 +16,6 @@ export type ExpectedPath = Pick<PathView, "enabled" | "name" | "acceptSharedOrig
 
 export const readPath = (deploymentId: string) => platformMcp.call<PathView>("path_read", { projectId: deploymentId });
 export const setPath = (deploymentId: string, change: PathChange, expected: ExpectedPath) => platformMcp.call<PathView>("path_set", { projectId: deploymentId, ...change, expected });
-export const clearPath = (deploymentId: string, expected: ExpectedPath) => platformMcp.call<PathView>("path_clear", { projectId: deploymentId, expected });
-
 export function pathNeedsDomain(view: PathView): boolean {
   return !view.domainConfigured;
 }

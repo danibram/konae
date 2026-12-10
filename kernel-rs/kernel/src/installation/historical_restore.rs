@@ -5,16 +5,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::{
-    SqliteSnapshot,
-    database_log::{Database, HeadClaim, PreparedAppCut},
-};
+use konae_backup::database_log::{Database, HeadClaim, PreparedAppCut};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::database;
 use crate::{
+    temporary::TemporaryDirectory,
     AppState,
     app_recovery::{
         AppRecovery, StorageConfig,
@@ -81,19 +79,12 @@ fn read_pending(root: &Path) -> Result<Option<ConfirmedRestore>> {
             "SELECT pending FROM installation_historical_restore WHERE id=1",
             [],
             |row| row.get::<_, String>(0),
-        )
-        .optional()?
-        .map(|value| serde_json::from_str::<Pending>(&value))
-        .transpose()?
-    } else {
-        None
-    };
+).optional()?.map(|value| serde_json::from_str::<Pending>(&value)).transpose()? } else { None };
     db.verify_read()?;
     if let Some(pending) = &pending {
         ensure!(
             pending.version == 1 && uuid::Uuid::parse_str(&pending.operation).is_ok(),
-            "Historical restore control is invalid. Keep the installation stopped and inspect konae.sqlite."
-        );
+            "Historical restore control is invalid. Keep the installation stopped and inspect konae.sqlite.");
     }
     Ok(pending.map(ConfirmedRestore))
 }
@@ -115,8 +106,7 @@ fn phase(root: &Path, pending: &Pending, name: &str) -> Result<()> {
 }
 
 pub async fn publish(state: AppState, staged_root: &Path) -> Result<()> {
-    let config =
-        StorageConfig::from_env()?.context("Historical S3 restore needs installation storage.")?;
+    let config = StorageConfig::from_env()?.context("Historical S3 restore needs installation storage.")?;
     publish_configured(&state, staged_root, &config, test_stop_after()).await
 }
 
@@ -127,10 +117,7 @@ async fn publish_configured(
     stop_after: Option<InterruptAfter>,
 ) -> Result<()> {
     require_writer(&state.data_root, &state.app_recovery).await?;
-    ensure!(
-        !config.bootstrap,
-        "Unset KONAE_STORAGE_BOOTSTRAP before restoring a historical copy."
-    );
+    ensure!(!config.bootstrap, "Unset KONAE_STORAGE_BOOTSTRAP before restoring a historical copy.");
     ensure!(
         read_pending(&state.data_root)?.is_none(),
         "A historical restore is pending. Start the Kernel to finish that operation before selecting another copy."
@@ -149,8 +136,7 @@ async fn publish_configured(
             }),
             0,
             &fingerprint,
-        )
-        .await?;
+).await?;
     let pending = Pending {
         version: 1,
         operation,
@@ -174,27 +160,21 @@ impl RestoreStaging {
     fn check(root: &Path, staged_root: &Path) -> Result<Self> {
         ensure!(
             crate::recovery::hold(staged_root).is_none(),
-            "The historical copy still needs its revocation record. No S3 heads were replaced."
-        );
+            "The historical copy still needs its revocation record. No S3 heads were replaced.");
         let staged_root = staged_root.canonicalize()?;
         ensure!(
             !root.canonicalize()?.starts_with(&staged_root),
-            "Historical restore needs a separate verified staging directory."
-        );
+            "Historical restore needs a separate verified staging directory.");
         Ok(Self(staged_root))
     }
 
     async fn prepare(&self, config: &StorageConfig) -> Result<Plan> {
         let staged_root = &self.0;
         database::migrate(staged_root)?;
-        ensure!(
-            database::path(staged_root).is_file(),
-            "The historical copy has no installation database."
-        );
+        ensure!(database::path(staged_root).is_file(), "The historical copy has no installation database.");
         ensure!(
             read_pending(staged_root)?.is_none(),
-            "The historical copy contains an unfinished restore. Resolve that operation before using this copy."
-        );
+            "The historical copy contains an unfinished restore. Resolve that operation before using this copy.");
         super::source_objects::preserve_historical(staged_root).await?;
         super::configuration::preserve_historical(staged_root, config).await?;
 
@@ -234,8 +214,7 @@ async fn require_writer(root: &Path, stores: &AppRecovery) -> Result<()> {
     ensure!(
         stores.database("installation").is_some()
             && crate::app_recovery::protects_path(&database::path(root)),
-        "Historical restore requires the recovered installation writer before it can record an operation."
-    );
+        "Historical restore requires the recovered installation writer before it can record an operation.");
     stores.verify_available("installation").await
 }
 
@@ -244,14 +223,10 @@ async fn prepare_targets(root: &Path, config: &StorageConfig) -> Result<Vec<Targ
     if layout::apps(root).is_dir() {
         for entry in fs::read_dir(layout::apps(root))? {
             let entry = entry?;
-            let id = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("Invalid historical app ID."))?;
+            let id = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid historical app ID."))?;
             ensure!(
                 entry.file_type()?.is_dir() && crate::runtime::valid_app_id(&id),
-                "Invalid historical app folder."
-            );
+                "Invalid historical app folder.");
             if layout::record(root, &id).is_file() {
                 apps.push(id);
             }
@@ -264,15 +239,13 @@ async fn prepare_targets(root: &Path, config: &StorageConfig) -> Result<Vec<Targ
         let repository = config.repository(&app)?;
         ensure!(
             repository.has_head().await?,
-            "Historical app {app} has no existing S3 head. Refusing to seed a missing store."
-        );
+            "Historical app {app} has no existing S3 head. Refusing to seed a missing store.");
         for kind in KINDS {
             let identity = auxiliary::identity(&app, kind)?;
             ensure!(
                 config.repository(&identity)?.has_head().await?,
                 "Historical app {app} has no existing {} S3 head. Refusing to seed a missing store.",
-                kind.name()
-            );
+                kind.name());
             let path = auxiliary::path(root, &app, kind)?;
             if !path.try_exists()? {
                 fs::create_dir_all(path.parent().context("Auxiliary path has no parent.")?)?;
@@ -286,8 +259,7 @@ async fn prepare_targets(root: &Path, config: &StorageConfig) -> Result<Vec<Targ
                 }
             }
         }
-        let cut =
-            crate::app_recovery::repository::prepare(&repository, root, &app, &files, None).await?;
+        let cut = crate::app_recovery::repository::prepare(&repository, root, &app, &files, None).await?;
         targets.push(Target {
             identity: app.clone(),
             app: app.clone(),
@@ -317,49 +289,39 @@ fn relative(root: &Path, path: &Path) -> Result<String> {
 fn validate_plan(plan: &Plan) -> Result<()> {
     ensure!(
         plan.version == 1 && uuid::Uuid::parse_str(&plan.operation).is_ok(),
-        "Invalid historical restore plan."
-    );
+        "Invalid historical restore plan.");
     let mut identities = HashSet::new();
     for target in &plan.stores {
         ensure!(
             crate::runtime::valid_app_id(&target.app)
                 && target.identity != "installation"
                 && identities.insert(target.identity.clone()),
-            "Historical restore has an invalid or repeated store."
-        );
+            "Historical restore has an invalid or repeated store.");
         if target.cut.is_some() {
             ensure!(
                 target.identity == target.app
                     && target.image == format!("apps/{}/data/database.sqlite", target.app),
-                "Historical app image belongs to a different store."
-            );
+                "Historical app image belongs to a different store.");
         } else {
             let kind = KINDS
                 .into_iter()
                 .find(|kind| {
                     auxiliary::identity(&target.app, *kind).ok().as_deref()
-                        == Some(&target.identity)
-                })
-                .context("Historical auxiliary identity is invalid.")?;
+                        == Some(&target.identity) }).context("Historical auxiliary identity is invalid.")?;
             ensure!(
                 target.image == format!("apps/{}/data/{}.sqlite", target.app, kind.name()),
-                "Historical auxiliary image belongs to a different store."
-            );
+                "Historical auxiliary image belongs to a different store.");
         }
     }
     for target in plan.stores.iter().filter(|target| target.cut.is_some()) {
         for kind in KINDS {
             ensure!(
                 identities.contains(&auxiliary::identity(&target.app, kind)?),
-                "Historical app is missing an auxiliary target."
-            );
+                "Historical app is missing an auxiliary target.");
         }
     }
     for target in &plan.stores {
-        ensure!(
-            identities.contains(&target.app),
-            "Historical auxiliary store has no main app target."
-        );
+        ensure!(identities.contains(&target.app), "Historical auxiliary store has no main app target.");
     }
     Ok(())
 }
@@ -374,10 +336,7 @@ fn rebuild_catalog(root: &Path, targets: &[Target]) -> Result<()> {
         DELETE FROM installation_storage_apps; DELETE FROM installation_storage_pending_apps;
         DELETE FROM installation_storage_auxiliary;")?;
     for target in targets.iter().filter(|target| target.cut.is_some()) {
-        tx.execute(
-            "INSERT INTO installation_storage_apps(app_id) VALUES(?1)",
-            [&target.app],
-        )?;
+        tx.execute("INSERT INTO installation_storage_apps(app_id) VALUES(?1)", [&target.app])?;
         for kind in KINDS {
             tx.execute("INSERT INTO installation_storage_auxiliary(app_id,kind,state) VALUES(?1,?2,'confirmed')",
                 params![target.app, kind.name()])?;
@@ -399,8 +358,7 @@ fn remove_regenerable_files(root: &Path, targets: &[Target]) -> Result<()> {
         }
     }
     for name in database::LEGACY {
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let path = root.join(format!("{name}{suffix}"));
+        for path in konae_backup::sqlite_files::paths(&root.join(name)) {
             if path.try_exists()? {
                 fs::remove_file(path)?;
             }
@@ -411,17 +369,7 @@ fn remove_regenerable_files(root: &Path, targets: &[Target]) -> Result<()> {
 
 fn close_image(path: &Path) -> Result<()> {
     let image = path.with_extension(format!("closed-{}", uuid::Uuid::new_v4()));
-    SqliteSnapshot::pin(path)?.materialize(&image, || Ok(()))?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut sidecar = path.as_os_str().to_os_string();
-        sidecar.push(suffix);
-        let sidecar = PathBuf::from(sidecar);
-        if sidecar.try_exists()? {
-            fs::remove_file(sidecar)?;
-        }
-    }
-    fs::rename(image, path)?;
-    Ok(())
+    konae_backup::sqlite_files::close_image(path, &image)
 }
 
 async fn apply(
@@ -432,23 +380,15 @@ async fn apply(
     stop_after: Option<InterruptAfter>,
 ) -> Result<()> {
     let pending = &confirmed.0;
-    let scratch = root.join(format!(".historical-work-{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&scratch)?;
-    let _cleanup = Scratch(scratch.clone());
+    let temporary = TemporaryDirectory::create(root, ".historical-work-")?;
+    let scratch = &temporary.0;
     let staged = scratch.join("target");
-    let package = config
-        .repository("installation")?
-        .materialize_prepared(&pending.package, &staged)
-        .await?;
+    let package = config.repository("installation")?.materialize_prepared(&pending.package, &staged).await?;
     let plan: Plan = serde_json::from_value(package.metadata["historicalRestore"].clone())?;
     validate_plan(&plan)?;
-    ensure!(
-        plan.operation == pending.operation,
-        "Historical restore package belongs to another operation."
-    );
+    ensure!(plan.operation == pending.operation, "Historical restore package belongs to another operation.");
     super::configuration::verify_saved(&staged, config)
-        .await
-        .context("The historical installation configuration could not be verified.")?;
+.await.context("The historical installation configuration could not be verified.")?;
     let mut writers = Vec::new();
     for (index, target) in plan.stores.iter().enumerate() {
         phase(root, pending, &format!("replacing {}", target.identity))?;
@@ -458,32 +398,24 @@ async fn apply(
                 .with_context(|| {
                     format!(
                         "Historical restore {} stopped at store {}. Start again to resume.",
-                        pending.operation, target.identity
-                    )
-                })?,
-        );
+                        pending.operation, target.identity) })?);
         ensure!(
             stop_after != Some(InterruptAfter::Store(index + 1)),
             "Injected historical restore interruption after store {}.",
-            index + 1
-        );
+            index + 1);
     }
     replace_installation_with_control(root, stores, &staged, confirmed).await?;
     ensure!(
         stop_after != Some(InterruptAfter::InstallationReplacement)
             && stop_after != Some(InterruptAfter::Store(plan.stores.len() + 1)),
-        "Injected historical restore interruption after installation replacement."
-    );
+        "Injected historical restore interruption after installation replacement.");
     {
         let db = database::open(root)?;
         let removed = db.execute(
             "DELETE FROM installation_historical_restore WHERE id=1 AND pending=?1",
             [serde_json::to_string(pending)?],
         )?;
-        ensure!(
-            removed == 1,
-            "Historical restore control changed before completion."
-        );
+        ensure!(removed == 1, "Historical restore control changed before completion.");
         db.verify_read()?;
     }
     drop(writers);
@@ -503,9 +435,7 @@ async fn replace_installation_with_control(
         let db = Connection::open_with_flags(&image, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         write_pending(&db, pending, "installation replaced")?;
     }
-    let installation = stores
-        .database("installation")
-        .context("Installation recovery writer is missing.")?;
+    let installation = stores.database("installation").context("Installation recovery writer is missing.")?;
     installation.replace_image(image).await?;
     installation.verify_reader().await
 }
@@ -518,35 +448,25 @@ async fn replace_store(
     scratch: &Path,
 ) -> Result<Database> {
     let database = if let Some(database) = stores.database(&target.identity) {
-        database
-    } else {
-        let repository = config.repository(&target.identity)?;
+        database } else { let repository = config.repository(&target.identity)?;
         let directory = scratch.join(&target.identity);
         fs::create_dir(&directory)?;
         let mut recovery = repository
-            .begin_recovery(&directory.join("current.sqlite"), HeadClaim::WhenFree)
-            .await?;
+.begin_recovery(&directory.join("current.sqlite"), HeadClaim::WhenFree).await?;
         ensure!(
             recovery.app_cut_ref().is_some() == target.cut.is_some(),
-            "Historical target does not match the existing S3 store kind."
-        );
+            "Historical target does not match the existing S3 store kind.");
         if recovery.app_cut_ref().is_some() {
             let current = directory.join("current-cut");
-            let package = recovery.materialize_app_cut(&current).await?;
-            crate::app_recovery::repository::validate_restored(
-                &current,
-                &target.app,
-                &package,
-                recovery.destination(),
-            )?;
+            crate::app_recovery::repository::materialize_validated_cut(
+                &mut recovery, &current, &target.app,
+            ).await?;
             recovery.mark_app_cut_ready().await?;
         }
-        Database::open_recovered(recovery).await?
-    };
+        Database::open_recovered(recovery).await? };
     ensure!(
         database.app_cut_ref().await?.is_some() == target.cut.is_some(),
-        "Historical target does not match the existing S3 store kind."
-    );
+        "Historical target does not match the existing S3 store kind.");
     let image = staged.join(&target.image);
     match target.cut.clone() {
         Some(cut) => database.replace_with_app_cut(image, cut).await?,
@@ -559,23 +479,14 @@ async fn replace_store(
 fn test_stop_after() -> Option<InterruptAfter> {
     #[cfg(any(test, feature = "testing"))]
     return std::env::var("KONAE_TEST_HISTORICAL_RESTORE_STOP_AFTER_STORE")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .map(InterruptAfter::Store);
+.ok().and_then(|value| value.parse::<usize>().ok()).map(InterruptAfter::Store);
     #[cfg(not(any(test, feature = "testing")))]
     None
 }
-
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use konae_backup::SqliteSnapshot;
     use std::{sync::Arc, time::Duration};
 
     async fn seed_historical_app(root: &Path) -> Result<()> {
@@ -616,9 +527,7 @@ mod tests {
             if path == layout::identity(root, id) {
                 crate::auth::AuthService::open(&path)?;
             }
-            Connection::open(path)?.execute_batch(&format!(
-                "{schema} INSERT INTO fixture VALUES('historical');"
-            ))?;
+            Connection::open(path)?.execute_batch(&format!("{schema} INSERT INTO fixture VALUES('historical');"))?;
         }
         Ok(())
     }
@@ -629,27 +538,18 @@ mod tests {
         let recovered = repository.begin_recovery(&database::path(root), HeadClaim::WhenFree).await?;
         let writer = Database::open_recovered(recovered).await?;
         let stores = AppRecovery::default();
-        stores.install_database(
-            "installation".into(),
-            database::path(root),
-            repository,
-            writer,
-        )?;
+        stores.install_database("installation".into(), database::path(root), repository, writer)?;
         Ok(stores)
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires isolated loopback S3 from with-minio-tmpfs.py"]
     async fn interrupted_restore_survives_disk_loss_and_replaces_latest_heads() -> Result<()> {
-        ensure!(
-            StorageConfig::from_env()?.is_none(),
-            "Run this fixture without installation storage environment variables."
-        );
+        ensure!(StorageConfig::from_env()?.is_none(), "Run this fixture without installation storage environment variables.");
         let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
         ensure!(
             endpoint.starts_with("http://127.0.0.1:"),
-            "Historical restore test requires loopback S3."
-        );
+            "Historical restore test requires loopback S3.");
         let config = StorageConfig {
             bootstrap: false,
             key: Arc::new(konae_backup::CopyKey::derive(
@@ -666,7 +566,7 @@ mod tests {
         };
         let root = std::env::temp_dir().join(format!("historical-s3-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Scratch(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let historical = root.join("historical");
         seed_historical_app(&historical).await?;
         let historical_clients = br#"{"version":1,"clients":[]}"#;
@@ -686,8 +586,7 @@ mod tests {
             app,
             &crate::file_store::LocalFolder::new(&historical),
             None,
-        )
-        .await?;
+).await?;
         let mut seeds = vec![
             (
                 "installation".to_owned(),
@@ -695,13 +594,7 @@ mod tests {
                 database::path(&live),
                 None,
             ),
-            (
-                app.to_owned(),
-                layout::database(&historical, app),
-                layout::database(&live, app),
-                Some(cut),
-            ),
-        ];
+            (app.to_owned(), layout::database(&historical, app), layout::database(&live, app), Some(cut)), ];
         for kind in KINDS {
             seeds.push((
                 auxiliary::identity(app, kind)?,
@@ -719,13 +612,8 @@ mod tests {
             let writer = match cut {
                 Some(cut) => {
                     Database::create_with_app_cut(repository.clone(), seed, path.clone(), cut)
-                        .await?
-                }
-                None => Database::create(repository.clone(), seed, path.clone()).await?,
-            };
-            state
-                .app_recovery
-                .install_database(identity, path, repository, writer)?;
+.await? } None => Database::create(repository.clone(), seed, path.clone()).await?, };
+            state.app_recovery.install_database(identity, path, repository, writer)?;
         }
         fs::write(live.join("mcp-app-clients.json"), br#"{"version":1,"clients":["current"]}"#)?;
         super::super::configuration::preserve(&live, &config).await?;
@@ -734,22 +622,10 @@ mod tests {
         database::open(&live)?.execute_batch("CREATE TABLE installation_storage_auxiliary(
             app_id TEXT,kind TEXT,state TEXT,PRIMARY KEY(app_id,kind));
             INSERT INTO installation_storage_auxiliary VALUES('app_created_after_copy','identity','confirmed');")?;
-        let interrupted =
-            publish_configured(&state, &historical, &config, Some(InterruptAfter::Store(1)))
-                .await
-                .unwrap_err();
-        assert!(
-            interrupted
-                .to_string()
-                .contains("Injected historical restore interruption"),
-            "{interrupted:#}"
-        );
+        let interrupted = publish_configured(&state, &historical, &config, Some(InterruptAfter::Store(1))).await.unwrap_err();
+        assert!(interrupted.to_string().contains("Injected historical restore interruption"), "{interrupted:#}");
         assert!(read_pending(&live)?.is_some());
-        assert_eq!(
-            database::open(&live)?.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "newer"
-        );
+        assert_eq!(database::open(&live)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "newer");
         drop(state);
         fs::remove_dir_all(&live)?;
         fs::remove_dir_all(&historical)?;
@@ -761,22 +637,14 @@ mod tests {
         let repository = config.repository("installation")?;
         let configuration = repository.read_source_object(&configuration_reference).await?;
         crate::file_store::s3_client(&config.s3)
-            .delete_object()
-            .bucket(&config.s3.bucket)
-            .key(format!("sqlite-wal/v1/installation/sources/{configuration_reference}"))
-            .send()
-            .await?;
+.delete_object().bucket(&config.s3.bucket).key(format!("sqlite-wal/v1/installation/sources/{configuration_reference}")).send().await?;
         let error = apply(&resumed, &stores, &config, &pending, None).await.unwrap_err();
         assert!(error.to_string().contains("historical installation configuration"), "{error:#}");
         assert!(read_pending(&resumed)?.is_some());
         assert_eq!(repository.put_source_object(&configuration).await?, configuration_reference);
         let mut unavailable = config.clone();
         unavailable.s3.secret_key = "wrong-fixture-secret".into();
-        assert!(
-            apply(&resumed, &stores, &unavailable, &pending, None)
-                .await
-                .is_err()
-        );
+        assert!(apply(&resumed, &stores, &unavailable, &pending, None).await.is_err());
         assert!(read_pending(&resumed)?.is_some());
         let interrupted = apply(
             &resumed,
@@ -784,13 +652,8 @@ mod tests {
             &config,
             &pending,
             Some(InterruptAfter::InstallationReplacement),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            interrupted.to_string().contains("installation replacement"),
-            "{interrupted:#}"
-        );
+).await.unwrap_err();
+        assert!(interrupted.to_string().contains("installation replacement"), "{interrupted:#}");
         assert!(read_pending(&resumed)?.is_some());
         drop(stores);
         fs::remove_dir_all(&resumed)?;
@@ -802,10 +665,7 @@ mod tests {
         super::super::configuration::restore(&completed, &config).await?;
         assert_eq!(fs::read(completed.join("mcp-app-clients.json"))?, historical_clients);
         assert!(read_pending(&completed)?.is_none());
-        assert_eq!(
-            crate::app_recovery::storage::list_apps(&completed)?,
-            vec![app]
-        );
+        assert_eq!(crate::app_recovery::storage::list_apps(&completed)?, vec![app]);
         assert_eq!(database::open(&completed)?.query_row(
             "SELECT count(*) FROM installation_storage_auxiliary WHERE app_id='historical_app' AND state='confirmed'",
             [], |row| row.get::<_, i64>(0))?, 3);
@@ -813,11 +673,7 @@ mod tests {
             "SELECT count(*) FROM installation_storage_auxiliary WHERE app_id<>'historical_app'",
             [], |row| row.get::<_, i64>(0))?, 0);
         assert_eq!(
-            database::open(&completed)?
-                .query_row("SELECT value FROM fixture", [], |row| row
-                    .get::<_, String>(0))?,
-            "historical"
-        );
+            database::open(&completed)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
         drop(stores);
         fs::remove_dir_all(&completed)?;
         tokio::time::sleep(Duration::from_secs(16)).await;
@@ -825,27 +681,16 @@ mod tests {
         let latest = root.join("latest");
         let stores = recover_installation(&latest, &config).await?;
         assert!(!resume(&latest, &stores, &config).await?);
-        assert_eq!(
-            database::open(&latest)?.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "historical"
-        );
+        assert_eq!(database::open(&latest)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
         for identity in std::iter::once(app.to_owned()).chain(
             KINDS
-                .into_iter()
-                .map(|kind| auxiliary::identity(app, kind).unwrap()),
-        ) {
-            let path = latest.join(format!("{identity}.sqlite"));
+.into_iter().map(|kind| auxiliary::identity(app, kind).unwrap())) { let path = latest.join(format!("{identity}.sqlite"));
             let recovery = config.repository(&identity)?.begin_recovery(&path, HeadClaim::WhenFree).await?;
             assert_eq!(
                 Connection::open_with_flags(
                     recovery.destination(),
                     OpenFlags::SQLITE_OPEN_READ_ONLY
-                )?
-                .query_row("SELECT value FROM fixture", [], |row| row
-                    .get::<_, String>(0))?,
-                "historical"
-            );
+)?.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
         }
         drop(stores);
         Ok(())
@@ -853,11 +698,7 @@ mod tests {
 
     #[test]
     fn target_paths_cannot_cross_app_boundaries() {
-        let mut plan = Plan {
-            version: 1,
-            operation: uuid::Uuid::new_v4().to_string(),
-            stores: vec![],
-        };
+        let mut plan = Plan { version: 1, operation: uuid::Uuid::new_v4().to_string(), stores: vec![], };
         assert!(validate_plan(&plan).is_ok());
         plan.stores.push(Target {
             identity: auxiliary::identity("first", Kind::Identity).unwrap(),
@@ -865,37 +706,23 @@ mod tests {
             image: "apps/second/data/identity.sqlite".into(),
             cut: None,
         });
-        assert!(
-            validate_plan(&plan)
-                .unwrap_err()
-                .to_string()
-                .contains("different store")
-        );
+        assert!(validate_plan(&plan).unwrap_err().to_string().contains("different store"));
         plan.stores[0].image = "apps/first/data/identity.sqlite".into();
-        assert!(
-            validate_plan(&plan)
-                .unwrap_err()
-                .to_string()
-                .contains("no main app")
-        );
+        assert!(validate_plan(&plan).unwrap_err().to_string().contains("no main app"));
     }
 
     #[test]
     fn normalization_keeps_committed_wal_rows_in_the_image() -> Result<()> {
         let root = std::env::temp_dir().join(format!("historical-image-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&root)?;
-        let _cleanup = Scratch(root.clone());
+        let _cleanup = TemporaryDirectory(root.clone());
         let path = root.join("fixture.sqlite");
         let db = Connection::open(&path)?;
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('historical');")?;
         drop(db);
         close_image(&path)?;
         let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        assert_eq!(
-            db.query_row("SELECT value FROM fixture", [], |row| row
-                .get::<_, String>(0))?,
-            "historical"
-        );
+        assert_eq!(db.query_row("SELECT value FROM fixture", [], |row| row.get::<_, String>(0))?, "historical");
         Ok(())
     }
 }

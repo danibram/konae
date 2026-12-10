@@ -44,68 +44,60 @@ struct CachedIndex {
     files: HashMap<String, Value>,
     bytes: usize,
     #[cfg(test)]
-    hits: usize,
+    hits: std::cell::Cell<usize>,
 }
 
 #[derive(Default)]
 struct IndexCache {
-    entries: HashMap<PathBuf, CachedIndex>,
-    recent: VecDeque<PathBuf>,
+    entries: VecDeque<(PathBuf, CachedIndex)>,
     bytes: usize,
 }
 
-static INDEX_CACHE: OnceLock<Mutex<IndexCache>> = OnceLock::new();
-
-fn cache() -> &'static Mutex<IndexCache> {
-    INDEX_CACHE.get_or_init(Default::default)
+impl IndexCache {
+    fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.entries.retain(|(path, entry)| {
+            let retained = keep(path);
+            if !retained {
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+            }
+            retained });
+    }
 }
 
-fn touch(recent: &mut VecDeque<PathBuf>, path: &Path) {
-    recent.retain(|entry| entry != path);
-    recent.push_back(path.to_owned());
+fn cache() -> std::sync::MutexGuard<'static, IndexCache> {
+    static CACHE: OnceLock<Mutex<IndexCache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn cached_file(path: &Path, version: IndexVersion, id: &str) -> Option<Option<Value>> {
-    let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entry = cache.entries.get_mut(path)?;
-    if entry.version != version { return None; }
+    let mut cache = cache();
+    let position = cache.entries.iter().position(|(key, entry)| key == path && entry.version == version)?;
+    let (key, entry) = cache.entries.remove(position)?;
     let result = entry.files.get(id).cloned();
     #[cfg(test)]
-    { entry.hits += 1; }
-    touch(&mut cache.recent, path);
+    entry.hits.set(entry.hits.get() + 1);
+    cache.entries.push_back((key, entry));
     Some(result)
 }
 
 fn cache_index(path: &Path, version: IndexVersion, files: HashMap<String, Value>, bytes: usize) {
-    let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(old) = cache.entries.remove(path) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
-    cache.recent.retain(|entry| entry != path);
+    let mut cache = cache();
+    cache.retain(|entry| entry != path);
     cache.bytes = cache.bytes.saturating_add(bytes);
-    cache.entries.insert(path.to_owned(), CachedIndex { version, files, bytes, #[cfg(test)] hits: 0 });
-    cache.recent.push_back(path.to_owned());
+    cache.entries.push_back((path.to_owned(), CachedIndex { version, files, bytes, #[cfg(test)] hits: Default::default() }));
     while cache.entries.len() > INDEX_CACHE_ENTRIES || cache.bytes > INDEX_CACHE_BYTES {
-        let Some(oldest) = cache.recent.pop_front() else { break };
-        if let Some(old) = cache.entries.remove(&oldest) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
+        let Some((_, entry)) = cache.entries.pop_front() else { break };
+        cache.bytes = cache.bytes.saturating_sub(entry.bytes);
     }
-}
-
-fn invalidate_file_index_path(path: &Path) {
-    let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(old) = cache.entries.remove(path) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
-    cache.recent.retain(|entry| entry != path);
 }
 
 pub(crate) fn invalidate_file_index(directory: &Path) {
-    invalidate_file_index_path(&directory.join("index.json"));
+    let path = directory.join("index.json");
+    cache().retain(|entry| entry != path);
 }
 
 pub(crate) fn invalidate_file_indexes(data_root: &Path) {
-    let mut cache = cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let removed = cache.entries.keys().filter(|path| path.starts_with(data_root)).cloned().collect::<Vec<_>>();
-    for path in removed {
-        if let Some(old) = cache.entries.remove(&path) { cache.bytes = cache.bytes.saturating_sub(old.bytes); }
-        cache.recent.retain(|entry| entry != &path);
-    }
+    cache().retain(|entry| !entry.starts_with(data_root));
 }
 
 pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -113,41 +105,29 @@ pub async fn list_files(State(state): State<AppState>, headers: HeaderMap) -> Re
 }
 
 pub(crate) async fn list_files_in(state: &AppState, headers: &HeaderMap, folder: Option<&str>) -> Response {
-    let Some(deployment) = deployment_for(state, headers).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
-    };
-    if let Err(refused) = modules::require_on(&deployment.modules, "files") { return refusal_error(&refused); }
-    let actor = match authenticate_deployment(state, &deployment, headers).await {
-        Ok(actor) => actor,
-        Err(response) => return response,
-    };
+    list_visible_files(state, headers, folder).await.into_response()
+}
+
+async fn list_visible_files(state: &AppState, headers: &HeaderMap, folder: Option<&str>) -> Result<Json<Value>, Response> {
+    let deployment = files_deployment(state, headers).await?;
+    let actor = authenticate_deployment(state, &deployment, headers).await?;
     let reader = FileReader::session(actor.as_ref());
-    if let Err(response) = reader.admit(&deployment) {
-        return response.into_response();
-    }
+    reader.admit(&deployment).map_err(|refused| refused.into_response())?;
     if folder.is_some_and(|value| !valid_folder(value)) {
-        return error(StatusCode::BAD_REQUEST, INVALID_FOLDER);
+        return Err(error(StatusCode::BAD_REQUEST, INVALID_FOLDER));
     }
-    let _index = match lock_published_index(state, &deployment.id).await {
-        Ok(guard) => guard,
-        Err(failure) => return error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()),
-    };
+    let _index = lock_published_index(state, &deployment.id).await
+        .map_err(|failure| error(StatusCode::SERVICE_UNAVAILABLE, &failure.to_string()))?;
     let actor_id = actor.as_ref().map(|user| user.user_id.as_str());
     let directory = crate::layout::files(&state.data_root, &deployment.id);
-    let files = match read_file_index(&directory).await {
-        Ok(files) => files,
-        Err(response) => return response,
-    };
+    let files = read_file_index(&directory).await?;
     let candidates = files
         .into_iter()
         .filter(|file| folder.is_none_or(|value| file["folder"].as_str().unwrap_or("") == value))
-        .filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file))
-        .collect();
+.filter(|file| file.get(super::FILE_DESTINATION).is_some() || reader.can_read(&deployment, file)).collect();
     let files = super::destinations::filter_readable(&state, &deployment, actor_id, candidates).await;
-    let visible = files.iter()
-        .map(|file| file_view(&deployment, file, actor_id))
-        .collect::<Vec<_>>();
-    Json(json!({"result": visible})).into_response()
+    let visible = files.iter().map(|file| file_view(&deployment, file, actor_id)).collect::<Vec<_>>();
+    Ok(Json(json!({"result": visible})))
 }
 
 pub(super) async fn lock_published_index(
@@ -166,10 +146,8 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
         return Ok(None);
     }
     let path = crate::layout::files(&state.data_root, deployment).join("index.json");
-    let mut file = match tokio::fs::File::open(&path).await {
-        Ok(file) => file,
-        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(failure) => return Err(failure.into()),
+    let Some(mut file) = crate::optional_file(tokio::fs::File::open(&path).await)? else {
+        return Ok(None);
     };
     let version = file.metadata().await.ok().and_then(|metadata| index_version(&metadata));
     if let Some(version) = version {
@@ -194,7 +172,7 @@ pub(super) async fn find_file_metadata(state: &AppState, deployment: &str, id: &
 
 #[cfg(test)]
 fn cached_hits(path: &Path) -> usize {
-    cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entries.get(path).map_or(0, |entry| entry.hits)
+    cache().entries.iter().find(|(key, _)| key == path).map_or(0, |(_, entry)| entry.hits.get())
 }
 
 pub(super) async fn read_file_index(directory: &Path) -> Result<Vec<Value>, Response> {
@@ -258,8 +236,7 @@ impl<'a> WritableFileIndex<'a> {
 pub(crate) async fn apply_placement_folders(
     state: &AppState, app: &str, paths: &std::collections::BTreeMap<String, String>,
 ) -> anyhow::Result<usize> {
-    let deployment = state.deployments.read().await.values().find(|value| value.id == app)
-        .cloned().ok_or_else(|| anyhow::anyhow!("Deployment does not exist."))?;
+    let deployment = crate::deployment_by_id(state, app).await.ok_or_else(|| anyhow::anyhow!("Deployment does not exist."))?;
     let mut index = WritableFileIndex::open(state, &deployment).await
         .map_err(|response| anyhow::anyhow!("Opening the Files index returned HTTP {}.", response.status()))?;
     let mut changed = 0;
@@ -313,11 +290,10 @@ pub(super) async fn check_file_room(
 ) -> Result<(), FileRoomError> {
     let root = state.data_root.clone();
     let app = app.to_owned();
-    let references = tokio::task::spawn_blocking(move || crate::modules::blob_references(&root, &app))
+    let used = tokio::task::spawn_blocking(move || crate::modules::blob_bytes(&root, &app))
         .await
         .map_err(|failure| FileRoomError::Inventory(failure.to_string()))?
         .map_err(|failure| FileRoomError::Inventory(failure.to_string()))?;
-    let used = references.iter().fold(0u64, |total, reference| total.saturating_add(reference.size));
     if used.saturating_add(size) > state.files.limits.quota_bytes {
         return Err(FileRoomError::Quota(state.files.limits.quota_reached()));
     }
@@ -326,7 +302,6 @@ pub(super) async fn check_file_room(
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

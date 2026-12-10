@@ -2,7 +2,6 @@
   color-scheme: light dark;
   --font: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono Variable", ui-monospace, Menlo, monospace;
-  --ink: #20231c;
   --canvas: #dedbd0;
   --surface: #f1efe7;
   --subtle: #e8e5db;
@@ -25,7 +24,6 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #0d0e0b;
     --canvas: #14161c;
     --surface: #1c1f28;
     --subtle: #262a34;

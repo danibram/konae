@@ -79,6 +79,9 @@ A call to a tool outside the credential's list answers `Unknown tool or insuffic
 | `read`, `write` or `publish` | `project_build_read` and `project_build_review` |
 | `manage_users` | `module_set` for `auth`, `app_users_list`, `app_user_suspend`, `app_user_resume`, `app_user_enter` from the owner's browser session, the `app_invitations` tools, and `ftps_credentials_list`, `ftps_device_create`, `ftps_device_rotate` and `ftps_credential_revoke` |
 | `export_data` | `project_export` and reading its downloads |
+| `write` or `publish` | `project_build`, `project_build_cancel` |
+| `read`, `write` or `publish` | `project_build_read`, `project_build_review` |
+| `write` | `project_dependencies_edit` |
 | The owner's browser session | `tokens_list`, `token_create`, `token_revoke` and `app_user_enter` |
 
 | Transfer tool | Needs |
@@ -97,6 +100,7 @@ A delegated token cannot create tokens or add permissions to itself. Run `konae 
 | --- | --- |
 | Discovery | `platform_describe`, `platform_guide`, `session_inspect`, `mail_status`, `projects_list`, `project_inspect` |
 | Projects | `project_create`, `project_sources_read`, `project_sources_save`, `project_delete` |
+| Managed builds | `project_build`, `project_build_cancel`, `project_build_read`, `project_build_review`, `project_dependencies_edit` |
 | Owner data | `database_execute` |
 | App export and import | `project_export`, `project_import` |
 | Managed builds | `project_build`, `project_build_read`, `project_build_cancel`, `project_build_review`, `project_dependencies_edit` |
@@ -152,6 +156,8 @@ After `transfer_cancel`, `transfer_status` answers `Transfer not found or expire
 | --- | --- |
 | `project_create` | `project_inspect` |
 | `project_sources_save` | `project_sources_read` |
+| `project_build`, `project_build_cancel`, `project_dependencies_edit` | `project_build_read` by build ID or request ID |
+| `project_build_review` | Open the returned URL and verify the artifact digest. |
 | `project_delete` | `projects_list` |
 | `project_build` | `project_build_read` with the same `requestId` or returned `buildId` |
 | `project_build_cancel` | `project_build_read` with the same `buildId` until the job ends |

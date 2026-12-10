@@ -23,9 +23,7 @@ const actions = { version: 1, actions: {
 const schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, owner_id TEXT NOT NULL, body TEXT NOT NULL);";
 const payload = (id: string) => ({
   project: { id, name: "Carried", slug: "carried", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": schema, "actions.json": JSON.stringify(actions) } },
-  visibility: "public",
-  artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Carried</main>" } },
-});
+  visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<!doctype html><main>Carried</main>" } } });
 
 beforeAll(async () => {
   await buildKernel();
@@ -54,8 +52,7 @@ async function exportFolder(kernel: Kernel, deploymentId: string): Promise<Folde
       nodeCompat: await readFile(path.join(repo, "src/lib/node-compat.js"), "utf8"),
       nodeCompatProviders: await readFile(path.join(repo, "src/lib/node-compat-providers.js"), "utf8"),
       parserSource: await readFile(path.join(repo, "node_modules/@babel/parser/lib/index.js"), "utf8"),
-      parserLicense: await readFile(path.join(repo, "node_modules/@babel/parser/LICENSE"), "utf8"),
-    }));
+      parserLicense: await readFile(path.join(repo, "node_modules/@babel/parser/LICENSE"), "utf8") }));
     return entries;
   } finally {
     for (const transfer of [exported.folder, ...Object.values(exported.downloads)]) await kernel.owner.cancel(transfer.transferId).catch(() => {});
@@ -89,8 +86,7 @@ test("an exported app runs on the Kernel and keeps offline operator changes afte
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))) as Record<string, string>,
     KONAE_DATA_DIR: data, KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_PUBLIC_ORIGIN: url,
-    KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
-  };
+    KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development" };
   let log = "";
   const start = async () => {
     const child = Bun.spawn([kernelBinary], { env, stdout: "pipe", stderr: "inherit" });
@@ -111,11 +107,7 @@ test("an exported app runs on the Kernel and keeps offline operator changes afte
     })();
     return Promise.race([ready.promise, child.exited.then(() => { throw Error(`The kernel binary stopped during startup:\n${log}`); })]);
   };
-  const stop = async () => {
-    const child = alone;
-    alone = undefined;
-    if (child) { child.kill(); await child.exited; }
-  };
+  const stop = async () => { const child = alone; alone = undefined; if (child) { child.kill(); await child.exited; } };
   const startup = await start();
   expect(startup).toContain(`Serving Carried at http://carried.localhost:${port}`);
   expect((await stat(path.join(data, "mail-key"))).mode & 0o777).toBe(0o600);
@@ -235,8 +227,7 @@ test("a legacy export starts on a fresh Kernel without its record, and distingui
   const draftSchema = `${appliedSchema} CREATE TABLE IF NOT EXISTS draft_marker(id INTEGER PRIMARY KEY);`;
   const request = {
     project: { id, name: "Applied legacy app", slug: "legacy-portable", manifest: { version: 1, visibility: "public" }, files: { "schema.sql": appliedSchema, "actions.json": appliedActions } },
-    visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<h1>Applied artifact</h1>" } },
-  };
+    visibility: "public", artifact: { version: 1, entrypoint: "index.html", files: { "index.html": "<h1>Applied artifact</h1>" } } };
   await konae.owner.call("project_create", { projectId: id, name: "Applied legacy app" });
   const { receipt } = await release(konae.owner, request, id);
   const sourceCookie = await account(konae, receipt.hostname, "signup", "writer@legacy.test");
@@ -257,9 +248,7 @@ test("a legacy export starts on a fresh Kernel without its record, and distingui
   await writeFile(path.join(folder, "app", "actions.json"), draftActions);
   await writeFile(path.join(folder, "app", "schema.sql"), draftSchema);
   await writeFile(path.join(folder, ".konae", "sources.json"), JSON.stringify({
-    name: "Draft legacy app", slug: "draft-legacy", directories: [], updatedAt: 8,
-    manifest: { version: 1, visibility: "private" },
-  }));
+    name: "Draft legacy app", slug: "draft-legacy", directories: [], updatedAt: 8, manifest: { version: 1, visibility: "private" } }));
 
   await setSignupPolicy(konae.owner, id, { mode: "closed" });
   const migratedSettings = JSON.parse(await readFile(settingsPath, "utf8"));
@@ -276,8 +265,7 @@ test("a legacy export starts on a fresh Kernel without its record, and distingui
       const target = path.join(appFolder, entry.path);
       await mkdir(path.dirname(target), { recursive: true });
       const bytes = entry.path === "dist/index.html" && changeDist
-        ? new TextEncoder().encode("<h1>Rebuilt draft artifact</h1>")
-        : entry.contents;
+        ? new TextEncoder().encode("<h1>Rebuilt draft artifact</h1>") : entry.contents;
       await writeFile(target, bytes);
     }
     expect(existsSync(path.join(appFolder, ".konae", "deployment.json"))).toBe(false);
@@ -287,8 +275,7 @@ test("a legacy export starts on a fresh Kernel without its record, and distingui
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_") && !key.startsWith("VITE_"))) as Record<string, string>,
       KONAE_DATA_DIR: destination, KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_PUBLIC_ORIGIN: url,
-      KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development",
-    };
+      KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development" };
     const child = Bun.spawn([kernelBinary], { env, stdout: "pipe", stderr: "pipe" });
     const output = new Response(child.stdout).text();
     const errors = new Response(child.stderr).text();

@@ -8,8 +8,7 @@ const examples = path.resolve(import.meta.dir, "../../examples/product-fit");
 function contractOf(name: string): ActionContract {
   return generateActionContract({
     actionsSource: readFileSync(path.join(examples, name, "actions.json"), "utf8"),
-    schemaSource: readFileSync(path.join(examples, name, "schema.sql"), "utf8"),
-  }).contract;
+    schemaSource: readFileSync(path.join(examples, name, "schema.sql"), "utf8") }).contract;
 }
 
 type Quirks = Partial<{
@@ -68,9 +67,7 @@ function fakeBackend(contract: ActionContract, quirks: Quirks = {}, session = tr
   };
   const target = {
     calls: 0,
-    hasSession: session,
-    async invoke(name: string, input: unknown, as: "session" | "visitor"): Promise<RuntimeAnswer> {
-      target.calls += 1;
+    hasSession: session, async invoke(name: string, input: unknown, as: "session" | "visitor"): Promise<RuntimeAnswer> { target.calls += 1;
       if (limited > 0) { limited -= 1; return { ok: false, message: "rate-limited" }; }
       const action = contract.actions.find((candidate) => candidate.name === name);
       if (!action) return { ok: false, message: "Server action not declared." };
@@ -84,9 +81,7 @@ function fakeBackend(contract: ActionContract, quirks: Quirks = {}, session = tr
       if (refused) return { ok: false, message: refused };
       const result = answer(action) as { guard?: string };
       return result?.guard ? { ok: false, message: result.guard } : { ok: true, result };
-    },
-    async route(request: RouteRequest) {
-      target.calls += 1;
+    }, async route(request: RouteRequest) { target.calls += 1;
       if (request.method === "HEAD" && !quirks.answerHead && contract.actions.some((candidate) => candidate.http?.method === "GET" && candidate.http.path === request.path)) {
         return { status: 405, body: "" };
       }
@@ -119,10 +114,7 @@ function fakeBackend(contract: ActionContract, quirks: Quirks = {}, session = tr
       if (refused) return { status: 400, body: { error: refused } };
       const result = answer(action) as { guard?: string };
       return result?.guard ? { status: 403, body: { error: result.guard } } : { status: 200, body: { result } };
-    },
-    secrets: { pings_webhook: "s3cret", status_webhook: "s3cret" },
-    ...(quirks.key ? { key: quirks.key } : {}),
-  };
+    }, secrets: { pings_webhook: "s3cret", status_webhook: "s3cret" },...(quirks.key ? { key: quirks.key } : {}) };
   return target;
 }
 
@@ -160,8 +152,7 @@ describe("conformance runner", () => {
     ["runs an authenticated action for a visitor", "journal", { anyoneMayCall: true }, /where the contract refuses with "authentication-required"/],
     ["accepts an unsigned webhook", "feed", { acceptUnsigned: true }, /Answered 200 .* where the contract says 401 "invalid-signature"/],
     ["refuses an unsigned webhook with the wrong status", "feed", { unsignedStatus: 403 }, /Answered 403 "invalid-signature" where the contract says 401/],
-    ["runs a GET route for HEAD", "feed", { answerHead: true }, /Answered 200 where the contract says 405/],
-  ];
+    ["runs a GET route for HEAD", "feed", { answerHead: true }, /Answered 200 where the contract says 405/]];
   for (const [quirk, example, quirks, message] of cases) {
     test(`fails a backend that ${quirk}`, async () => {
       const contract = contractOf(example);
@@ -186,8 +177,7 @@ describe("conformance runner", () => {
     expect(report.results.filter((result) => result.outcome === "skip").map((result) => `${result.action}: ${result.check}`)).toEqual([
       "entries.create: answers a valid call", "entries.create: refuses bad input",
       "entries.delete: answers a valid call", "entries.delete: refuses bad input",
-      "entries.list: answers a valid call", "entries.list: refuses bad input",
-    ]);
+      "entries.list: answers a valid call", "entries.list: refuses bad input"]);
     expect(report.results.filter((result) => result.check === "refuses a caller without a session" && result.outcome === "pass")).toHaveLength(3);
   });
 
@@ -220,10 +210,7 @@ describe("conformance runner", () => {
         "members.promote": {
           kind: "mutation", access: "authenticated", guard: "Only an organizer can promote a member.",
           statement: "UPDATE members SET role = 'organizer' WHERE id = ?1 AND EXISTS (SELECT 1 FROM members WHERE id = ?2 AND role = 'organizer')",
-          bindings: [{ source: "input", key: "member", type: "string", maxLength: 64 }, { source: "actor", field: "id" }],
-        },
-      } }),
-    });
+          bindings: [{ source: "input", key: "member", type: "string", maxLength: 64 }, { source: "actor", field: "id" }] } } }) });
     const promote = contract.actions[0];
     expect(promote.guard).toBe("Only an organizer can promote a member.");
     expect(promote.errors.find((error) => error.message === promote.guard)).toMatchObject({ via: "runtime" });
@@ -238,8 +225,7 @@ describe("conformance runner", () => {
     const starter = path.resolve(import.meta.dir, "../../examples/showcase/starter");
     const { contract } = generateActionContract({
       actionsSource: readFileSync(path.join(starter, "actions.json"), "utf8"),
-      schemaSource: readFileSync(path.join(starter, "schema.sql"), "utf8"),
-    });
+      schemaSource: readFileSync(path.join(starter, "schema.sql"), "utf8") });
     const publish = contract.actions.find((action) => action.name === "updates.publish")!;
     expect(publish.guard).toBe("Only team admins can publish an update.");
     expect(publish.inputs.find((input) => input.key === "body")?.nullable).toBe(true);
@@ -269,10 +255,7 @@ describe("conformance runner", () => {
         "updates.mine": {
           kind: "query", access: "anonymous", http: { method: "GET", path: "/api/mine" },
           statement: "SELECT id, title FROM updates WHERE author_id = ?1 ORDER BY id DESC LIMIT 20",
-          bindings: [{ source: "actor", field: "id" }],
-        },
-      } }),
-    });
+          bindings: [{ source: "actor", field: "id" }] } } }) });
     expect(contract.actions.every((action) => action.actorBound)).toBe(true);
     const keyOnly = await runConformance(contract, fakeBackend(contract, { key: "lbk_conform" }, false), noWait);
     expect(failures(keyOnly)).toEqual([]);
@@ -281,8 +264,7 @@ describe("conformance runner", () => {
     expect(lines).toContain("pass updates.mine: answers GET /api/mine with an API key");
     expect(lines).toContain("pass updates.post: refuses an undeclared input on the route");
     expect(keyOnly.results.filter((result) => result.outcome === "skip").map((result) => `${result.action}: ${result.check}`)).toEqual([
-      "updates.mine: answers a valid call", "updates.mine: refuses bad input",
-    ]);
+      "updates.mine: answers a valid call", "updates.mine: refuses bad input"]);
     const without = await runConformance(contract, fakeBackend(contract, {}, false), noWait);
     expect(without.results.filter((result) => result.check.startsWith("answers POST") || result.check.startsWith("answers GET")).map((result) => `${result.outcome} ${result.detail}`))
       .toEqual(["skip Needs an API key or a session (--key or --token).", "skip Needs an API key or a session (--key or --token)."]);

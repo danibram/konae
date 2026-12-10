@@ -1,5 +1,8 @@
+import { isRecord } from "../lib/records";
+import { isReservedActionSegment } from "./route-declaration";
 
 import { refusal } from "./refusal";
+import { isSecretName, isSignatureHeader } from "./signature-fields";
 
 export type CallAuth =
   | { kind: "signature"; secretName: string; header: string }
@@ -27,12 +30,8 @@ const MAX_HEADERS = 8;
 const MAX_POINTER_CHARS = 200;
 const MAX_CONSTANT_CHARS = 1000;
 const MAX_THEN_INPUTS = 100;
-const RESERVED_SEGMENTS = new Set(["_konae", "oauth", ".well-known", "mcp"]);
 const ANSWER_ROOTS = new Set(["ok", "status", "error", "body", "input"]);
 const LOCAL_NAMES = new Set(["localhost", "metadata", "instance-data"]);
-const SECRET_NAME = /^[a-z][a-z0-9_]{0,63}$/;
-const SIGNATURE_HEADER = /^[A-Za-z0-9-]{1,64}$/;
-const UNSIGNABLE_HEADERS = new Set(["authorization", "cookie", "host", "content-type", "content-length"]);
 const ALLOWED_CALL_HEADER = "Idempotency-Key";
 const IPV4 = /^\d+\.\d+\.\d+\.\d+$/;
 export const DEFAULT_SIGNATURE_HEADER = "X-Konae-Signature";
@@ -65,11 +64,7 @@ export function parseCall(name: string, bindings: Binding[], candidate: Record<s
   return {
     url,
     method,
-    body,
-    ...(Object.keys(headers).length ? { headers } : {}),
-    ...(auth ? { auth } : {}),
-    ...(then ? { then } : {}),
-  };
+    body,...(Object.keys(headers).length ? { headers } : {}),...(auth ? { auth } : {}),...(then ? { then } : {}) };
 }
 
 function staticUrl(name: string, value: unknown): string {
@@ -89,7 +84,7 @@ function staticUrl(name: string, value: unknown): string {
   if (LOCAL_NAMES.has(bare) || bare.endsWith(".internal")) {
     throw refusal("call.host-local", `Action ${name} calls ${host}, which names this machine or a cloud metadata service.`);
   }
-  if (RESERVED_SEGMENTS.has((url.pathname.split("/")[1] ?? "").toLowerCase())) {
+  if (isReservedActionSegment(url.pathname.split("/")[1] ?? "")) {
     throw refusal("call.path-reserved", `Action ${name} calls a path under /_konae, /oauth, /.well-known or /mcp, which belong to the Kernel.`);
   }
   return value;
@@ -100,10 +95,10 @@ function sortedEntries(record: Record<string, unknown>): [string, unknown][] {
 }
 
 function isConstant(value: unknown): value is { value: string | number | boolean | null } {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (!isRecord(value)) return false;
   const keys = Object.keys(value);
   if (keys.length !== 1 || keys[0] !== "value") return false;
-  const constant = (value as { value: unknown }).value;
+  const constant = value.value;
   if (typeof constant === "string") return [...constant].length <= MAX_CONSTANT_CHARS;
   return constant === null || typeof constant === "boolean" || (typeof constant === "number" && Number.isFinite(constant));
 }
@@ -127,8 +122,8 @@ function validBodyKey(key: string): boolean {
 function bodyMap(name: string, method: "GET" | "POST", value: unknown, inputs: string[]): Record<string, CallBodyValue> {
   if (value == null) return {};
   const invalid = () => refusal("call.body-invalid", `Action ${name} has an invalid body. Map each body key to one of the call's input keys or to a constant written as an object with "value", at most 32.`);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const entries = sortedEntries(value as Record<string, unknown>);
+  if (!isRecord(value)) throw invalid();
+  const entries = sortedEntries(value);
   if (entries.length > MAX_BODY_KEYS || entries.some(([key, sent]) => !validBodyKey(key) || !(typeof sent === "string" || isConstant(sent)))) throw invalid();
   for (let index = 0; index < entries.length; index++) {
     const key = entries[index][0];
@@ -150,8 +145,8 @@ function bodyMap(name: string, method: "GET" | "POST", value: unknown, inputs: s
 function headersMap(name: string, value: unknown, inputs: string[]): Record<string, CallBodyValue> {
   if (value == null) return {};
   const invalid = () => refusal("call.headers-invalid", `Action ${name} has an invalid headers. Map Idempotency-Key to an input or a constant, at most 8.`);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const entries = sortedEntries(value as Record<string, unknown>);
+  if (!isRecord(value)) throw invalid();
+  const entries = sortedEntries(value);
   if (entries.length === 0 || entries.length > MAX_HEADERS) throw invalid();
   for (const [key, sent] of entries) {
     if (key !== ALLOWED_CALL_HEADER) {
@@ -168,37 +163,35 @@ function headersMap(name: string, value: unknown, inputs: string[]): Record<stri
   return Object.fromEntries(entries) as Record<string, CallBodyValue>;
 }
 
-function parseAuth(name: string, value: unknown): CallAuth | undefined {
-  if (value == null) return undefined;
+function parseAuth(name: string, record: unknown): CallAuth | undefined {
+  if (record == null) return undefined;
   const invalid = () => refusal("call.auth-invalid", `Action ${name} has an invalid auth. Name a secret with "secret" to sign the request, or with "key" to send the API key it holds.`);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const record = value as Record<string, unknown>;
+  if (!isRecord(record)) throw invalid();
   const signs = "secret" in record;
   const keyed = "key" in record;
   const allowed = signs ? ["secret", "header"] : ["key"];
   if (signs === keyed || Object.keys(record).some((key) => !allowed.includes(key))) throw invalid();
   const secretName = signs ? record.secret : record.key;
-  if (typeof secretName !== "string" || !SECRET_NAME.test(secretName)) {
+  if (!isSecretName(secretName)) {
     throw refusal("call.secret-invalid", `Action ${name} names an invalid auth secret. Use lowercase letters, digits and "_", starting with a letter.`);
   }
   if (!signs) return { kind: "bearer", secretName };
   const header = record.header === undefined ? DEFAULT_SIGNATURE_HEADER : record.header;
-  if (typeof header !== "string" || !SIGNATURE_HEADER.test(header) || UNSIGNABLE_HEADERS.has(header.toLowerCase())) {
+  if (!isSignatureHeader(header)) {
     throw refusal("call.signature-header-invalid", `Action ${name} has an invalid signature header.`);
   }
   return { kind: "signature", secretName, header };
 }
 
-function parseThen(name: string, value: unknown, inputs: string[]): CallThen | undefined {
-  if (value == null) return undefined;
+function parseThen(name: string, record: unknown, inputs: string[]): CallThen | undefined {
+  if (record == null) return undefined;
   const invalid = () => refusal("call.then-invalid", `Action ${name} has an invalid then. Name a mutation and map its input keys to JSON pointers into the answer.`);
-  if (typeof value !== "object" || Array.isArray(value)) throw invalid();
-  const record = value as Record<string, unknown>;
+  if (!isRecord(record)) throw invalid();
   if (Object.keys(record).some((key) => key !== "action" && key !== "inputs")) throw invalid();
   if (typeof record.action !== "string" || !record.action) throw invalid();
   const mapped = record.inputs === undefined ? {} : record.inputs;
-  if (!mapped || typeof mapped !== "object" || Array.isArray(mapped)) throw invalid();
-  const entries = sortedEntries(mapped as Record<string, unknown>);
+  if (!isRecord(mapped)) throw invalid();
+  const entries = sortedEntries(mapped);
   if (entries.length > MAX_THEN_INPUTS || entries.some(([key, pointer]) => !key || typeof pointer !== "string")) throw invalid();
   for (const [, value] of entries) {
     const pointer = value as string;

@@ -22,9 +22,7 @@ beforeAll(async () => {
     env: {
       ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))),
       KONAE_DATA_DIR: root, KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey,
-      KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", },
-    stdout: "ignore", stderr: "inherit",
-  });
+      KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost" }, stdout: "ignore", stderr: "inherit" });
   for (let attempt = 0; attempt < 100; attempt++) {
     try { if ((await fetch(`${url}/_konae/health`)).ok) break; } catch {}
     await Bun.sleep(100);
@@ -35,11 +33,7 @@ beforeAll(async () => {
   client = new McpClient(`${url}/mcp`, { fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
 }, 180_000);
 
-afterAll(async () => {
-  kernel?.kill();
-  if (kernel) await kernel.exited;
-  if (root) await rm(root, { recursive: true, force: true });
-});
+afterAll(async () => { kernel?.kill(); if (kernel) await kernel.exited; if (root) await rm(root, { recursive: true, force: true }); });
 
 type Release = { id: string; files: Record<string, string>; manifest: object };
 

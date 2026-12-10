@@ -11,18 +11,14 @@ let assets: Map<string, Blob>;
 
 beforeAll(async () => {
   const fixture = await Bun.build({
-    entrypoints: [fixturePath], target: "browser", naming: "[name].[ext]",
-    define: { "process.env.NODE_ENV": JSON.stringify("production") },
-  });
+    entrypoints: [fixturePath], target: "browser", naming: "[name].[ext]", define: { "process.env.NODE_ENV": JSON.stringify("production") } });
   assets = new Map(fixture.outputs.map((output) => [output.path.split("/").at(-1) ?? "", output]));
   expect(assets.has("build-console.fixture.js")).toBe(true);
   expect(assets.has("build-console.fixture.css")).toBe(true);
   browser = await chromium.launch({ channel: "chrome" });
 }, 30_000);
 
-afterAll(async () => {
-  await browser?.close();
-});
+afterAll(async () => { await browser?.close(); });
 
 async function withConsole(run: (page: Page) => Promise<void>, width = 1100) {
   const page = await browser.newPage({ viewport: { width, height: 820 } });

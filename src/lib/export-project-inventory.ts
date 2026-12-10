@@ -3,7 +3,8 @@ import { buildProjectEntries } from "./build-project";
 import { byteOrder } from "./size";
 import { sourceFilesFrom, type SourceFiles } from "./source-files";
 import { skippedName } from "./source-rules";
-import { normalizeArchivePath, readTar } from "./tar";
+import { ancestorsOf } from "./project-files";
+import { archiveEntriesUnder, normalizeArchivePath, readTar } from "./tar";
 
 const dataAndAppRoots = new Set([DATA_FOLDER, DIST_FOLDER, SERVER_FOLDER, SOURCES_FOLDER]);
 const emptyActions = '{"version":1,"actions":{}}';
@@ -16,7 +17,7 @@ export function folderArchiveEntries(archive: Uint8Array) {
   if (!roots.size) throw new Error(`This archive has no ${SETTINGS_FILE}, so it is not an exported app folder.`);
   if (roots.size > 1) throw new Error(`Multiple app folders contain ${SETTINGS_FILE}.`);
   const [prefix] = roots;
-  return entries.filter(entry => entry.path.startsWith(prefix)).map(entry => ({ ...entry, path: entry.path.slice(prefix.length) }));
+  return archiveEntriesUnder(entries, prefix);
 }
 
 type TemplateInput = Parameters<typeof generatedFiles>[0];
@@ -32,10 +33,7 @@ export function folderRecipeEntries(sources: SourceFiles, hasPublishedArtifacts:
 }
 
 export function exportProjectInventory(
-  entries: readonly FolderEntry[],
-  resources?: TemplateResources,
-) {
-  const files = new Map<string, FolderEntry>();
+  entries: readonly FolderEntry[], resources?: TemplateResources) { const files = new Map<string, FolderEntry>();
   const repeated = new Set<string>();
   const duplicate = (path: string) => new Error(`Duplicate app folder path ${JSON.stringify(path)}.`);
   for (const entry of entries) {
@@ -49,8 +47,7 @@ export function exportProjectInventory(
   const settingsEntry = files.get(SETTINGS_FILE);
   if (!settingsEntry) throw new Error(`The app folder has no ${SETTINGS_FILE}.`);
   const settingsText = typeof settingsEntry.contents === "string"
-    ? settingsEntry.contents
-    : new TextDecoder("utf-8", { fatal: true }).decode(settingsEntry.contents);
+    ? settingsEntry.contents : new TextDecoder("utf-8", { fatal: true }).decode(settingsEntry.contents);
   const settings: AppSettings = JSON.parse(settingsText);
   const appEntries = [...files.values()].filter(entry => entry.path.startsWith(`${SOURCES_FOLDER}/`)
     && !entry.path.split("/").some(skippedName)).map(({ path, contents }) => [
@@ -82,12 +79,8 @@ export function exportProjectInventory(
   }
   const paths = [...files.keys(), ...directories.map(directory => `${SOURCES_FOLDER}/${directory}/`)];
   for (const path of paths) {
-    let slash = path.indexOf("/");
-    while (slash >= 0) {
-      const parent = path.slice(0, slash);
-      if (files.has(parent)) throw new Error(`App folder path ${JSON.stringify(parent)} is both a file and a directory.`);
-      slash = path.indexOf("/", slash + 1);
-    }
+    const parent = ancestorsOf(path).find(candidate => files.has(candidate));
+    if (parent !== undefined) throw new Error(`App folder path ${JSON.stringify(parent)} is both a file and a directory.`);
   }
   return { entries: [...files.values()].sort((a, b) => byteOrder(a.path, b.path)), sources, settings };
 }
@@ -99,7 +92,6 @@ function folderTemplates(input: TemplateInput) {
     const { actions, schemaSql } = input.settings.released ?? {};
     if (typeof actions !== "string" || typeof schemaSql !== "string") throw error;
     return generatedFiles({
-      ...input, actionsSource: actions || emptyActions, schemaSource: schemaSql, functionsSource: undefined,
-    });
+...input, actionsSource: actions || emptyActions, schemaSource: schemaSql, functionsSource: undefined });
   }
 }

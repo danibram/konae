@@ -13,8 +13,7 @@ import { sourceRevisionScope } from "./source-revision";
 const settings = {
   id: "app_review", name: "Folder", slug: "folder", manifest: { version: 1 as const }, visibility: "private" as const,
   modules: { functions: { on: true } }, contactEmail: "owner@example.test", signInMethods: ["password" as const],
-  signupPolicy: { mode: "invitation" as const, allowlist: [] },
-};
+  signupPolicy: { mode: "invitation" as const, allowlist: [] } };
 const source = { "index.html": "<html>review</html>", "asset.bin": "/w==" };
 const ownerId = "owner";
 const artifactDigest = "d".repeat(64);
@@ -42,25 +41,15 @@ test.each([
     await buildRemote({
       root,
       installation: "https://example.test",
-      jsonl: false,
-      client: {
-        async call<T>(tool: string) {
-          calls.push(tool);
+      jsonl: false, client: { async call<T>(tool: string) { calls.push(tool);
           if (tool !== "session_inspect") return unexpected();
           return {
             ownerId, managedBuilds: true, buildWorkerAvailable: true, projectIds: [],
-            can: { read: true, write: true, projectBuild: true, projectBuildRead: true },
-          } as T;
-        },
-        upload: unexpected, download: unexpected, cancel: unexpected,
-      },
-    });
+            can: { read: true, write: true, projectBuild: true, projectBuildRead: true } } as T;
+        }, upload: unexpected, download: unexpected, cancel: unexpected } });
     expect(process.exitCode).toBe(1);
     expect(calls).toEqual(["session_inspect"]);
-  } finally {
-    process.exitCode = previous ?? 0;
-  }
-});
+  } finally { process.exitCode = previous ?? 0; } });
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), "konae-reviewed-release-"));
@@ -78,8 +67,7 @@ async function installation() {
   const snapshot = {
     id, name, slug, manifest: { ...manifest, visibility }, updatedAt: 123,
     files: source, encodings: { "asset.bin": "base64" as const }, directories: ["empty"],
-    initialSettings: { modules, signupPolicy, contactEmail, signInMethods },
-  };
+    initialSettings: { modules, signupPolicy, contactEmail, signInMethods } };
   const expected = await freezeCandidate(snapshot, { ownerId, modules: {}, baseRevision: 0 });
   const result = { candidateDigest: expected.candidateDigest, buildRef: review.buildRef, artifactDigest, inputDigest };
   const plan = { ...result, planId: "plan", projectId, firstRelease: true, expectedSourcesRevision: 0, expectedRevision: 1, expiresAt: Date.now() + 60_000, schema };
@@ -92,14 +80,12 @@ async function installation() {
       const project = { id, name, slug, manifest };
       let reply: unknown;
       switch (name) {
-        case "session_inspect":
-          reply = { ownerId, can: { publish: state.canPublish, read: true }, managedBuilds: true };
+        case "session_inspect": reply = { ownerId, can: { publish: state.canPublish, read: true }, managedBuilds: true };
           break;
         case "project_inspect":
           reply = { project, sourcesRevision: state.active ? 1 : 0, deployment: state.active ? receipt : null, savedCandidateDigest: state.savedCandidateDigest };
           break;
-        case "modules_read":
-          expect(args.projectId).toBe(receipt.id);
+        case "modules_read": expect(args.projectId).toBe(receipt.id);
           reply = { projectId: receipt.id, modules: { auth: { state: { on: true }, current: {} } } };
           break;
         case "release_plan":
@@ -107,23 +93,20 @@ async function installation() {
           if (args.candidateDigest !== result.candidateDigest) throw new McpError("The reviewed candidate differs from the build.", 200, undefined, true);
           reply = plan;
           break;
-        case "release_apply":
-          expect(args).toEqual({ planId: "plan", confirmSchema: "confirm" });
+        case "release_apply": expect(args).toEqual({ planId: "plan", confirmSchema: "confirm" });
           if (state.transportDown) throw Error("offline");
           state.active = true;
           if (state.loseReply) throw Error("connection lost after activation");
           reply = receipt;
           break;
-        case "release_read":
-          expect(args).toEqual({ projectId, planId: "plan" });
+        case "release_read": expect(args).toEqual({ projectId, planId: "plan" });
           if (state.denyRead) throw Error("read unavailable");
           reply = { projectId, planId: "plan", receipt: state.active ? receipt : null, sourcesRevision: state.active ? 1 : null };
           break;
         default: throw Error(`Unexpected ${name}`);
       }
       return reply as T;
-    },
-  };
+    } };
   const warnings: string[] = [];
   const request = { root, installation: "https://example.test", projectId, review, client, warn: (line: string) => warnings.push(line), confirm: async () => true };
   return { request, state, calls, expected, warnings, receipt };
@@ -192,22 +175,18 @@ test("recovering a historical release preserves the marker and receipt of a subs
   const buildRef = "next-build";
   const candidate = await readManagedCandidate(root, request.client, projectId, ownerId);
   await writeFile(path.join(root, ".konae/source-revision.json"), JSON.stringify({
-    ...sourceRevisionScope(request.installation, projectId), sourcesRevision: 1,
-  }));
+...sourceRevisionScope(request.installation, projectId), sourcesRevision: 1 }));
   const newer = { ...receipt, buildRef, candidateDigest: candidate.candidate.candidateDigest, artifactVersion: "v2" };
   await publishManagedLocal({
     ...request, review: { ...review, buildRef },
     client: {
       async call<T>(tool: string, args?: Record<string, unknown>) {
         if (tool === "release_plan") return {
-          ...newer, planId: "next-plan", expectedSourcesRevision: 1, expiresAt: Date.now() + 60_000,
-        } as T;
+...newer, planId: "next-plan", expectedSourcesRevision: 1, expiresAt: Date.now() + 60_000 } as T;
         if (tool === "release_apply") return newer as T;
         if (tool === "release_read") return { projectId, planId: "next-plan", receipt: newer, sourcesRevision: 2 } as T;
         return request.client.call<T>(tool, args);
-      },
-    },
-  });
+      } } });
   expect(await publishManagedLocal(request)).toMatchObject(receipt);
   expect(JSON.parse(await readFile(path.join(root, ".konae/source-revision.json"), "utf8"))).toMatchObject({ sourcesRevision: 2 });
   expect(JSON.parse(await readFile(path.join(root, ".konae/published.json"), "utf8"))).toEqual(newer);
@@ -258,8 +237,7 @@ test("records the physical directories captured at publication planning", async 
       }
       if (tool === "release_read") return { projectId, planId: "plan", receipt: exact, sourcesRevision: 1 } as T;
       return request.client.call<T>(tool, args);
-    },
-  } });
+    } } });
   const marker = JSON.parse(await readFile(path.join(root, ".konae/source-revision.json"), "utf8"));
   expect(marker).toMatchObject({ sourcesRevision: 1, ...captured });
   expect(await readFile(path.join(root, "app/public/value.txt"), "utf8")).toBe("later edit");
@@ -269,24 +247,18 @@ test("konae publish selects the reviewed reference before touching the local bui
   await writeFile(path.join(root, "package.json"), '{"scripts":{"build":"exit 64"}}');
   const { request, calls } = await installation();
   const server = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    async fetch(input) {
-      const rpc = await input.json();
+    hostname: "127.0.0.1", port: 0, async fetch(input) { const rpc = await input.json();
       if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
       const reply = (result: unknown) => Response.json({ jsonrpc: "2.0", id: rpc.id, result });
       if (rpc.method === "initialize") return reply({ protocolVersion: "2025-11-25" });
       try {
         const value = await request.client.call(rpc.params.name, rpc.params.arguments);
         return reply({ content: [], structuredContent: { result: value } });
-      } catch (error) {
-        return reply({ isError: true, content: [{ type: "text", text: String(error) }] });
-      }
-    },
+      } catch (error) { return reply({ isError: true, content: [{ type: "text", text: String(error) }] }); } },
   });
   const publish = async (...flags: string[]) => {
     const child = Bun.spawn([process.execPath, "run", path.join(import.meta.dir, "konae.ts"), "publish", "--dir", root, "--url", server.url.origin, ...flags], {
-      env: { ...process.env, KONAE_MCP_TOKEN: "local-test" }, stdout: "pipe", stderr: "pipe", stdin: "ignore",
-    });
+      env: {...process.env, KONAE_MCP_TOKEN: "local-test" }, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
     const [exit, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { exit, stdout, stderr };
   };
@@ -308,30 +280,19 @@ test("konae publish selects the reviewed reference before touching the local bui
     expect(published.stdout).toContain("http://app.example.test");
     expect(calls.slice(-2)).toEqual(["release_apply", "release_read"]);
     expect(await readFile(path.join(root, "dist/index.html"), "utf8")).toBe("stale output");
-  } finally {
-    server.stop(true);
-  }
-});
+  } finally { server.stop(true); } });
 
 test("two publishers racing in the same folder can send only the plan that acquired its journal entry", async () => {
   const { request, calls } = await installation();
   const confirmed = Promise.withResolvers<void>();
   const finishApply = Promise.withResolvers<void>();
   let confirmations = 0;
-  const race = {
-    ...request,
-    async confirm() {
-      if (++confirmations === 2) confirmed.resolve();
-      await confirmed.promise;
-      return true;
-    },
+  const race = { ...request, async confirm() { if (++confirmations === 2) confirmed.resolve(); await confirmed.promise; return true; },
     client: {
       async call<T>(name: string, args: Record<string, unknown> = {}) {
         if (name === "release_apply") await finishApply.promise;
         return request.client.call<T>(name, args);
-      },
-    },
-  };
+      } } };
   const publications = [publishManagedLocal(race), publishManagedLocal(race)];
   try {
     await expect(Promise.race(publications)).rejects.toThrow("Another publish recorded a plan");

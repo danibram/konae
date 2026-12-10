@@ -29,8 +29,4 @@ test("the observer reads committed revocations still in the WAL", () => {
     } finally { main.close(); }
     copyFileSync(source + "-wal", identity + "-wal");
     checkRevocations(scratch, "lab", true);
-  } finally {
-    db.close();
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});
+  } finally { db.close(); rmSync(scratch, { recursive: true, force: true }); } });

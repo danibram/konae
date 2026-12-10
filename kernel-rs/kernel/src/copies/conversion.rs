@@ -55,8 +55,7 @@ pub(crate) async fn convert_targets(
                 }
             }
         }
-        Ok(())
-    }.await;
+        Ok(()) }.await;
     let _ = tokio::fs::remove_dir_all(scratch).await;
     result
 }

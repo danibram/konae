@@ -40,8 +40,7 @@ describe("the size sentences", () => {
   for (const item of file.sentences) {
     test(item.case, () => {
       const sentence = item.limit === "artifact" ? artifactRefused(Object.entries(item.files ?? {}))
-        : item.limit === "release" ? releaseRefused(item.bytes!)
-        : uploadRefused(item.bytes!);
+        : item.limit === "release" ? releaseRefused(item.bytes!) : uploadRefused(item.bytes!);
       expect(sentence).toBe(item.sentence);
     });
   }

@@ -15,8 +15,7 @@ pub(super) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS __konae_intake_email
 pub(super) async fn read(state: &AppState, binding: &Binding<'_>) -> Result<Option<Cursor>> {
     ensure!(
         crate::modules::is_reserved_name("__konae_intake_email_checkpoints"),
-        "The File intake module must reserve the email checkpoint table."
-    );
+        "The File intake module must reserve the email checkpoint table.");
     let (deployment, source) = binding.target();
     let operation = state.copies.operations.clone().read_owned().await;
     let lock = crate::database_lock(state, &deployment.id).await;
@@ -30,12 +29,7 @@ pub(super) async fn read(state: &AppState, binding: &Binding<'_>) -> Result<Opti
             return Ok(None);
         }
         let db = crate::app_recovery::open_read_only(&path)?;
-        let exists = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='__konae_intake_email_checkpoints' AND type='table')",
-            [],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if !exists {
+        if !crate::exact_table_exists(&db, "__konae_intake_email_checkpoints")? {
             return Ok(None);
         }
         get_cursor(&db, &source, &mailbox)
@@ -60,18 +54,14 @@ pub(super) async fn advance(
         db.execute_batch(SCHEMA)?;
         ensure!(
             get_cursor(db, &source, &mailbox)? == expected,
-            "The email intake checkpoint changed. The Kernel will read it again."
-        );
+            "The email intake checkpoint changed. The Kernel will read it again.");
         for id in versions {
             let present = db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM __konae_intake_versions WHERE id=?1 AND source_id=?2)",
                 params![id, source],
                 |row| row.get::<_, bool>(0),
             )?;
-            ensure!(
-                present,
-                "An accepted attachment is absent from the current app database."
-            );
+            ensure!(present, "An accepted attachment is absent from the current app database.");
         }
         db.execute(
             "INSERT INTO __konae_intake_email_checkpoints(source_id,mailbox_key,uid_validity,uid)
@@ -79,22 +69,8 @@ pub(super) async fn advance(
              ON CONFLICT(source_id,mailbox_key) DO UPDATE SET uid_validity=excluded.uid_validity,uid=excluded.uid",
             params![source, mailbox, next.epoch, next.uid],
         )?;
-        Ok(())
-    };
-    if let Some(database) = state.app_recovery.database(&deployment.id) {
-        database.write(commit).await
-    } else {
-        let path = crate::layout::database(&state.data_root, &deployment.id);
-        tokio::task::spawn_blocking(move || {
-            let (_operation, _lock) = (operation, lock);
-            let mut connection = crate::app_recovery::open_read_write(&path)?;
-            let transaction = connection.transaction()?;
-            commit(&transaction)?;
-            transaction.commit()?;
-            Ok(())
-        })
-        .await?
-    }
+        Ok(()) };
+    super::super::worker::write_intake(state, &deployment.id, (operation, lock), commit).await
 }
 
 fn get_cursor(connection: &Connection, source: &str, mailbox: &str) -> Result<Option<Cursor>> {

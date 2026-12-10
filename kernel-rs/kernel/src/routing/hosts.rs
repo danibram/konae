@@ -76,14 +76,12 @@ fn domain_name(raw: &str) -> Result<String> {
             !label.is_empty()
                 && !label.starts_with('-')
                 && !label.ends_with('-')
-                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        });
+                && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') });
     if !labels_ok {
         bail!("KONAE_DOMAIN={raw} is not a domain name, such as konae.es or localhost.");
     }
     Ok(domain)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,8 +105,7 @@ mod tests {
             ("KONAE_PUBLIC_ORIGIN", "https://apps.example.com"),
             ("KONAE_HOST_SUFFIX", "apps.example.com"),
             ("KONAE_PUBLIC_PORT", "9000"),
-        ]))
-        .unwrap();
+        ])).unwrap();
         assert_eq!(hosts.public_origin, "https://apps.example.com");
         assert_eq!(hosts.host_suffix, "apps.example.com");
     }
@@ -156,8 +153,7 @@ mod tests {
             ("KONAE_DOMAIN", "konae.es"),
             ("KONAE_PUBLIC_ORIGIN", "https://home.example.org"),
             ("KONAE_HOST_SUFFIX", "apps.example.org"),
-        ]))
-        .unwrap();
+        ])).unwrap();
         assert_eq!(hosts.public_origin, "https://home.example.org");
         assert_eq!(hosts.host_suffix, "apps.example.org");
     }

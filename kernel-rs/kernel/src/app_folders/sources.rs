@@ -1,7 +1,5 @@
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -16,7 +14,23 @@ mod encodings;
 mod tests;
 
 pub use encodings::{Files, SourceEncoding, SourceEncodings, decode, decode_document};
-pub(crate) use encodings::{document_encodings, encode_file};
+pub(crate) use encodings::{EncodingError, decode_files, document_encodings, encode_file};
+
+type ManifestPin = (&'static str, fn(&mut Value, Option<&str>) -> Result<()>);
+pub(crate) const SEARCH: ManifestPin = (crate::app_data::search::FILE, |manifest, source|
+    pin_json(manifest, crate::app_data::search::MANIFEST, source));
+pub(crate) const FILE_INTAKE: ManifestPin = (crate::file_intake::DECLARATION_FILE, |manifest, source|
+    pin_json(manifest, "fileIntake", source));
+pub(crate) const FTPS_DESTINATIONS: ManifestPin = (crate::ftps_declaration::DECLARATION_FILE, crate::ftps_declaration::pin_declaration);
+
+fn pin_json(manifest: &mut Value, key: &str, source: Option<&str>) -> Result<()> {
+    if let Some(source) = source {
+        manifest[key] = serde_json::from_str(source)?;
+    } else if let Some(object) = manifest.as_object_mut() {
+        object.remove(key);
+    }
+    Ok(())
+}
 
 pub const MAX_FILES: usize = 1_000;
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
@@ -31,7 +45,7 @@ pub fn holds(path: &str) -> bool {
         && path.split('/').all(source_entry)
 }
 
-fn source_entry(name: &str) -> bool {
+pub(crate) fn source_entry(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && name != "node_modules"
 }
 
@@ -44,8 +58,7 @@ pub fn check<'a>(files: impl IntoIterator<Item = (&'a str, usize)>) -> Result<()
     if let Some((path, _)) = files.iter().find(|(path, _)| !holds(path)) {
         return Err(refuse("sources.path-invalid", format!(
             "The sources cannot hold the path {}. A path inside app/ is at most {MAX_PATH_BYTES} bytes, with no control character, no space at either end, no backslash, no empty part, and no part that starts with a dot or is node_modules.",
-            serde_json::to_string(path).unwrap_or_default()
-        )));
+            serde_json::to_string(path).unwrap_or_default())));
     }
     let total: usize = files.iter().map(|(_, bytes)| bytes).sum();
     if total > MAX_BYTES {
@@ -93,8 +106,8 @@ impl PendingWrite {
 
     async fn rollback(self) -> Result<()> {
         let mut failures = Vec::new();
-        if let Err(error) = restore(&self.settings_path, Some(&self.settings_before)).await { failures.push(format!("konae.json: {error:#}")); }
-        if let Err(error) = restore(&self.record_path, self.record_before.as_deref()).await { failures.push(format!(".konae/deployment.json: {error:#}")); }
+        if let Err(error) = crate::write_optional(&self.settings_path, Some(&self.settings_before)).await { failures.push(format!("konae.json: {error:#}")); }
+        if let Err(error) = crate::write_optional(&self.record_path, self.record_before.as_deref()).await { failures.push(format!(".konae/deployment.json: {error:#}")); }
         if let Err(error) = self.installed.restore_previous().await { failures.push(format!("app/: {error:#}")); }
         if failures.is_empty() { self.operation.finish() } else { anyhow::bail!("{}", failures.join("; ")) }
     }
@@ -105,25 +118,12 @@ impl PendingWrite {
             Err(error) => {
                 if let Err(restore) = self.rollback().await {
                     anyhow::bail!(
-                        "Saving sources failed: {error}. Restoring the saved sources failed: {restore:#}"
-                    );
+                        "Saving sources failed: {error}. Restoring the saved sources failed: {restore:#}");
                 }
                 Err(error)
             }
         }
     }
-}
-
-async fn restore(path: &Path, bytes: Option<&[u8]>) -> Result<()> {
-    match bytes {
-        Some(bytes) => crate::write_atomic(path, bytes).await?,
-        None => match tokio::fs::remove_file(path).await {
-            Ok(()) => {},
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-            Err(error) => return Err(error.into()),
-        },
-    }
-    Ok(())
 }
 
 pub async fn write_with_confirmation(
@@ -141,11 +141,7 @@ pub async fn write_with_confirmation(
     let settings_path = layout::settings(root, id);
     let settings_before = tokio::fs::read(&settings_path).await?;
     let record_path = layout::record(root, id);
-    let record_before = match tokio::fs::read(&record_path).await {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
+    let record_before = crate::optional_file(tokio::fs::read(&record_path).await)?;
     let mut record = match record_before.as_deref() {
         Some(bytes) => Some(crate::Installed::deserialize(&mut serde_json::Deserializer::from_slice(bytes))
             .context("The installed Deployment record is malformed.")?),
@@ -181,8 +177,7 @@ pub async fn write_with_confirmation(
             crate::write_atomic(&pending.record_path, &record).await?;
         }
         settings.write(root).await?;
-        confirm.await
-    }.await;
+        confirm.await }.await;
     pending.confirm(result).await
 }
 
@@ -207,8 +202,7 @@ pub async fn materialize_version(
         for directory in &directories {
             anyhow::ensure!(holds(directory), "Invalid source directory.");
         }
-        Some(stage_release(root, id, &files, directories.iter().map(String::as_str)).await?)
-    } else { None };
+        Some(stage_release(root, id, &files, directories.iter().map(String::as_str)).await?) } else { None };
     tokio::fs::create_dir_all(layout::private(root, id)).await?;
     if let Some(staged) = staged {
         staged.swap().await?.finish().await;
@@ -217,7 +211,7 @@ pub async fn materialize_version(
     }
     settings.write(root).await?;
     let record = installed.map(serde_json::to_vec).transpose()?;
-    restore(&layout::record(root, id), record.as_deref()).await?;
+    crate::write_optional(&layout::record(root, id), record.as_deref()).await?;
     Ok(())
 }
 
@@ -326,14 +320,7 @@ pub(crate) async fn stage_release<'a>(
 
 impl StagedRelease {
     pub(crate) async fn swap(self) -> Result<InstalledSources> {
-        let retire = async {
-            let had_sources = tokio::fs::try_exists(&self.app).await?;
-            if had_sources {
-                tokio::fs::rename(&self.app, &self.retired).await?;
-            }
-            Ok::<_, std::io::Error>(had_sources)
-        }.await;
-        let had_sources = match retire {
+        let had_sources = match crate::rename_existing(&self.app, &self.retired).await {
             Ok(had_sources) => had_sources,
             Err(error) => {
                 self.discard().await;
@@ -428,32 +415,42 @@ pub fn digest<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Strin
     hex::encode(hasher.finalize())
 }
 
-async fn walk(app: &Path) -> Result<Vec<(String, PathBuf)>> {
-    let mut files = Vec::new();
-    let mut pending: Vec<PathBuf> = vec![app.to_path_buf()];
+#[derive(Default)]
+struct SourceInventory {
+    files: Vec<(String, PathBuf)>,
+    empty_directories: Vec<String>,
+}
+
+async fn walk(app: &Path) -> Result<SourceInventory> {
+    let mut inventory = SourceInventory::default();
+    let mut pending = vec![app.to_path_buf()];
     while let Some(directory) = pending.pop() {
         let mut entries = tokio::fs::read_dir(&directory).await.with_context(|| format!("{} is not readable.", directory.display()))?;
+        let mut empty = true;
         while let Some(entry) = entries.next_entry().await? {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !source_entry(&name) {
+            empty = false;
+            if !source_entry(&entry.file_name().to_string_lossy()) {
                 continue;
             }
             let kind = entry.file_type().await?;
+            let path = entry.path();
             if kind.is_dir() {
-                pending.push(entry.path());
+                pending.push(path);
             } else if kind.is_file() {
-                let relative = entry.path().strip_prefix(app)?.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-                files.push((relative, entry.path()));
+                let relative = path.strip_prefix(app)?.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+                inventory.files.push((relative, path));
             }
         }
+        if empty && directory != app {
+            inventory.empty_directories.push(directory.strip_prefix(app)?.to_string_lossy().into_owned());
+        }
     }
-    Ok(files)
+    Ok(inventory)
 }
 
 pub async fn digest_folder(app: &Path) -> Result<String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    for (relative, path) in walk(app).await? {
+    for (relative, path) in walk(app).await?.files {
         files.push((relative, tokio::fs::read(path).await?));
     }
     Ok(digest(files.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice()))))
@@ -466,7 +463,8 @@ pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
     let legacy = read_legacy_metadata(root, id).await?;
     let mut files = Map::new();
     let mut encodings = Map::new();
-    for (relative, path) in walk(&app).await? {
+    let inventory = walk(&app).await?;
+    for (relative, path) in inventory.files {
         let bytes = tokio::fs::read(path).await.with_context(|| format!("app/{relative} is not readable."))?;
         let (contents, binary) = encode_file(bytes, settings.source_encodings.contains_key(&relative));
         if binary {
@@ -475,7 +473,7 @@ pub async fn read(root: &Path, id: &str) -> Result<Option<Value>> {
         files.insert(relative, Value::String(contents));
     }
     let mut metadata = source_metadata(id, &settings, legacy.as_ref())?;
-    collect_empty_directories(&app, &app, &mut metadata.directories).await?;
+    metadata.directories.extend(inventory.empty_directories);
     metadata.directories.sort();
     metadata.directories.dedup();
     let mut source = serde_json::to_value(metadata)?;
@@ -509,11 +507,9 @@ pub async fn read_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
 
 async fn read_legacy_metadata(root: &Path, id: &str) -> Result<Option<Value>> {
     let path = layout::private(root, id).join("sources.json");
-    match tokio::fs::read(path).await {
-        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).context("Saved source metadata is malformed.")?)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    crate::optional_file(tokio::fs::read(path).await)?
+        .map(|bytes| serde_json::from_slice(&bytes).context("Saved source metadata is malformed."))
+        .transpose()
 }
 
 #[derive(serde::Serialize)]
@@ -548,12 +544,16 @@ fn source_metadata<'a>(
 }
 
 pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Settings> {
+    Ok(settings_and_record_for_export(root, id).await?.0)
+}
+
+pub(crate) async fn settings_and_record_for_export(root: &Path, id: &str) -> Result<(crate::Settings, Option<crate::Installed>)> {
     let mut settings = crate::Settings::read(root, id)?;
     if !settings.source_encodings.is_empty() {
         let app = layout::sources(root, id);
         let mut present = SourceEncodings::new();
         if tokio::fs::try_exists(&app).await? {
-            for (relative, _) in walk(&app).await? {
+            for (relative, _) in walk(&app).await?.files {
                 if let Some(encoding) = settings.source_encodings.remove(&relative) {
                     present.insert(relative, encoding);
                 }
@@ -561,14 +561,10 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
         }
         settings.source_encodings = present;
     }
-    let record_path = layout::record(root, id);
-    match tokio::fs::read(record_path).await {
-        Ok(bytes) => {
-            let installed: crate::Installed = serde_json::from_slice(&bytes).context("The installed Deployment record is malformed.")?;
-            settings.released = Some(capture_released_state(root, id, &settings, &installed)?);
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
+    let installed = crate::optional_file(tokio::fs::read(layout::record(root, id)).await)?
+.map(|bytes| serde_json::from_slice(&bytes).context("The installed Deployment record is malformed.")).transpose()?;
+    if let Some(record) = &installed {
+        settings.released = Some(capture_released_state(root, id, &settings, record)?);
     }
     if let Some(legacy) = read_legacy_metadata(root, id).await? {
         if let Some(name) = legacy["name"].as_str() { settings.name = name.to_owned(); }
@@ -583,24 +579,5 @@ pub async fn settings_for_export(root: &Path, id: &str) -> Result<crate::Setting
         }
     }
     settings.manifest = manifest_without_runtime(&settings.manifest);
-    Ok(settings)
-}
-
-fn collect_empty_directories<'a>(root: &'a Path, at: &'a Path, out: &'a mut Vec<String>) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>> {
-  Box::pin(async move {
-    let mut entries = tokio::fs::read_dir(at).await?;
-    let mut occupied = false;
-    while let Some(entry) = entries.next_entry().await? {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if !source_entry(&name) { occupied = true; continue; }
-        if entry.file_type().await?.is_dir() {
-            occupied = true;
-            if !collect_empty_directories(root, &entry.path(), out).await? {
-                out.push(entry.path().strip_prefix(root)?.to_string_lossy().into_owned());
-            }
-        } else { occupied = true; }
-    }
-    Ok(occupied)
-  })
+    Ok((settings, installed))
 }

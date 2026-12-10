@@ -12,10 +12,7 @@ beforeEach(() => {
     configurable: true,
     value: {
       getItem: (key: string) => localValues.get(key) ?? null,
-      setItem: (key: string, value: string) => { localValues.set(key, value); },
-      removeItem: (key: string) => { localValues.delete(key); },
-    },
-  });
+      setItem: (key: string, value: string) => { localValues.set(key, value); }, removeItem: (key: string) => { localValues.delete(key); } } });
 });
 
 afterEach(() => {
@@ -39,19 +36,13 @@ describe("private notes preview auth", () => {
     await host.handle("actions.invoke", { name: "notes.create", input: { title: "Bob's note" } });
 
     host.setPreviewActor("alice");
-    expect(await host.handle("actions.invoke", { name: "notes.list" })).toMatchObject([
-      { title: "Alice's note" },
-    ]);
+    expect(await host.handle("actions.invoke", { name: "notes.list" })).toMatchObject([ { title: "Alice's note" }]);
 
     const reloadedHost = new MiniAppRuntimeHost(project.id, project.files["schema.sql"], project.files["actions.json"]);
     reloadedHost.setPreviewActor("alice");
-    expect(await reloadedHost.handle("actions.invoke", { name: "notes.list" })).toMatchObject([
-      { title: "Alice's note" },
-    ]);
+    expect(await reloadedHost.handle("actions.invoke", { name: "notes.list" })).toMatchObject([ { title: "Alice's note" }]);
     reloadedHost.setPreviewActor("bob");
-    expect(await reloadedHost.handle("actions.invoke", { name: "notes.list" })).toMatchObject([
-      { title: "Bob's note" },
-    ]);
+    expect(await reloadedHost.handle("actions.invoke", { name: "notes.list" })).toMatchObject([ { title: "Bob's note" }]);
   });
 
   test("notifies the Auth panel when app sign-in and sign-out change the preview actor", async () => {

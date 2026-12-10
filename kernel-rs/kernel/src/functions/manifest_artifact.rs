@@ -123,8 +123,7 @@ fn keys(value: &Value, allowed: &[&str], label: &str) -> Checked<()> {
     Ok(())
 }
 pub(super) fn identifier(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 64 && name.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    crate::valid_component_id(name) && name.as_bytes()[0].is_ascii_alphabetic()
 }
 fn entry_path(path: &str) -> bool {
     path.starts_with("functions/") && crate::safe_relative_path(path)
@@ -205,8 +204,7 @@ fn read_client(value: Option<&Value>, name: &str, access: &str, methods: &[Strin
     let Some(value) = value else { return Ok(None) };
     let invalid = || refuse("function.client-invalid", format!("Function {name} client needs a declared HTTP method, an input field map and success responses keyed by 2xx status. Use string, number or boolean fields and null for 204 or 205."));
     let valid_method = value.get("method").map_or(methods.len() == 1, |method| {
-        method.as_str().is_some_and(|method| methods.iter().any(|allowed| allowed == method))
-    });
+        method.as_str().is_some_and(|method| methods.iter().any(|allowed| allowed == method)) });
     if access == "scheduled" || !valid_method {
         return Err(invalid());
     }
@@ -219,9 +217,7 @@ fn read_client(value: Option<&Value>, name: &str, access: &str, methods: &[Strin
                     None => matches!(status.as_str(), "204" | "205"),
                     Some(fields) => !matches!(status.as_str(), "204" | "205") && fields.keys().all(|field| identifier(field)),
                 }
-        })
-    {
-        return Err(invalid());
+        }) { return Err(invalid());
     }
     Ok(Some(client))
 }
@@ -248,9 +244,7 @@ pub fn read(source: &str) -> Checked<Manifest> {
             {
                 return Err(refuse("function.scheduled-route", format!("Function {name} with access scheduled uses mount / and method POST internally. Omit mount and methods.")));
             }
-            ("/", BTreeSet::from(["POST"]))
-        } else {
-            let mount = value["mount"].as_str().unwrap_or("");
+            ("/", BTreeSet::from(["POST"])) } else { let mount = value["mount"].as_str().unwrap_or("");
             if !mount_path(mount) { return Err(refuse("function.mount-invalid", format!("Function {name} mount must be an absolute path of nonempty ASCII letter, digit, underscore or hyphen segments."))); }
             if ["/_konae", "/oauth", "/.well-known", "/server", "/functions", "/mcp", "/assets"].iter().any(|reserved| overlaps(mount, reserved)) {
                 return Err(refuse("function.mount-reserved", format!("Function {name} mount {mount} is reserved.")));
@@ -262,8 +256,7 @@ pub fn read(source: &str) -> Checked<Manifest> {
                 let method = method.as_str().filter(|method| matches!(*method, "GET" | "POST")).ok_or_else(invalid)?;
                 if !methods_set.insert(method) { return Err(invalid()); }
             }
-            (mount, methods_set)
-        };
+            (mount, methods_set) };
         if !["authenticated", "anonymous", "scheduled"].contains(&access) { return Err(refuse("function.access-invalid", format!("Function {name} access must be authenticated, anonymous or scheduled."))); }
         let actions: Vec<String> = match value.get("actions") {
             None => Vec::new(),
@@ -271,9 +264,7 @@ pub fn read(source: &str) -> Checked<Manifest> {
                 let entries = v.as_array().ok_or_else(|| refuse("function.actions-invalid", format!("Function {name} actions must be an array of unique action names.")))?;
                 let mut seen = BTreeSet::new();
                 for entry in entries { if !entry.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128 && seen.insert(s)) { return Err(refuse("function.actions-invalid", format!("Function {name} actions must be an array of unique action names."))); } }
-                seen.into_iter().map(str::to_owned).collect()
-            }
-        };
+                seen.into_iter().map(str::to_owned).collect() } };
         let methods: Vec<String> = methods.into_iter().map(str::to_owned).collect();
         let operations = read_operations(value.get("operations"), name, access, &methods)?;
         let client = read_client(value.get("client"), name, access, &methods)?;
@@ -419,27 +410,17 @@ pub fn validate_artifact(manifest: Option<&Manifest>, artifact: Option<&ServerAr
     for (name, bundle) in &artifact.bundles {
         if bundle.is_empty() || bundle.len() > MAX_BUNDLE { return Err(refuse("function.bundle-size", format!("Function {name} bundle must contain 1 to 1048576 UTF-8 bytes."))); }
         total += bundle.len();
-        hashes.insert(name.clone(), format!("{:x}", Sha256::digest(bundle.as_bytes())));
+        hashes.insert(name.clone(), crate::digest(bundle.as_bytes()));
     }
     if total > MAX_SERVER { return Err(refuse("function.artifact-size", "Server Artifact exceeds 8388608 UTF-8 bytes.")); }
     if manifest != Some(&artifact.manifest) {
         let file = if manifest.is_some_and(|manifest| manifest.functions == artifact.manifest.functions) { "crons.json" } else { "functions.json" };
         return Err(refuse("function.artifact-manifest", format!("Server Artifact manifest does not match {file}.")));
     }
-    for (name, bundle) in &artifact.bundles {
-        if let Some(module) = unsupported_node_module(bundle) {
-            return Err(refuse("function.node-module-unsupported", format!("Server functions cannot import the Node.js module node:{module}.")));
-        }
-        if !valid_bundle(bundle) { return Err(bundle_contract_refusal(name)); }
+    for (name, source) in &artifact.bundles {
+        check_bundle(name, source)?;
     }
     Ok(Some(Published { version: 1, abi: ABI.into(), manifest: artifact.manifest.clone(), hashes }))
-}
-
-fn unsupported_node_module(source: &str) -> Option<String> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
-    if !parsed.errors.is_empty() { return None; }
-    unsupported_in_parsed(source, &parsed.module_record)
 }
 
 fn unsupported_in_parsed(source: &str, record: &oxc_syntax::module_record::ModuleRecord<'_>) -> Option<String> {
@@ -502,11 +483,9 @@ fn canonical_node_name(raw: &str, builtins: &[&str]) -> Option<String> {
 }
 
 pub fn validate_function_sources(manifest: &Manifest, files: &HashMap<String, String>) -> Checked<()> {
-    let mut pending: Vec<String> = manifest.functions.values().map(|function| function.entry.clone()).collect();
-    pending.sort();
+    let mut pending: BTreeSet<_> = manifest.functions.values().map(|function| function.entry.clone()).collect();
     let mut visited = BTreeSet::new();
-    while let Some(file) = pending.first().cloned() {
-        pending.remove(0);
+    while let Some(file) = pending.pop_first() {
         if !visited.insert(file.clone()) { continue; }
         let Some(source) = files.get(&file) else { continue; };
         let allocator = Allocator::default();
@@ -524,23 +503,27 @@ pub fn validate_function_sources(manifest: &Manifest, files: &HashMap<String, St
             let mut candidates = vec![base.clone()];
             for extension in [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"] { candidates.push(format!("{base}{extension}")); }
             for index in ["index.ts", "index.tsx", "index.js", "index.mjs"] { candidates.push(format!("{base}/{index}")); }
-            if let Some(resolved) = candidates.into_iter().find(|candidate| files.contains_key(candidate)) { pending.push(resolved); }
+            if let Some(resolved) = candidates.into_iter().find(|candidate| files.contains_key(candidate)) { pending.insert(resolved); }
         }
-        pending.sort();
-        pending.dedup();
     }
     Ok(())
 }
 
-fn valid_bundle(source: &str) -> bool {
+fn check_bundle(name: &str, source: &str) -> Checked<()> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
-    parsed.errors.is_empty()
-        && parsed.module_record.requested_modules.is_empty()
-        && parsed.module_record.dynamic_imports.is_empty()
-        && parsed.module_record.local_export_entries.iter().any(|entry| {
+    if !parsed.errors.is_empty() { return Err(bundle_contract_refusal(name)); }
+    let record = &parsed.module_record;
+    if let Some(module) = unsupported_in_parsed(source, record) {
+        return Err(refuse("function.node-module-unsupported", format!("Server functions cannot import the Node.js module node:{module}.")));
+    }
+    if !record.requested_modules.is_empty()
+        || !record.dynamic_imports.is_empty()
+        || !record.local_export_entries.iter().any(|entry| {
             matches!(&entry.export_name, ExportExportName::Name(name) if name.name == "handle")
-        })
+        }) { return Err(bundle_contract_refusal(name));
+    }
+    Ok(())
 }
 
 fn bundle_contract_refusal(name: &str) -> Refusal {
@@ -576,14 +559,8 @@ pub(crate) fn read_artifact_with_metadata(
         anyhow::ensure!(expected == &published, "Published server artifact changed");
         let mut checked = published.clone();
         checked.hashes = artifact
-            .bundles
-            .iter()
-            .map(|(name, bundle)| (name.clone(), format!("{:x}", Sha256::digest(bundle.as_bytes()))))
-            .collect();
-        checked
-    } else {
-        validate_artifact(Some(&published.manifest), Some(&artifact))?.unwrap()
-    };
+.bundles.iter().map(|(name, bundle)| (name.clone(), crate::digest(bundle.as_bytes()))).collect();
+        checked } else { validate_artifact(Some(&published.manifest), Some(&artifact))?.unwrap() };
     if checked != published {
         return Err(anyhow::Error::new(refuse(
             "function.artifact-digest",
@@ -787,8 +764,7 @@ pub(crate) mod tests {
                     }
                 }
                 validate_artifact(manifest.as_ref(), artifact.as_ref())?;
-                Ok(artifact)
-            })();
+                Ok(artifact) })();
             if case["folderDigestMismatch"] == true {
                 let artifact = outcome.unwrap().unwrap();
                 let root = std::env::temp_dir().join(format!("konae-artifact-digest-{}", uuid::Uuid::new_v4()));
@@ -849,8 +825,7 @@ pub(crate) mod tests {
                 let modules = serde_json::from_value(case["modules"].clone()).unwrap();
                 let paths: Vec<String> = serde_json::from_value(case["staticPaths"].clone()).unwrap();
                 validate(&manifest, &files, &modules, &case["actions"], &paths)?;
-                Ok(manifest)
-            });
+                Ok(manifest) });
             match (case.get("code"), outcome) {
                 (Some(code), Err(error)) => { assert_eq!(error.code, code.as_str().unwrap(), "{}", case["name"]); assert_eq!(error.message, case["message"].as_str().unwrap(), "{}", case["name"]); }
                 (None, Ok(manifest)) => assert_eq!(serde_json::to_value(manifest).unwrap(), case["expected"], "{}", case["name"]),

@@ -69,8 +69,7 @@ describe("a template escapes text it writes into HTML", () => {
     };
     const miniapp = {
       auth: { session: async () => ({ role: "member", name: "me@example.com" }), signIn: async () => {}, signOut: async () => {} },
-      actions: { call: async (name: string) => rows[name] ?? [] },
-    };
+      actions: { call: async (name: string) => rows[name] ?? [] } };
     const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...args: string[]) => (...values: unknown[]) => Promise<void>;
     await new AsyncFunction("document", "miniapp", born("members").files["app.js"] as string)(document, miniapp);
     const html = elements.get("#members")!.innerHTML;

@@ -9,11 +9,7 @@ import { defaultModuleStates, generatedBuildScript, generatedFiles, type AppSett
 test("module defaults preserve only module choices that already exist", () => {
   expect(defaultModuleStates()).toEqual({});
   expect(defaultModuleStates({ seo: { on: true, canonical: "path", image: "social.png" }, actions: { on: false }, http: { on: false }, calls: { on: false } })).toEqual({
-    actions: { on: false },
-    calls: { on: false },
-    http: { on: false },
-    seo: { on: true, canonical: "path", image: "social.png" },
-  });
+    actions: { on: false }, calls: { on: false }, http: { on: false }, seo: { on: true, canonical: "path", image: "social.png" } });
   expect(defaultModuleStates({ files: { on: true } })).toEqual({ files: { on: true, fileAccess: null } });
   const declared = { documents: { on: true }, mcp: { on: true }, "file-intake": { on: false } };
   expect(defaultModuleStates(declared)).toEqual(declared);
@@ -21,8 +17,7 @@ test("module defaults preserve only module choices that already exist", () => {
 
 const settings: AppSettings = {
   id: "notes-1", name: "Notes", slug: "notes", visibility: "private",
-  signupPolicy: { mode: "invitation" }, signInMethods: ["password"], kernel: "0.1.0", manifest: { version: 1, routing: "pages" },
-};
+  signupPolicy: { mode: "invitation" }, signInMethods: ["password"], kernel: "0.1.0", manifest: { version: 1, routing: "pages" } };
 const repo = path.resolve(import.meta.dir, "../..");
 const parserSource = readFileSync(path.join(repo, "node_modules/@babel/parser/lib/index.js"), "utf8");
 const parserLicense = readFileSync(path.join(repo, "node_modules/@babel/parser/LICENSE"), "utf8");
@@ -51,9 +46,7 @@ test("the folder's .env.example names the image of the Kernel version its konae.
 test("the folder guide names the required call secrets once", () => {
   const call = { kind: "call", access: "authenticated", method: "POST", url: "https://inbox.example.org/events", bindings: [] };
   const actionsSource = JSON.stringify({ version: 1, actions: {
-    "inbox.first": { ...call, auth: { key: "inbox_key" } },
-    "inbox.second": { ...call, auth: { key: "inbox_key" } },
-  } });
+    "inbox.first": {...call, auth: { key: "inbox_key" } }, "inbox.second": {...call, auth: { key: "inbox_key" } } } });
   const files = generated({ settings, actionsSource, schemaSource: "", runtime: "", staticArtifact: "", localBuilder: "" });
   const guide = files.find((file) => file.path === "AGENTS.md")?.contents;
   expect(guide).toContain("The app's routes and calls require the secret inbox_key.");
@@ -126,8 +119,7 @@ test("a generated scripts/build.mjs builds its folder", () => {
       schemaSource: "",
       runtime: readFileSync(path.join(repo, "src/mcp/runtime.js"), "utf8"),
       staticArtifact: readFileSync(path.join(repo, "src/lib/static-artifact.js"), "utf8"),
-      localBuilder: readFileSync(path.join(repo, "src/lib/local-builder.js"), "utf8"),
-    });
+      localBuilder: readFileSync(path.join(repo, "src/lib/local-builder.js"), "utf8") });
     for (const entry of entries) {
       const target = path.join(root, entry.path);
       mkdirSync(path.dirname(target), { recursive: true });
@@ -145,17 +137,13 @@ test("a generated scripts/build.mjs builds its folder", () => {
     writeFileSync(path.join(root, "app/index.html"), "<main>HTML only</main>");
     execFileSync("node", ["scripts/build.mjs"], { cwd: root });
     expect(readFileSync(path.join(root, "dist/index.html"), "utf8")).toContain("<main>HTML only</main>");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+  } finally { rmSync(root, { recursive: true, force: true }); } });
 
 test("the recipe selector can compare the generated script bytes", () => {
   const actionsModuleSource = 'export function actions(context) { return context["$&"].actions; }\n';
   const entries = generated({
     settings, actionsSource: '{"version":1,"actions":{}}', schemaSource: "",
-    runtime: "", staticArtifact: "", localBuilder: "", actionsModuleSource,
-  });
+    runtime: "", staticArtifact: "", localBuilder: "", actionsModuleSource });
   const script = entries.find((entry) => entry.path === "scripts/build.mjs")?.contents;
   expect(script).toBe(generatedBuildScript(actionsModuleSource));
   expect(script).toContain(JSON.stringify(actionsModuleSource));
@@ -174,11 +162,9 @@ test("npm builds a page and two Functions once and preserves both trees on failu
     entry: `functions/${name}.ts`, mount: `/api/${name}`, methods: ["GET"], access: "anonymous", actions: [action],
   });
   const manifest = (action: string) => JSON.stringify({
-    version: 1, functions: { alpha: functionDeclaration("alpha", action), beta: functionDeclaration("beta", action) },
-  });
+    version: 1, functions: { alpha: functionDeclaration("alpha", action), beta: functionDeclaration("beta", action) } });
   const actions = (action: string) => JSON.stringify({
-    version: 1, actions: { [action]: { kind: "query", access: "anonymous", statement: "SELECT title FROM notes LIMIT 1", bindings: [] } },
-  });
+    version: 1, actions: { [action]: { kind: "query", access: "anonymous", statement: "SELECT title FROM notes LIMIT 1", bindings: [] } } });
   const schema = "CREATE TABLE notes (title TEXT NOT NULL);";
   const beta = 'import { label } from "@fixture/label"; export const handle = () => new Response(label);';
   const logo = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
@@ -190,24 +176,17 @@ test("npm builds a page and two Functions once and preserves both trees on failu
       settings: appSettings,
       runtime: readFileSync(path.join(repo, "src/mcp/runtime.js"), "utf8"),
       staticArtifact: readFileSync(path.join(repo, "src/lib/static-artifact.js"), "utf8"),
-      localBuilder: readFileSync(path.join(repo, "src/lib/local-builder.js"), "utf8"),
-    };
+      localBuilder: readFileSync(path.join(repo, "src/lib/local-builder.js"), "utf8") };
     for (const entry of generated({
       ...buildResources,
       actionsSource: actions("notes.old"), schemaSource: "CREATE TABLE notes (title INTEGER);",
-      functionsSource: manifest("notes.old"),
-    })) write(entry.path, entry.contents);
+      functionsSource: manifest("notes.old") })) write(entry.path, entry.contents);
     write("konae.json", JSON.stringify(appSettings));
     write("app/tsconfig.json", JSON.stringify({
-      extends: "./config/tsconfig.base.json", compilerOptions: { paths: { "@fixture/label": ["../shared.ts"] } },
-    }));
+      extends: "./config/tsconfig.base.json", compilerOptions: { paths: { "@fixture/label": ["../shared.ts"] } } }));
     write("app/config/tsconfig.base.json", JSON.stringify({
-      compilerOptions: {
-        target: "ES2022", module: "ESNext", moduleResolution: "Bundler", noEmit: true,
-        baseUrl: "../src",
-      },
-      include: ["../src", "../functions"],
-    }));
+      compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", noEmit: true, baseUrl: "../src" },
+      include: ["../src", "../functions"] }));
     write("app/actions.json", actions("notes.list"));
     write("app/schema.sql", schema);
     write("app/functions.json", manifest("notes.list"));

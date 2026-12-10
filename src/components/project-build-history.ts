@@ -98,8 +98,7 @@ export class ProjectBuildHistory {
     try { this.clientStorage.setItem(this.storageKey, JSON.stringify(history)); } catch {
       try {
         const entries = history.entries.map(({ run, baseRevision }) => ({
-          run: { ...run, output: [], diagnostics: [], result: null, cursor: 0, gaps: [] }, baseRevision,
-        }));
+          run: {...run, output: [], diagnostics: [], result: null, cursor: 0, gaps: [] }, baseRevision }));
         this.clientStorage.setItem(this.storageKey, JSON.stringify({ entries, selectedId: history.selectedId }));
       } catch {}
     }

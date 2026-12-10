@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState, DeployInput, SignupPolicy, database_path,
-    find_project_deployment, initialize_database, safe_relative_path,
+    artifact, find_project_deployment, initialize_database,
 };
 
 pub async fn validate_release(state: &AppState, input: &DeployInput, against: Option<&Path>) -> Result<crate::schema_change::Change> {
@@ -110,36 +110,11 @@ fn validate_release_inner(
     if let Some(initial_package) = input.initial_package.as_ref() {
         crate::modules::validate_state(&initial_package.manifest.modules).map_err(anyhow::Error::new)?;
     }
-    anyhow::ensure!(
-        input.artifact.version == 1
-            && input.artifact.entrypoint == "index.html"
-            && input.artifact.files.contains_key("index.html"),
-        "Invalid Build Artifact."
-    );
-    anyhow::ensure!(
-        ["public", "private"].contains(&input.visibility.as_str()),
-        "Invalid visibility."
-    );
-    anyhow::ensure!(
-        input.artifact.files.len() <= 1000,
-        "Artifact has too many files."
-    );
-    for path in input.artifact.files.keys() {
-        anyhow::ensure!(
-            safe_relative_path(path)
-                && !path.starts_with("_konae/")
-                && !path.starts_with("oauth/")
-                && !path.starts_with(".well-known/")
-                && path != "mcp"
-                && path != "server" && !path.starts_with("server/")
-                && path != "functions" && !path.starts_with("functions/")
-                && (path != crate::app_data::search::FILE || !input.project.files.contains_key(path))
-                && (path != "crons.json" || !input.project.files.contains_key("crons.json"))
-                && (path != crate::files::DECLARATION_FILE || !input.project.files.contains_key(path)),
-            "Invalid or reserved artifact path."
-        );
-    }
-    let artifact_files = crate::artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
+    artifact::check_entry(&input.artifact)?;
+    anyhow::ensure!(["public", "private"].contains(&input.visibility.as_str()), "Invalid visibility.");
+    artifact::check_paths(&input.artifact, &input.project.files, |path| {
+        path.starts_with("_konae/") || matches!(path.split('/').next(), Some("server" | "functions")) })?;
+    let artifact_files = artifact::decode(&input.artifact).map_err(anyhow::Error::msg)?;
     let destinations = input.project.files.get(crate::files::DECLARATION_FILE).map(String::as_str);
     let uses_files = destinations.is_some() || crate::modules::artifact_uses_files(artifact_files.values().map(Vec::as_slice))
         || crate::modules::sources_use_files(input.project.files.values().map(String::as_bytes))
@@ -156,7 +131,8 @@ fn validate_release_inner(
     let search = crate::app_data::search::Search::parse(search_source, true)?;
     let ftps_source = input.project.files.get(crate::ftps_declaration::DECLARATION_FILE);
     let ftps_declaration = ftps_source.map(|source| crate::ftps_declaration::validate_declaration(source)).transpose()?;
-    let uses_ftps_member = ftps_declaration.as_ref().is_some_and(|declaration| declaration.destinations.values().any(|destination| destination.kind == crate::ftps_declaration::DestinationKind::Member));
+    let uses_ftps_member = ftps_declaration.as_ref().is_some_and(crate::ftps_declaration::Declaration::has_member_destinations);
+    let uses_files = uses_files || uses_ftps_member;
     let uses_documents = crate::modules::sources_use_documents(action_files.iter().copied());
     crate::artifact::check_routing(&input.project.manifest).map_err(anyhow::Error::msg)?;
     crate::calls::check_connects(&input.project.manifest)?;
@@ -172,38 +148,30 @@ fn validate_release_inner(
     let initial_modules = input.initial_modules.as_ref().or(package_modules);
     let existing_modules = existing.map(|deployment| deployment.modules.clone());
     let first_release = existing_modules.is_none();
-    let mut candidate_modules = existing_modules.unwrap_or_else(|| crate::modules::initial_for_release(initial_modules, uses_files || uses_ftps_member, uses_auth || uses_ftps_member || input.visibility != "public", uses_http, uses_calls));
+    let needs_auth = uses_auth || input.visibility != "public" || input.initial_signup_policy.is_some();
+    let mut candidate_modules = existing_modules.unwrap_or_else(|| {
+        crate::modules::initial_for_release(initial_modules, uses_files, needs_auth, uses_http, uses_calls) });
     crate::functions::enable_cron_modules(&mut candidate_modules, functions.as_ref());
-    if first_release && search.active() && initial_modules.is_none_or(|modules| !modules.contains_key("search")) {
-        candidate_modules.get_mut("search").expect("search is switchable")["on"] = json!(true);
+    if first_release {
+        crate::modules::enable_inferred_modules(&mut candidate_modules, initial_modules, [
+            ("search", search.active()), ("actions", uses_actions),
+        ]);
     }
     if input.project.manifest["fileAccess"] == "app-users" {
         let files = candidate_modules.get_mut("files").expect("files is switchable");
         files["on"] = serde_json::json!(true);
         files["fileAccess"] = serde_json::json!("app-users");
     }
-    if first_release
-        && initial_modules.is_none_or(|modules| !modules.contains_key("actions")) && uses_actions {
-        candidate_modules.get_mut("actions").expect("actions is switchable")["on"] = json!(true);
-    }
-    if first_release
-        && initial_modules.is_none_or(|modules| !modules.contains_key("auth"))
-        && (input.visibility != "public" || input.initial_signup_policy.is_some() || uses_auth) {
-        candidate_modules.get_mut("auth").expect("auth is switchable")["on"] = json!(true);
-    }
     if let Some(manifest) = functions.as_ref().filter(|manifest| !manifest.crons.is_empty()) {
         manifest.check_modules(&candidate_modules)?;
     }
-    let uses_mcp = serde_json::from_str::<Value>(actions_source)
-        .ok()
-        .and_then(|program| program["actions"].as_object().map(|actions| actions.values().any(|action| !action["mcp"].is_null())))
-        .unwrap_or(false);
-    if first_release && initial_modules.is_none_or(|modules| !modules.contains_key("mcp")) && uses_mcp {
-        candidate_modules.get_mut("mcp").expect("mcp is switchable")["on"] = json!(true);
+    let uses_mcp = crate::modules::action_source_uses_mcp(actions_source.as_bytes());
+    if first_release {
+        crate::modules::enable_inferred_modules(&mut candidate_modules, initial_modules, [("mcp", uses_mcp)]);
     }
     for module in crate::modules::release_use_order() {
         let used = match module.as_str() {
-            "files" => uses_files || uses_ftps_member,
+            "files" => uses_files,
             "actions" => uses_actions,
             "http" => uses_http,
             "calls" => uses_calls,
@@ -247,30 +215,20 @@ fn validate_release_inner(
     anyhow::ensure!(
         existing.is_none() || (input.initial_signup_policy.is_none()
             && input.initial_package.is_none()),
-        "Portable state can only be imported on the first deployment."
-    );
+        "Portable state can only be imported on the first deployment.");
     if let Some(policy) = input.initial_signup_policy.as_ref() {
         SignupPolicy::from_input(policy.mode, &policy.allowlist).map_err(anyhow::Error::msg)?;
     }
-    let temp = root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
-    let result = (|| -> Result<crate::schema_change::Change> {
-        if !crate::modules::is_on(&candidate_modules, "actions") {
-            return Ok(crate::schema_change::Change::default());
-        }
-        std::fs::create_dir_all(root)?;
-        prepare_database(&temp)?;
-        crate::schema_change::apply_target(
-            &temp,
-            crate::schema_change::TargetSchema {
-                definition: input.project.files.get("schema.sql").map(String::as_str).unwrap_or(""),
-                actions: &program,
-                transforms: input.project.files.get("schema-transforms.json").map(String::as_str),
-                search: &search,
-            },
-            crate::schema_change::Mode::Plan,
-        )
-    })();
-    let _ = std::fs::remove_file(temp);
+    let result = if crate::modules::is_on(&candidate_modules, "actions") {
+        let temp = root.join(format!("validate-{}.sqlite", Uuid::new_v4()));
+        crate::schema_change::plan_copy(&temp, crate::schema_change::TargetSchema {
+            definition: input.project.files.get("schema.sql").map(String::as_str).unwrap_or(""),
+            actions: &program,
+            transforms: input.project.files.get("schema-transforms.json").map(String::as_str),
+            search: &search,
+        }, |path| {
+            std::fs::create_dir_all(root)?;
+            prepare_database(path) }) } else { Ok(crate::schema_change::Change::default()) };
     crate::modules::complete(&mut candidate_modules);
     Ok(ValidatedRelease {
         change: result?, modules: candidate_modules, artifact_files, program, search, server,

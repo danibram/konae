@@ -25,8 +25,7 @@ test("both MCP call paths keep a refusal without a valid hint", async () => {
     const { client } = endpoint(error);
     const responses = [
       await client.call("function_candidate_check").catch((failure: unknown) => failure),
-      await client.callForAgent("function_candidate_check", {}, execution).catch((failure: unknown) => failure),
-    ];
+      await client.callForAgent("function_candidate_check", {}, execution).catch((failure: unknown) => failure)];
     for (const failure of responses) {
       if (!(failure instanceof McpError)) throw new Error("Expected an MCP refusal.");
       expect(failure.refusal).toEqual(refusal);
@@ -157,12 +156,7 @@ test.each([false, true])("parallel download bounds reads and cancels after valid
   if (invalidBlock) {
     await expect(result).rejects.toThrow("Invalid MCP download block.");
     expect(reads).toEqual([0, 2, 4]);
-  } else {
-    expect(await result).toEqual(contents);
-    expect(reads).toEqual([0, 2, 4, 6, 8]);
-  }
-  expect(cancels).toBe(1);
-});
+  } else { expect(await result).toEqual(contents); expect(reads).toEqual([0, 2, 4, 6, 8]); } expect(cancels).toBe(1); });
 
 describe("McpClient.cancelSourceRead", () => {
   test("names the pending source request and keeps the cancellation alive", async () => {

@@ -63,32 +63,37 @@ impl<'a> FileResources<'a> {
     }
 
     pub(super) fn open(&self, args: Value) -> Result<Value, String> {
+        self.open_file(args, |id, remaining| {
+            let files = FileReads::open(self.state, self.deployment).map_err(|failure| failure.code)?;
+            Ok(async move {
+                files.open_file(self.actor, &id, remaining).await.map_err(|failure| match failure {
+                    FileReadError::AuthenticationRequired => "authentication-required",
+                    FileReadError::Limit => LIMIT,
+                    FileReadError::Index | FileReadError::BlobMissing | FileReadError::Store
+                    | FileReadError::Unavailable(_) => UNAVAILABLE,
+                }.into())
+            })
+        })
+    }
+
+    fn open_file<F: Future<Output = Result<Option<OpenFile>, String>>>(
+        &self,
+        args: Value,
+        open: impl FnOnce(String, u64) -> Result<F, String>,
+    ) -> Result<Value, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct OpenArgs {
-            id: String,
-        }
+        struct OpenArgs { id: String }
 
         let mut resources = self.resources.borrow_mut();
         resources.check_storage()?;
         let args: OpenArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
         let handle = resources.reserve_handle()?;
-        let files = FileReads::open(self.state, self.deployment).map_err(|failure| failure.code)?;
         let remaining = RESOURCE_BYTE_LIMIT as u64 - resources.opened_bytes;
-        let Some(file) = self
-            .wait_for_storage(files.open_file(self.actor, &args.id, remaining))?
-            .map_err(|failure| match failure {
-                FileReadError::AuthenticationRequired => "authentication-required",
-                FileReadError::Limit => LIMIT,
-                FileReadError::Index
-                | FileReadError::BlobMissing
-                | FileReadError::Store
-                | FileReadError::Unavailable(_) => UNAVAILABLE,
-            })?
-        else {
-            return Ok(Value::Null);
-        };
-        resources.open_reader(handle, file)
+        match self.wait_for_storage(open(args.id, remaining)?)?? {
+            Some(file) => resources.open_reader(handle, file),
+            None => Ok(Value::Null),
+        }
     }
 
     pub(super) fn begin_save(&self, args: Value) -> Result<Value, String> {
@@ -98,8 +103,7 @@ impl<'a> FileResources<'a> {
         let options: FileSaveOptions = serde_json::from_value(args).map_err(|_| INVALID_INPUT)?;
         let handle = resources.reserve_handle()?;
         let writer = self
-            .wait_for_storage(FileSave::begin(self.state, self.deployment, actor, options))?
-            .map_err(save_error)?;
+.wait_for_storage(FileSave::begin(self.state, self.deployment, actor, options))?.map_err(save_error)?;
         resources.writers.insert(handle, writer);
         Ok(json!({"handle": handle}))
     }
@@ -115,10 +119,7 @@ impl<'a> FileResources<'a> {
         resources.check_storage()?;
         let actor = self.post_actor()?;
         let args: FinishArgs = serde_json::from_value(args).map_err(|_| INVALID_INPUT)?;
-        let writer = resources
-            .writers
-            .remove(&args.handle)
-            .ok_or("worker_protocol_error")?;
+        let writer = resources.writers.remove(&args.handle).ok_or("worker_protocol_error")?;
         tokio::runtime::Handle::current()
             .block_on(writer.finish(
                 self.state,
@@ -150,19 +151,9 @@ impl<'a> FileResources<'a> {
         event: &super::intake::IntakeEvent,
         args: Value,
     ) -> Result<Value, String> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct OpenArgs { id: String }
-
-        let mut resources = self.resources.borrow_mut();
-        resources.check_storage()?;
-        let args: OpenArgs = serde_json::from_value(args).map_err(|_| "function.input-invalid")?;
-        let handle = resources.reserve_handle()?;
-        let remaining = RESOURCE_BYTE_LIMIT as u64 - resources.opened_bytes;
-        let Some(file) = self.wait_for_storage(self.intake_file(event, &args.id, remaining))?? else {
-            return Ok(Value::Null);
-        };
-        resources.open_reader(handle, file)
+        self.open_file(args, |id, remaining| {
+            Ok(async move { self.intake_file(event, &id, remaining).await })
+        })
     }
 
     async fn intake_file(
@@ -171,9 +162,7 @@ impl<'a> FileResources<'a> {
         id: &str,
         maximum: u64,
     ) -> Result<Option<OpenFile>, String> {
-        if let Some(email) = event.email_index() {
-            return email.open(id, maximum);
-        }
+        if let Some(email) = event.email_index() { return email.open(id, maximum); }
         if id != event.version_id {
             return Ok(None);
         }
@@ -198,8 +187,7 @@ impl<'a> FileResources<'a> {
             let Some(file) = self.intake_file(event, &args.id, u64::MAX).await? else {
                 return Ok(None);
             };
-            crate::ocr::scan_input(self.state, file, args.language.as_deref(), self.budget).await
-        })??;
+            crate::ocr::scan_input(self.state, file, args.language.as_deref(), self.budget).await })??;
         Ok(json!(text))
     }
 
@@ -208,11 +196,7 @@ impl<'a> FileResources<'a> {
         resources.check_storage()?;
         self.post_actor()?;
         let handle = resources.reserve_handle()?;
-        let file = self.wait_for_storage(crate::documents::render_for_function(
-            self.state,
-            args,
-            self.budget,
-        ))??;
+        let file = self.wait_for_storage(crate::documents::render_for_function(self.state, args, self.budget))??;
         resources.open_reader(handle, file)
     }
 
@@ -289,9 +273,7 @@ impl Resources {
 
     fn reserve_handle(&mut self) -> Result<u32, String> {
         if self.attempts >= MAX_FILE_OPEN_ATTEMPTS
-            || self.readers.len() + self.writers.len() >= RESOURCE_HANDLE_LIMIT
-        {
-            return Err(LIMIT.into());
+            || self.readers.len() + self.writers.len() >= RESOURCE_HANDLE_LIMIT { return Err(LIMIT.into());
         }
         self.attempts += 1;
         Ok(self.attempts)
@@ -312,13 +294,8 @@ impl InvocationResources for FileResources<'_> {
         if maximum == 0 || maximum > BODY_CHUNK_BYTES {
             return Err("worker_protocol_error".into());
         }
-        let file = resources
-            .readers
-            .get_mut(&handle)
-            .ok_or("worker_protocol_error")?;
-        let (bytes, done) = self
-            .wait_for_storage(file.read_chunk(maximum))?
-            .map_err(|_| UNAVAILABLE)?;
+        let file = resources.readers.get_mut(&handle).ok_or("worker_protocol_error")?;
+        let (bytes, done) = self.wait_for_storage(file.read_chunk(maximum))?.map_err(|_| UNAVAILABLE)?;
         if done {
             resources.readers.remove(&handle);
         }
@@ -336,20 +313,11 @@ impl InvocationResources for FileResources<'_> {
         if written > RESOURCE_BYTE_LIMIT {
             return Err(LIMIT.into());
         }
-        let writer = resources
-            .writers
-            .get_mut(&handle)
-            .ok_or("worker_protocol_error")?;
+        let writer = resources.writers.get_mut(&handle).ok_or("worker_protocol_error")?;
         match self
             .wait_for_storage(writer.append(bytes))
-            .and_then(|result| result.map_err(save_error))
-        {
-            Ok(()) => {
-                resources.written_bytes = written;
-                Ok(())
-            }
-            Err(error) => {
-                resources.writers.remove(&handle);
+.and_then(|result| result.map_err(save_error)) { Ok(()) => { resources.written_bytes = written;
+                Ok(()) } Err(error) => { resources.writers.remove(&handle);
                 Err(error)
             }
         }
@@ -361,37 +329,19 @@ impl InvocationResources for FileResources<'_> {
         resources.writers.remove(&handle);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[tokio::test]
     async fn a_protected_query_retires_readers_when_entering_actions() {
-        let root =
-            std::env::temp_dir().join(format!("konae-action-readers-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("konae-action-readers-{}", uuid::Uuid::new_v4()));
         let (state, _) = crate::tests::login_test_state(&root, "private").await;
-        let deployment = state
-            .deployments
-            .read()
-            .await
-            .values()
-            .next()
-            .unwrap()
-            .clone();
+        let deployment = state.deployments.read().await.values().next().unwrap().clone();
         let budget = Budget::new(Duration::from_secs(5));
         let files = FileResources::new(&state, &deployment, None, false, &budget);
-        let blob = crate::file_store::Blob {
-            length: 1,
-            reader: Box::pin(std::io::Cursor::new([1u8])),
-        };
-        let file = OpenFile::from_blob(
-            "fixture".into(),
-            "fixture".into(),
-            "application/octet-stream".into(),
-            None,
-            blob,
-        );
+        let blob = crate::file_store::Blob { length: 1, reader: Box::pin(std::io::Cursor::new([1u8])), };
+        let file = OpenFile::from_blob("fixture".into(), "fixture".into(), "application/octet-stream".into(), None, blob);
         files.resources.borrow_mut().open_reader(1, file).unwrap();
 
         files.enter_actions("GET");
@@ -399,10 +349,7 @@ mod tests {
         state.app_recovery.mark_unavailable(&deployment.id);
         files.enter_actions("GET");
         assert!(files.resources.borrow().readers.is_empty());
-        assert_eq!(
-            files.resources.borrow().check_storage().unwrap_err(),
-            AFTER_ACTION
-        );
+        assert_eq!(files.resources.borrow().check_storage().unwrap_err(), AFTER_ACTION);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

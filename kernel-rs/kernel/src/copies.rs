@@ -51,11 +51,10 @@ impl PathScope for Installation {
     fn sqlite_image(&self, path: &str) -> bool {
         let mut parts = path.split('/');
         self.holds(path) || matches!((parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-            (Some("apps"), Some(_), Some("data"), Some(name), None) if DEPLOYMENT_DATABASES.contains(&name))
+            (Some("apps"), Some(_), Some("data"), Some(name), None) if crate::layout::DEPLOYMENT_DATABASES.contains(&name))
     }
 }
 
-pub(crate) const DEPLOYMENT_DATABASES: [&str; 4] = ["database.sqlite", "identity.sqlite", "usage.sqlite", crate::layout::SECRETS_DATABASE];
 pub const S3_PREFIX: &str = "copies/";
 const DEFAULT_INTERVAL_SECONDS: u64 = 3600;
 
@@ -114,8 +113,7 @@ impl CopyConfig {
             let data_root = std::path::absolute(data_root)?;
             ensure!(
                 !directory.starts_with(&data_root) && !data_root.starts_with(&directory),
-                "KONAE_COPY_DIR must be outside KONAE_DATA_DIR, on another disk."
-            );
+                "KONAE_COPY_DIR must be outside KONAE_DATA_DIR, on another disk.");
             for target in &targets {
                 if let Target::BlocksDirectory(v3) = target {
                     let legacy = blocks::resolve_existing_ancestors(&directory)?;
@@ -229,15 +227,10 @@ pub async fn run_copy(state: &AppState, targets: &[Target]) -> Result<String> {
         let error = match result {
             Ok(pruned) => {
                 println!("Copy {id} sent to the {kind} target; pruned {pruned} old copies.");
-                None
-            }
-            Err(error) => {
-                let message = format!("{error:#}");
+                None } Err(error) => { let message = format!("{error:#}");
                 eprintln!("Copy {id} to the {kind} target failed: {message}");
                 failures.push(format!("{kind}: {message}"));
-                Some(message)
-            }
-        };
+                Some(message) } };
         state.copies.update(kind, |report| {
             report.running = false;
             report.last_error = error;
@@ -306,11 +299,7 @@ async fn stage_copy(state: &AppState, staging: &Path, cache: &mut ManifestCache,
     }
     let previous_files: HashMap<_, _> = prior.iter().flat_map(|prior| &prior.files)
         .map(|file| (file.path.as_str(), file.sha256.as_str())).collect();
-    let mut directory = std::fs::DirBuilder::new();
-    directory.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
-    directory.create(crate::layout::apps(staging))?;
+    crate::private_dir_builder().recursive(true).create(crate::layout::apps(staging))?;
     let (created_at, indexed_files) = cut::stage(state, staging, &previous_files, source_cache).await?;
     let root = staging.to_owned();
     tokio::task::spawn_blocking(move || {
@@ -428,8 +417,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
         destination.display(),
         summary.deployments,
         summary.files,
-        summary.sessions_removed
-    );
+        summary.sessions_removed);
     match summary.reconciled {
         Ok(changed) => println!("Applied the revocation record: {changed} rows changed, so no account suspended or API key revoked after this copy is active again."),
         Err(reason) => println!(
@@ -496,8 +484,7 @@ pub(crate) async fn read_source_record(source: &Source, key: Option<&CopyKey>) -
             recovery::check_signed(key, name, bytes)?;
         }
         if name == start { check_record_start(bytes)?; }
-        Ok(())
-    };
+        Ok(()) };
     match source {
         Source::Directory(root) => {
             let folder = root.join(dir);
@@ -514,10 +501,7 @@ pub(crate) async fn read_source_record(source: &Source, key: Option<&CopyKey>) -
                     files.push(bytes);
                 }
             }
-            Ok(Some(files))
-        }
-        Source::S3 { client, bucket, prefix } => {
-            let base = format!("{prefix}{dir}/");
+            Ok(Some(files)) } Source::S3 { client, bucket, prefix } => { let base = format!("{prefix}{dir}/");
             let keys = list_s3_keys(client, bucket, &base).await?;
             if !keys.iter().any(|key| key[base.len()..] == *start) {
                 return Ok(None);
@@ -588,19 +572,14 @@ async fn restore_with_witness(
             }
             (source, None) => {
                 let latest = source.complete_copies().await?.pop();
-                (source, latest.context("No complete copy found. A complete copy has a manifest.json.")?)
-            }
-        };
+                (source, latest.context("No complete copy found. A complete copy has a manifest.json.")?) } };
         let reader = CopyReader::open(source, &copy, key.map(CopyKey::files), installation).await.map_err(|error| {
             if error.is::<konae_backup::UnencryptedS3Copy>() {
                 anyhow::anyhow!("{error} Name a copy this installation sent with --copy, for example from the copy IDs under the S3 prefix: {} restore --from <source> --copy <copy ID>. Nothing was installed.", crate::program())
             } else {
-                error
-            }
-        })?;
+                error } })?;
         reader.restore(&staging).await?;
-        (source, reader.manifest().clone())
-    };
+        (source, reader.manifest().clone()) };
     let copy = manifest.copy_id.clone();
     let staged = async {
         let root = staging.clone();
@@ -612,9 +591,7 @@ async fn restore_with_witness(
             history::warn_incomplete(&root, &copy_id)?;
             check_databases(&root, &stores)?;
             validation::check_cut(&root, &stores)?;
-            invalidate_sessions(&root, &stores)
-        })
-        .await??;
+            invalidate_sessions(&root, &stores) }).await??;
         let record = read_source_record(source, key).await;
         let witness = witness.map(str::to_owned);
         let cut = manifest.created_at;
@@ -625,9 +602,7 @@ async fn restore_with_witness(
             Some(hash) => recovery::prove_revocation(&root, &stores, record, &hash, cut).map(Ok),
             None => recovery::apply_or_hold_for_key(&root, &stores, record, key_check.as_deref()),
         }).await??;
-        Ok((removed, reconciled))
-    }
-    .await;
+        Ok((removed, reconciled)) }.await;
     let (sessions_removed, reconciled) = match staged {
         Ok(count) => count,
         Err(error_value) => {
@@ -637,11 +612,7 @@ async fn restore_with_witness(
     };
     let _volume = activate_stopped(staging, destination.to_owned(), volume, sync_path).await?;
     crate::files::invalidate_file_indexes(destination);
-    let deployments = manifest
-        .files
-        .iter()
-        .filter(|file| file.path.ends_with("/deployment.json"))
-        .count();
+    let deployments = manifest.files.iter().filter(|file| file.path.ends_with("/deployment.json")).count();
     Ok(RestoreSummary { copy_id: copy, deployments, files: manifest.files.len(), sessions_removed, reconciled })
 }
 
@@ -714,7 +685,7 @@ fn sqlite_files(root: &Path, installation: &Installation) -> Result<Vec<PathBuf>
     if let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) {
         for entry in entries {
             let data = entry?.path().join("data");
-            for name in DEPLOYMENT_DATABASES {
+            for name in crate::layout::DEPLOYMENT_DATABASES {
                 if data.join(name).is_file() {
                     paths.push(data.join(name));
                 }
@@ -727,7 +698,7 @@ fn sqlite_files(root: &Path, installation: &Installation) -> Result<Vec<PathBuf>
 fn check_databases(root: &Path, installation: &Installation) -> Result<()> {
     for path in sqlite_files(root, installation)? {
         let db = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let result: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let result = konae_backup::sqlite_files::integrity_check(&db)?;
         ensure!(result == "ok", "{} failed SQLite's integrity check.", path.display());
         ensure!(db.prepare("PRAGMA foreign_key_check")?.query([])?.next()?.is_none(), "{} has a broken foreign key.", path.display());
     }
@@ -739,13 +710,8 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
     let mut removed = 0;
     let mut clear = |path: &Path, names: &[&str]| -> Result<()> {
         let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        for name in names {
-            if crate::table_exists(&connection, name)? {
-                removed += connection.execute(&format!("DELETE FROM \"{name}\""), [])?;
-            }
-        }
-        Ok(())
-    };
+        removed += crate::app_data::clear_existing_tables(&connection, names)?;
+        Ok(()) };
     for (file, names) in tables {
         if root.join(file).is_file() {
             clear(&root.join(file), names)?;
@@ -755,7 +721,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
         for entry in entries {
             let identity = entry?.path().join("data").join("identity.sqlite");
             if identity.is_file() {
-                clear(&identity, &["app_sessions", "account_challenges", "entry_links"])?;
+                clear(&identity, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
             }
         }
     }
@@ -770,13 +736,7 @@ fn invalidate_sessions(root: &Path, installation: &Installation) -> Result<usize
 fn retire_restored_work(root: &Path) -> Result<()> {
     let path = root.join(crate::calls::CALLS_DATABASE);
     if path.try_exists()? {
-        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        if crate::table_exists(&db, "calls")? {
-            db.execute_batch("UPDATE calls SET state='failed', error='restored-outcome-unknown', leased_until=NULL
-                              WHERE state='pending';
-                              UPDATE calls SET then_state='interrupted', then_message='Check the continuation before repeating it.', leased_until=NULL
-                              WHERE then_state IN ('pending','processing');")?;
-        }
+        retire_restored_calls(&path, "calls")?;
     }
     let apps = crate::layout::apps(root);
     if apps.try_exists()? {
@@ -784,14 +744,7 @@ fn retire_restored_work(root: &Path) -> Result<()> {
             let folder = entry?.path();
             let database = folder.join("data/database.sqlite");
             if database.is_file() {
-                let db = Connection::open_with_flags(&database, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-                if crate::table_exists(&db, "__konae_calls")? {
-                    db.execute_batch("UPDATE __konae_calls SET state='failed', error='restored-outcome-unknown', leased_until=NULL
-                        WHERE state='pending';
-                        UPDATE __konae_calls SET then_state='interrupted', then_message='Check the continuation before repeating it.', leased_until=NULL
-                        WHERE then_state IN ('pending','processing');")?;
-                }
-                drop(db);
+                retire_restored_calls(&database, "__konae_calls")?;
                 crate::notify::pause_exported_intents(&database)?;
             }
             crate::usage::reset_restored_schedule_baseline(&folder.join("data").join(crate::usage::USAGE_DATABASE))?;
@@ -800,6 +753,19 @@ fn retire_restored_work(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn retire_restored_calls(path: &Path, table: &str) -> Result<()> {
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    if crate::table_exists(&db, table)? {
+        let table = crate::quote_identifier(table);
+        db.execute_batch(&format!(
+            "UPDATE {table} SET state='failed', error='restored-outcome-unknown', leased_until=NULL
+             WHERE state='pending';
+             UPDATE {table} SET then_state='interrupted', then_message='Check the continuation before repeating it.', leased_until=NULL
+             WHERE then_state IN ('pending','processing');"
+        ))?;
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     mod activation;
@@ -894,9 +860,7 @@ mod tests {
         assert!(!target.join("stray.tmp").exists());
         let _ = std::fs::remove_dir_all(root);
     }
-    use crate::{
-        Deployment, SignupPolicy, auth::AuthService, initialize_database, load_deployments, read_artifact,
-    };
+    use crate::{ Deployment, SignupPolicy, auth::AuthService, initialize_database, load_deployments, read_artifact, };
     use std::sync::Arc;
 
     fn installed_entries(root: &Path) -> usize {
@@ -1047,13 +1011,9 @@ mod tests {
         std::fs::create_dir_all(folder.join("data")).unwrap();
         initialize_database(&folder.join("data/database.sqlite")).unwrap();
         Connection::open(folder.join("data/database.sqlite"))
-            .unwrap()
-            .execute_batch("CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES ('kept');")
-            .unwrap();
+.unwrap().execute_batch("CREATE TABLE notes(body TEXT); INSERT INTO notes VALUES ('kept');").unwrap();
         let session = AuthService::open(folder.join("data/identity.sqlite"))
-            .unwrap()
-            .signup("writer@copy.test", "correct horse battery")
-            .unwrap();
+.unwrap().signup("writer@copy.test", "correct horse battery").unwrap();
         std::fs::create_dir_all(folder.join("data/files")).unwrap();
         let file_id = uuid::Uuid::new_v4().to_string();
         std::fs::write(folder.join("data/files").join(format!("{file_id}.blob")), b"attachment").unwrap();
@@ -1068,10 +1028,7 @@ mod tests {
         std::fs::write(backup_dir.join(format!("{backup_id}.json")), record.to_string()).unwrap();
         std::fs::write(folder.join(".konae/backups/portable-data-x.sqlite"), "scratch").unwrap();
         crate::http::secrets_call(&crate::http::secrets_store(root, &deployment.id).unwrap(), &deployment.id, None, "secret_set", &json!({"name": "hook", "value": "a-copied-route-secret"})).unwrap();
-        AuthService::open(root.join("accounts.sqlite"))
-            .unwrap()
-            .signup("operator@copy.test", "correct horse battery")
-            .unwrap();
+        AuthService::open(root.join("accounts.sqlite")).unwrap().signup("operator@copy.test", "correct horse battery").unwrap();
         (deployment, session.token)
     }
 
@@ -1204,9 +1161,7 @@ mod tests {
         assert!(matches!(identity.authenticate(Some(&old_token)), Ok(None)), "the old session is gone");
         identity.login("writer@copy.test", "correct horse battery").expect("the account and password survive");
         AuthService::open(restored.join("accounts.sqlite"))
-            .unwrap()
-            .login("operator@copy.test", "correct horse battery")
-            .expect("the installation account survives");
+.unwrap().login("operator@copy.test", "correct horse battery").expect("the installation account survives");
         assert_eq!(count(&restored.join("accounts.sqlite"), "SELECT COUNT(*) FROM app_sessions"), 1, "only the new login");
         let index: Value = serde_json::from_slice(&std::fs::read(folder.join("data/files/index.json")).unwrap()).unwrap();
         let file_id = index[0]["id"].as_str().unwrap();
@@ -1328,8 +1283,7 @@ mod tests {
             .endpoint_url(endpoint)
             .force_path_style(true)
             .request_checksum_calculation(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
-            .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired)
-            .build();
+.response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired).build();
         (S3Client::from_conf(config), metrics)
     }
 
@@ -1352,9 +1306,7 @@ mod tests {
 
     fn s3_metrics_text(totals: &S3MetricTotals) -> String {
         ["GET", "PUT", "LIST", "DELETE"]
-            .into_iter()
-            .map(|method| {
-                let (count, request_bytes, response_bytes) = totals.get(method).copied().unwrap_or_default();
+.into_iter().map(|method| { let (count, request_bytes, response_bytes) = totals.get(method).copied().unwrap_or_default();
                 format!("{method}={count} request_bytes={request_bytes} response_bytes={response_bytes}")
             })
             .collect::<Vec<_>>()
@@ -1455,8 +1407,7 @@ mod tests {
                     let connection = Connection::open(path).unwrap();
                     let mut query = connection.prepare("SELECT name, value, use FROM secrets ORDER BY name").unwrap();
                     query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?))).unwrap()
-                        .collect::<std::result::Result<Vec<_>, _>>().unwrap()
-                };
+.collect::<std::result::Result<Vec<_>, _>>().unwrap() };
                 assert_eq!(read(&source_file), read(&restored_file), "{}", file.path);
                 continue;
             }
@@ -1672,8 +1623,7 @@ mod tests {
         let outcome = restore(source, copy, &root, Some(key), &crate::installation::Installation::for_test()).await;
         let outcome = outcome.map(|summary| {
             assert_eq!(count(&crate::layout::folder(&root, &deployment.id).join("data/database.sqlite"), "SELECT COUNT(*) FROM notes"), 1);
-            summary.copy_id
-        });
+            summary.copy_id });
         let installed = installed_entries(&root);
         let _ = std::fs::remove_dir_all(&root);
         (installed.to_string(), outcome)
@@ -1823,10 +1773,7 @@ mod tests {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult><Name>data</Name><Prefix>copies/</Prefix><KeyCount>2</KeyCount><IsTruncated>false</IsTruncated>\
              <Contents><Key>copies/{older}/{MANIFEST}</Key><Size>1</Size></Contents><Contents><Key>copies/{newest}/{MANIFEST}</Key><Size>1</Size></Contents></ListBucketResult>"
         );
-        let list = move || {
-            let body = listing.clone();
-            async move { ([("content-type", "application/xml")], body) }
-        };
+        let list = move || { let body = listing.clone(); async move { ([("content-type", "application/xml")], body) } };
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = asked.clone();
         let older = older.to_owned();
@@ -1837,8 +1784,7 @@ mod tests {
                 if key.contains(&older) {
                     counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 }
-                (StatusCode::FORBIDDEN, "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>").into_response()
-            }));
+                (StatusCode::FORBIDDEN, "<Error><Code>AccessDenied</Code><Message>denied</Message></Error>").into_response() }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1848,8 +1794,7 @@ mod tests {
             .region(aws_sdk_s3::config::Region::new("us-east-1"))
             .credentials_provider(credentials)
             .endpoint_url(format!("http://{address}"))
-            .force_path_style(true)
-            .build();
+.force_path_style(true).build();
         (S3Client::from_conf(config), asked)
     }
 
@@ -1912,8 +1857,7 @@ mod tests {
             "CREATE TABLE app_users(id TEXT PRIMARY KEY);
              CREATE TABLE APP_SESSIONS(token_hash TEXT); INSERT INTO app_sessions VALUES('session');
              CREATE TABLE Account_Challenges(token_hash TEXT); INSERT INTO account_challenges VALUES('link');",
-        )
-        .unwrap();
+).unwrap();
         drop(db);
         let removed = invalidate_sessions(&root, &crate::installation::Installation::for_test()).unwrap();
         let db = Connection::open(&identity).unwrap();
@@ -2104,8 +2048,7 @@ mod tests {
                    actions TEXT NOT NULL, files TEXT NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER);
                  INSERT INTO api_keys VALUES ('key-live', 'hash-live', 'Orders', '[\"orders.receive\"]', '[]', 1, NULL);
                  INSERT INTO api_keys VALUES ('key-revoked', 'hash-revoked', 'Old', '[]', '[]', 1, 2);",
-            )
-            .unwrap();
+).unwrap();
         crate::usage::count(&source, &deployment.id, crate::usage::Operation::Login);
         crate::usage::flush();
         let id = run_copy(&state(&source), &[Target::Directory(copies.clone())]).await.unwrap();
@@ -2144,8 +2087,7 @@ mod tests {
                state, next_attempt_at, created_at, updated_at)
              VALUES ('pending-job', 'recovery', 'p@copy.test', 'installation', 'Konae', 'h', x'00', x'00', 9999999999, 'pending', 0, 0, 0),
                     ('sent-job', 'recovery', 'p@copy.test', 'installation', 'Konae', 'h', NULL, NULL, 9999999999, 'delivered', 0, 0, 0);",
-        )
-        .unwrap();
+).unwrap();
         drop(mail);
         let id = run_copy(&state(&source), &[Target::Directory(copies.clone())]).await.unwrap();
         assert!(copies.join(&id).join(crate::mail::MAIL_DATABASE).is_file());
@@ -2154,11 +2096,7 @@ mod tests {
         let states: Vec<(String, String, bool)> = Connection::open(&restored_mail)
             .unwrap()
             .prepare("SELECT id, state, link_sealed IS NULL FROM jobs ORDER BY id")
-            .unwrap()
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-            .unwrap()
-            .collect::<rusqlite::Result<_>>()
-            .unwrap();
+.unwrap().query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(states, vec![("pending-job".into(), "failed".into(), true), ("sent-job".into(), "delivered".into(), true)]);
         for path in [source, copies, restored] {
             let _ = std::fs::remove_dir_all(path);

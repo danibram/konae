@@ -20,8 +20,7 @@ function destination(overrides: Record<string, unknown> = {}) {
       if (!(name in replies)) throw Error(`Unexpected ${name}`);
       if (replies[name] instanceof Error) throw replies[name];
       return replies[name] as T;
-    },
-  };
+    } };
   return { client, calls };
 }
 
@@ -31,8 +30,7 @@ test("publishes the selected reference, confirms schema and recovers its receipt
   expect(calls).toEqual([
     { name: "release_plan", args: { projectId, buildRef: review.buildRef, candidateDigest: review.candidateDigest, reviewedArtifactDigest: review.artifactDigest, observedSourcesRevision: 5 } },
     { name: "release_apply", args: { planId: plan.planId, confirmSchema: schema.confirmation } },
-    { name: "release_read", args: { projectId, planId: plan.planId } },
-  ]);
+    { name: "release_read", args: { projectId, planId: plan.planId } }]);
 });
 
 for (const field of ["projectId", "buildRef", "candidateDigest", "inputDigest", "artifactDigest", "expectedSourcesRevision"] as const) {
@@ -76,8 +74,7 @@ for (const [label, replies] of Object.entries({
 
 test("a confirmed receipt survives when the draft and Deployment advance", async () => {
   const { client, calls } = destination({
-    project_inspect: { ...reads.project_inspect, sourcesRevision: 8, deployment: { ...receipt, artifactVersion: "v8" } },
-  });
+    project_inspect: {...reads.project_inspect, sourcesRevision: 8, deployment: {...receipt, artifactVersion: "v8" } } });
   expect(await publishReviewedProject(client, request)).toEqual({ plan, receipt, sourcesRevision: 6 });
   expect(calls.at(-1)?.name).toBe("release_read");
   expect(calls.some(call => call.name === "project_inspect")).toBe(false);

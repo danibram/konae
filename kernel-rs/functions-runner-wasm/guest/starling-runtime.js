@@ -1,3 +1,4 @@
+import { installDate } from '../../functions-guest/runtime.cjs';
 import {
   opWorkerCall, opWorkerBodyRead, opWorkerOperation, opWorkerResourceRead, opWorkerResourceClose,
   opWorkerResourceWrite,
@@ -107,17 +108,8 @@ const performanceProxy = new Proxy(nativePerformance, {
 });
 Object.defineProperty(globalThis, 'performance', { value: performanceProxy, configurable: true, writable: true });
 
-const NativeDate = Date;
 const buildTimestamp = __KONAE_BUILD_TIMESTAMP__;
-const currentTime = () => running ? nowMs() : buildTimestamp;
-function KonaeDate(...args) {
-  if (!new.target) return new NativeDate(currentTime()).toString();
-  return args.length ? new NativeDate(...args) : new NativeDate(currentTime());
-}
-KonaeDate.prototype = NativeDate.prototype;
-Object.setPrototypeOf(KonaeDate, NativeDate);
-KonaeDate.now = currentTime;
-globalThis.Date = KonaeDate;
+installDate(() => running ? nowMs() : buildTimestamp);
 
 let randomState = 0;
 function seedRandom(seed) {

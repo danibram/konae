@@ -85,11 +85,7 @@ await show();
         guard: "This order is already claimed.",
         statement: "UPDATE orders SET status = 'claimed', claimed_by = ?2 WHERE id = ?1 AND status = 'open'",
         bindings: [{ source: "input", key: "order", type: "number" }, { source: "actor", field: "id" }],
-        signal: { name: "order.claimed", properties: ["order", "actor"] },
-      },
-    },
-  }, null, 2) + "\n",
-};
+        signal: { name: "order.claimed", properties: ["order", "actor"] } } } }, null, 2) + "\n" };
 
 const r = new Recorder();
 let root = "";
@@ -107,8 +103,7 @@ async function run(args: string[], env: Record<string, string> = {}, shownEnv = 
   const result = await cli(args, env);
   r.add("sh", shownCommand(args, shownEnv));
   const output = ["build", "publish"].includes(args[0])
-    ? result.output.trim().split(/\r?\n/).filter((line) => line.trim()).at(-1)
-    : result.output || "(no output)";
+    ? result.output.trim().split(/\r?\n/).filter((line) => line.trim()).at(-1) : result.output || "(no output)";
   r.add("text", output || "(no output)");
   return result;
 }
@@ -201,7 +196,7 @@ describe("the MCP walkthrough", () => {
       manage_users: true,
       export_data: true,
       createTokens: false,
-    });
+      projectBuild: true, projectBuildCancel: true, projectBuildRead: true, projectBuildReview: true, projectDependenciesEdit: true });
   }, 60_000);
 
   test("2. platform_describe and platform_guide", async () => {
@@ -448,8 +443,7 @@ describe("the MCP walkthrough", () => {
 
     r.step("export");
     const exported = await tool("project_export", { projectId: s.deploymentId }, {
-      pick: (value: { folder: Transfer }) => ({ ...value, folder: { ...value.folder, size: "<folder size in bytes>" } }),
-    });
+      pick: (value: { folder: Transfer }) => ({...value, folder: {...value.folder, size: "<folder size in bytes>" } }) });
     const result = exported.result as { manifest: any; downloads: Record<string, Transfer>; folder: Transfer };
     r.name(result.manifest.packageId, "<package id>");
     r.name(result.folder.transferId, "<folder download>");

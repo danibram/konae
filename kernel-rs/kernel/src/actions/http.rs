@@ -106,10 +106,7 @@ async fn run_action(
         traceparent: state.otlp.as_ref().and_then(|_| {
             let name = crate::functions::trace::TRACEPARENT;
             (headers.get_all(name).iter().count() == 1)
-                .then(|| headers.get(name).and_then(|value| value.to_str().ok()))
-                .flatten()
-        }),
-    };
+.then(|| headers.get(name).and_then(|value| value.to_str().ok())).flatten() }), };
     invocation
         .run(name, input, async {
             match actor {
@@ -125,7 +122,6 @@ async fn run_action(
         })
         .await
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

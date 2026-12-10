@@ -96,9 +96,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 serde_json::to_string(&Identity {
                     abi: ABI,
                     engine_sha256: env!("KONAE_ENGINE_SHA256"),
-                    builder_fingerprint: env!("KONAE_BUILDER_FINGERPRINT")
-                })?
-            );
+                    builder_fingerprint: env!("KONAE_BUILDER_FINGERPRINT") })?);
         }
         [prepare, input_flag, input, output_flag, output]
             if prepare == "prepare" && input_flag == "--input" && output_flag == "--output" =>
@@ -129,29 +127,18 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
     }
     let file = fs::File::open(input).with_context(|| format!("read input {}", input.display()))?;
     if file.metadata()?.len() > INPUT_LIMIT {
-        return Ok(Reply::refused(
-            "build_limit",
-            Some("input exceeds the configured byte limit".into()),
-        ));
+        return Ok(Reply::refused("build_limit", Some("input exceeds the configured byte limit".into())));
     }
     let mut bytes = Vec::new();
     file.take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > INPUT_LIMIT {
-        return Ok(Reply::refused(
-            "build_limit",
-            Some("input exceeds the configured byte limit".into()),
-        ));
+        return Ok(Reply::refused("build_limit", Some("input exceeds the configured byte limit".into())));
     }
     let input_sha256 = hex(Sha256::digest(&bytes).as_slice());
-    let scratch = tempfile::Builder::new()
-        .prefix("konae-prepare-")
-        .tempdir()?;
+    let scratch = tempfile::Builder::new().prefix("konae-prepare-").tempdir()?;
     let dir = scratch.path();
     let Some(source) = std::str::from_utf8(&bytes)
-        .ok()
-        .and_then(refuse_import_loading)
-    else {
-        return Ok(Reply::refused("bundle_contract", None));
+.ok().and_then(refuse_import_loading) else { return Ok(Reply::refused("bundle_contract", None));
     };
     let app = dir.join("app.mjs");
     let adapter_file = dir.join("adapter.mjs");
@@ -160,16 +147,8 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
     let module = dir.join("input.wasm");
     let snapshot = dir.join("snapshot.wasm");
     write_scratch!(dir, &app, source.as_bytes());
-    write_scratch!(
-        dir,
-        &adapter_file,
-        include_bytes!(concat!(env!("OUT_DIR"), "/adapter.mjs"))
-    );
-    write_scratch!(
-        dir,
-        &dir.join("web.mjs"),
-        include_bytes!(concat!(env!("OUT_DIR"), "/web.mjs"))
-    );
+    write_scratch!(dir, &adapter_file, include_bytes!(concat!(env!("OUT_DIR"), "/adapter.mjs")));
+    write_scratch!(dir, &dir.join("web.mjs"), include_bytes!(concat!(env!("OUT_DIR"), "/web.mjs")));
     write_scratch!(
         dir,
         &entry,
@@ -183,8 +162,7 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
         None,
         None,
         false,
-    )
-    .map_err(|error| anyhow::anyhow!("splicing failed: {error}"))?;
+).map_err(|error| anyhow::anyhow!("splicing failed: {error}"))?;
     write_scratch!(dir, &module, &spliced.wasm);
     write_scratch!(dir, &initializer, spliced.js_bindings.as_bytes());
     let wizer_path = dir.join("wizer");
@@ -205,15 +183,9 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
         .env("SOURCE_NAME", "source.js")
         .env("DEBUG", "")
         .env("FEATURE_CLOCKS", "1")
-        .env("EXPORT_CNT", spliced.exports.len().to_string())
-        .env("IMPORT_CNT", spliced.imports.len().to_string());
+.env("EXPORT_CNT", spliced.exports.len().to_string()).env("IMPORT_CNT", spliced.imports.len().to_string());
     for (i, (name, signature)) in spliced.exports.iter().enumerate() {
-        let args = signature
-            .params
-            .iter()
-            .map(core_ty)
-            .collect::<Vec<_>>()
-            .join(",");
+        let args = signature.params.iter().map(core_ty).collect::<Vec<_>>().join(",");
         let ret = signature.ret.as_ref().map(core_ty).unwrap_or("");
         command
             .env(format!("EXPORT{i}_NAME"), name)
@@ -224,13 +196,10 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
             .env(
                 format!("EXPORT{i}_RET"),
                 format!("{}{ret}", if signature.retptr { "*" } else { "" }),
-            )
-            .env(format!("EXPORT{i}_RETSIZE"), signature.retsize.to_string());
+).env(format!("EXPORT{i}_RETSIZE"), signature.retsize.to_string());
     }
     for (i, (_, name, argc)) in spliced.imports.iter().enumerate() {
-        command
-            .env(format!("IMPORT{i}_NAME"), name)
-            .env(format!("IMPORT{i}_ARGCNT"), argc.to_string());
+        command.env(format!("IMPORT{i}_NAME"), name).env(format!("IMPORT{i}_ARGCNT"), argc.to_string());
     }
     command
         .args([
@@ -243,12 +212,7 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
         ])
         .arg(format!("--dir={}", dir.display()))
         .arg(format!("--mapdir=/::{}", dir.display()))
-        .arg("-o")
-        .arg(&snapshot)
-        .arg(&module)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+.arg("-o").arg(&snapshot).arg(&module).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -267,8 +231,7 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
         child.stdin.take().unwrap(),
         "--initializer-script-path {} --strip-path-prefix {}/ source.js",
         initializer.display(),
-        dir.display()
-    )?;
+        dir.display())?;
     loop {
         let limit = exceeded_limit(child.id(), dir, SCRATCH_LIMIT, WIZER_RSS_LIMIT);
         if !matches!(limit, Ok(None)) {
@@ -283,18 +246,13 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
             let _ = child.wait();
             let _ = out_reader.join();
             let _ = err_reader.join();
-            return Ok(Reply::refused(
-                "build_limit",
-                Some("Wizer exceeded its preparation deadline".into()),
-            ));
+            return Ok(Reply::refused("build_limit", Some("Wizer exceeded its preparation deadline".into())));
         }
         if let Some(status) = child.try_wait()? {
             let (_stdout, stdout_overflow) = out_reader
-                .join()
-                .map_err(|_| anyhow::anyhow!("stdout reader failed"))??;
+.join().map_err(|_| anyhow::anyhow!("stdout reader failed"))??;
             let (stderr, stderr_overflow) = err_reader
-                .join()
-                .map_err(|_| anyhow::anyhow!("stderr reader failed"))??;
+.join().map_err(|_| anyhow::anyhow!("stderr reader failed"))??;
             if stdout_overflow || stderr_overflow {
                 return Ok(Reply::refused(
                     "build_limit",
@@ -302,10 +260,7 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
                 ));
             }
             if !status.success() {
-                let detail = String::from_utf8_lossy(&stderr)
-                    .chars()
-                    .take(1024)
-                    .collect::<String>();
+                let detail = String::from_utf8_lossy(&stderr).chars().take(1024).collect::<String>();
                 let refusal = if detail.contains("KONAE_INIT_EFFECT") {
                     "init_effect"
                 } else if detail.contains("WebAssembly is not defined")
@@ -313,10 +268,7 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
                 {
                     "unsupported_api"
                 } else if detail.contains("KONAE_BUNDLE_CONTRACT") {
-                    "bundle_contract"
-                } else {
-                    "init_failed"
-                };
+                    "bundle_contract" } else { "init_failed" };
                 return Ok(Reply::refused(refusal, Some(detail)));
             }
             break;
@@ -329,10 +281,7 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
     let snapshot_bytes = fs::read(&snapshot).context("Wizer produced no snapshot")?;
     let check_status = check_init(&snapshot_bytes).context("check initialized Wizer snapshot")?;
     if check_status == 1 {
-        return Ok(Reply::refused(
-            "init_pending",
-            Some("Initialization did not settle".into()),
-        ));
+        return Ok(Reply::refused("init_pending", Some("Initialization did not settle".into())));
     }
     let core = stub_wasi(
         snapshot_bytes,
@@ -340,20 +289,13 @@ fn prepare_bundle(input: &Path, output: &Path) -> Result<Reply> {
         Some(WIT.to_owned()),
         None,
         None,
-    )
-    .map_err(|error| anyhow::anyhow!("WASI adapter failed: {error}"))?;
+).map_err(|error| anyhow::anyhow!("WASI adapter failed: {error}"))?;
     let core = streaming::forward_random(&core)?;
     let core = streaming::bound_streaming_allocations(&core)?;
     let component = ComponentEncoder::default()
         .merge_imports_based_on_semver(false)
-        .validate(true)
-        .module(&core)?
-        .adapter("wasi_snapshot_preview1", ADAPTER)?
-        .encode()?;
-    ensure!(
-        component.len() as u64 <= OUTPUT_LIMIT,
-        "component exceeds 64 MiB"
-    );
+.validate(true).module(&core)?.adapter("wasi_snapshot_preview1", ADAPTER)?.encode()?;
+    ensure!(component.len() as u64 <= OUTPUT_LIMIT, "component exceeds 64 MiB");
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -380,11 +322,7 @@ fn refuse_import_loading(source: &str) -> Option<String> {
     }
 
     let mut offsets = parsed
-        .module_record
-        .dynamic_imports
-        .iter()
-        .map(|import| import.span.start as usize)
-        .collect::<Vec<_>>();
+.module_record.dynamic_imports.iter().map(|import| import.span.start as usize).collect::<Vec<_>>();
     offsets.sort_unstable();
     let mut guarded = String::with_capacity(source.len());
     let mut start = 0;
@@ -488,11 +426,7 @@ fn process_memory_usage(pid: u32) -> Result<Option<u64>> {
     let Some(rss) = status.lines().find_map(|line| line.strip_prefix("VmRSS:")) else {
         return Ok(None);
     };
-    let kibibytes = rss
-        .split_whitespace()
-        .next()
-        .context("Wizer RSS has no value")?
-        .parse::<u64>()?;
+    let kibibytes = rss.split_whitespace().next().context("Wizer RSS has no value")?.parse::<u64>()?;
     Ok(Some(kibibytes.saturating_mul(1024)))
 }
 
@@ -500,12 +434,7 @@ fn process_memory_usage(pid: u32) -> Result<Option<u64>> {
 fn process_memory_usage(pid: u32) -> Result<Option<u64>> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
     let result = unsafe {
-        libc::proc_pid_rusage(
-            pid as libc::c_int,
-            libc::RUSAGE_INFO_V4,
-            info.as_mut_ptr().cast(),
-        )
-    };
+        libc::proc_pid_rusage(pid as libc::c_int, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
     if result != 0 {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() == Some(libc::ESRCH) {
@@ -548,23 +477,16 @@ fn check_init(snapshot: &[u8]) -> Result<i32> {
          written: u32|
          -> Result<i32> {
             let memory = caller
-                .get_export("memory")
-                .and_then(wasmtime::Extern::into_memory)
-                .context("Wizer memory")?;
+.get_export("memory").and_then(wasmtime::Extern::into_memory).context("Wizer memory")?;
             memory.write(&mut caller, written as usize, &0u32.to_le_bytes())?;
-            Ok(if fd == 2 { 1 } else { 0 })
-        },
-    )?;
+            Ok(if fd == 2 { 1 } else { 0 }) })?;
     linker.define_unknown_imports_as_traps(&module)?;
     let mut store = Store::new(&engine, ());
     store.set_epoch_deadline(1);
     let guest = linker.instantiate(&mut store, &module)?;
-    let status = guest
-        .get_typed_func::<(), i32>(&mut store, "check_init")?
-        .call(&mut store, ())?;
+    let status = guest.get_typed_func::<(), i32>(&mut store, "check_init")?.call(&mut store, ())?;
     Ok(if status == 0 { 0 } else { 1 })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,10 +519,7 @@ mod tests {
         };
         child.kill().unwrap();
         child.wait().unwrap();
-        assert_eq!(
-            limit.unwrap(),
-            Some("Wizer exceeded the configured memory limit")
-        );
+        assert_eq!(limit.unwrap(), Some("Wizer exceeded the configured memory limit"));
     }
 
     #[cfg(target_os = "linux")]
@@ -613,11 +532,7 @@ mod tests {
         }
         let output = command.output().unwrap();
         assert!(output.status.success());
-        let kibibytes: u64 = String::from_utf8(output.stdout)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        let kibibytes: u64 = String::from_utf8(output.stdout).unwrap().trim().parse().unwrap();
         assert_eq!(kibibytes, WIZER_ADDRESS_SPACE_LIMIT / 1024);
     }
 }

@@ -16,8 +16,7 @@ async function scratch(run: (root: string, env: Record<string, string>) => Promi
   const env = {
     HOME: path.join(root, "home"), PATH: "/usr/bin:/bin", LANG: "C.UTF-8",
     KONAE_CACHE_DIR: process.env.KONAE_CACHE_DIR ?? path.join(process.env.HOME!, ".cache/konae"),
-    KONAE_BUILD_CACHE_DIR: path.join(root, "npm"),
-  };
+    KONAE_BUILD_CACHE_DIR: path.join(root, "npm") };
   try { await run(root, env); } finally { await rm(root, { recursive: true, force: true }); }
 }
 
@@ -67,8 +66,7 @@ async function verified(root: string, result: BuildEvent) {
   }
   expect(sha256(JSON.stringify(inventory.map(({ path, sha256, size }) => ({ path, sha256, size }))))).toBe(result.artifactDigest!);
   expect(await readBuildGeneration(path.join(root, "app-folder"))).toMatchObject({
-    artifactDigest: result.artifactDigest, provenance: { mode: "production" },
-  });
+    artifactDigest: result.artifactDigest, provenance: { mode: "production" } });
 }
 
 test.skipIf(!cli)("compiled build fetches a cold lock, rebuilds offline and retains the result after a second Function fails", async () => {
@@ -87,8 +85,7 @@ test.skipIf(!cli)("compiled build fetches a cold lock, rebuilds offline and reta
     await writeFile(path.join(root, "app-folder/app/functions/member.ts"), 'export function handle(): number { return "type error"; }\n');
     const invalid = await launch(root, env, "invalid", ["--offline"]).result(1, "failed");
     expect(invalid.diagnostics).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: "app/functions/member.ts", code: "TS2322", line: 1 }),
-    ]));
+      expect.objectContaining({ path: "app/functions/member.ts", code: "TS2322", line: 1 })]));
     expect(invalid.inventory).toBeUndefined();
     await verified(root, cold);
   });

@@ -14,6 +14,10 @@ export function sizeText(bytes: number): string {
   return `${Math.floor(mib / 10)}.${mib % 10} MiB`;
 }
 
+export function byteSizeLabel(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
 export function byteOrder(a: string, b: string): number {
   const left = [...a];
   const right = [...b];
@@ -74,4 +78,15 @@ export function checkRelease(bytes: Uint8Array): void {
 
 export function checkSourceUpload(bytes: number): void {
   if (bytes > UPLOAD_BYTES) throw new Error(uploadRefused(bytes));
+}
+
+export function boundedTail<T>(items: readonly T[], maxSize: number, sizeOf: (item: T) => number, maxItems = Infinity): T[] {
+  let remaining = maxSize;
+  let start = items.length;
+  while (start > 0 && items.length - start < maxItems) {
+    remaining -= sizeOf(items[start - 1]!);
+    if (remaining < 0) break;
+    start--;
+  }
+  return items.slice(start);
 }

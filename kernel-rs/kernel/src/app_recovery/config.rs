@@ -1,27 +1,20 @@
 use std::{
     fs,
-    io::{ErrorKind, Write},
+    io::Write,
     path::Path,
     sync::Arc,
 };
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use konae_backup::CopyKey;
 
-use crate::file_store::{S3Settings, Vars};
+use crate::file_store::{S3Settings, Vars, parse_flag};
 
 const APP_ID: &str = "KONAE_DURABILITY_APP_ID";
 const SECRET: &str = "KONAE_DURABILITY_SECRET";
 const BOOTSTRAP: &str = "KONAE_DURABILITY_BOOTSTRAP";
-const BUCKET: &str = "KONAE_DURABILITY_S3_BUCKET";
-const ENDPOINT: &str = "KONAE_DURABILITY_S3_ENDPOINT";
-const REGION: &str = "KONAE_DURABILITY_S3_REGION";
-const ACCESS_KEY: &str = "KONAE_DURABILITY_S3_ACCESS_KEY";
-const SECRET_KEY: &str = "KONAE_DURABILITY_S3_SECRET_KEY";
-const PATH_STYLE: &str = "KONAE_DURABILITY_S3_PATH_STYLE";
-const SETTINGS: [&str; 9] = [
-    APP_ID, SECRET, BOOTSTRAP, BUCKET, ENDPOINT, REGION, ACCESS_KEY, SECRET_KEY, PATH_STYLE,
-];
+const S3_PREFIX: &str = "KONAE_DURABILITY_S3";
+const SETTINGS: &[&str] = &[APP_ID, SECRET, BOOTSTRAP];
 const ENROLLMENT: &str = ".s3-app-enrollment";
 
 pub(crate) struct Config {
@@ -36,34 +29,26 @@ impl Config {
         Self::parse(&|name| std::env::var(name).ok())
     }
 
+    pub(crate) fn repository(&self) -> Result<konae_backup::database_log::Repository> {
+        super::storage::open_repository(&self.s3, &self.key, &self.app_id)
+    }
+
     fn parse(get: Vars<'_>) -> Result<Option<Self>> {
-        if !SETTINGS.iter().any(|name| get(name).is_some()) {
+        if !has_legacy_settings(get) {
             return Ok(None);
         }
 
         let required = |name: &str| {
             get(name)
-                .filter(|value| !value.trim().is_empty())
-                .with_context(|| format!("{name} is required for app durability."))
-        };
+.filter(|value| !value.trim().is_empty()).with_context(|| format!("{name} is required for app durability.")) };
         let app_id = required(APP_ID)?;
-        ensure!(
-            crate::runtime::valid_app_id(&app_id),
-            "{APP_ID} is not a valid app ID."
-        );
+        ensure!(crate::runtime::valid_app_id(&app_id), "{APP_ID} is not a valid app ID.");
         let secret = required(SECRET)?;
         ensure!(secret.len() >= 32, "{SECRET} must be at least 32 bytes.");
-        let s3 = S3Settings {
-            bucket: required(BUCKET)?,
-            endpoint: required(ENDPOINT)?,
-            region: get(REGION).unwrap_or_else(|| "us-east-1".into()),
-            access_key: required(ACCESS_KEY)?,
-            secret_key: required(SECRET_KEY)?,
-            path_style: flag(get, PATH_STYLE, true)?,
-        };
+        let s3 = S3Settings::durability(get, S3_PREFIX, "app durability")?;
         Ok(Some(Self {
             app_id,
-            bootstrap: flag(get, BOOTSTRAP, false)?,
+            bootstrap: parse_flag(get, BOOTSTRAP, false)?,
             s3,
             key: Arc::new(CopyKey::derive(&secret)),
         }))
@@ -72,29 +57,17 @@ impl Config {
 
 pub(crate) fn enrolled_app(data_root: &Path) -> Result<Option<String>> {
     let marker = data_root.join(ENROLLMENT);
-    match fs::read_to_string(&marker) {
-        Ok(app_id) => {
-            ensure!(
-                crate::runtime::valid_app_id(&app_id),
-                "The S3 app enrollment is invalid."
-            );
-            Ok(Some(app_id))
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error).context("Could not read the S3 app enrollment."),
+    let id = crate::optional_file(fs::read_to_string(marker)).context("Could not read the S3 app enrollment.")?;
+    if let Some(app_id) = &id {
+        ensure!(crate::runtime::valid_app_id(app_id), "The S3 app enrollment is invalid.");
     }
+    Ok(id)
 }
 
 pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
-    ensure!(
-        crate::runtime::valid_app_id(app_id),
-        "The S3 app ID is invalid."
-    );
+    ensure!(crate::runtime::valid_app_id(app_id), "The S3 app ID is invalid.");
     if let Some(enrolled) = enrolled_app(data_root)? {
-        ensure!(
-            enrolled == app_id,
-            "This volume is already enrolled for app {enrolled}."
-        );
+        ensure!(enrolled == app_id, "This volume is already enrolled for app {enrolled}.");
         return Ok(());
     }
     let mut marker = fs::File::create_new(data_root.join(ENROLLMENT))?;
@@ -103,19 +76,14 @@ pub(crate) fn enroll(data_root: &Path, app_id: &str) -> Result<()> {
     fs::File::open(data_root)?.sync_all()?;
     Ok(())
 }
-
-pub(super) fn flag(get: Vars<'_>, name: &str, default: bool) -> Result<bool> {
-    match get(name).as_deref() {
-        None => Ok(default),
-        Some("1" | "true") => Ok(true),
-        Some("0" | "false") => Ok(false),
-        Some(_) => bail!("{name} must be 1 or 0."),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const BUCKET: &str = "KONAE_DURABILITY_S3_BUCKET";
+    const ENDPOINT: &str = "KONAE_DURABILITY_S3_ENDPOINT";
+    const ACCESS_KEY: &str = "KONAE_DURABILITY_S3_ACCESS_KEY";
+    const SECRET_KEY: &str = "KONAE_DURABILITY_S3_SECRET_KEY";
 
     fn settings(name: &str) -> Option<String> {
         let value = match name {
@@ -134,8 +102,7 @@ mod tests {
     fn durability_requires_an_explicit_app_and_separate_credentials() -> Result<()> {
         assert!(Config::parse(&|_| None)?.is_none());
         assert!(Config::parse(&|name| (name == BUCKET).then(|| "app-recovery".into())).is_err());
-        let config =
-            Config::parse(&settings)?.expect("The complete configuration enables recovery.");
+        let config = Config::parse(&settings)?.expect("The complete configuration enables recovery.");
         assert_eq!(config.app_id, "app_recovery-test");
         assert_eq!(config.s3.bucket, "app-recovery");
         assert_eq!(config.s3.region, "us-east-1");
@@ -146,19 +113,9 @@ mod tests {
 
     #[test]
     fn bootstrapping_requires_an_explicit_flag() -> Result<()> {
-        let enabled = |name: &str| {
-            if name == BOOTSTRAP {
-                return Some("1".into());
-            }
-            settings(name)
-        };
+        let enabled = |name: &str| { if name == BOOTSTRAP { return Some("1".into()); } settings(name) };
         assert!(Config::parse(&enabled)?.unwrap().bootstrap);
-        let invalid = |name: &str| {
-            if name == BOOTSTRAP {
-                return Some("skip".into());
-            }
-            settings(name)
-        };
+        let invalid = |name: &str| { if name == BOOTSTRAP { return Some("skip".into()); } settings(name) };
         assert!(Config::parse(&invalid).is_err());
         Ok(())
     }
@@ -175,13 +132,12 @@ mod tests {
             assert!(enroll(&root, "app_other").is_err());
             fs::write(root.join(ENROLLMENT), "")?;
             assert!(enrolled_app(&root).is_err());
-            Ok(())
-        })();
+            Ok(()) })();
         fs::remove_dir_all(root)?;
         result
     }
 }
 
 pub(super) fn has_legacy_settings(get: Vars<'_>) -> bool {
-    SETTINGS.iter().any(|name| get(name).is_some())
+    SETTINGS.iter().any(|name| get(name).is_some()) || S3Settings::configured(get, S3_PREFIX)
 }

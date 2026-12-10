@@ -23,9 +23,7 @@ function previewFrame(sdk = true) {
   const addEventListener = (name: string, handler: (event: unknown) => void) => listeners.set(name, handler);
   const errors: Array<{ textContent?: string }> = [];
   const document = {
-    createElement: () => ({ dataset: {}, style: {} }),
-    body: { appendChild: (element: { textContent?: string }) => errors.push(element) },
-  };
+    createElement: () => ({ dataset: {}, style: {} }), body: { appendChild: (element: { textContent?: string }) => errors.push(element) } };
   new Function("window", "parent", "document", "addEventListener", bootstrap)(window, parent, document, addEventListener);
   const connect = (capability: string) => {
     const sent: PreviewMcpRequest[] = [];
@@ -44,8 +42,7 @@ function previewFrame(sdk = true) {
       sent,
       methods: () => sent.map((packet) => packet.method),
       reply(method: string, result: unknown) { respond(method, { result }); },
-      refuse(method: string, message: string) { respond(method, { error: { message } }); },
-    };
+      refuse(method: string, message: string) { respond(method, { error: { message } }); } };
   };
   return { window, greetings, connect, errors, listeners };
 }

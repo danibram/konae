@@ -10,18 +10,13 @@ use std::time::Duration;
 use crate::functions::cron;
 use crate::actions::SqlExecution;
 
-pub const MIN_MINUTES: u64 = 5;
-pub const MAX_MINUTES: u64 = 24 * 60;
+pub(crate) mod grammar;
+pub use grammar::{MAX_MINUTES, MIN_MINUTES, Schedule};
+use grammar::ScheduleError;
 const DAY_MS: u64 = 86_400_000;
 const TICK: Duration = Duration::from_secs(60);
 const TEST_CLOCK: &str = "KONAE_SCHEDULE_MIN_SECONDS";
 const MAX_TEST_SECONDS: u64 = 300;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Schedule {
-    Every { minutes: u64 },
-    Daily { minute_of_day: u64 },
-}
 
 impl Schedule {
     pub fn key(&self) -> String {
@@ -85,55 +80,19 @@ pub fn declaration(name: &str, action: &ActionDefinition) -> Result<Option<Sched
     if action.kind != "mutation" {
         return Err(refuse("schedule.not-mutation", format!("Action {name} is a signal action, so it cannot declare a schedule. Declare it on a mutation.")));
     }
-    if action.bindings.iter().any(|binding| binding.source == "input") {
+    if action.inputs().next().is_some() {
         return Err(refuse("schedule.input", format!(
             "Action {name} declares a schedule, so it cannot take input. A scheduled run has no caller to supply it; bind only actor, kernel and literal values."
         )));
     }
-    let invalid = || {
-        refuse("schedule.invalid", format!(r#"Action {name} has an invalid schedule. Declare "every" with minutes or hours, such as "15m" or "6h", or "daily" with a UTC time, such as "02:00"."#))
-    };
+    let refused = |error: ScheduleError, text| {
+        let (code, message) = error.diagnostic(name, text);
+        refuse(code, message) };
+    let invalid = || refused(ScheduleError::Invalid, "");
     let record = value.as_object().filter(|record| record.len() == 1).ok_or_else(invalid)?;
     let (key, text) = record.iter().next().map(|(key, text)| (key.as_str(), text.as_str())).ok_or_else(invalid)?;
     let text = text.ok_or_else(invalid)?;
-    match key {
-        "every" => {
-            let (digits, multiplier) = if let Some(digits) = text.strip_suffix('m') {
-                (digits, 1)
-            } else if let Some(digits) = text.strip_suffix('h') {
-                (digits, 60)
-            } else {
-                return Err(invalid());
-            };
-            let well_formed = (1..=5).contains(&digits.len())
-                && !digits.starts_with('0')
-                && digits.bytes().all(|byte| byte.is_ascii_digit());
-            if !well_formed {
-                return Err(invalid());
-            }
-            let minutes = digits.parse::<u64>().map_err(|_| invalid())? * multiplier;
-            if minutes < MIN_MINUTES {
-                return Err(refuse("schedule.too-often", format!(r#"Action {name} runs every {text}, more often than every 5 minutes. Use "5m" or longer."#)));
-            }
-            if minutes > MAX_MINUTES {
-                return Err(refuse("schedule.too-rare", format!(r#"Action {name} runs every {text}, less often than once a day. Use "daily" or a period of 24 hours or less."#)));
-            }
-            Ok(Some(Schedule::Every { minutes }))
-        }
-        "daily" => {
-            let bytes = text.as_bytes();
-            let digit = |index: usize| bytes.get(index).filter(|byte| byte.is_ascii_digit()).map(|byte| u64::from(byte - b'0'));
-            let time = match (bytes.len(), bytes.get(2), digit(0), digit(1), digit(3), digit(4)) {
-                (5, Some(b':'), Some(h1), Some(h2), Some(m1), Some(m2)) => Some((h1 * 10 + h2, m1 * 10 + m2)),
-                _ => None,
-            };
-            match time {
-                Some((hour, minute)) if hour < 24 && minute < 60 => Ok(Some(Schedule::Daily { minute_of_day: hour * 60 + minute })),
-                _ => Err(refuse("schedule.daily-invalid", format!("Action {name} has an invalid daily time. Use HH:MM in UTC, from 00:00 to 23:59."))),
-            }
-        }
-        _ => Err(invalid()),
-    }
+    grammar::schedule(key, text).map(Some).map_err(|error| refused(error, text))
 }
 
 pub fn spawn(state: AppState, clock: Clock) {
@@ -147,8 +106,7 @@ pub fn spawn(state: AppState, clock: Clock) {
         let mut test_ticker = clock.test_seconds.map(|_| {
             let mut ticker = tokio::time::interval(clock.tick());
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            ticker
-        });
+            ticker });
         let mut last_cron_slot = None;
         loop {
             if let Some(ticker) = &mut test_ticker { ticker.tick().await; }
@@ -168,8 +126,7 @@ pub fn spawn(state: AppState, clock: Clock) {
 pub fn paused_schedules(deployment: &super::Deployment) -> Vec<Value> {
     let Some(work) = declared_schedules(&deployment.actions) else { return Vec::new() };
     let mut schedules = work.into_iter().map(|(name, _, schedule)| {
-        json!({"action": name, "schedule": schedule.key(), "paused": true})
-    }).collect::<Vec<_>>();
+        json!({"action": name, "schedule": schedule.key(), "paused": true}) }).collect::<Vec<_>>();
     if let Some(crons) = cron::declarations(deployment) {
         schedules.extend(crons.iter().map(|(id, cron)| {
             json!({"action": crate::functions::cron::run_name(id), "cron": id, "function": cron.function, "schedule": cron.cron.text(), "paused": true})
@@ -192,10 +149,7 @@ pub async fn run_manually(state: &AppState, deployment: &super::Deployment, name
     let program: ActionProgram = serde_json::from_str(&deployment.actions)?;
     let action = program.actions.get(name).ok_or_else(|| anyhow::anyhow!("Action {name} does not exist."))?;
     let schedule = declaration(name, action)?.ok_or_else(|| anyhow::anyhow!("Action {name} does not declare a schedule."))?;
-    let execution = crate::execution::Context::new(deployment.id.clone(), deployment.artifact_version.clone(), crate::execution::Actor::Job {
-        id: format!("schedule:{name}"),
-        authority: crate::execution::JobAuthority::ScheduledAction,
-    }, [name.to_owned()]);
+    let execution = scheduled_context(&deployment, name);
     execution.authorize_action(name, &action.access).map_err(|code| anyhow::anyhow!("Scheduled action {name} is not authorized: {code}."))?;
     let folder = crate::layout::data(&state.data_root, &deployment.id);
     anyhow::ensure!(folder.is_dir(), "App data for {} does not exist.", deployment.id);
@@ -301,10 +255,7 @@ async fn run_due(
         return Ok(());
     }
     for (name, action, schedule) in &batch.work {
-        let execution = crate::execution::Context::new(id.clone(), deployment.artifact_version.clone(), crate::execution::Actor::Job {
-            id: format!("schedule:{name}"),
-            authority: crate::execution::JobAuthority::ScheduledAction,
-        }, [name.clone()]);
+        let execution = scheduled_context(&deployment, name);
         if execution.authorize_action(name, &action.access).is_err() {
             eprintln!("Scheduled action {name} on deployment {id} failed its execution authorization.");
             continue;
@@ -317,8 +268,7 @@ async fn run_due(
         let (slot, key) = clock.place(schedule, at);
         let due = blocking(&folder, {
             let (name, key) = (name.clone(), key.clone());
-            move |folder| usage::prepare_schedule_slot(folder, &name, &key, slot)
-        }).await?;
+            move |folder| usage::prepare_schedule_slot(folder, &name, &key, slot) }).await?;
         if !due { continue; }
         let permit = match state.guards.statement_permit(id).await {
             Ok(permit) => permit,
@@ -333,13 +283,11 @@ async fn run_due(
         let changes = outcome.as_ref().ok().map(|ran| ran.answer["changes"].as_u64().unwrap_or(0));
         let error = outcome.err().map(|error| {
             eprintln!("Scheduled run of {name} on deployment {id} failed; the next tick tries again: {error}");
-            error.to_string()
-        });
+            error.to_string() });
         let action_name = name.clone();
         blocking(&folder, move |folder| {
             usage::record_run(folder, &usage::Run { action: &action_name, at, changes, error }, &key, slot)
-        })
-        .await?;
+        }).await?;
         if changes.is_some_and(|changes| changes > 0) {
             usage::confirmed_signals(async {
                 usage::signal(&state.data_root, id, name, action, &json!({}), None);
@@ -348,6 +296,12 @@ async fn run_due(
         pending.finish()?;
     }
     Ok(())
+}
+
+fn scheduled_context(deployment: &super::Deployment, name: &str) -> crate::execution::Context {
+    use crate::execution::{Actor, Context, JobAuthority};
+    let actor = Actor::Job { id: format!("schedule:{name}"), authority: JobAuthority::ScheduledAction };
+    Context::new(deployment.id.clone(), deployment.artifact_version.clone(), actor, [name.to_owned()])
 }
 
 fn wake_committed_notice(state: &AppState, id: &str, outcome: &anyhow::Result<crate::Ran>) {
@@ -396,7 +350,6 @@ async fn blocking<T: Send + 'static>(
     let folder = folder.to_path_buf();
     tokio::task::spawn_blocking(move || work(&folder)).await?
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,8 +410,7 @@ mod tests {
             assert_eq!(
                 Clock::parse("127.0.0.1", Some(bad)).unwrap_err().to_string(),
                 "KONAE_SCHEDULE_MIN_SECONDS must be a whole number of seconds from 1 to 300.",
-                "{bad}"
-            );
+                "{bad}");
         }
         let clock = Clock { test_seconds: Some(2) };
         assert_eq!(clock.tick(), Duration::from_millis(500));
@@ -651,9 +603,7 @@ mod tests {
 
         let publication = crate::AppLock::Publication.acquire(&rig.state, &rig.id, true).await;
         let state = rig.state.clone();
-        let timer = tokio::spawn(async move {
-            run_due(&state, clock, &previous, &|| utc("2026-11-07T10:15:00")).await
-        });
+        let timer = tokio::spawn(async move { run_due(&state, clock, &previous, &|| utc("2026-11-07T10:15:00")).await });
         rig.publish(&json!({})).await;
         drop(publication);
         timer.await.unwrap().unwrap();
@@ -815,7 +765,6 @@ mod tests {
         }));
         assert_eq!(
             parameters(&program.actions["holds.release"], 42),
-            vec![SqlValue::Integer(42), SqlValue::Null, SqlValue::Text("room".into())]
-        );
+            vec![SqlValue::Integer(42), SqlValue::Null, SqlValue::Text("room".into())]);
     }
 }

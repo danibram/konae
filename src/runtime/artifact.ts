@@ -23,8 +23,7 @@ export function createHostedArtifact(input: {
     entrypoint: "index.html",
     files: {
       "index.html": renderCapsuleDocument({ ...input, head: deploymentMeta, runtime: input.sdk === false ? "" : hostedRuntime }),
-    },
-  };
+    } };
 }
 
 function escapeHtml(value: string) {

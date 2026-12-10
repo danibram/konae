@@ -1,7 +1,8 @@
+import { sha256Hex } from "../lib/bytes";
 import { previewSearchSource } from "../kernel/search-index";
 import type { MiniAppProject } from "../lib/types";
 import type { MiniAppRuntimeHost, PreviewActor, PreviewFailure } from "../runtime/host";
-import { compileProjectInBrowser } from "../runtime/browser-build";
+import { buildPreviewProject } from "../runtime/browser-build";
 import { connectPreviewFrame } from "../runtime/frame-bridge";
 import { createPreviewDocument } from "../runtime/preview";
 
@@ -26,14 +27,13 @@ export type PreviewTestReport = {
 export async function previewRevision(project: MiniAppProject): Promise<string> {
   const files = Object.keys(project.files).sort().map((key) => [key, project.files[key], project.encodings?.[key]]);
   const bytes = new TextEncoder().encode(JSON.stringify([project.manifest, files]));
-  const hash = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return sha256Hex(bytes);
 }
 
 export async function runPreviewTest(project: MiniAppProject, applied: MiniAppRuntimeHost, test: PreviewTest, signal?: AbortSignal): Promise<PreviewTestReport> {
   signal?.throwIfAborted();
   const revision = await previewRevision(project);
-  const compiled = await compileProjectInBrowser(project);
+  const compiled = await buildPreviewProject(project);
   signal?.throwIfAborted();
   const host = await applied.cloneForProposal(`test:${crypto.randomUUID()}`, project.files["schema.sql"], project.files["actions.json"], project.modules?.files?.fileAccess as "app-users" | undefined, previewSearchSource(project));
   const actor = test.actor ?? "alice";
@@ -66,7 +66,7 @@ export async function runPreviewTest(project: MiniAppProject, applied: MiniAppRu
       timer = setTimeout(() => { channel.port1.close(); reject(new Error("Preview test timed out. The candidate did not finish its steps.")); }, 25_000);
     });
     const policy = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\' data:; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; connect-src \'none\'; form-action \'none\'; base-uri \'none\'">';
-    frame.srcdoc = createPreviewDocument({ ...project, files: { ...project.files, "index.html": compiled.body, "styles.css": compiled.styles, "app.js": compiled.script } }, testDriver).replace(/<head>/i, `<head>${policy}`);
+    frame.srcdoc = createPreviewDocument(compiled, testDriver).replace(/<head>/i, `<head>${policy}`);
     document.body.appendChild(frame);
     disconnect = connectPreviewFrame(frame, host);
     const report = await result;

@@ -42,17 +42,13 @@ beforeAll(async () => {
     return startKernel({ port, data: path.join(root, name), setupKey: "managed-release-fixture", ownerEmail: `owner@${name}.test`, env: {
       KONAE_MANAGED_BUILDS: "1", ...(runner ? { KONAE_FUNCTIONS_RUNNER: runner, KONAE_FUNCTIONS_RUNNER_KIND: kind,
         KONAE_FUNCTIONS_DEVELOPMENT: "1", KONAE_FUNCTIONS_TIMEOUT_MS: "10000" } : {}),
-      ...(wasm ? { KONAE_FUNCTIONS_PREPARER: preparer, KONAE_FUNCTIONS_WASM_CACHE: path.join(root, name, "wasm-cache") } : {}),
-    } });
+...(wasm ? { KONAE_FUNCTIONS_PREPARER: preparer, KONAE_FUNCTIONS_WASM_CACHE: path.join(root, name, "wasm-cache") } : {}) } });
   }
   source = await boot("source", port);
   target = await boot("destination", port + 1);
 }, 300_000);
 
-afterAll(async () => {
-  await Promise.all([source?.stop(), target?.stop()]);
-  if (root) await rm(root, { recursive: true, force: true });
-});
+afterAll(async () => { await Promise.all([source?.stop(), target?.stop()]); if (root) await rm(root, { recursive: true, force: true }); });
 
 async function plan(build: Reviewed, revision = build.args.observedSourcesRevision) {
   const planned = await source.owner.call<Plan>("release_plan", { ...build.args, observedSourcesRevision: revision });
@@ -77,8 +73,7 @@ async function page(kernel: Kernel, receipt: Receipt) {
 async function openReview(build: Reviewed) {
   const { projectId, buildRef, candidateDigest, reviewedArtifactDigest } = build.args;
   const opened = await source.owner.call<{ url: string; expiresAt: number }>("project_build_review", {
-    projectId, buildRef, candidateDigest, reviewedArtifactDigest,
-  });
+    projectId, buildRef, candidateDigest, reviewedArtifactDigest });
   expect(opened).toMatchObject({ buildRef, candidateDigest, reviewedArtifactDigest });
   expect(opened.expiresAt).toBeGreaterThan(Date.now());
   const url = new URL(opened.url);
@@ -145,12 +140,9 @@ test("confirms a reviewed release after a later draft save", async () => {
         await save(source, draft, base + 1);
       }
       return response;
-    },
-  };
+    } };
   const outcome = await applyReviewedPlan(client, planned, {
-    readCurrent: async () => ({ candidateDigest: planned.candidateDigest, observedSourcesRevision: base }),
-    confirm: async () => true,
-  });
+    readCurrent: async () => ({ candidateDigest: planned.candidateDigest, observedSourcesRevision: base }), confirm: async () => true });
   expect(outcome).toMatchObject({ sourcesRevision: base + 1, receipt: build.identity });
   const live = await inspect(source, project.id);
   expect(live).toMatchObject({ sourcesRevision: base + 2, deployment: { artifactVersion: outcome.receipt.artifactVersion } });
@@ -240,15 +232,13 @@ test("the public CLI publishes the reviewed bytes while the folder has a stale d
   await writeFile(path.join(directory, "package.json"), JSON.stringify({ scripts: { build: "exit 79" } }));
   const before = await stat(local, { bigint: true });
   const grant = await source.owner.call<{ token: string; tokenId: string }>("token_create", {
-    scopes: ["read", "publish"], projectIds: [project.id], ttlSeconds: 600,
-  });
+    scopes: ["read", "publish"], projectIds: [project.id], ttlSeconds: 600 });
   const list = await source.owner.call<{ credentials: { tokenId: string }[] }>("tokens_list");
   expect(list.credentials.some(item => item.tokenId === grant.tokenId)).toBe(true);
   async function cli(review: Reviewed = build, ...args: string[]) {
     const command = Bun.spawn([process.execPath, "scripts/konae.ts", "publish", "--dir", directory, "--url", source.url,
       "--build-ref", review.args.buildRef, "--reviewed-artifact-digest", review.args.reviewedArtifactDigest, ...args], {
-      env: { PATH: process.env.PATH, KONAE_MCP_TOKEN: grant.token }, stdout: "pipe", stderr: "pipe",
-    });
+      env: { PATH: process.env.PATH, KONAE_MCP_TOKEN: grant.token }, stdout: "pipe", stderr: "pipe" });
     const [exit, stdout, stderr] = await Promise.all([command.exited, new Response(command.stdout).text(), new Response(command.stderr).text()]);
     if (exit !== 0) throw Error(`CLI publish exited with ${exit}. ${stderr}`);
     return stdout.trim();
@@ -272,14 +262,12 @@ test("the public CLI publishes the reviewed bytes while the folder has a stale d
   const revision = await save(source, editor, current.sourcesRevision);
   const staleBuild = await reviewed(source, draft);
   expect(staleBuild.args.observedSourcesRevision).toBe(revision);
-  await expect(cli(staleBuild))
-    .rejects.toThrow("Run konae pull");
+  await expect(cli(staleBuild)).rejects.toThrow("Run konae pull");
   expect((await inspect(source, project.id)).sourcesRevision).toBe(revision);
 
   await rm(path.join(directory, "package.json"));
   const remote = Bun.spawn([process.execPath, "scripts/konae.ts", "build", "--remote", "--dir", directory, "--url", source.url, "--jsonl"], {
-    env: { PATH: process.env.PATH, KONAE_MCP_TOKEN: grant.token }, stdout: "pipe", stderr: "pipe",
-  });
+    env: { PATH: process.env.PATH, KONAE_MCP_TOKEN: grant.token }, stdout: "pipe", stderr: "pipe" });
   const output = await new Response(remote.stdout).text();
   expect(await remote.exited).toBe(1);
   expect(output).toContain("Run konae pull");
@@ -293,8 +281,7 @@ test("the first remote build can use the exact saved draft of a new editor proje
   const upload = await source.owner.upload(new TextEncoder().encode(JSON.stringify(project)));
   try {
     await source.owner.call("project_create", {
-      projectId: project.id, name: project.name, slug: project.slug, manifest: project.manifest, sourcesTransferId: upload.transferId,
-    });
+      projectId: project.id, name: project.name, slug: project.slug, manifest: project.manifest, sourcesTransferId: upload.transferId });
   } finally {
     await source.owner.cancel(upload.transferId);
   }
@@ -302,8 +289,7 @@ test("the first remote build can use the exact saved draft of a new editor proje
   await mkdir(path.join(directory, "app"));
   for (const [file, contents] of Object.entries(project.files)) await writeFile(path.join(directory, "app", file), contents);
   await writeFile(path.join(directory, "konae.json"), JSON.stringify({
-    id: project.id, name: project.name, slug: project.slug, visibility: project.manifest.visibility, manifest: project.manifest,
-  }));
+    id: project.id, name: project.name, slug: project.slug, visibility: project.manifest.visibility, manifest: project.manifest }));
   const { ownerId } = await source.owner.call<{ ownerId: string }>("session_inspect");
   const read = () => readManagedCandidate(directory, source.owner, project.id, ownerId, { installation: source.url });
   await expect(read()).resolves.toMatchObject({ candidate: { projectId: project.id, baseRevision: 1 } });

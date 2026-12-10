@@ -13,10 +13,7 @@ const manifest = parseFunctions(JSON.stringify({
     },
     count: {
       entry: "functions/count.ts", mount: "/api/count", methods: ["GET"],
-      client: { input: { id: "string", recursive: "boolean" }, responses: { 200: { count: "number" } } },
-    },
-  },
-}));
+      client: { input: { id: "string", recursive: "boolean" }, responses: { 200: { count: "number" } } } } } }));
 
 function browserSdk(fetch: (path: string, init: RequestInit) => Promise<Response>) {
   const window: { miniapp?: { functions: { call(name: string, input: unknown, options?: { idempotencyKey: string }): Promise<unknown> } } } = {};
@@ -39,9 +36,7 @@ test("the browser SDK reuses the declared route and caller's POST key", async ()
     path: "/p/notes/api/scan",
     init: {
       method: "POST", credentials: "same-origin", redirect: "error", body: '{"id":"receipt.pdf"}',
-      headers: { accept: "application/json", "content-type": "application/json", "idempotency-key": "scan-this-file" },
-    },
-  };
+      headers: { accept: "application/json", "content-type": "application/json", "idempotency-key": "scan-this-file" } } };
   expect(requests).toEqual([request, request]);
   await expect(client.call("scan", { fileId: "receipt.pdf" }, options)).rejects.toMatchObject({ code: "function.client-input" });
   expect(requests).toHaveLength(2);

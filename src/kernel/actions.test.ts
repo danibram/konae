@@ -11,12 +11,7 @@ const source = JSON.stringify({
       statement: "INSERT INTO notes (owner_id, body, created_at) VALUES (?, ?, ?)",
       bindings: [
         { source: "actor", field: "id" },
-        { source: "input", key: "body", type: "string", maxLength: 100 },
-        { source: "kernel", field: "now" },
-      ],
-    },
-  },
-});
+        { source: "input", key: "body", type: "string", maxLength: 100 }, { source: "kernel", field: "now" }] } } });
 
 describe("server actions", () => {
   test("compiles declarations without exposing their SQL implementation", () => {
@@ -31,8 +26,7 @@ describe("server actions", () => {
       .toEqual(["user_1", "private note", 42]);
     expect(() => resolveServerAction(program, "notes.create", { body: "note", ownerId: "attacker" }, { actorId: "user_1" }))
       .toThrow("Unexpected");
-    expect(() => resolveServerAction(program, "notes.create", { body: "note" }, { actorId: null }))
-      .toThrow("authenticated");
+    expect(() => resolveServerAction(program, "notes.create", { body: "note" }, { actorId: null })).toThrow("authenticated");
   });
 
   test("the actor binds only an ID; a role binding is refused, as on the Kernel", () => {
@@ -57,10 +51,7 @@ describe("server actions", () => {
         bindings: [
           { source: "input", key: "q", type: "string", maxLength: 4, nullable: true },
           { source: "input", key: "limit", type: "number", nullable: true },
-          { source: "input", key: "done", type: "boolean", nullable: true },
-        ],
-      },
-    } }));
+          { source: "input", key: "done", type: "boolean", nullable: true }] } } }));
     const params = (input?: unknown) => resolveServerAction(program, "notes.filter", input, { actorId: null }).params;
     expect(params()).toEqual([null, null, null]);
     expect(params({ q: null, limit: null, done: null })).toEqual([null, null, null]);
@@ -84,9 +75,7 @@ describe("server actions", () => {
 
   test("a query that reads rows needs a top-level LIMIT, and a total does not", () => {
     const program = (statement: string) => JSON.stringify({
-      version: 1,
-      actions: { "notes.list": { kind: "query", access: "anonymous", statement, bindings: [] } },
-    });
+      version: 1, actions: { "notes.list": { kind: "query", access: "anonymous", statement, bindings: [] } } });
     expect(() => parseServerActionSource(program("SELECT id FROM notes"))).toThrow("reads rows and has no LIMIT");
     expect(() => parseServerActionSource(program("SELECT id FROM notes WHERE title = 'LIMIT 1'"))).toThrow("no LIMIT");
     expect(() => parseServerActionSource(program("SELECT count(*) AS n FROM notes"))).not.toThrow();
@@ -95,13 +84,11 @@ describe("server actions", () => {
 
   test("mutations reject RETURNING without rejecting quoted text or comments", () => {
     const parse = (statement: string) => parseServerActionSource(JSON.stringify({ version: 1, actions: {
-      "notes.create": { kind: "mutation", access: "anonymous", statement, bindings: [] },
-    } }));
+      "notes.create": { kind: "mutation", access: "anonymous", statement, bindings: [] } } }));
     for (const statement of [
       "INSERT INTO notes(body) VALUES ('note') RETURNING id",
       "UPDATE notes SET body='note' returning body",
-      "DELETE FROM notes RETURNING *",
-    ]) expect(() => parse(statement)).toThrow("cannot use RETURNING");
+      "DELETE FROM notes RETURNING *"]) expect(() => parse(statement)).toThrow("cannot use RETURNING");
     for (const statement of [
       "INSERT INTO notes(body) VALUES ('RETURNING')",
       "UPDATE notes SET body='note' /* RETURNING id */",
@@ -109,9 +96,7 @@ describe("server actions", () => {
       "UPDATE notes SET `RETURNING`=1",
       "UPDATE notes SET [RETURNING]=1",
       "UPDATE notes SET body=:returning",
-      "UPDATE notes SET body=@returning",
-      "UPDATE notes SET body=$returning",
-    ]) expect(() => parse(statement)).not.toThrow();
+      "UPDATE notes SET body=@returning", "UPDATE notes SET body=$returning"]) expect(() => parse(statement)).not.toThrow();
   });
 
   test("nullable is a boolean option for input bindings only", () => {
@@ -121,8 +106,7 @@ describe("server actions", () => {
       { source: "actor", field: "id", nullable: true },
     ]) {
       expect(() => parseServerActionSource(JSON.stringify({ version: 1, actions: {
-        "notes.filter": { kind: "query", access: "anonymous", statement: "SELECT ?1", bindings: [binding] },
-      } }))).toThrow("nullable");
+        "notes.filter": { kind: "query", access: "anonymous", statement: "SELECT ?1", bindings: [binding] } } }))).toThrow("nullable");
     }
   });
 
@@ -165,9 +149,7 @@ describe("http bindings", () => {
       "orders.receive": {
         kind: "mutation", access: "anonymous", statement: "INSERT INTO orders (external_id) VALUES (?1)",
         bindings: [{ source: "input", key: "id", type: "string" }],
-        http: { method: "POST", path: "/hooks/orders", signature: { header: "X-Signature", secret: "orders_webhook" } },
-      },
-    } }));
+        http: { method: "POST", path: "/hooks/orders", signature: { header: "X-Signature", secret: "orders_webhook" } } } } }));
     expect(program.actions["orders.receive"].http).toEqual({ method: "POST", path: "/hooks/orders", signature: { header: "X-Signature", secret: "orders_webhook" } });
     expect(actionDeclarations(program)).toEqual([{ name: "orders.receive", kind: "mutation", access: "anonymous" }]);
   });
@@ -196,8 +178,7 @@ describe("signals", () => {
   test("keep the signal on the parsed action and declare a signal action as its own kind", () => {
     const program = parseServerActionSource(JSON.stringify({ version: 1, actions: {
       "newsletter.join": { kind: "signal", access: "anonymous", bindings: [{ source: "input", key: "source", type: "string", maxLength: 40 }],
-        signal: { name: "newsletter.joined", properties: ["source"] } },
-    } }));
+        signal: { name: "newsletter.joined", properties: ["source"] } } } }));
     expect(program.actions["newsletter.join"]).toMatchObject({ kind: "signal", statement: "", signal: { name: "newsletter.joined", properties: ["source"] } });
     expect(actionDeclarations(program)).toEqual([{ name: "newsletter.join", kind: "signal", access: "anonymous" }]);
     const resolved = resolveServerAction(program, "newsletter.join", { source: "footer" }, { actorId: null });
@@ -230,8 +211,7 @@ describe("schedules", () => {
   test("keep the schedule on the parsed mutation", () => {
     const program = parseServerActionSource(JSON.stringify({ version: 1, actions: {
       "holds.release": { kind: "mutation", access: "authenticated", schedule: { daily: "02:00" },
-        statement: "UPDATE holds SET released_at = ?1 WHERE until < ?1", bindings: [{ source: "kernel", field: "now" }] },
-    } }));
+        statement: "UPDATE holds SET released_at = ?1 WHERE until < ?1", bindings: [{ source: "kernel", field: "now" }] } } }));
     expect(program.actions["holds.release"].schedule).toEqual({ daily: "02:00" });
   });
 });
@@ -249,8 +229,7 @@ describe("guards", () => {
   test("keep the guard on the parsed mutation", () => {
     const program = parseServerActionSource(JSON.stringify({ version: 1, actions: {
       "members.promote": { kind: "mutation", access: "authenticated", guard: "Only an organizer can promote a member.",
-        statement: "UPDATE members SET role = 'organizer' WHERE id = ?1", bindings: [{ source: "actor", field: "id" }] },
-    } }));
+        statement: "UPDATE members SET role = 'organizer' WHERE id = ?1", bindings: [{ source: "actor", field: "id" }] } } }));
     expect(program.actions["members.promote"].guard).toBe("Only an organizer can promote a member.");
   });
 });
@@ -270,8 +249,7 @@ describe("notify", () => {
     const program = parseServerActionSource(JSON.stringify({ version: 1, actions: {
       "bookings.create": { kind: "mutation", access: "authenticated", notify,
         statement: "INSERT INTO bookings (user_id, room_id) VALUES (?1, ?2)",
-        bindings: [{ source: "actor", field: "id" }, { source: "input", key: "room", type: "string" }] },
-    } }));
+        bindings: [{ source: "actor", field: "id" }, { source: "input", key: "room", type: "string" }] } } }));
     expect(program.actions["bookings.create"].notify).toEqual(notify as never);
   });
 });

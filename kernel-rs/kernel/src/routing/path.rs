@@ -1,11 +1,11 @@
 
 use crate::path_name::check_name;
+use super::records;
 use crate::refusal::{refuse, Refusal};
 use crate::*;
 use anyhow::{bail, Context};
 use axum::http::Uri;
 use axum::middleware::Next;
-use std::sync::{Mutex, OnceLock};
 
 pub const RESOLVED_HEADER: &str = "x-konae-path-deployment";
 pub const PREFIX_HEADER: &str = "x-konae-path-prefix";
@@ -49,26 +49,15 @@ pub struct Carried {
 
 
 type Index = HashMap<String, String>;
-static INDEXES: OnceLock<Mutex<HashMap<PathBuf, Index>>> = OnceLock::new();
-
-fn with_index<T>(state: &AppState, f: impl FnOnce(&mut Index) -> T) -> T {
-    let mut indexes = INDEXES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let index = indexes.entry(state.data_root.clone()).or_insert_with(|| load_index(&state.data_root));
-    f(index)
-}
+static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
 pub fn load(state: &AppState) {
-    with_index(state, |_| ());
+    RECORDS.with_index(state, |_| ());
 }
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) else { return index };
-    for entry in entries.flatten() {
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        let Some(record) = std::fs::read(crate::layout::private(root, &id).join(RECORD_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()) else {
-            continue;
-        };
+    for (id, record) in RECORDS.installed(root) {
         if record.enabled {
             index.entry(id.clone()).or_insert_with(|| id.clone());
             if let Some(name) = record.name {
@@ -80,7 +69,7 @@ fn load_index(root: &Path) -> Index {
 }
 
 pub fn deployment_for_segment(state: &AppState, segment: &str) -> Option<String> {
-    with_index(state, |index| index.get(segment).cloned())
+    RECORDS.with_index(state, |index| index.get(segment).cloned())
 }
 
 pub const HOME_NAME: &str = "konae-home";
@@ -134,9 +123,7 @@ pub async fn route(State(state): State<AppState>, mut request: Request, next: Ne
     headers.remove(PREFIX_HEADER);
 
     let Some(Resolution { deployment_id: Some(id), prefix }) =
-        resolve(&state, request.headers(), request.uri().path()).await
-    else {
-        return next.run(request).await;
+        resolve(&state, request.headers(), request.uri().path()).await else { return next.run(request).await;
     };
     if let Some(prefix) = prefix.as_deref() {
         let rest = &request.uri().path()[prefix.len()..];
@@ -185,35 +172,26 @@ pub fn foreign_referer(state: &AppState, headers: &HeaderMap, deployment_id: &st
 
 
 pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
-    let bytes = std::fs::read(crate::layout::private(&state.data_root, id).join(RECORD_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    RECORDS.read(&state.data_root, id)
 }
 
 async fn write_record(state: &AppState, id: &str, record: Option<&Record>) -> Result<()> {
-    let path = crate::layout::private(&state.data_root, id).join(RECORD_FILE);
-    let previous = read_record(state, id);
-    match record {
-        Some(record) => write_atomic(&path, &serde_json::to_vec_pretty(record)?).await?,
-        None => match tokio::fs::remove_file(&path).await {
-            Err(error_value) if error_value.kind() != std::io::ErrorKind::NotFound => return Err(error_value.into()),
-            _ => {}
-        },
+    RECORDS.write(state, id, record).await
+}
+
+fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: Option<&Record>) {
+    let previous_name = previous.and_then(|record| record.name);
+    for key in std::iter::once(id).chain(previous_name.as_deref()) {
+        if index.get(key).is_some_and(|holder| holder == id) {
+            index.remove(key);
+        }
     }
-    with_index(state, |index| {
-        let previous_name = previous.as_ref().and_then(|record| record.name.clone());
-        for key in std::iter::once(id.to_owned()).chain(previous_name) {
-            if index.get(&key).is_some_and(|holder| holder == id) {
-                index.remove(&key);
-            }
+    if let Some(record) = record.filter(|record| record.enabled) {
+        index.insert(id.to_owned(), id.to_owned());
+        if let Some(name) = &record.name {
+            index.insert(name.clone(), id.to_owned());
         }
-        if let Some(record) = record.filter(|record| record.enabled) {
-            index.insert(id.to_owned(), id.to_owned());
-            if let Some(name) = &record.name {
-                index.insert(name.clone(), id.to_owned());
-            }
-        }
-    });
-    Ok(())
+    }
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -258,9 +236,9 @@ fn domain_of(origin: &str) -> String {
 }
 
 async fn ensure_free(state: &AppState, id: &str, name: &str) -> std::result::Result<(), Refusal> {
-    let holder = with_index(state, |index| index.get(name).filter(|holder| holder.as_str() != id).cloned());
+    let holder = RECORDS.with_index(state, |index| index.get(name).filter(|holder| holder.as_str() != id).cloned());
     match holder {
-        Some(holder) if state.deployments.read().await.values().any(|d| d.id == holder) => Err(taken(name)),
+        Some(holder) if crate::deployments::deployment_exists(state, &holder).await => Err(taken(name)),
         _ => Ok(()),
     }
 }
@@ -294,24 +272,7 @@ fn view(state: &AppState, id: &str, record: Option<Record>) -> Value {
 }
 
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
-    if name.ends_with("_read") || !state.app_recovery.protects(&deployment.id) {
-        return admin_call_inner(state, deployment, name, a).await;
-    }
-    let id = &deployment.id;
-    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
-    let _switch = crate::app_data::lock_release_switch(state, id).await;
-    state.app_recovery.ensure_available(id)?;
-    let previous = read_record(state, id);
-    let result = async {
-        let answer = admin_call_inner(state, deployment, name, a).await?;
-        state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
-        Ok(answer)
-    }.await;
-    if result.is_err() {
-        state.app_recovery.mark_unavailable(id);
-        write_record(state, id, previous.as_ref()).await?;
-    }
-    result
+    RECORDS.with_recovery(state, &deployment.id, name, admin_call_inner(state, deployment, name, a)).await
 }
 
 async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
@@ -377,10 +338,7 @@ pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&
             },
             Err(refusal) => {
                 notices.push(format!("The export's path name {raw} is not valid here, so the import dropped it. {refusal}"));
-                None
-            }
-        },
-    };
+                None } }, };
     let mut record = Record { enabled: carried.enabled, name, accept_shared_origin: carried.accept_shared_origin };
     if record.needs_shared_origin_acceptance(deployment) {
         record.enabled = false;
@@ -392,7 +350,6 @@ pub async fn arrive(state: &AppState, deployment: &Deployment, carried: Option<&
     write_record(state, &deployment.id, Some(&record)).await?;
     Ok(notices)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,8 +637,7 @@ mod tests {
             &format!("/p/{}/_konae/mcp", first.id),
             &[("content-type", "application/json"), ("accept", "application/json, text/event-stream")],
             &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
-        )
-        .await;
+).await;
         assert_eq!(runtime.status(), 200);
         assert!(text(runtime).await.contains("result"));
         let _ = tokio::fs::remove_dir_all(root).await;
@@ -764,11 +720,7 @@ mod tests {
                     &path,
                     &[("content-type", "application/json"), ("accept", "application/json, text/event-stream"), ("referer", referer.as_str())],
                     &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}).to_string(),
-                )
-                .await
-                .status()
-            }
-        };
+).await.status() } };
         assert_eq!(call_with(&format!("https://konae.es/p/{}/", first.id)).await, 200);
         assert_eq!(call_with("https://konae.es/p/spring-menu/").await, 200);
         assert_eq!(call_with(&format!("https://konae.es/p/{}/", second.id)).await, 403);
@@ -788,8 +740,7 @@ mod tests {
             &format!("/p/{}/_konae/auth/signup", first.id),
             &[("content-type", "application/json")],
             &json!({"email": "reader@example.com", "password": "correct horse battery"}).to_string(),
-        )
-        .await;
+).await;
         assert_eq!(signup.status(), 200);
         let cookie = signup.headers()[header::SET_COOKIE].to_str().unwrap().to_owned();
         let name = format!("__Secure-konae_app_session_{}", first.id);

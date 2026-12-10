@@ -1,4 +1,4 @@
-use super::{history, DEPLOYMENT_DATABASES};
+use super::history;
 use crate::{
     app_recovery::{CopyReadFence, ProtectedConnection, open_read_for_copy, open_read_for_response},
     file_store::Blob,
@@ -22,15 +22,11 @@ const PAUSE: Duration = MAX_WRITER_PAUSE.saturating_sub(RELEASE_MARGIN);
 fn regular(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            ensure!(
-                meta.is_file(),
-                "Expected a regular file at {}.",
-                path.display()
-            );
+            ensure!(meta.is_file(), "Expected a regular file at {}.", path.display());
             Ok(true)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e.into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -42,27 +38,18 @@ struct Budget {
 
 impl Budget {
     fn check(&self) -> Result<()> {
-        ensure!(
-            Instant::now() < self.deadline,
-            "The copy exceeded its staging pause."
-        );
+        ensure!(Instant::now() < self.deadline, "The copy exceeded its staging pause.");
         Ok(())
     }
 
     fn reserve(&mut self, bytes: u64) -> Result<()> {
         self.check()?;
-        self.bytes = self
-            .bytes
-            .checked_sub(bytes)
-            .context("Insufficient staging space for the copy.")?;
+        self.bytes = self.bytes.checked_sub(bytes).context("Insufficient staging space for the copy.")?;
         Ok(())
     }
 
     fn reader(&mut self) -> Result<()> {
-        self.readers = self
-            .readers
-            .checked_sub(1)
-            .context("The copy exceeded its reader limit.")?;
+        self.readers = self.readers.checked_sub(1).context("The copy exceeded its reader limit.")?;
         Ok(())
     }
 
@@ -103,16 +90,12 @@ impl Attachment {
         let id = &self.id;
         let (blob, version) = state
             .files
-            .store
-            .get_for_copy(app, id)
-            .await?
-            .with_context(|| format!("Indexed file {id} is missing from the file store."))?;
+.store.get_for_copy(app, id).await?.with_context(|| format!("Indexed file {id} is missing from the file store."))?;
         ensure!(
             blob.length == self.size,
             "File {id} has {} bytes in the store. The index requires {}.",
             blob.length,
-            self.size
-        );
+            self.size);
         Ok(PinnedAttachment { file: self, blob, version })
     }
 
@@ -131,17 +114,11 @@ impl PinnedAttachment {
     async fn save(self, staging: &Path) -> Result<CheckedFile> {
         let Self { file, blob, version } = self;
         let (size, digest) = crate::file_store::save_blob(blob, &staging.join(&file.path)).await?;
-        ensure!(
-            size == file.size,
-            "Read {size} bytes for {}. The index requires {}.",
-            file.path,
-            file.size
-        );
+        ensure!(size == file.size, "Read {size} bytes for {}. The index requires {}.", file.path, file.size);
         ensure!(
             file.expected.as_ref().is_none_or(|hash| hash == &digest),
             "File {} does not match its recorded SHA-256.",
-            file.path
-        );
+            file.path);
         Ok(file.checked(digest, version))
     }
 }
@@ -165,11 +142,8 @@ impl Cut {
         let raw = target.with_extension("copy-image");
         let wal = if pin.wal {
             self.budget.reader()?;
-            Some(pin)
-        } else {
-            pin.materialize(&raw, || self.budget.check())?;
-            None
-        };
+            Some(pin) } else { pin.materialize(&raw, || self.budget.check())?;
+            None };
         self.images.push(Image { raw, target, wal });
         Ok(())
     }
@@ -189,7 +163,7 @@ impl Cut {
                 Some("app" | "dist" | "server") if kind.is_dir() => self.tree(&from, &to)?,
                 Some("data") if kind.is_dir() => {
                     fs::create_dir_all(&to)?;
-                    for name in DEPLOYMENT_DATABASES {
+                    for name in layout::DEPLOYMENT_DATABASES {
                         let path = from.join(name);
                         if regular(&path)? {
                             self.database(&path, to.join(name))?;
@@ -197,10 +171,7 @@ impl Cut {
                     }
                     let directory = from.join("files");
                     if directory.try_exists()? {
-                        ensure!(
-                            directory.symlink_metadata()?.is_dir(),
-                            "Expected an app files directory."
-                        );
+                        ensure!(directory.symlink_metadata()?.is_dir(), "Expected an app files directory.");
                     }
                     let index = directory.join("index.json");
                     if regular(&index)? {
@@ -228,14 +199,12 @@ impl Cut {
                     if history_dir.try_exists()? {
                         ensure!(
                             history_dir.symlink_metadata()?.is_dir(),
-                            "The app's backups path must be a directory."
-                        );
+                            "The app's backups path must be a directory.");
                         let excluded = self
                             .durable
                             .iter()
                             .filter(|backup| backup.app == app)
-                            .map(|backup| backup.record.id.clone())
-                            .collect::<std::collections::HashSet<_>>();
+.map(|backup| backup.record.id.clone()).collect::<std::collections::HashSet<_>>();
                         history::stage_records_excluding(
                             &history_dir,
                             &to.join("backups"),
@@ -304,17 +273,14 @@ fn attachments(
     let entries: Vec<serde_json::Value> = serde_json::from_slice(index)?;
     let indexed = entries.iter().map(|entry| {
         let id = entry["id"].as_str().context("The file index has an invalid ID.")?;
-        Ok::<_, anyhow::Error>((id.to_owned(), entry))
-    }).collect::<Result<HashMap<_, _>>>()?;
+        Ok::<_, anyhow::Error>((id.to_owned(), entry)) }).collect::<Result<HashMap<_, _>>>()?;
     references.into_iter().map(|reference| {
             let id = reference.id.as_str();
             ensure!(crate::files::valid_file_id(id), "Blob reference {id} has an invalid ID.");
             let entry = indexed.get(id).copied();
             let size = reference.size;
             let indexed_digest = entry.and_then(|entry| entry
-                .get("sha256"))
-                .map(|v| v.as_str().context("Invalid indexed SHA-256."))
-                .transpose()?;
+.get("sha256")).map(|v| v.as_str().context("Invalid indexed SHA-256.")).transpose()?;
             let path = format!("apps/{app}/data/files/{id}.blob");
             Ok(Attachment {
                 id: id.to_owned(),
@@ -356,11 +322,7 @@ impl Index {
         if !regular(path)? {
             return Ok(None);
         }
-        let mut file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
+        let Some(mut file) = crate::optional_file(File::open(path))? else { return Ok(None); };
         let metadata = file.metadata()?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
@@ -376,9 +338,7 @@ impl Index {
         {
             use std::os::unix::fs::MetadataExt;
             if self.metadata.dev() != current.metadata.dev()
-                || self.metadata.ino() != current.metadata.ino()
-            {
-                return false;
+                || self.metadata.ino() != current.metadata.ino() { return false;
             }
         }
         self.metadata.modified().ok() == current.metadata.modified().ok()
@@ -396,10 +356,7 @@ fn indexes(
         if !entry.file_type()?.is_dir() {
             continue;
         }
-        let app = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
+        let app = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
         let index = Index::open(&layout::files(root, &app).join("index.json"))?;
         let references = crate::modules::blob_references_for_copy(root, &app, open)?;
         if index.is_some() || !references.is_empty() {
@@ -433,33 +390,19 @@ struct CachedFile {
 
 impl SourceCache {
     pub(super) fn keep(&mut self, staging: &Path, files: Vec<CheckedFile>) -> Result<()> {
-        let files: Vec<_> = files
-            .into_iter()
-            .filter_map(|file| {
-                let version = file.version?;
-                Some((file.path, CachedFile { size: file.size, digest: file.digest, version }))
-            })
-            .collect();
+        let files: Vec<_> = files.into_iter().filter_map(|file| { let version = file.version?;
+                Some((file.path, CachedFile { size: file.size, digest: file.digest, version })) }).collect();
         if files.is_empty() {
             self.0 = None;
             return Ok(());
         }
-        let parent = staging
-            .parent()
-            .context("The copy has no staging directory.")?;
+        let parent = staging.parent().context("The copy has no staging directory.")?;
         let cache = super::Staging(parent.join(format!("cache-{}", uuid::Uuid::new_v4())));
-        let mut options = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut options, 0o700);
-        options.create(&cache.0)?;
+        crate::private_dir_builder().create(&cache.0)?;
         let mut entries = HashMap::new();
         for (path, file) in files {
             let target = cache.0.join(&path);
-            fs::create_dir_all(
-                target
-                    .parent()
-                    .context("The cached file has no directory.")?,
-            )?;
+            fs::create_dir_all(target.parent().context("The cached file has no directory.")?)?;
             fs::hard_link(staging.join(&path), target)?;
             entries.insert(path, file);
         }
@@ -472,9 +415,7 @@ impl SourceCache {
 
     fn evict_if_space_is_low(&mut self, available: u64) {
         if self.0.as_ref().is_some_and(|cache| {
-            available / 2 < cache.files.values().map(|file| file.size).sum::<u64>()
-        }) {
-            self.0 = None;
+            available / 2 < cache.files.values().map(|file| file.size).sum::<u64>() }) { self.0 = None;
         }
     }
 
@@ -491,13 +432,7 @@ impl SourceCache {
             .expected
             .as_ref()
             .is_none_or(|expected| expected == &cached.digest)
-            || !state
-                .files
-                .store
-                .confirms_version(app, &file.id, &cached.version, file.size)
-                .await
-        {
-            return None;
+            || !state.files.store.confirms_version(app, &file.id, &cached.version, file.size).await { return None;
         }
         let source = cache.directory.0.join(&file.path);
         let target = staging.join(&file.path);
@@ -508,10 +443,7 @@ impl SourceCache {
                 return Ok(false);
             }
             fs::hard_link(source, target)?;
-            Ok(true)
-        })
-        .await
-        .is_ok_and(|outcome| outcome.unwrap_or_default());
+            Ok(true) }).await.is_ok_and(|outcome| outcome.unwrap_or_default());
         reused.then(|| (cached.digest.clone(), cached.version.clone()))
     }
 }
@@ -537,8 +469,7 @@ impl Prepared {
         let mut captured = HashMap::new();
         indexes(&state.data_root, open_read_for_response, |app, inventory| {
             captured.insert(app, inventory);
-            Ok(())
-        })?;
+            Ok(()) })?;
         let blobs = tokio::time::timeout(Duration::from_secs(60), async {
             let mut pending = Vec::new();
             let mut remaining = bytes;
@@ -547,8 +478,7 @@ impl Prepared {
                 let files = attachments(app, index, prior, inventory.references.clone())?;
                 for file in &files {
                     remaining = remaining
-                        .checked_sub(file.size)
-                        .context("Insufficient staging space for the copy.")?;
+.checked_sub(file.size).context("Insufficient staging space for the copy.")?;
                 }
                 if !files.is_empty() {
                     fs::create_dir_all(layout::files(staging, app))?;
@@ -564,18 +494,13 @@ impl Prepared {
                 })
                 .buffer_unordered(8)
                 .try_collect::<Vec<_>>()
-                .await
-        })
-        .await
-        .context("Timed out preparing files from the file store.")
-        .and_then(|outcome| outcome);
+.await }).await.context("Timed out preparing files from the file store.").and_then(|outcome| outcome);
         if let Ok(blobs) = &blobs {
             println!(
                 "Copy prepared {} remote files ({} bytes) in {} ms.",
                 blobs.len(),
                 blobs.iter().map(|file| file.size).sum::<u64>(),
-                started.elapsed().as_millis()
-            );
+                started.elapsed().as_millis());
         }
         Ok(Self {
             scratch,
@@ -596,25 +521,18 @@ impl Prepared {
         let mut count = 0;
         let mut matches = true;
         indexes(root, open_read_for_copy, |app, current| {
-            ensure!(
-                Instant::now() < deadline,
-                "The copy exceeded its staging pause."
-            );
+            ensure!(Instant::now() < deadline, "The copy exceeded its staging pause.");
             count += 1;
             matches &= self.indexes.get(&app).is_some_and(|old| old.matches(&current));
-            Ok(())
-        })?;
+            Ok(()) })?;
         Ok(matches && count == self.indexes.len())
     }
 }
 
 fn limit(name: &str, default: u64) -> Result<u64> {
-    match std::env::var(name) {
-        Ok(value) => Ok(value
-            .parse()
-            .with_context(|| format!("Expected an unsigned integer for {name}."))?),
-        Err(std::env::VarError::NotPresent) => Ok(default),
-        Err(error) => Err(error.into()),
+    match crate::optional_env(name)? {
+        Some(value) => value.parse().with_context(|| format!("Expected an unsigned integer for {name}.")),
+        None => Ok(default),
     }
 }
 
@@ -659,15 +577,10 @@ async fn pin(
         let external = volume(&state.data_root).await?;
         let imports = volume(&layout::apps(&state.data_root)).await?;
         let generations = state.copies.generations.clone().write_owned().await;
-        ensure!(
-            tokio::task::spawn_blocking(crate::usage::flush_status).await?,
-            "Could not drain Usage."
-        );
-        Ok::<_, anyhow::Error>((gate, external, imports, generations))
-    };
+        ensure!(tokio::task::spawn_blocking(crate::usage::flush_status).await?, "Could not drain Usage.");
+        Ok::<_, anyhow::Error>((gate, external, imports, generations)) };
     let (gate, external, imports, generations) = tokio::time::timeout_at(until, drain)
-        .await
-        .context("The copy timed out draining operations.")??;
+.await.context("The copy timed out draining operations.")??;
     let drained = start.elapsed();
     super::operation::check(&state.data_root)?;
     (state.installation.check_cut)(&state.data_root)?;
@@ -678,10 +591,7 @@ async fn pin(
     let remote = prepared.is_some();
     let blobs = if let Some(prepared) = prepared.as_mut() {
         let matches = prepared.matches(&state.data_root, deadline)?;
-        ensure!(
-            Instant::now() < deadline,
-            "The copy exceeded its staging pause."
-        );
+        ensure!(Instant::now() < deadline, "The copy exceeded its staging pause.");
         if !matches {
             drop((gate, external, imports, generations));
             println!("Copy released writers after {} ms (drain {} ms). The file index changed during preparation.",
@@ -689,10 +599,7 @@ async fn pin(
             return Ok(None);
         }
         prepared.indexes.clear();
-        prepared.install(staging)?
-    } else {
-        Vec::new()
-    };
+        prepared.install(staging)? } else { Vec::new() };
     let at = crate::now_ms();
     let mut cut = Cut {
         budget: Budget {
@@ -721,10 +628,7 @@ async fn pin(
             if !entry.file_type()?.is_dir() {
                 continue;
             }
-            let app = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
+            let app = entry.file_name().into_string().map_err(|_| anyhow::anyhow!("Invalid app folder name."))?;
             state.app_recovery.ensure_copy_safe(&app)?;
             cut.deployment(&entry.path(), &layout::folder(staging, &app), &app)?;
             if !remote {
@@ -732,10 +636,7 @@ async fn pin(
             }
         }
         install_durable_history(history_root, staging, &cut.durable)?;
-        cut.budget.check()
-    })
-    .await
-    .context("The copy timed out staging the common cut.")??;
+        cut.budget.check() }).await.context("The copy timed out staging the common cut.")??;
     drop((gate, external));
     let paused = start.elapsed();
     drop(prepared);
@@ -744,8 +645,7 @@ async fn pin(
         paused.as_millis(),
         drained.as_millis(),
         cut.images.len(),
-        readers - cut.budget.readers
-    );
+        readers - cut.budget.readers);
 
     Ok(Some(Views {
         at,
@@ -772,11 +672,7 @@ fn install_durable_history(
         if target_payload.exists() {
             fs::remove_dir_all(&target_payload)?;
         }
-        match fs::remove_file(&target_record) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        crate::optional_file(fs::remove_file(&target_record))?;
         fs::rename(source_payload, target_payload)?;
         fs::rename(source_record, target_record)?;
     }
@@ -801,11 +697,9 @@ impl PinnedImages {
                 pin.materialize(&image.raw, || {
                     ensure!(
                         stopped.try_recv() == Err(tokio::sync::oneshot::error::TryRecvError::Empty),
-                        "The copy was cancelled."
-                    );
+                        "The copy was cancelled.");
                     ensure!(Instant::now() < deadline, "Timed out copying WAL pages.");
-                    Ok(())
-                })?;
+                    Ok(()) })?;
             }
             paths.push((image.raw, image.target));
         }
@@ -817,22 +711,16 @@ impl Views {
     async fn write(self, staging: &Path) -> Result<Vec<CheckedFile>> {
         let Self { images, fences, pinned_blobs, mut checked_blobs, .. } = self;
         let (cancel, stopped) = tokio::sync::oneshot::channel::<()>();
-        let compact = tokio::task::spawn_blocking(move || images.materialize_until_cancelled(stopped))
-            .await??;
+        let compact = tokio::task::spawn_blocking(move || images.materialize_until_cancelled(stopped)).await??;
         drop(cancel);
         // The WAL readers and generation locks close before remote lease verification.
         stream::iter(fences)
-            .map(CopyReadFence::verify)
-            .buffer_unordered(8)
-            .try_for_each(|()| async { Ok(()) })
-            .await?;
+.map(CopyReadFence::verify).buffer_unordered(8).try_for_each(|()| async { Ok(()) }).await?;
         for (raw, target) in compact {
             tokio::task::spawn_blocking(move || -> Result<()> {
                 konae_backup::vacuum_into(&raw, &target)?;
                 fs::remove_file(raw)?;
-                Ok(())
-            })
-            .await??;
+                Ok(()) }).await??;
         }
         for file in pinned_blobs {
             checked_blobs.push(file.save(staging).await?);
@@ -848,8 +736,7 @@ pub(super) async fn stage(
     cache: &mut SourceCache,
 ) -> Result<(u64, Vec<CheckedFile>)> {
     cache.evict_if_space_is_low(crate::package::free_bytes(staging)?);
-    let bytes =
-        limit("KONAE_COPY_STAGE_BYTES", u64::MAX)?.min(crate::package::free_bytes(staging)?);
+    let bytes = limit("KONAE_COPY_STAGE_BYTES", u64::MAX)?.min(crate::package::free_bytes(staging)?);
     let readers = usize::try_from(limit("KONAE_COPY_READERS", 512)?)?;
     let remote = state.files.store.kind() != "local";
     let mut pause = PAUSE;
@@ -857,27 +744,16 @@ pub(super) async fn stage(
     let mut retained_history = None;
     for _ in 0..3 {
         let history_scratch = super::Staging(
-            staging
-                .join(".history-prepare")
-                .join(uuid::Uuid::new_v4().to_string()),
-        );
+            staging.join(".history-prepare").join(uuid::Uuid::new_v4().to_string()));
         let mut remaining = bytes;
         let durable = crate::import::prepare_backups_for_copy(
             state,
             &history_scratch.0,
             |size| {
-                remaining = remaining
-                    .checked_sub(size)
-                    .context("Insufficient staging space for the copy.")?;
-                Ok(())
-            },
-        )
-        .await?;
+                remaining = remaining.checked_sub(size).context("Insufficient staging space for the copy.")?;
+                Ok(()) }).await?;
         let prepared = if remote {
-            Some(Prepared::read(state, staging, prior, remaining, cache).await?)
-        } else {
-            None
-        };
+            Some(Prepared::read(state, staging, prior, remaining, cache).await?) } else { None };
         let start = Instant::now();
         pinned = pin(
             state,
@@ -889,8 +765,7 @@ pub(super) async fn stage(
             &history_scratch.0,
             durable,
             pause,
-        )
-        .await?;
+).await?;
         if pinned.is_some() {
             retained_history = Some(history_scratch);
             break;
@@ -898,18 +773,13 @@ pub(super) async fn stage(
         pause = pause.saturating_sub(start.elapsed());
         ensure!(!pause.is_zero(), "The copy exceeded its staging pause.");
     }
-    let views =
-        pinned.context("The file indexes kept changing while the copy prepared the files.")?;
+    let views = pinned.context("The file indexes kept changing while the copy prepared the files.")?;
     let at = views.at;
     let start = Instant::now();
     let files = tokio::time::timeout(Duration::from_secs(60), views.write(staging))
-        .await
-        .context("Timed out materializing the pinned copy.")??;
+.await.context("Timed out materializing the pinned copy.")??;
     drop(retained_history);
-    println!(
-        "Copy materialized the pinned database and file views in {} ms.",
-        start.elapsed().as_millis()
-    );
+    println!("Copy materialized the pinned database and file views in {} ms.", start.elapsed().as_millis());
     Ok((at, files))
 }
 

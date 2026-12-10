@@ -68,8 +68,7 @@ beforeAll(async () => {
 async function startKernel() {
   kernel = Bun.spawn(["kernel-rs/target/debug/konae"], {
     env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_S3_"))), KONAE_FUNCTIONS_RUNNER_KIND: process.env.KONAE_FUNCTIONS_RUNNER_KIND ?? "deno", KONAE_DATA_DIR: root, KONAE_KERNEL_PORT: String(port), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: url, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development" },
-    stdout: "ignore", stderr: "inherit",
-  });
+    stdout: "ignore", stderr: "inherit" });
   for (let attempt = 0; attempt < 100; attempt++) {
     try { if ((await fetch(`${url}/_konae/health`)).ok) return; } catch {}
     if (kernel.exitCode !== null) throw Error("MCP test Kernel stopped.");
@@ -160,10 +159,7 @@ describe("authenticated MCP", () => {
       expect(loaded.projects.find((item) => item.id === project.id)?.files).toEqual({});
       expect(await sources.loadProject(project.id)).toEqual(edited);
       expect(loaded.missing).toHaveLength(0);
-    } finally {
-      await proxy.stop(true);
-    }
-  });
+    } finally { await proxy.stop(true); } });
 
   test("a save in flight when the editor reloads cannot write over the newer remote revision", async () => {
     const project = createWorkspaceProject("Reload during save", []);
@@ -208,11 +204,7 @@ describe("authenticated MCP", () => {
       expect(saved.project?.files["index.html"]).toBe("new remote source");
       expect(postedRevisions).toEqual([]);
       sources.acceptReload(project.id, saved);
-    } finally {
-      release();
-      await proxy.stop(true);
-    }
-  });
+    } finally { release(); await proxy.stop(true); } });
 
   test("creating an editor project saves its files atomically", async () => {
     const id = "atomic_editor_creation";
@@ -242,9 +234,7 @@ describe("authenticated MCP", () => {
     const id = "project_sources_proof";
     await alice.call("project_create", { projectId: id, name: "Sources" });
     const files = {
-      "index.html": "first",
-      "crons.json": JSON.stringify({ version: 1, crons: { cleanup: { cron: "0 8 * * 1-5", function: "cleanup" } } }),
-    };
+      "index.html": "first", "crons.json": JSON.stringify({ version: 1, crons: { cleanup: { cron: "0 8 * * 1-5", function: "cleanup" } } }) };
     const project = { id, name: "Sources", slug: "sources", files, directories: [], manifest: { version: 1, visibility: "private", runtime: { database: { mode: "declared-actions", actions: [] }, auth: { mode: "required" }, files: { access: "deployment" } } }, updatedAt: 1 };
     const upload = await alice.upload(new TextEncoder().encode(JSON.stringify(project)), id);
     expect(await alice.call("project_sources_save", { projectId: id, transferId: upload.transferId, expectedRevision: 0 })).toEqual({ revision: 1 });
@@ -265,8 +255,7 @@ describe("authenticated MCP", () => {
     const secondUpload = await alice.upload(new TextEncoder().encode(JSON.stringify(changed)), id);
     const writes = await Promise.allSettled([
       alice.call("project_sources_save", { projectId: id, transferId: upload.transferId, expectedRevision: 1 }),
-      alice.call("project_sources_save", { projectId: id, transferId: secondUpload.transferId, expectedRevision: 1 }),
-    ]);
+      alice.call("project_sources_save", { projectId: id, transferId: secondUpload.transferId, expectedRevision: 1 })]);
     expect(writes.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     expect(writes.filter((result) => result.status === "rejected")).toHaveLength(1);
     await alice.cancel(secondUpload.transferId);
@@ -286,8 +275,7 @@ describe("authenticated MCP", () => {
     const id = "cron_first_publication";
     const project = { id, name: "Cron", slug: "cron", manifest: { version: 1, visibility: "public" } };
     const functions = JSON.stringify({ version: 1, functions: {
-      cleanup: { access: "scheduled", entry: "functions/cleanup.js", actions: ["items.expire"] },
-    } });
+      cleanup: { access: "scheduled", entry: "functions/cleanup.js", actions: ["items.expire"] } } });
     const crons = JSON.stringify({ version: 1, crons: { cleanup: { cron: "0 8 29 2 *", function: "cleanup" } } });
     const manifest = parseFunctionSources(functions, crons);
     if (!manifest) throw new Error("Missing cron manifest");
@@ -300,24 +288,17 @@ describe("authenticated MCP", () => {
       "functions/cleanup.js": bundle,
       "schema.sql": "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY);",
       "actions.json": JSON.stringify({ version: 1, actions: {
-        "items.expire": { kind: "mutation", access: "scheduled", statement: "DELETE FROM items", bindings: [] },
-      } }),
-    };
+        "items.expire": { kind: "mutation", access: "scheduled", statement: "DELETE FROM items", bindings: [] } } }) };
     const artifact = { version: 1, entrypoint: "index.html", files: { "index.html": files["index.html"] }, serverArtifact };
     const { plan } = await publishProject(alice, {
       project,
       prepare: () => ({
         sources: { files }, visibility: "public", artifact, observedSourcesRevision: 0,
-        initialModules: { functions: { on: false }, actions: { on: false }, auth: { on: false } },
-      }),
-      confirm: async () => true,
-    });
+        initialModules: { functions: { on: false }, actions: { on: false }, auth: { on: false } } }), confirm: async () => true });
     expect(plan.firstRelease).toBe(true);
     expect(await alice.call("modules_read", { projectId: id })).toMatchObject({ modules: {
       functions: { state: { on: true }, current: { functions: ["cleanup"], crons: ["cleanup"] } },
-      actions: { state: { on: true } },
-      auth: { state: { on: false } },
-    } });
+      actions: { state: { on: true } }, auth: { state: { on: false } } } });
   });
 
   test("a source read request can cancel an allocated or not-yet-started download", async () => {
@@ -410,10 +391,7 @@ describe("authenticated MCP", () => {
       const afterDeleteRead = new ProjectSources("test-owner", `http://127.0.0.1:${proxy.port}/mcp`);
       await afterDeleteRead.load();
       expect(await afterDeleteRead.loadProject(project.id)).toEqual(deleted);
-    } finally {
-      await proxy.stop(true);
-    }
-  });
+    } finally { await proxy.stop(true); } });
 
   test("source deltas preserve binary bytes and reject stale revisions before mutation", async () => {
     const id = "source_delta_roundtrip";
@@ -645,10 +623,7 @@ describe("authenticated MCP", () => {
       const upload = await alice.upload(new TextEncoder().encode(JSON.stringify({ ...base, ...document })), id);
       try {
         return await alice.call("project_sources_save", { projectId: id, transferId: upload.transferId, expectedRevision: 0 }).then(() => "saved", (error: Error) => error.message);
-      } finally {
-        await alice.cancel(upload.transferId);
-      }
-    };
+      } finally { await alice.cancel(upload.transferId); } };
     expect(await save({ files: Object.fromEntries(Array.from({ length: 1001 }, (_, index) => [`f${index}.txt`, ""])) })).toBe("app/ holds 1001 files. A project's sources hold at most 1000 files.");
     expect(await save({ files: { "public/.env": "x" } })).toStartWith("The sources cannot hold the path \"public/.env\". A path inside app/ is at most 240 bytes");
     expect(await save({ files: { "a.png": "AA==" }, encodings: { "b.png": "base64" } })).toContain("The sources name an encoding for app/b.png, which they do not hold.");
@@ -667,10 +642,7 @@ describe("authenticated MCP", () => {
       const upload = await alice.upload(bytes, id, component);
       try {
         return await alice.call("project_sources_save", { projectId: id, transferId: upload.transferId, expectedRevision: 0 }).then(() => null, (error) => error);
-      } finally {
-        await alice.cancel(upload.transferId);
-      }
-    };
+      } finally { await alice.cancel(upload.transferId); } };
     const big = encodeBase64(new Uint8Array(20 * 1024 * 1024 + 1));
     const refused = await save(document({ "index.html": "<main></main>", "public/big.bin": big }, { "public/big.bin": "base64" }));
     expect(refused.message).toBe("app/ holds 20.1 MiB. A project's sources hold at most 20 MiB. The largest files are public/big.bin (20.1 MiB) and index.html (13 bytes).");
@@ -782,10 +754,7 @@ describe("authenticated MCP", () => {
       kind: "query", access: "anonymous", statement: "SELECT ?1 AS text_value, ?2 AS number_value, ?3 AS boolean_value",
       bindings: [
         { source: "input", key: "q", type: "string", maxLength: 4, nullable: true },
-        { source: "input", key: "limit", type: "number", nullable: true },
-        { source: "input", key: "done", type: "boolean", nullable: true },
-      ],
-    };
+        { source: "input", key: "limit", type: "number", nullable: true }, { source: "input", key: "done", type: "boolean", nullable: true }] };
     request.project.files["actions.json"] = JSON.stringify(program);
     const transfer = await alice.upload(new TextEncoder().encode(JSON.stringify(request)), id);
     let receipt: { hostname: string };
@@ -902,8 +871,7 @@ describe("authenticated MCP", () => {
     const port = String(18950 + Math.floor(Math.random() * 50));
     const dev = Bun.spawn([process.execPath, "run", "scripts/konae.ts", "dev", "--dir", directory, "--port", port], {
       env: { ...env, KONAE_MCP_TOKEN: "must-not-be-used-in-development", KONAE_S3_ENDPOINT: "http://127.0.0.1:1", KONAE_MCP_ORIGIN: "http://unused-origin.test" },
-      stdout: "pipe", stderr: "inherit",
-    });
+      stdout: "pipe", stderr: "inherit" });
     let timer: ReturnType<typeof setTimeout>;
     try {
       const output = (async () => {
@@ -1077,15 +1045,12 @@ describe("authenticated MCP", () => {
         const upload = await scoped.upload(...args);
         uploads.push(upload.transferId);
         return upload;
-      },
-    };
+      } };
     const request = payload(grantedId);
     const inspected = await scoped.call<{ sourcesRevision: number }>("project_inspect", { projectId: grantedId });
     await publishProject(publishingClient, {
       project: request.project,
-      prepare: () => ({ ...request, sources: request.project, observedSourcesRevision: inspected.sourcesRevision }),
-      confirm: async () => true,
-    });
+      prepare: () => ({...request, sources: request.project, observedSourcesRevision: inspected.sourcesRevision }), confirm: async () => true });
     expect(uploads).toHaveLength(2);
     for (const transferId of uploads) {
       await expect(scoped.cancel(transferId)).resolves.toMatchObject({ ok: true });
@@ -1142,11 +1107,7 @@ describe("authenticated MCP", () => {
       expect(await alice.call("transfer_status", { transferId: upload.transferId })).toMatchObject({ complete: true });
       expect((await alice.call<any>("project_inspect", { projectId: id })).deployment).toBeNull();
       expect(await Bun.file(path.join(root, "apps", id, "app/index.html")).text()).toBe("<main>saved later</main>");
-    } finally {
-      await alice.cancel(upload.transferId);
-      await alice.cancel(sourceUpload.transferId);
-    }
-  });
+    } finally { await alice.cancel(upload.transferId); await alice.cancel(sourceUpload.transferId); } });
 
   test("a browser upload sends its bytes in one PUT and a kept file revalidates with 304", async () => {
     const { receipt } = await release("whole_upload");
@@ -1571,10 +1532,7 @@ describe("authenticated MCP", () => {
       tokens: () => tokens,
       saveTokens: value => { tokens = value; },
       redirectToAuthorization: target => { authorizationUrl = target; },
-      saveCodeVerifier: value => { verifier = value; },
-      codeVerifier: () => verifier,
-      state: () => "sdk-oauth-state",
-    };
+      saveCodeVerifier: value => { verifier = value; }, codeVerifier: () => verifier, state: () => "sdk-oauth-state" };
     const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`), { authProvider: provider });
     const first = new Client({ name: "oauth-agent", version: "1.0.0" });
     await expect(first.connect(transport)).rejects.toThrow();
@@ -1616,8 +1574,7 @@ describe("app accounts under required verification", () => {
   let host: string;
   const ownerEmail = "olga@strict.test";
   const post = (route: string, body: unknown, headers: Record<string, string> = {}) => fetch(`${strictUrl}${route}`, {
-    method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": freshClient(), ...headers }, body: JSON.stringify(body),
-  });
+    method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": freshClient(),...headers }, body: JSON.stringify(body) });
   const mailbox = async () => (await Bun.file(path.join(strictRoot, "mailbox.jsonl")).text().catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as { to: string; scope: string; purpose: string; link: string });
   const token = async (to: string, purpose: string) => {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -1636,8 +1593,7 @@ describe("app accounts under required verification", () => {
     strictUrl = `http://127.0.0.1:${strictPort}`;
     strictKernel = Bun.spawn(["kernel-rs/target/debug/konae"], {
       env: { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("KONAE_"))), KONAE_DATA_DIR: strictRoot, KONAE_KERNEL_PORT: String(strictPort), KONAE_BIND: "127.0.0.1", KONAE_SETUP_KEY: setupKey, KONAE_PUBLIC_ORIGIN: strictUrl, KONAE_HOST_SUFFIX: "localhost", KONAE_TRUSTED_PROXIES: "127.0.0.1", KONAE_MAIL_TRANSPORT: "development", KONAE_ACCOUNT_VERIFICATION: "required" },
-      stdout: "ignore", stderr: "inherit",
-    });
+      stdout: "ignore", stderr: "inherit" });
     let ready = false;
     for (let attempt = 0; attempt < 100 && !ready; attempt++) {
       try { ready = (await fetch(`${strictUrl}/_konae/health`)).ok; } catch {}

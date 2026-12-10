@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    app_data::{denied_function, schema_change},
+    actions::sql_policy::{check_transform_words, transform_function_denied},
+    app_data::schema_change,
     refusal::{Refusal, refuse},
 };
 
@@ -120,9 +121,7 @@ fn after_error(message: impl Into<String>) -> Refusal {
 
 pub fn parse(source: &str) -> Result<Definition, Refusal> {
     if source.len() > MAX_DOCUMENT_BYTES {
-        return Err(invalid(format!(
-            "schema-transforms.json must be at most {MAX_DOCUMENT_BYTES} bytes."
-        )));
+        return Err(invalid(format!("schema-transforms.json must be at most {MAX_DOCUMENT_BYTES} bytes.")));
     }
     let definition: Definition = serde_json::from_str(source)
         .map_err(|_| invalid("schema-transforms.json must be valid JSON."))?;
@@ -132,14 +131,10 @@ pub fn parse(source: &str) -> Result<Definition, Refusal> {
 
 fn validate_definition(definition: &Definition) -> Result<(), Refusal> {
     if definition.version != FORMAT_VERSION {
-        return Err(invalid(format!(
-            "schema-transforms.json version must be {FORMAT_VERSION}."
-        )));
+        return Err(invalid(format!("schema-transforms.json version must be {FORMAT_VERSION}.")));
     }
     if definition.transitions.len() > MAX_TRANSITIONS {
-        return Err(invalid(format!(
-            "schema-transforms.json may contain at most {MAX_TRANSITIONS} transitions."
-        )));
+        return Err(invalid(format!("schema-transforms.json may contain at most {MAX_TRANSITIONS} transitions.")));
     }
     let mut ids = HashSet::new();
     let mut previous: Option<&Transition> = None;
@@ -155,48 +150,35 @@ fn validate_definition(definition: &Definition) -> Result<(), Refusal> {
             ));
         }
         if !ids.insert(transition.id.as_str()) {
-            return Err(invalid(format!(
-                "Transition {} appears more than once.",
-                transition.id
-            )));
+            return Err(invalid(format!("Transition {} appears more than once.", transition.id)));
         }
         let expected_predecessor = previous.map(|item| item.id.as_str());
         if transition.predecessor.as_deref() != expected_predecessor {
             return Err(invalid(format!(
                 "Transition {} must name its immediately preceding transition as predecessor.",
-                transition.id
-            )));
+                transition.id)));
         }
         if previous.is_some_and(|item| item.after != transition.before) {
             return Err(invalid(format!(
                 "Transition {} does not start at the previous transition's after fingerprint.",
-                transition.id
-            )));
+                transition.id)));
         }
         if !valid_fingerprint(&transition.before) || !valid_fingerprint(&transition.after) {
-            return Err(invalid(format!(
-                "Transition {} must use lowercase sha256 fingerprints.",
-                transition.id
-            )));
+            return Err(invalid(format!("Transition {} must use lowercase sha256 fingerprints.", transition.id)));
         }
         if transition.max_rows == 0 || transition.max_rows > MAX_ROWS {
-            return Err(invalid(format!(
-                "Transition {} maxRows must be from 1 to {MAX_ROWS}.",
-                transition.id
-            )));
+            return Err(invalid(format!("Transition {} maxRows must be from 1 to {MAX_ROWS}.", transition.id)));
         }
         if transition.statements.is_empty() || transition.statements.len() > MAX_STATEMENTS {
             return Err(invalid(format!(
                 "Transition {} must contain from 1 to {MAX_STATEMENTS} statements.",
-                transition.id
-            )));
+                transition.id)));
         }
         for statement in &transition.statements {
             if statement.len() > MAX_STATEMENT_BYTES {
                 return Err(refused(format!(
                     "Transition {} has a statement over {MAX_STATEMENT_BYTES} bytes.",
-                    transition.id
-                )));
+                    transition.id)));
             }
             validate_statement(statement)
                 .map_err(|message| refused(format!("Transition {}: {message}", transition.id)))?;
@@ -207,280 +189,35 @@ fn validate_definition(definition: &Definition) -> Result<(), Refusal> {
 }
 
 fn valid_fingerprint(value: &str) -> bool {
-    value.strip_prefix("sha256:").is_some_and(|hex| {
-        hex.len() == 64
-            && hex
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    })
+    value.strip_prefix("sha256:").is_some_and(crate::is_lower_sha256)
 }
 
-fn validate_statement(statement: &str) -> Result<(), String> {
-    let mut words = schema_change::canonical_tokens(statement);
-    if words.last().is_some_and(|word| word == ";") {
-        words.pop();
-    }
-    if words.is_empty() || words.contains(&";".to_owned()) {
-        return Err("Write one supported SQL statement without a second statement.".into());
-    }
-    if words
-        .windows(3)
-        .any(|triple| triple == ["on", "conflict", "rollback"])
-    {
-        return Err(
-            "ROLLBACK conflict policies are refused because they can end the caller's transaction."
-                .into(),
-        );
-    }
-    let first = words[0].as_str();
-    let table_at = match first {
-        "create" => validate_create(&words)?,
-        "alter" => validate_alter(&words)?,
-        "insert" => validate_insert(&words)?,
-        "update" => validate_update(&words)?,
-        _ => {
-            return Err(
-                "Use CREATE TABLE/INDEX, ALTER TABLE RENAME/ADD COLUMN, INSERT or UPDATE.".into(),
-            );
-        }
-    };
-    if table_at.is_some_and(|at| words.get(at).is_some_and(|name| is_forbidden_object(name))) {
-        return Err(
-            "A transition cannot access SQLite schema tables or Konae's reserved metadata tables."
-                .into(),
-        );
-    }
-    if words.iter().any(|word| is_forbidden_object(word)) {
-        return Err(
-            "A transition cannot access SQLite schema tables or Konae's reserved metadata tables."
-                .into(),
-        );
-    }
-    if words
-        .windows(2)
-        .any(|pair| pair[1] == "(" && (denied_function(&pair[0]) || external_function(&pair[0])))
-    {
-        return Err(
-            "Filesystem, network and extension functions are refused in transitions.".into(),
-        );
-    }
-    Ok(())
-}
-
-fn validate_create(words: &[String]) -> Result<Option<usize>, String> {
-    let (object, name_at) = if words.get(1).is_some_and(|word| word == "table") {
-        ("table", 2)
-    } else if words.get(1).is_some_and(|word| word == "index") {
-        ("index", 2)
-    } else if words.get(1).is_some_and(|word| word == "unique")
-        && words.get(2).is_some_and(|word| word == "index")
-    {
-        ("index", 3)
-    } else {
-        return Err("CREATE is limited to TABLE and INDEX.".into());
-    };
-    let name_at = optional_if_not_exists(words, name_at);
-    let Some(name) = words.get(name_at) else {
-        return Err(format!("CREATE {object} needs a name."));
-    };
-    if is_qualified(name) || name == "temp" || name == "temporary" {
-        return Err("Use an unqualified app table or index name.".into());
-    }
-    if object == "table"
-        && words.get(name_at + 1).is_some_and(|word| word == "as")
-        && words.get(name_at + 2).is_some_and(|word| word == "select")
-    {
-        return Err(
-            "CREATE TABLE AS SELECT is refused. Use CREATE TABLE and a bounded INSERT SELECT."
-                .into(),
-        );
-    }
-    if object == "index" && !words.iter().any(|word| word == "on") {
-        return Err("CREATE INDEX must name its table with ON.".into());
-    }
-    Ok(Some(name_at))
-}
-
-fn optional_if_not_exists(words: &[String], at: usize) -> usize {
-    if words.get(at).is_some_and(|word| word == "if")
-        && words.get(at + 1).is_some_and(|word| word == "not")
-        && words.get(at + 2).is_some_and(|word| word == "exists")
-    {
-        at + 3
-    } else {
-        at
-    }
-}
-
-fn validate_alter(words: &[String]) -> Result<Option<usize>, String> {
-    if words.get(1).is_none_or(|word| word != "table") || words.len() < 6 {
-        return Err("ALTER is limited to ALTER TABLE RENAME or ADD COLUMN.".into());
-    }
-    let table_at = 2;
-    if is_qualified(&words[table_at]) {
-        return Err("ALTER TABLE must name an unqualified app table.".into());
-    }
-    match (
-        words.get(3).map(String::as_str),
-        words.get(4).map(String::as_str),
-    ) {
-        (Some("rename"), Some("to")) if words.len() == 6 => Ok(Some(table_at)),
-        (Some("rename"), Some("column")) if words.len() == 8 && words[6] == "to" => {
-            Ok(Some(table_at))
-        }
-        (Some("add"), Some("column")) if words.len() >= 7 => Ok(Some(table_at)),
-        _ => Err("ALTER TABLE supports only RENAME TO, RENAME COLUMN, or ADD COLUMN.".into()),
-    }
-}
-
-fn validate_insert(words: &[String]) -> Result<Option<usize>, String> {
-    if words.iter().any(|word| word == "replace") {
-        return Err("INSERT OR REPLACE and REPLACE are refused.".into());
-    }
-    if words.windows(2).any(|pair| pair == ["or", "rollback"])
-        || words
-            .windows(3)
-            .any(|triple| triple == ["on", "conflict", "rollback"])
-    {
-        return Err(
-            "ROLLBACK conflict policies are refused because they can end the caller's transaction."
-                .into(),
-        );
-    }
-    let into = words
-        .iter()
-        .position(|word| word == "into")
-        .ok_or("INSERT must use INTO.")?;
-    let table_at = into + 1;
-    let Some(table) = words.get(table_at) else {
-        return Err("INSERT INTO needs an app table.".into());
-    };
-    if is_qualified(table) {
-        return Err("INSERT INTO must name an unqualified app table.".into());
-    }
-    if !words
-        .iter()
-        .any(|word| matches!(word.as_str(), "values" | "select" | "default"))
-    {
-        return Err("INSERT must provide VALUES, SELECT, or DEFAULT VALUES.".into());
-    }
-    Ok(Some(table_at))
-}
-
-fn validate_update(words: &[String]) -> Result<Option<usize>, String> {
-    let mut table_at = 1;
-    if words.get(table_at).is_some_and(|word| word == "or") {
-        if words
-            .get(table_at + 1)
-            .is_some_and(|word| word == "rollback")
-        {
-            return Err("ROLLBACK conflict policies are refused because they can end the caller's transaction.".into());
-        }
-        if !words
-            .get(table_at + 1)
-            .is_some_and(|word| matches!(word.as_str(), "abort" | "fail" | "ignore"))
-        {
-            return Err("UPDATE OR supports ABORT, FAIL or IGNORE.".into());
-        }
-        table_at += 2;
-    }
-    let Some(table) = words.get(table_at) else {
-        return Err("UPDATE needs an app table.".into());
-    };
-    if is_qualified(table) || !words.iter().skip(table_at + 1).any(|word| word == "set") {
-        return Err("UPDATE must name an unqualified app table and SET columns.".into());
-    }
-    if words
-        .windows(3)
-        .any(|triple| triple == ["on", "conflict", "rollback"])
-    {
-        return Err(
-            "ROLLBACK conflict policies are refused because they can end the caller's transaction."
-                .into(),
-        );
-    }
-    Ok(Some(table_at))
-}
-
-fn is_qualified(name: &str) -> bool {
-    name.contains('.')
-}
-
-fn is_forbidden_object(name: &str) -> bool {
-    let name = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "sqlite_master"
-            | "sqlite_schema"
-            | "sqlite_temp_master"
-            | "sqlite_temp_schema"
-            | STATE_TABLE
-            | HISTORY_TABLE
-    )
+fn validate_statement(statement: &str) -> Result<(), &'static str> {
+    check_transform_words(schema_change::canonical_tokens(statement))
 }
 
 pub fn fingerprint(connection: &Connection) -> Result<String, Refusal> {
-    let mut statement = connection.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'")
-        .map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?;
-    let mut objects = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })
-        .map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?;
+    let sql = "SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
+    let mut objects = crate::query_rows(connection, sql, [], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?, row.get::<_, String>(3)?))
+    }).map_err(|error| invalid(format!("Cannot read SQLite schema: {error}")))?;
     objects.retain(|(_, name, table, _)| !is_internal_name(name) && !is_internal_name(table));
-    objects.sort_by(|a, b| {
-        (
-            a.0.to_ascii_lowercase(),
-            a.1.to_ascii_lowercase(),
-            a.2.to_ascii_lowercase(),
-        )
-            .cmp(&(
-                b.0.to_ascii_lowercase(),
-                b.1.to_ascii_lowercase(),
-                b.2.to_ascii_lowercase(),
-            ))
-    });
+    objects.sort_by_cached_key(|(kind, name, table, _)| [kind, name, table].map(|value| value.to_ascii_lowercase()));
     let mut hash = Sha256::new();
     for (kind, name, table, sql) in objects {
-        let mut identifiers =
-            HashSet::from([name.to_ascii_lowercase(), table.to_ascii_lowercase()]);
+        let mut identifiers = HashSet::from([name.to_ascii_lowercase(), table.to_ascii_lowercase()]);
         let mut default_tokens = HashSet::new();
-        let table_sql = format!("PRAGMA table_xinfo(\"{}\")", table.replace('"', "\"\""));
-        let mut columns = connection
-            .prepare(&table_sql)
-            .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
-        let mut rows = columns
-            .query([])
-            .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
-        while let Some(row) = rows
-            .next()
-            .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?
-        {
-            let column: String = row
-                .get(1)
-                .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
+        let columns = super::database::table_xinfo(connection, &table, |row| {
+            Ok((row.get::<_, String>(1)?, if kind == "table" { row.get::<_, Option<String>>(4)? } else { None }))
+        }).map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
+        for (column, default) in columns {
             identifiers.insert(column.to_ascii_lowercase());
-            if kind == "table" {
-                let default: Option<String> = row
-                    .get(4)
-                    .map_err(|error| invalid(format!("Cannot inspect table {table}: {error}")))?;
-                if let Some(default) = default {
-                    default_tokens.extend(schema_change::double_quoted_tokens(&default));
-                }
+            if let Some(default) = default {
+                default_tokens.extend(schema_change::double_quoted_tokens(&default));
             }
         }
-        let fields = [
-            kind.to_ascii_lowercase(),
-            name.to_ascii_lowercase(),
-            table.to_ascii_lowercase(),
-        ];
+        let fields = [ kind.to_ascii_lowercase(), name.to_ascii_lowercase(), table.to_ascii_lowercase(), ];
         for field in fields {
             hash_field(&mut hash, field.as_bytes());
         }
@@ -518,9 +255,7 @@ fn refuse_stored_trigger_or_view(connection: &Connection) -> Result<(), Refusal>
             "SELECT upper(type), name FROM sqlite_schema WHERE lower(type) IN ('trigger', 'view') ORDER BY lower(type), name LIMIT 1",
             [],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()
-        .map_err(|error| invalid(format!("Cannot inspect stored schema objects: {error}")))?;
+).optional().map_err(|error| invalid(format!("Cannot inspect stored schema objects: {error}")))?;
     if let Some((kind, name)) = stored {
         return Err(refused(format!(
             "The app database contains CREATE {kind} {name}; schema transformations require tables and indexes only."
@@ -554,37 +289,20 @@ pub fn load_history(connection: &Connection) -> Result<HistoryState, Refusal> {
                     row.get::<_, String>(3)?,
                 ))
             },
-        )
-        .map_err(|error| {
-            history_error(format!(
-                "The schema transformation state is unreadable: {error}"
-            ))
-        })?;
-    let mut statement = connection.prepare(&format!("SELECT id, predecessor, definition_sha256, before_fingerprint, after_fingerprint, affected_rows, baseline_skipped FROM {HISTORY_TABLE} ORDER BY ordinal"))
-        .map_err(|error| history_error(format!("The schema transformation history is unreadable: {error}")))?;
-    let entries = statement
-        .query_map([], |row| {
-            Ok(HistoryEntry {
-                id: row.get(0)?,
-                predecessor: row.get(1)?,
-                definition_sha256: row.get(2)?,
-                before: row.get(3)?,
-                after: row.get(4)?,
-                affected_rows: row.get(5)?,
-                baseline_skipped: row.get::<_, i64>(6)? != 0,
-            })
+).map_err(|error| { history_error(format!("The schema transformation state is unreadable: {error}")) })?;
+    let sql = format!("SELECT id, predecessor, definition_sha256, before_fingerprint, after_fingerprint, affected_rows, baseline_skipped FROM {HISTORY_TABLE} ORDER BY ordinal");
+    let entries = crate::query_rows(connection, &sql, [], |row| {
+        Ok(HistoryEntry {
+            id: row.get(0)?,
+            predecessor: row.get(1)?,
+            definition_sha256: row.get(2)?,
+            before: row.get(3)?,
+            after: row.get(4)?,
+            affected_rows: row.get(5)?,
+            baseline_skipped: row.get::<_, i64>(6)? != 0,
         })
-        .map_err(|error| {
-            history_error(format!(
-                "The schema transformation history is unreadable: {error}"
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|error| {
-            history_error(format!(
-                "The schema transformation history is unreadable: {error}"
-            ))
-        })?;
+    }).map_err(|error| {
+        history_error(format!("The schema transformation history is unreadable: {error}")) })?;
     if state.0 != FORMAT_VERSION as i64 {
         return Err(refuse(
             HISTORY_VERSION,
@@ -647,14 +365,8 @@ pub fn plan(connection: &Connection, definition: &Definition) -> Result<Plan, Re
     let applied_count = history.entries.len();
     let mut transitions = Vec::new();
     let ordered_definition_digests = definition
-        .transitions
-        .iter()
-        .map(definition_digest)
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut expected = history
-        .fingerprint
-        .as_deref()
-        .unwrap_or(&current_fingerprint);
+.transitions.iter().map(definition_digest).collect::<Result<Vec<_>, _>>()?;
+    let mut expected = history.fingerprint.as_deref().unwrap_or(&current_fingerprint);
     for (index, transition) in definition
         .transitions
         .iter()
@@ -664,17 +376,12 @@ pub fn plan(connection: &Connection, definition: &Definition) -> Result<Plan, Re
         if transition.before != expected {
             return Err(before_error(format!(
                 "Transition {} expects {}, but the database is at {}.",
-                transition.id, transition.before, expected
-            )));
+                transition.id, transition.before, expected)));
         }
         let digest = ordered_definition_digests[index].clone();
         let writes_existing_data = transition.statements.iter().any(|sql| {
             let tokens = schema_change::canonical_tokens(sql);
-            matches!(
-                tokens.first().map(String::as_str),
-                Some("insert" | "update")
-            )
-        });
+            matches!(tokens.first().map(String::as_str), Some("insert" | "update")) });
         transitions.push(PlannedTransition {
             transition: transition.clone(),
             definition_sha256: digest,
@@ -683,10 +390,7 @@ pub fn plan(connection: &Connection, definition: &Definition) -> Result<Plan, Re
         expected = &transition.after;
     }
     let final_fingerprint = definition
-        .transitions
-        .last()
-        .map(|item| item.after.clone())
-        .unwrap_or_else(|| current_fingerprint.clone());
+.transitions.last().map(|item| item.after.clone()).unwrap_or_else(|| current_fingerprint.clone());
     Ok(Plan {
         ordered_definition_digests,
         requires_confirmation: transitions.iter().any(|item| item.writes_existing_data),
@@ -718,8 +422,7 @@ fn validate_history_prefix(definition: &Definition, history: &HistoryState) -> R
         {
             return Err(history_error(format!(
                 "Applied transition {} was changed or moved in schema-transforms.json.",
-                entry.id
-            )));
+                entry.id)));
         }
     }
     if let Some(head) = history.head_id.as_deref() {
@@ -739,12 +442,8 @@ fn validate_history_prefix(definition: &Definition, history: &HistoryState) -> R
 
 fn definition_digest(transition: &Transition) -> Result<String, Refusal> {
     let bytes = serde_json::to_vec(transition).map_err(|error| {
-        invalid(format!(
-            "Cannot encode transition {}: {error}",
-            transition.id
-        ))
-    })?;
-    Ok(hex::encode(Sha256::digest(bytes)))
+        invalid(format!("Cannot encode transition {}: {error}", transition.id)) })?;
+    Ok(crate::digest(&bytes))
 }
 
 pub fn initialize_fresh_baseline(
@@ -774,18 +473,12 @@ pub fn initialize_fresh_baseline(
         .last()
         .is_some_and(|item| item.after != final_fingerprint)
     {
-        return Err(refuse(
-            FINAL_SCHEMA_MISMATCH,
-            "The final transition fingerprint does not match schema.sql.",
-        ));
+        return Err(refuse(FINAL_SCHEMA_MISMATCH, "The final transition fingerprint does not match schema.sql."));
     }
     apply_initial_schema(transaction, final_schema)?;
     let actual = fingerprint(transaction)?;
     if actual != final_fingerprint {
-        return Err(refuse(
-            FINAL_SCHEMA_MISMATCH,
-            "The initialized database does not match schema.sql.",
-        ));
+        return Err(refuse(FINAL_SCHEMA_MISMATCH, "The initialized database does not match schema.sql."));
     }
     let applied = Applied {
         transitions: definition
@@ -797,10 +490,7 @@ pub fn initialize_fresh_baseline(
                     definition_sha256: definition_digest(transition)?,
                     affected_rows: 0,
                     baseline_skipped: true,
-                })
-            })
-            .collect::<Result<Vec<_>, Refusal>>()?,
-    };
+                }) }).collect::<Result<Vec<_>, Refusal>>()?, };
     write_history(transaction, &applied, definition, &actual, "fresh")?;
     Ok(applied)
 }
@@ -834,12 +524,7 @@ pub fn apply_in_transaction(
 ) -> Result<Applied, Refusal> {
     refuse_stored_trigger_or_view(transaction)?;
     validate_definition(&plan.definition)?;
-    let plan_digests = plan
-        .definition
-        .transitions
-        .iter()
-        .map(definition_digest)
-        .collect::<Result<Vec<_>, _>>()?;
+    let plan_digests = plan.definition.transitions.iter().map(definition_digest).collect::<Result<Vec<_>, _>>()?;
     if plan_digests != plan.ordered_definition_digests {
         return Err(history_error(
             "The transformation plan's ordered definition digests changed.",
@@ -847,10 +532,7 @@ pub fn apply_in_transaction(
     }
     let expected_final = fingerprint_schema(final_schema)?;
     if expected_final != plan.final_fingerprint {
-        return Err(refuse(
-            FINAL_SCHEMA_MISMATCH,
-            "The planned final fingerprint does not match schema.sql.",
-        ));
+        return Err(refuse(FINAL_SCHEMA_MISMATCH, "The planned final fingerprint does not match schema.sql."));
     }
     let start = fingerprint(transaction)?;
     if start != plan.current_fingerprint {
@@ -870,11 +552,7 @@ pub fn apply_in_transaction(
         ));
     }
     let expected_pending = plan
-        .definition
-        .transitions
-        .iter()
-        .skip(history_before.entries.len())
-        .collect::<Vec<_>>();
+.definition.transitions.iter().skip(history_before.entries.len()).collect::<Vec<_>>();
     if expected_pending.len() != plan.transitions.len()
         || expected_pending
             .iter()
@@ -893,12 +571,7 @@ pub fn apply_in_transaction(
         .set_limit(
             rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
             super::database::MAX_SQLITE_VALUE_BYTES,
-        )
-        .map_err(|error| {
-            refused(format!(
-                "Cannot set the SQLite statement size limit: {error}"
-            ))
-        })?;
+).map_err(|error| { refused(format!("Cannot set the SQLite statement size limit: {error}")) })?;
     let deadline = Instant::now() + Duration::from_secs(30);
     transaction.progress_handler(10_000, Some(move || Instant::now() > deadline))
         .map_err(|error| refused(format!("Cannot configure the SQLite schema transform: {error}")))?;
@@ -911,18 +584,13 @@ pub fn apply_in_transaction(
             if before != planned.transition.before {
                 return Err(before_error(format!(
                     "Transition {} expects {}, but the database is at {}.",
-                    planned.transition.id, planned.transition.before, before
-                )));
+                    planned.transition.id, planned.transition.before, before)));
             }
             let mut affected_rows = 0u64;
             for sql in &planned.transition.statements {
                 let before_changes = transaction.total_changes();
                 transaction.execute_batch(sql).map_err(|error| {
-                    refused(format!(
-                        "Transition {} failed: {error}",
-                        planned.transition.id
-                    ))
-                })?;
+                    refused(format!("Transition {} failed: {error}", planned.transition.id)) })?;
                 let changed = transaction.total_changes().saturating_sub(before_changes) as u64;
                 affected_rows = affected_rows.saturating_add(changed);
                 if affected_rows > planned.transition.max_rows {
@@ -930,17 +598,14 @@ pub fn apply_in_transaction(
                         ROW_LIMIT,
                         format!(
                             "Transition {} changed more than its {} row limit.",
-                            planned.transition.id, planned.transition.max_rows
-                        ),
-                    ));
+                            planned.transition.id, planned.transition.max_rows)));
                 }
             }
             let after = fingerprint(transaction)?;
             if after != planned.transition.after {
                 return Err(after_error(format!(
                     "Transition {} produced {}, but declares {}.",
-                    planned.transition.id, after, planned.transition.after
-                )));
+                    planned.transition.id, after, planned.transition.after)));
             }
             applied.push(AppliedTransition {
                 id: planned.transition.id.clone(),
@@ -951,10 +616,7 @@ pub fn apply_in_transaction(
         }
         let final_actual = fingerprint(transaction)?;
         if final_actual != expected_final {
-            return Err(refuse(
-                FINAL_SCHEMA_MISMATCH,
-                "The transformed database does not match schema.sql.",
-            ));
+            return Err(refuse(FINAL_SCHEMA_MISMATCH, "The transformed database does not match schema.sql."));
         }
         transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)
         .map_err(|error| refused(format!("Cannot configure the SQLite schema transform: {error}")))?;
@@ -973,8 +635,7 @@ pub fn apply_in_transaction(
         }
         Ok(Applied {
             transitions: applied,
-        })
-    })();
+        }) })();
     transaction.authorizer::<fn(AuthContext<'_>) -> Authorization>(None)
         .map_err(|error| refused(format!("Cannot configure the SQLite schema transform: {error}")))?;
     transaction.progress_handler(0, None::<fn() -> bool>)
@@ -998,23 +659,14 @@ fn write_history(
             &format!("SELECT coalesce(max(ordinal),0) FROM {HISTORY_TABLE}"),
             [],
             |row| row.get(0),
-        )
-        .map_err(|error| {
-            history_error(format!(
-                "Cannot read the schema transformation journal: {error}"
-            ))
-        })?;
+).map_err(|error| { history_error(format!("Cannot read the schema transformation journal: {error}")) })?;
     for item in &applied.transitions {
         let transition = definition
             .transitions
             .iter()
             .find(|entry| entry.id == item.id)
             .ok_or_else(|| {
-                history_error(format!(
-                    "Transition {} is missing from its definition.",
-                    item.id
-                ))
-            })?;
+                history_error(format!("Transition {} is missing from its definition.", item.id)) })?;
         ordinal += 1;
         transaction.execute(&format!("INSERT INTO {HISTORY_TABLE}(ordinal,id,predecessor,definition_sha256,before_fingerprint,after_fingerprint,affected_rows,baseline_skipped) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"),
             rusqlite::params![ordinal, item.id, transition.predecessor, item.definition_sha256, transition.before, transition.after, item.affected_rows, item.baseline_skipped as i64])
@@ -1025,18 +677,8 @@ fn write_history(
             &format!("SELECT head_id FROM {STATE_TABLE} WHERE singleton=1"),
             [],
             |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| {
-            history_error(format!(
-                "Cannot read the schema transformation state: {error}"
-            ))
-        })?;
-    let head = applied
-        .transitions
-        .last()
-        .map(|item| item.id.clone())
-        .or(previous_head);
+).optional().map_err(|error| { history_error(format!("Cannot read the schema transformation state: {error}")) })?;
+    let head = applied.transitions.last().map(|item| item.id.clone()).or(previous_head);
     transaction.execute(&format!("INSERT INTO {STATE_TABLE}(singleton,format_version,head_id,fingerprint,baseline_kind) VALUES (1,?1,?2,?3,?4) ON CONFLICT(singleton) DO UPDATE SET format_version=excluded.format_version,head_id=excluded.head_id,fingerprint=excluded.fingerprint,baseline_kind=excluded.baseline_kind"),
         rusqlite::params![FORMAT_VERSION, head, fingerprint, baseline_kind])
         .map_err(|error| history_error(format!("Cannot update the schema transformation state: {error}")))?;
@@ -1061,7 +703,7 @@ fn transform_authorizer(context: AuthContext<'_>) -> Authorization {
         | AuthAction::Transaction { .. }
         | AuthAction::Savepoint { .. } => Authorization::Deny,
         AuthAction::Function { function_name }
-            if denied_function(function_name) || external_function(function_name) =>
+            if transform_function_denied(function_name) =>
         {
             Authorization::Deny
         }
@@ -1071,19 +713,12 @@ fn transform_authorizer(context: AuthContext<'_>) -> Authorization {
             Authorization::Allow
         }
         AuthAction::Pragma { .. } => Authorization::Deny,
-        AuthAction::Read { table_name, .. } if is_internal_name(table_name) => Authorization::Deny,
-        AuthAction::Insert { table_name } if is_internal_name(table_name) => Authorization::Deny,
-        AuthAction::Update { table_name, .. } if is_internal_name(table_name) => {
-            Authorization::Deny
-        }
-        AuthAction::CreateTable { table_name, .. } | AuthAction::CreateIndex { table_name, .. }
-            if is_internal_name(table_name) =>
-        {
-            Authorization::Deny
-        }
-        AuthAction::AlterTable { table_name, .. } if is_internal_name(table_name) => {
-            Authorization::Deny
-        }
+        AuthAction::Read { table_name, .. }
+        | AuthAction::Insert { table_name }
+        | AuthAction::Update { table_name, .. }
+        | AuthAction::CreateTable { table_name, .. }
+        | AuthAction::CreateIndex { table_name, .. }
+        | AuthAction::AlterTable { table_name, .. } if is_internal_name(table_name) => Authorization::Deny,
         AuthAction::CreateTable { .. }
         | AuthAction::CreateIndex { .. }
         | AuthAction::AlterTable { .. }
@@ -1097,14 +732,6 @@ fn transform_authorizer(context: AuthContext<'_>) -> Authorization {
         _ => Authorization::Deny,
     }
 }
-
-fn external_function(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "http_get" | "http_post" | "http_request" | "curl" | "fetch"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1112,8 +739,7 @@ mod tests {
 
     fn fp(schema: &str) -> String {
         let sql = schema
-            .replace("CREATE TABLE IF NOT EXISTS ", "CREATE TABLE ")
-            .replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ");
+.replace("CREATE TABLE IF NOT EXISTS ", "CREATE TABLE ").replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ");
         fingerprint_schema(&sql).unwrap()
     }
     fn transition(
@@ -1140,27 +766,16 @@ mod tests {
 
     #[test]
     fn shared_static_cases_run_through_parse_with_exact_words() {
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../schema-transform-cases.json")).unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../schema-transform-cases.json")).unwrap();
         for case in cases["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|case| case["scope"] == "static")
-        {
-            let source = case["source"].as_str().unwrap();
+.as_array().unwrap().iter().filter(|case| case["scope"] == "static") { let source = case["source"].as_str().unwrap();
             match (case["error"].as_str(), parse(source)) {
                 (None, Ok(_)) => {}
                 (None, Err(error)) => panic!("{} refused: {error}", case["case"]),
                 (Some(expected), Ok(_)) => panic!("{} passed, expected {expected}", case["case"]),
                 (Some(expected), Err(error)) => {
                     assert_eq!(error.message, expected, "{}", case["case"]);
-                    assert_eq!(
-                        error.code,
-                        case["code"].as_str().unwrap(),
-                        "{}",
-                        case["case"]
-                    );
+                    assert_eq!(error.code, case["code"].as_str().unwrap(), "{}", case["case"]);
                 }
             }
         }
@@ -1168,32 +783,18 @@ mod tests {
 
     #[test]
     fn shared_runtime_cases_run_through_sqlite_engine() {
-        let cases: serde_json::Value =
-            serde_json::from_str(include_str!("../schema-transform-cases.json")).unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../schema-transform-cases.json")).unwrap();
         for case in cases["cases"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|case| case["scope"] == "runtime")
-        {
-            let fixture = &case["fixture"];
+.as_array().unwrap().iter().filter(|case| case["scope"] == "runtime") { let fixture = &case["fixture"];
             let schema = fixture["databaseSchema"].as_str().unwrap_or("");
             let connection = db(schema);
             if let Some(rows) = fixture["databaseRows"].as_array() {
                 for row in rows {
-                    connection
-                        .execute(
-                            "INSERT INTO tasks(label) VALUES (?1)",
-                            [&row["label"].as_str().unwrap()],
-                        )
-                        .unwrap();
+                    connection.execute("INSERT INTO tasks(label) VALUES (?1)", [&row["label"].as_str().unwrap()]).unwrap();
                 }
             }
             let database_fingerprint = fingerprint(&connection).unwrap();
-            let mut source = case["source"]
-                .as_str()
-                .unwrap()
-                .replace("$databaseFingerprint", &database_fingerprint);
+            let mut source = case["source"].as_str().unwrap().replace("$databaseFingerprint", &database_fingerprint);
             match case["case"].as_str().unwrap() {
                 "history entry changed" => {
                     let original_source = source.replace("lower(label)", "trim(label)");
@@ -1209,19 +810,13 @@ mod tests {
                 "legacy before fingerprint mismatch" => {
                     let wrong = fixture["wrongFingerprint"].as_str().unwrap();
                     let target = fixture["targetFingerprint"].as_str().unwrap();
-                    source = source
-                        .replace("$wrongFingerprint", wrong)
-                        .replace("$targetFingerprint", target);
+                    source = source.replace("$wrongFingerprint", wrong).replace("$targetFingerprint", target);
                     let definition = parse(&source).unwrap();
                     let error = plan(&connection, &definition).unwrap_err();
                     assert_runtime_case_with(
                         case,
                         error,
-                        &[
-                            ("$wrongFingerprint", wrong),
-                            ("$databaseFingerprint", &database_fingerprint),
-                        ],
-                    );
+                        &[ ("$wrongFingerprint", wrong), ("$databaseFingerprint", &database_fingerprint), ]);
                 }
                 "transition after fingerprint mismatch" => {
                     let target_schema = fixture["targetSchema"].as_str().unwrap();
@@ -1231,16 +826,11 @@ mod tests {
                     let planned = plan(&connection, &definition).unwrap();
                     let tx = connection.unchecked_transaction().unwrap();
                     let error = apply_in_transaction(&tx, &planned, target_schema).unwrap_err();
-                    let actual =
-                        fingerprint_schema(fixture["actualAfterSchema"].as_str().unwrap()).unwrap();
+                    let actual = fingerprint_schema(fixture["actualAfterSchema"].as_str().unwrap()).unwrap();
                     assert_runtime_case_with(
                         case,
                         error,
-                        &[
-                            ("$actualFingerprint", &actual),
-                            ("$targetFingerprint", &target_fingerprint),
-                        ],
-                    );
+                        &[ ("$actualFingerprint", &actual), ("$targetFingerprint", &target_fingerprint), ]);
                     tx.rollback().unwrap();
                 }
                 "row cap exceeded" => {
@@ -1255,9 +845,7 @@ mod tests {
                     let definition = parse(&source).unwrap();
                     let planned = plan(&connection, &definition).unwrap();
                     let tx = connection.unchecked_transaction().unwrap();
-                    let error =
-                        apply_in_transaction(&tx, &planned, fixture["schemaSql"].as_str().unwrap())
-                            .unwrap_err();
+                    let error = apply_in_transaction(&tx, &planned, fixture["schemaSql"].as_str().unwrap()).unwrap_err();
                     assert_runtime_case(case, error);
                     tx.rollback().unwrap();
                 }
@@ -1289,25 +877,16 @@ mod tests {
             expected = expected.replace(key, value);
         }
         assert_eq!(error.message, expected, "{}", case["case"]);
-        assert_eq!(
-            error.code,
-            case["code"].as_str().unwrap(),
-            "{}",
-            case["case"]
-        );
+        assert_eq!(error.code, case["code"].as_str().unwrap(), "{}", case["case"]);
     }
 
     #[test]
     fn fingerprints_use_shared_token_normalization_and_preserve_literal_case() {
         let left = db("CREATE TABLE tasks(id INTEGER, label TEXT DEFAULT 'X'); /* comment */");
-        let right =
-            db("create table [tasks] (\"id\" integer, `label` text default 'X') -- comment\n;");
+        let right = db("create table [tasks] (\"id\" integer, `label` text default 'X') -- comment\n;");
         let changed_literal = db("CREATE TABLE tasks(id INTEGER, label TEXT DEFAULT 'x');");
         assert_eq!(fingerprint(&left).unwrap(), fingerprint(&right).unwrap());
-        assert_ne!(
-            fingerprint(&left).unwrap(),
-            fingerprint(&changed_literal).unwrap()
-        );
+        assert_ne!(fingerprint(&left).unwrap(), fingerprint(&changed_literal).unwrap());
         let dqs_upper = fp("CREATE TABLE t(label TEXT DEFAULT \"X\");");
         let dqs_lower = fp("CREATE TABLE t(label TEXT DEFAULT \"x\");");
         assert_ne!(dqs_upper, dqs_lower);
@@ -1326,10 +905,7 @@ mod tests {
                 "before": fp("CREATE TABLE todos(id INTEGER PRIMARY KEY);"),
                 "after": fp("CREATE TABLE tasks(id INTEGER PRIMARY KEY);"),
                 "maxRows": 7,
-                "statements": ["ALTER TABLE todos RENAME TO tasks"]
-            }]
-        })
-        .to_string();
+                "statements": ["ALTER TABLE todos RENAME TO tasks"] }] }).to_string();
         let parsed = parse(&source).unwrap();
         assert_eq!(parsed.transitions[0].max_rows, 7);
         let serialized = serde_json::to_value(parsed).unwrap();
@@ -1342,10 +918,7 @@ mod tests {
         let source = " ".repeat(MAX_DOCUMENT_BYTES + 1);
         let error = parse(&source).unwrap_err();
         assert_eq!(error.code, DOCUMENT_INVALID);
-        assert_eq!(
-            error.message,
-            "schema-transforms.json must be at most 20971520 bytes."
-        );
+        assert_eq!(error.message, "schema-transforms.json must be at most 20971520 bytes.");
     }
 
     #[test]
@@ -1356,16 +929,9 @@ mod tests {
             .execute_batch(
                 "CREATE TABLE __konae_schema_state(singleton INTEGER PRIMARY KEY);\
              CREATE TABLE __konae_schema_history(ordinal INTEGER PRIMARY KEY);",
-            )
-            .unwrap();
-        assert_eq!(
-            fingerprint(&plain).unwrap(),
-            fingerprint(&journaled).unwrap()
-        );
-        assert!(
-            fingerprint_schema("CREATE TABLE IF NOT EXISTS __konae_schema_state(id INTEGER);")
-                .is_err()
-        );
+).unwrap();
+        assert_eq!(fingerprint(&plain).unwrap(), fingerprint(&journaled).unwrap());
+        assert!(fingerprint_schema("CREATE TABLE IF NOT EXISTS __konae_schema_state(id INTEGER);").is_err());
     }
 
     #[test]
@@ -1373,17 +939,8 @@ mod tests {
         let before = "CREATE TABLE todos(id INTEGER PRIMARY KEY, title TEXT);";
         let after = "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, title TEXT);";
         let connection = db(before);
-        let transition = transition(
-            "rename",
-            None,
-            &fp(before),
-            &fp(after),
-            "ALTER TABLE todos RENAME TO tasks",
-        );
-        let definition = Definition {
-            version: 1,
-            transitions: vec![transition],
-        };
+        let transition = transition("rename", None, &fp(before), &fp(after), "ALTER TABLE todos RENAME TO tasks");
+        let definition = Definition { version: 1, transitions: vec![transition], };
         let plan = plan(&connection, &definition).unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         let applied = apply_in_transaction(&tx, &plan, after).unwrap();
@@ -1442,16 +999,7 @@ mod tests {
                         "ALTER TABLE tasks RENAME COLUMN title TO label".into(),
                         "UPDATE tasks SET label=trim(label)".into(),
                     ],
-                    ..transition(
-                        "v3-convert",
-                        Some("v2-add"),
-                        &fp(s2),
-                        &fp(s3),
-                        "ALTER TABLE tasks RENAME COLUMN title TO label",
-                    )
-                },
-            ],
-        };
+..transition("v3-convert", Some("v2-add"), &fp(s2), &fp(s3), "ALTER TABLE tasks RENAME COLUMN title TO label") }, ], };
         let connection = db(
             "CREATE TABLE todos(id INTEGER PRIMARY KEY, title TEXT); INSERT INTO todos(title) VALUES (' first '), (' second ');",
         );
@@ -1459,14 +1007,7 @@ mod tests {
         assert_eq!(planned.transitions.len(), 3);
         let tx = connection.unchecked_transaction().unwrap();
         let applied = apply_in_transaction(&tx, &planned, s3).unwrap();
-        assert_eq!(
-            applied
-                .transitions
-                .iter()
-                .map(|row| row.affected_rows)
-                .collect::<Vec<_>>(),
-            vec![0, 0, 2]
-        );
+        assert_eq!(applied.transitions.iter().map(|row| row.affected_rows).collect::<Vec<_>>(), vec![0, 0, 2]);
         tx.commit().unwrap();
         let history = load_history(&connection).unwrap();
         assert_eq!(history.entries.len(), 3);
@@ -1475,12 +1016,7 @@ mod tests {
         assert!(second_plan.transitions.is_empty());
         assert_eq!(fingerprint(&connection).unwrap(), fp(s3));
         let labels: Vec<String> = connection
-            .prepare("SELECT label FROM tasks ORDER BY id")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
+.prepare("SELECT label FROM tasks ORDER BY id").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(labels, ["first", "second"]);
     }
 
@@ -1495,10 +1031,7 @@ mod tests {
             &final_fp,
             "ALTER TABLE todos RENAME TO tasks",
         );
-        let definition = Definition {
-            version: 1,
-            transitions: vec![first],
-        };
+        let definition = Definition { version: 1, transitions: vec![first], };
         let connection = Connection::open_in_memory().unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         let applied = initialize_fresh_baseline(&tx, &definition, final_schema).unwrap();
@@ -1509,14 +1042,8 @@ mod tests {
         let changed = Definition {
             transitions: vec![Transition {
                 statements: vec!["ALTER TABLE todos RENAME TO items".into()],
-                ..definition.transitions[0].clone()
-            }],
-            ..definition
-        };
-        assert_eq!(
-            plan(&connection, &changed).unwrap_err().code,
-            HISTORY_MISMATCH
-        );
+..definition.transitions[0].clone() }],..definition };
+        assert_eq!(plan(&connection, &changed).unwrap_err().code, HISTORY_MISMATCH);
     }
 
     #[test]
@@ -1525,14 +1052,7 @@ mod tests {
         let prior_schema = "CREATE TABLE todos(id INTEGER PRIMARY KEY, title TEXT);";
         let definition = Definition {
             version: 1,
-            transitions: vec![transition(
-                "v1",
-                None,
-                &fp(prior_schema),
-                &fp(final_schema),
-                "ALTER TABLE todos RENAME TO tasks",
-            )],
-        };
+            transitions: vec![transition("v1", None, &fp(prior_schema), &fp(final_schema), "ALTER TABLE todos RENAME TO tasks")], };
         let connection = Connection::open_in_memory().unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         let applied = initialize_fresh_baseline(&tx, &definition, final_schema).unwrap();
@@ -1540,16 +1060,8 @@ mod tests {
         assert_eq!(applied.transitions.len(), 1);
         assert!(applied.transitions[0].baseline_skipped);
         let history = load_history(&connection).unwrap();
-        assert_eq!(
-            history.entries[0].definition_sha256,
-            definition_digest(&definition.transitions[0]).unwrap()
-        );
-        assert!(
-            plan(&connection, &definition)
-                .unwrap()
-                .transitions
-                .is_empty()
-        );
+        assert_eq!(history.entries[0].definition_sha256, definition_digest(&definition.transitions[0]).unwrap());
+        assert!(plan(&connection, &definition).unwrap().transitions.is_empty());
     }
 
     #[test]
@@ -1567,18 +1079,13 @@ mod tests {
                 "ALTER TABLE todos RENAME TO tasks",
             )],
         };
-        assert_eq!(
-            plan(&connection, &definition).unwrap_err().code,
-            BEFORE_MISMATCH
-        );
+        assert_eq!(plan(&connection, &definition).unwrap_err().code, BEFORE_MISMATCH);
     }
 
     #[test]
     fn insert_and_update_require_confirmation_and_report_changes() {
         let schema = "CREATE TABLE tasks(id INTEGER PRIMARY KEY, label TEXT);";
-        let connection = db(
-            "CREATE TABLE tasks(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO tasks VALUES (1,' x ');",
-        );
+        let connection = db("CREATE TABLE tasks(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO tasks VALUES (1,' x ');");
         let after = "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, label TEXT, done INTEGER NOT NULL DEFAULT 0);";
         let supported = Definition {
             version: 1,
@@ -1600,9 +1107,7 @@ mod tests {
         let applied = apply_in_transaction(&tx, &plan, after).unwrap();
         assert_eq!(applied.transitions[0].affected_rows, 1);
         tx.commit().unwrap();
-        let label: String = connection
-            .query_row("SELECT label FROM tasks", [], |row| row.get(0))
-            .unwrap();
+        let label: String = connection.query_row("SELECT label FROM tasks", [], |row| row.get(0)).unwrap();
         assert_eq!(label, "x");
     }
 
@@ -1642,17 +1147,14 @@ mod tests {
         assert!(result.is_err());
         tx.authorizer::<fn(AuthContext<'_>) -> Authorization>(None).unwrap();
         tx.rollback().unwrap();
-        let count: i64 = connection
-            .query_row("SELECT count(*) FROM tasks", [], |row| row.get(0))
-            .unwrap();
+        let count: i64 = connection.query_row("SELECT count(*) FROM tasks", [], |row| row.get(0)).unwrap();
         assert_eq!(count, 0);
     }
 
     #[test]
     fn row_limit_rolls_back_all_statements_in_the_outer_transaction() {
         let schema = "CREATE TABLE IF NOT EXISTS tasks(label TEXT);";
-        let connection =
-            db("CREATE TABLE tasks(label TEXT); INSERT INTO tasks VALUES ('a'),('b');");
+        let connection = db("CREATE TABLE tasks(label TEXT); INSERT INTO tasks VALUES ('a'),('b');");
         let definition = Definition {
             version: 1,
             transitions: vec![Transition {
@@ -1666,18 +1168,10 @@ mod tests {
         };
         let plan = plan(&connection, &definition).unwrap();
         let tx = connection.unchecked_transaction().unwrap();
-        assert_eq!(
-            apply_in_transaction(&tx, &plan, schema).unwrap_err().code,
-            ROW_LIMIT
-        );
+        assert_eq!(apply_in_transaction(&tx, &plan, schema).unwrap_err().code, ROW_LIMIT);
         tx.rollback().unwrap();
         let values: Vec<String> = connection
-            .prepare("SELECT label FROM tasks ORDER BY rowid")
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .map(Result::unwrap)
-            .collect();
+.prepare("SELECT label FROM tasks ORDER BY rowid").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(values, ["a", "b"]);
     }
 
@@ -1687,24 +1181,12 @@ mod tests {
         let prior = "CREATE TABLE todos(id INTEGER PRIMARY KEY);";
         let definition = Definition {
             version: 1,
-            transitions: vec![transition(
-                "rename",
-                None,
-                &fp(prior),
-                &fp(schema),
-                "ALTER TABLE todos RENAME TO tasks",
-            )],
-        };
+            transitions: vec![transition("rename", None, &fp(prior), &fp(schema), "ALTER TABLE todos RENAME TO tasks")], };
         let connection = Connection::open_in_memory().unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         initialize_fresh_baseline(&tx, &definition, schema).unwrap();
         tx.commit().unwrap();
-        assert_eq!(
-            check_document_presence(&connection, false)
-                .unwrap_err()
-                .code,
-            HISTORY_MISMATCH
-        );
+        assert_eq!(check_document_presence(&connection, false).unwrap_err().code, HISTORY_MISMATCH);
     }
 
     #[test]
@@ -1717,10 +1199,7 @@ mod tests {
         ).unwrap();
         let error = load_history(&connection).unwrap_err();
         assert_eq!(error.code, HISTORY_VERSION);
-        assert_eq!(
-            error.message,
-            "The app uses schema transformation history version 2; this Kernel supports 1."
-        );
+        assert_eq!(error.message, "The app uses schema transformation history version 2; this Kernel supports 1.");
     }
 
     #[test]
@@ -1729,32 +1208,14 @@ mod tests {
         let connection = db("CREATE TABLE todos(id INTEGER PRIMARY KEY);");
         let definition = Definition {
             version: 1,
-            transitions: vec![transition(
-                "rename",
-                None,
-                &fp(schema),
-                &fp(schema),
-                "ALTER TABLE todos RENAME TO tasks",
-            )],
-        };
+            transitions: vec![transition("rename", None, &fp(schema), &fp(schema), "ALTER TABLE todos RENAME TO tasks")], };
         let planned = plan(&connection, &definition).unwrap();
         let tx = connection.unchecked_transaction().unwrap();
-        assert_eq!(
-            apply_in_transaction(&tx, &planned, schema)
-                .unwrap_err()
-                .code,
-            AFTER_MISMATCH
-        );
-        tx.execute_batch("CREATE TABLE caller_owned(id INTEGER);")
-            .unwrap();
+        assert_eq!(apply_in_transaction(&tx, &planned, schema).unwrap_err().code, AFTER_MISMATCH);
+        tx.execute_batch("CREATE TABLE caller_owned(id INTEGER);").unwrap();
         tx.rollback().unwrap();
         let exists: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='caller_owned')",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
+.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='caller_owned')", [], |row| row.get(0)).unwrap();
         assert!(!exists);
     }
 
@@ -1763,10 +1224,7 @@ mod tests {
         let actual_schema = "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY);";
         let other_schema = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY);";
         let connection = db("CREATE TABLE tasks(id INTEGER PRIMARY KEY);");
-        let definition = Definition {
-            version: 1,
-            transitions: vec![],
-        };
+        let definition = Definition { version: 1, transitions: vec![], };
         let planned = plan(&connection, &definition).unwrap();
         let tx = connection.unchecked_transaction().unwrap();
         let error = apply_in_transaction(&tx, &planned, other_schema).unwrap_err();
@@ -1780,10 +1238,7 @@ mod tests {
         let final_schema = "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY);";
         let clean = db("CREATE TABLE tasks(id INTEGER PRIMARY KEY);");
         let clean_fingerprint = fingerprint(&clean).unwrap();
-        let definition = Definition {
-            version: 1,
-            transitions: vec![],
-        };
+        let definition = Definition { version: 1, transitions: vec![], };
         let planned = plan(&clean, &definition).unwrap();
 
         for (kind, object_sql) in [
@@ -1833,12 +1288,8 @@ mod tests {
         let result = apply_in_transaction(&tx, &planned, final_schema);
         assert_eq!(result.unwrap_err().code, ROW_LIMIT);
         tx.rollback().unwrap();
-        let parent_id: i64 = connection
-            .query_row("SELECT id FROM parent", [], |row| row.get(0))
-            .unwrap();
-        let child_parent_id: i64 = connection
-            .query_row("SELECT parent_id FROM child", [], |row| row.get(0))
-            .unwrap();
+        let parent_id: i64 = connection.query_row("SELECT id FROM parent", [], |row| row.get(0)).unwrap();
+        let child_parent_id: i64 = connection.query_row("SELECT parent_id FROM child", [], |row| row.get(0)).unwrap();
         assert_eq!((parent_id, child_parent_id), (1, 1));
     }
 }

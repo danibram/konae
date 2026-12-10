@@ -1,0 +1,1 @@
+INSERT INTO {index}({index}, rowid, {fields}) VALUES('delete', old.{key}, {values});

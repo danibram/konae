@@ -13,14 +13,11 @@ const actionsSource = JSON.stringify({
     "tasks.create": { kind: "mutation", access: "authenticated", statement: "INSERT INTO tasks(title, note, owner_id) VALUES (?1, ?2, ?3)", bindings: [{ source: "input", key: "title", type: "string", maxLength: 200 }, { source: "input", key: "note", type: "string", nullable: true }, { source: "actor", field: "id" }] },
     "tasks.index": { kind: "mutation", access: "scheduled", statement: "DELETE FROM tasks WHERE note IS NULL", bindings: [] },
     "tasks.sweep": { kind: "mutation", access: "anonymous", statement: "DELETE FROM tasks WHERE note IS NULL", bindings: [], schedule: { every: "6h" } },
-  },
-});
+  } });
 
 function check(page: string): string[] {
   const files: Record<string, string> = {
-    "/app/actions.d.ts": renderActionTypes(generateActionContract({ actionsSource, schemaSource }).contract),
-    "/app/page.ts": page,
-  };
+    "/app/actions.d.ts": renderActionTypes(generateActionContract({ actionsSource, schemaSource }).contract), "/app/page.ts": page };
   const options: ts.CompilerOptions = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, lib: ["lib.es2022.d.ts", "lib.dom.d.ts"], types: [] };
   const host = ts.createCompilerHost(options);
   const read = host.readFile.bind(host);
@@ -75,8 +72,7 @@ describe("Function context declarations", () => {
     reader: { entry: "functions/reader.ts", mount: "/reader", methods: ["GET"], access: "authenticated", actions: ["tasks.list"] },
     writer: { entry: "functions/writer.ts", mount: "/writer", methods: ["POST"], operations: ["files.save"] },
     intake: { entry: "functions/intake.ts", access: "scheduled", actions: ["tasks.index"], operations: ["ocr.scan"] },
-    empty: { entry: "functions/empty.ts", mount: "/empty", methods: ["GET"], access: "authenticated", actions: [] },
-  } }));
+    empty: { entry: "functions/empty.ts", mount: "/empty", methods: ["GET"], access: "authenticated", actions: [] } } }));
   const declarations = renderFunctionContextTypes(generateActionContract({ actionsSource, schemaSource }).contract, manifest);
 
   function checkFunction(source: string): string[] {

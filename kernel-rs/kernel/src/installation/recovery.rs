@@ -83,11 +83,7 @@ fn save_hold(data_root: &Path, reason: &str, key_check: Option<&str>) -> Result<
 }
 
 fn clear_hold(data_root: &Path) -> Result<()> {
-    match std::fs::remove_file(data_root.join(HOLD_FILE)) {
-        Ok(()) => {}
-        Err(error_value) if error_value.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error_value) => return Err(error_value.into()),
-    }
+    crate::optional_file(std::fs::remove_file(data_root.join(HOLD_FILE)))?;
     HOLDS.write().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&data_root.join(HOLD_FILE));
     Ok(())
 }
@@ -110,16 +106,10 @@ pub async fn write(targets: &[Target], s3: Option<&S3Client>, bucket: &str, entr
                     Some(key) => {
                         let mut value = serde_json::to_value(entry)?;
                         value["mac"] = Value::String(key.sign_entry(&entry.file_name(), entry)?);
-                        serde_json::to_vec(&value)?
-                    }
-                    None => bytes.clone(),
-                };
+                        serde_json::to_vec(&value)? } None => bytes.clone(), };
                 s3.put_object()
                     .bucket(bucket)
-                    .key(format!("{prefix}{LEDGER_DIR}/{}", entry.file_name()))
-                    .body(ByteStream::from(bytes))
-                    .send()
-                    .await?;
+.key(format!("{prefix}{LEDGER_DIR}/{}", entry.file_name())).body(ByteStream::from(bytes)).send().await?;
             }
         }
     }
@@ -158,8 +148,7 @@ pub fn record_offline(data_root: &Path, entry: Entry) -> Result<()> {
         let s3 = crate::copy_bucket_from_env()?;
         let Some(config) = copies::CopyConfig::from_env(data_root, s3.is_some())? else { return Ok(()) };
         let (client, bucket) = s3.map_or((None, String::new()), |(client, bucket)| (Some(client), bucket));
-        write(&config.targets, client.as_ref(), &bucket, &entry, copies::CopyKey::from_env()?.as_ref()).await
-    };
+        write(&config.targets, client.as_ref(), &bucket, &entry, copies::CopyKey::from_env()?.as_ref()).await };
     let result = match tokio::runtime::Handle::try_current() {
         Ok(handle) => tokio::task::block_in_place(|| handle.block_on(run)),
         Err(_) => tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(run),
@@ -177,8 +166,7 @@ async fn append_record(target: &Target, s3: Option<&S3Client>, bucket: &str, key
 
 pub async fn start(target: &Target, s3: Option<&S3Client>, bucket: &str) -> Result<()> {
     let key = if matches!(target, Target::BlocksDirectory(_) | Target::BlocksS3 { .. }) {
-        CopyKey::from_env()?
-    } else { None };
+        CopyKey::from_env()? } else { None };
     start_with_key(target, s3, bucket, key.as_ref()).await
 }
 
@@ -195,11 +183,7 @@ pub(crate) async fn start_with_key(target: &Target, s3: Option<&S3Client>, bucke
         Target::S3 { prefix } => {
             s3.context("S3 is not configured.")?
                 .put_object()
-                .bucket(bucket)
-                .key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}"))
-                .body(ByteStream::from(bytes))
-                .send()
-                .await?;
+.bucket(bucket).key(format!("{prefix}{LEDGER_DIR}/{LEDGER_START}")).body(ByteStream::from(bytes)).send().await?;
             Ok(())
         }
     }
@@ -230,9 +214,7 @@ pub fn check_signed(key: &CopyKey, name: &str, bytes: &[u8]) -> Result<()> {
 }
 
 fn identity_path(root: &Path, installation: &Installation, entry: &Entry) -> Option<PathBuf> {
-    if let Some(account) = installation.account_for_kind(&entry.kind) {
-        return Some(root.join(account.file));
-    }
+    if let Some(account) = installation.account_for_kind(&entry.kind) { return Some(root.join(account.file)); }
     let app = entry.deployment_id.as_deref()?;
     (!app.is_empty() && !app.contains(['/', '\\', '.'])).then(|| layout::identity(root, app))
 }
@@ -249,9 +231,8 @@ fn revocation_store(installation: &Installation, entry: &Entry) -> Option<Revoca
 pub(crate) fn prove_revocation(
     root: &Path, installation: &Installation, record: Result<Option<Vec<Vec<u8>>>>, hash: &str, cut: u64,
 ) -> Result<usize> {
-    use sha2::{Digest, Sha256};
     let files = record?.context("The required revocation record could not be read.")?;
-    let bytes = files.iter().find(|entry| hex::encode(Sha256::digest(entry)) == hash)
+    let bytes = files.iter().find(|entry| crate::digest(entry) == hash)
         .context("The required revocation entry is absent from the verified record.")?;
     let entry: Entry = serde_json::from_slice(bytes)?;
     ensure!(entry.at > cut, "The required revocation must follow the selected cut.");
@@ -362,8 +343,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             clear_hold(&root)?;
             println!(
                 "Reopened {} without the revocation record. Accounts suspended and API keys revoked after the restored copy may be active again; check them in each app's Users view and revoke again. Start the Kernel again.",
-                root.display()
-            );
+                root.display());
         }
         Some("--from") if args.len() == 3 => {
             #[derive(Deserialize)]
@@ -371,8 +351,7 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
             struct Hold { key_check: Option<String> }
             let path = root.join(HOLD_FILE);
             let key_check = if path.try_exists()? {
-                serde_json::from_slice::<Hold>(&std::fs::read(path)?)?.key_check
-            } else { None };
+                serde_json::from_slice::<Hold>(&std::fs::read(path)?)?.key_check } else { None };
             let key = copies::CopyKey::from_env()?;
             let record = match copies::record_source(&args[2]).await {
                 Err(error) => Err(error),
@@ -386,16 +365,13 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
                         };
                         ensure!(actual.as_ref() == Some(required), "{reason}");
                     }
-                    copies::read_source_record(&source, key.as_ref()).await
-                }
-            };
+                    copies::read_source_record(&source, key.as_ref()).await } };
             match apply_or_hold_for_key(&root, installation, record, key_check.as_deref())? {
                 Ok(changed) => {
                     clear_hold(&root)?;
                     println!(
                         "Applied the revocation record to {}: {changed} rows changed. Start the Kernel again.",
-                        root.display()
-                    );
+                        root.display());
                 }
                 Err(reason) => bail!("The installation stays in maintenance. {reason}"),
             }
@@ -404,7 +380,6 @@ pub async fn operator_command(installation: &Installation) -> Result<bool> {
     }
     Ok(true)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,21 +455,17 @@ mod tests {
         assert!(reconcile(&root, &crate::installation::Installation::for_test(), &invalid).unwrap_err().to_string().contains("Invalid subject"));
         assert!(reconcile(&root, &crate::installation::Installation::for_test(), &entries).unwrap() >= 4);
         let state = |path: &Path, id: &str| -> String {
-            Connection::open(path).unwrap().query_row("SELECT state FROM app_users WHERE id=?1", [id], |r| r.get(0)).unwrap()
-        };
+            Connection::open(path).unwrap().query_row("SELECT state FROM app_users WHERE id=?1", [id], |r| r.get(0)).unwrap() };
         assert_eq!(state(&folder.join("data/identity.sqlite"), &gone.user.user_id), "suspended");
         assert_ne!(state(&folder.join("data/identity.sqlite"), &kept.user.user_id), "suspended");
         assert_eq!(state(&root.join("accounts.sqlite"), &creator.user.user_id), "suspended");
         let sessions: i64 = Connection::open(folder.join("data/identity.sqlite"))
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&gone.user.user_id], |r| r.get(0))
-            .unwrap();
+.unwrap().query_row("SELECT COUNT(*) FROM app_sessions WHERE user_id=?1", [&gone.user.user_id], |r| r.get(0)).unwrap();
         assert_eq!(sessions, 0);
         let revoked: Vec<(String, Option<i64>)> = {
             let db = Connection::open(folder.join("data/identity.sqlite")).unwrap();
             let mut query = db.prepare("SELECT id, revoked_at FROM api_keys ORDER BY id").unwrap();
-            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
-        };
+            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect() };
         assert!(revoked[0].1.is_some() && revoked[1].1.is_none());
         assert_eq!(reconcile(&root, &crate::installation::Installation::for_test(), &entries).unwrap(), 0);
         std::fs::remove_dir_all(root).unwrap();

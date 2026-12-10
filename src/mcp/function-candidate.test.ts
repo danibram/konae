@@ -6,8 +6,7 @@ const artifact: ServerArtifact = {
   version: 1,
   abi: "konae-functions/1",
   manifest: { version: 1, functions: { orders: { entry: "functions/orders.ts", mount: "/api/orders", methods: ["GET"], access: "anonymous", actions: [] } } },
-  bundles: { orders: "export const handle=()=>null;" },
-};
+  bundles: { orders: "export const handle=()=>null;" } };
 
 test("candidate preparation reads back the completed scoped transfer and binds the reply", async () => {
   const calls: { name: string; args: Record<string, unknown> }[] = [];

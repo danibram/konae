@@ -1,7 +1,24 @@
 import { BarChart3, Box, LayoutGrid, Palette, UserRound } from "lucide-react";
+import { useEffect, useState } from "react";
+import { readOwnerProjectCount } from "../lib/project-sources";
 import { ownerInitials, platformAccessHref, type OwnerSession } from "./owner-session";
 import { Skeleton } from "./ui";
 import "./owner-nav.css";
+
+export function useOwnerProjectCount(ownerSession: OwnerSession) {
+  const [projectCount, setProjectCount] = useState<number | undefined>();
+  useEffect(() => {
+    if (ownerSession.state !== "signed-in") {
+      setProjectCount(undefined);
+      return;
+    }
+    let active = true;
+    void readOwnerProjectCount(ownerSession.ownerId)
+.then((count) => { if (active) setProjectCount(count); }).catch(() => { if (active) setProjectCount(undefined); });
+    return () => { active = false; };
+  }, [ownerSession]);
+  return projectCount;
+}
 
 type Props = {
   active: "projects" | "design-system" | "usage";

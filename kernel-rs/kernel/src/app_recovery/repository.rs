@@ -5,14 +5,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use konae_backup::database_log::{AppCutPackage, AppCutReuse, PreparedAppCut, Repository};
+use konae_backup::database_log::{AppCutPackage, AppCutReuse, PreparedAppCut, Recovery, Repository};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::{
     Installed, ReleasedSettings, Settings, copies, file_store::FileStore, layout, modules,
+    temporary::TemporaryDirectory,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,23 +21,6 @@ pub struct RestoredBlob {
     pub path: PathBuf,
     pub size: u64,
     pub sha256: String,
-}
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(root: &Path) -> Result<Self> {
-        fs::create_dir_all(root)?;
-        let path = root.join(format!(".app-cut-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
 }
 
 #[derive(Default)]
@@ -77,8 +60,7 @@ pub(crate) async fn prepare_with_blob_change(
     let settings = Settings::read(root, app_id).context("App settings are unavailable.")?;
     let installed: Installed = serde_json::from_slice(
         &fs::read(layout::record(root, app_id)).context("Installed app record is unavailable.")?,
-    )
-    .context("Installed app record is invalid.")?;
+).context("Installed app record is invalid.")?;
     let released = published_settings(&settings, &installed)?;
     let release_at = released_at(&installed, released);
     if app_folder.join("dist").is_dir() {
@@ -92,18 +74,14 @@ pub(crate) async fn prepare_with_blob_change(
         ensure!(
             file_refs.iter().all(|existing| existing.id != blob.id),
             "App cut already references the new blob {}.",
-            blob.id
-        );
+            blob.id);
         file_refs.push(blob);
     }
 
-    let scratch = Scratch::new(root)?;
+    let scratch = TemporaryDirectory::create_with_parents(root, ".app-cut-")?;
     let captured_app = layout::folder(&scratch.0, app_id);
     copy_app_tree(&app_folder, &captured_app)?;
-    snapshot_app_databases(
-        &layout::data(root, app_id),
-        &layout::data(&scratch.0, app_id),
-    )?;
+    snapshot_app_databases(&layout::data(root, app_id), &layout::data(&scratch.0, app_id))?;
     let (file_versions, reused_files) = capture_files(
         files,
         app_id,
@@ -112,8 +90,7 @@ pub(crate) async fn prepare_with_blob_change(
         &layout::files(&scratch.0, app_id),
         previous.as_ref(),
         change.files_index,
-    )
-    .await?;
+).await?;
 
     let metadata = json!({
         "appId": app_id,
@@ -139,6 +116,14 @@ pub(crate) async fn prepare_with_blob_change(
         .await
 }
 
+pub(crate) async fn materialize_validated_cut(
+    recovery: &mut Recovery, target: &Path, app: &str,
+) -> Result<AppCutPackage> {
+    let package = recovery.materialize_app_cut(target).await?;
+    validate_restored(target, app, &package, recovery.destination())?;
+    Ok(package)
+}
+
 pub fn validate_restored(
     staging_root: &Path,
     app_id: &str,
@@ -146,42 +131,28 @@ pub fn validate_restored(
     replayed_database: &Path,
 ) -> Result<()> {
     ensure!(crate::runtime::valid_app_id(app_id), "App ID is invalid.");
-    ensure!(
-        package.version == 1,
-        "App-cut package version is not supported."
-    );
-    ensure!(
-        package.metadata["appId"].as_str() == Some(app_id),
-        "App-cut manifest names a different app."
-    );
+    ensure!(package.version == 1, "App-cut package version is not supported.");
+    ensure!(package.metadata["appId"].as_str() == Some(app_id), "App-cut manifest names a different app.");
     let app_folder = layout::folder(staging_root, app_id);
-    let settings =
-        Settings::read(staging_root, app_id).context("Restored app settings are invalid.")?;
+    let settings = Settings::read(staging_root, app_id).context("Restored app settings are invalid.")?;
     let installed: Installed = serde_json::from_slice(
         &fs::read(layout::record(staging_root, app_id))
             .context("Restored Installed record is missing.")?,
-    )
-    .context("Restored Installed record is invalid.")?;
-    ensure!(
-        settings.id == app_id,
-        "Restored settings name a different app."
-    );
+).context("Restored Installed record is invalid.")?;
+    ensure!(settings.id == app_id, "Restored settings name a different app.");
     let released = published_settings(&settings, &installed)?;
     let release_at = released_at(&installed, released);
     ensure!(
         package.metadata["releasedAt"].as_u64() == Some(release_at)
             && package.metadata["publishedRevision"].as_u64() == Some(release_at),
-        "App-cut release timestamp differs from the Installed record."
-    );
+        "App-cut release timestamp differs from the Installed record.");
     ensure!(
         package.metadata["artifactVersion"].as_str() == Some(installed.artifact_version.as_str()),
-        "App-cut artifact version differs from the Installed record."
-    );
+        "App-cut artifact version differs from the Installed record.");
     if package.metadata["buildsOmitted"].as_bool() == Some(true) {
         ensure!(
             !app_folder.join("dist").exists() && !app_folder.join("server").exists(),
-            "A rebuild-only app cut must not include executable artifacts."
-        );
+            "A rebuild-only app cut must not include executable artifacts.");
     } else {
         let artifacts = artifact_digests(&app_folder, released)?;
         ensure!(
@@ -189,20 +160,17 @@ pub fn validate_restored(
                 && package.metadata["serverArtifactSha256"].as_str()
                     == artifacts.server_sha256.as_deref()
                 && package.metadata["serverArtifactDigests"] == json!(artifacts.server_hashes),
-            "Restored Build Artifact digests differ from the published records."
-        );
+            "Restored Build Artifact digests differ from the published records.");
     }
     let sources_digest = source_digest_sync(&layout::sources(staging_root, app_id))?;
     ensure!(
         package.metadata["sourcesDigest"].as_str() == Some(sources_digest.as_str()),
-        "Restored app sources differ from the app cut."
-    );
+        "Restored app sources differ from the app cut.");
     verify_permissions(&layout::settings(staging_root, app_id), &package.metadata, &settings, &installed, released)?;
     let schema_sha256 = crate::digest(released.schema_sql.as_bytes());
     ensure!(
         package.metadata["publishedSchemaSha256"].as_str() == Some(schema_sha256.as_str()),
-        "Published schema digest differs from the app cut."
-    );
+        "Published schema digest differs from the app cut.");
     validate_package_files(staging_root, app_id, package)?;
     validate_identity(
         &layout::identity(staging_root, app_id),
@@ -225,20 +193,14 @@ pub fn validate_restored(
 }
 
 pub fn install(stage_app_folder: &Path, app_folder: &Path) -> Result<()> {
-    ensure!(
-        stage_app_folder.is_dir(),
-        "Validated app staging folder is missing."
-    );
+    ensure!(stage_app_folder.is_dir(), "Validated app staging folder is missing.");
     if app_folder.exists() {
         ensure!(
             app_folder.is_dir() && fs::read_dir(app_folder)?.next().is_none(),
-            "App install destination is not empty."
-        );
+            "App install destination is not empty.");
         fs::remove_dir(app_folder)?;
     }
-    let parent = app_folder
-        .parent()
-        .context("App install destination has no parent.")?;
+    let parent = app_folder.parent().context("App install destination has no parent.")?;
     fs::create_dir_all(parent)?;
     fs::rename(stage_app_folder, app_folder).context("App folder could not be installed.")?;
     crate::files::invalidate_file_indexes(app_folder);
@@ -255,43 +217,25 @@ pub fn verified_file_blobs(
     let files_dir = layout::files(root, app_id);
     let references = references_for_database(replayed_database, &files_dir)?;
     let versions = package.metadata["fileStoreVersions"]
-        .as_object()
-        .context("App-cut manifest has no Files version inventory.")?;
+.as_object().context("App-cut manifest has no Files version inventory.")?;
     ensure!(
         versions.len() == references.len(),
-        "App-cut Files version inventory does not match its referenced blobs."
-    );
-    let package_files = package
-        .files
-        .iter()
-        .map(|file| (file.path.as_str(), file))
-        .collect::<HashMap<_, _>>();
+        "App-cut Files version inventory does not match its referenced blobs.");
+    let package_files = package.files.iter().map(|file| (file.path.as_str(), file)).collect::<HashMap<_, _>>();
     let mut blobs = Vec::with_capacity(references.len());
     for reference in references {
-        ensure!(
-            versions.contains_key(&reference.id),
-            "App-cut manifest omits a Files object version."
-        );
+        ensure!(versions.contains_key(&reference.id), "App-cut manifest omits a Files object version.");
         let path = files_dir.join(format!("{}.blob", reference.id));
         let (size, sha256) = copies::checksum_file(&path)
             .with_context(|| format!("Restored Files blob {} is missing.", reference.id))?;
-        ensure!(
-            size == reference.size,
-            "Restored Files blob {} has the wrong size.",
-            reference.id
-        );
+        ensure!(size == reference.size, "Restored Files blob {} has the wrong size.", reference.id);
         let relative = format!("apps/{app_id}/data/files/{}.blob", reference.id);
         let manifest_file = package_files.get(relative.as_str()).with_context(|| {
-            format!(
-                "App-cut manifest does not include Files blob {}.",
-                reference.id
-            )
-        })?;
+            format!("App-cut manifest does not include Files blob {}.", reference.id) })?;
         ensure!(
             manifest_file.size == size && manifest_file.sha256 == sha256,
             "Restored Files blob {} differs from its authenticated object.",
-            reference.id
-        );
+            reference.id);
         blobs.push(RestoredBlob {
             id: reference.id,
             path,
@@ -310,29 +254,38 @@ pub async fn publish_verified_file_blobs(
     package: &AppCutPackage,
     files: &dyn FileStore,
 ) -> Result<()> {
+    publish_file_blobs(root, app_id, replayed_database, package, files, None).await
+}
+
+pub(crate) async fn publish_file_blobs(
+    root: &Path,
+    app_id: &str,
+    replayed_database: &Path,
+    package: &AppCutPackage,
+    files: &dyn FileStore,
+    mut recovery: Option<&mut Recovery>,
+) -> Result<()> {
     for blob in verified_file_blobs(root, app_id, replayed_database, package)? {
+        if let Some(recovery) = recovery.as_deref_mut() {
+            recovery.renew().await?;
+        }
         files.put(app_id, &blob.id, &blob.path).await?;
-        let stored = files
-            .get_for_copy(app_id, &blob.id)
-            .await?
-            .with_context(|| {
-                format!(
-                    "Restored Files blob {} is absent from its FileStore.",
-                    blob.id
-                )
-            })?;
-        let (stored_blob, _) = stored;
+        let stored = if recovery.is_some() {
+            files.get(app_id, &blob.id, None).await?
+        } else {
+            files.get_for_copy(app_id, &blob.id).await?.map(|(stored, _)| stored)
+        }.with_context(|| format!("Restored Files blob {} is absent from its FileStore.", blob.id))?;
+        ensure!(stored.length == blob.size, "Restored Files blob {} changed size in its FileStore.", blob.id);
+        let (size, digest) = crate::file_store::blob_digest(stored).await?;
         ensure!(
-            stored_blob.length == blob.size,
-            "Restored Files blob {} changed size in its FileStore.",
-            blob.id
-        );
-        let digest = digest_async(stored_blob.reader).await?;
-        ensure!(
-            digest == blob.sha256,
-            "Restored Files blob {} changed in its FileStore.",
-            blob.id
-        );
+            digest == blob.sha256 && (recovery.is_none() || size == blob.size),
+            "Restored Files blob {} changed in its FileStore.", blob.id);
+        if let Some(recovery) = recovery.as_deref_mut() {
+            recovery.renew().await?;
+        }
+    }
+    if let Some(recovery) = recovery {
+        recovery.verify_lease().await?;
     }
     Ok(())
 }
@@ -349,8 +302,7 @@ fn artifact_digests(app_folder: &Path, released: &ReleasedSettings) -> Result<Ar
     let static_sha256 = crate::folder::version_of(&dist);
     ensure!(
         released.artifact_digest.as_deref() == Some(static_sha256.as_str()),
-        "Published static artifact digest differs from its Deployment record."
-    );
+        "Published static artifact digest differs from its Deployment record.");
     let published = match (
         &released.server,
         crate::functions::read_artifact(&app_folder.join("server"))?,
@@ -359,23 +311,14 @@ fn artifact_digests(app_folder: &Path, released: &ReleasedSettings) -> Result<Ar
         (Some(expected), Some(artifact)) => {
             let actual =
                 crate::functions::validate_artifact(Some(&expected.manifest), Some(&artifact))
-                    .map_err(anyhow::Error::new)?
-                    .context("Published Server Artifact is missing.")?;
-            ensure!(
-                &actual == expected,
-                "Published Server Artifact differs from its Deployment record."
-            );
-            Some(actual)
-        }
-        _ => anyhow::bail!("Published Server Artifact differs from its Deployment record."),
-    };
+.map_err(anyhow::Error::new)?.context("Published Server Artifact is missing.")?;
+            ensure!(&actual == expected, "Published Server Artifact differs from its Deployment record.");
+            Some(actual) } _ => anyhow::bail!("Published Server Artifact differs from its Deployment record."), };
     let server_sha256 = match published.as_ref() {
         Some(artifact) => Some(crate::digest(&serde_json::to_vec(artifact)?)),
         None => None,
     };
-    let server_hashes = published
-        .map(|artifact| artifact.hashes)
-        .unwrap_or_default();
+    let server_hashes = published.map(|artifact| artifact.hashes).unwrap_or_default();
     Ok(ArtifactDigests {
         static_sha256,
         server_sha256,
@@ -438,14 +381,12 @@ fn verify_permissions(
         recorded = serde_json::from_value(value.clone()).context(mismatch)?;
         vec![recorded.iter().map(String::as_str).collect()]
     } else {
-        vec![CUT_MODULES_016.to_vec(), CUT_MODULES_015.to_vec()]
-    };
+        vec![CUT_MODULES_016.to_vec(), CUT_MODULES_015.to_vec()] };
     for schema in schemas {
         let mut historical = settings.clone();
         let omitted_is_disabled = settings.modules.iter().all(|(name, value)| {
             schema.contains(&name.as_str())
-                || (stored["modules"].get(name).is_none() && value["on"].as_bool() == Some(false))
-        });
+                || (stored["modules"].get(name).is_none() && value["on"].as_bool() == Some(false)) });
         if !omitted_is_disabled || !schema.iter().all(|name| settings.modules.contains_key(*name)) {
             continue;
         }
@@ -456,55 +397,32 @@ fn verify_permissions(
 }
 
 fn copy_app_tree(source: &Path, target: &Path) -> Result<()> {
-    fs::create_dir_all(target)?;
-    copy_directory(source, target, Path::new(""))
-}
-
-fn copy_directory(source: &Path, target: &Path, relative: &Path) -> Result<()> {
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
+    konae_backup::copy_tree_with(source, target, &mut |entry, to| {
         let kind = entry.file_type()?;
+        let from = entry.path();
         let name = entry.file_name();
-        let name = name
-            .to_str()
-            .context("App folder contains a non-UTF-8 path.")?;
-        let child_relative = relative.join(name);
-        if excluded_app_path(&child_relative) {
-            continue;
-        }
-        ensure!(!kind.is_symlink(), "App folder contains a symbolic link.");
-        let child_target = target.join(name);
-        if kind.is_dir() {
-            fs::create_dir_all(&child_target)?;
-            copy_directory(&entry.path(), &child_target, &child_relative)?;
-        } else if kind.is_file() {
-            if !excluded_database_file(&child_relative) {
-                fs::copy(entry.path(), &child_target)?;
-            }
-        } else {
-            anyhow::bail!("App folder contains a non-regular file.");
-        }
-    }
-    Ok(())
-}
-
-fn excluded_app_path(path: &Path) -> bool {
-    let parts = path
-        .components()
-        .filter_map(|component| match component {
+        name.to_str().context("App folder contains a non-UTF-8 path.")?;
+        let relative = from.strip_prefix(source)?;
+        let parts: Vec<_> = relative.components().filter_map(|component| match component {
             Component::Normal(name) => name.to_str(),
             _ => None,
-        })
-        .collect::<Vec<_>>();
+        }).collect();
+        if excluded_app_path(&parts) { return Ok(false); }
+        ensure!(!kind.is_symlink(), "App folder contains a symbolic link.");
+        if kind.is_dir() { return Ok(true); }
+        ensure!(kind.is_file(), "App folder contains a non-regular file.");
+        if !excluded_database_file(&parts) {
+            fs::copy(from, to)?;
+        }
+        Ok(false)
+    })
+}
+
+fn excluded_app_path(parts: &[&str]) -> bool {
     let source_generated = parts.first() == Some(&"app")
-        && parts
-            .iter()
-            .skip(1)
-            .any(|part| part.starts_with('.') || *part == "node_modules");
+        && parts.iter().skip(1).any(|part| !crate::sources::source_entry(part));
     let staged_artifact = parts.first() == Some(&".konae")
-        && parts
-            .get(1)
-            .is_some_and(|part| part.starts_with("dist-") || part.starts_with("server-"));
+        && parts.get(1).is_some_and(|part| part.starts_with("dist-") || part.starts_with("server-"));
     matches!(parts.first(), Some(&"dist" | &"server"))
         || parts.starts_with(&[".konae", "backups"])
         || parts == [".konae", "function-traces.jsonl"]
@@ -514,30 +432,16 @@ fn excluded_app_path(path: &Path) -> bool {
         || parts.starts_with(&["data", "files"])
 }
 
-fn excluded_database_file(path: &Path) -> bool {
-    let parts = path
-        .components()
-        .filter_map(|component| match component {
-            Component::Normal(name) => name.to_str(),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+fn excluded_database_file(parts: &[&str]) -> bool {
     let in_data = parts.first() == Some(&"data");
     let old_release_image = parts.first() == Some(&".konae")
-        && parts
-            .get(1)
-            .is_some_and(|name| name.starts_with("release-") && name.ends_with(".sqlite"));
+        && parts.get(1).is_some_and(|name| name.starts_with("release-") && name.ends_with(".sqlite"));
     old_release_image
         || (in_data
             && parts.get(1).is_some_and(|name| {
-                name.ends_with(".sqlite")
-                    || name.ends_with(".sqlite-wal")
-                    || name.ends_with(".sqlite-shm")
-                    || name.ends_with(".sqlite-journal")
+                konae_backup::sqlite_files::sidecar_base(name).unwrap_or(name).ends_with(".sqlite")
             }))
-        || parts.last().is_some_and(|name| {
-            name.ends_with("-wal") || name.ends_with("-shm") || name.ends_with("-journal")
-        })
+        || parts.last().is_some_and(|name| konae_backup::sqlite_files::sidecar_base(name).is_some())
 }
 
 fn snapshot_app_databases(source: &Path, target: &Path) -> Result<()> {
@@ -548,15 +452,8 @@ fn snapshot_app_databases(source: &Path, target: &Path) -> Result<()> {
         let name = name.to_string_lossy();
         if name.ends_with(".sqlite") {
             ensure!(
-                [
-                    "database.sqlite",
-                    "identity.sqlite",
-                    crate::layout::SECRETS_DATABASE,
-                    crate::usage::USAGE_DATABASE
-                ]
-                .contains(&name.as_ref()),
-                "App data contains an unsupported SQLite database."
-            );
+                layout::DEPLOYMENT_DATABASES.contains(&name.as_ref()),
+                "App data contains an unsupported SQLite database.");
         }
     }
     for name in [
@@ -570,8 +467,7 @@ fn snapshot_app_databases(source: &Path, target: &Path) -> Result<()> {
         }
         let to = target.join(name);
         let fence = super::open_read_only(&from)?;
-        copies::vacuum_into(&from, &to)
-            .with_context(|| format!("Could not snapshot app data {name}."))?;
+        copies::vacuum_into(&from, &to).with_context(|| format!("Could not snapshot app data {name}."))?;
         fence.verify_read()?;
         drop(fence);
         if name == "identity.sqlite" {
@@ -588,7 +484,7 @@ pub(crate) fn invalidate_ftps_tickets(path: &Path) -> Result<()> {
         return Ok(());
     }
     let db = Connection::open(path)?;
-    if table_exists(&db, "__konae_ftps_credentials")? {
+    if crate::table_exists(&db, "__konae_ftps_credentials")? {
         db.execute_batch(
             "PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;
              BEGIN IMMEDIATE;
@@ -600,28 +496,17 @@ pub(crate) fn invalidate_ftps_tickets(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn invalidate_sessions_and_links(path: &Path) -> Result<()> {
-    let db = Connection::open(path)?;
-    db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
-    for table in ["app_sessions", "account_challenges", "entry_links"] {
-        if table_exists(&db, table)? {
-            db.execute(&format!("DELETE FROM \"{table}\""), [])?;
-        }
-    }
-    let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    ensure!(
-        integrity == "ok",
-        "App identity snapshot failed SQLite integrity_check."
-    );
+fn check_integrity(db: &Connection, message: &str) -> Result<()> {
+    ensure!(konae_backup::sqlite_files::integrity_check(db)? == "ok", "{message}");
     Ok(())
 }
 
-fn table_exists(db: &Connection, table: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE lower(type)='table' AND lower(name)=lower(?1))",
-        [table],
-        |row| row.get(0),
-    )?)
+fn invalidate_sessions_and_links(path: &Path) -> Result<()> {
+    let db = Connection::open(path)?;
+    db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
+    crate::app_data::clear_existing_tables(&db, &crate::app_accounts::SESSION_AND_LINK_TABLES)?;
+    check_integrity(&db, "App identity snapshot failed SQLite integrity_check.")?;
+    Ok(())
 }
 
 async fn capture_files(
@@ -635,43 +520,28 @@ async fn capture_files(
 ) -> Result<(BTreeMap<String, Option<String>>, Vec<String>)> {
     fs::create_dir_all(directory)?;
     let index: Vec<Value> = if let Some(index) = next_index {
-        fs::write(
-            directory.join("index.json"),
-            serde_json::to_vec_pretty(index)?,
-        )?;
+        fs::write(directory.join("index.json"), serde_json::to_vec_pretty(index)?)?;
         index.to_vec()
     } else {
         match fs::read(source_directory.join("index.json")) {
             Ok(index) => {
-                let entries =
-                    serde_json::from_slice(&index).context("App Files index is invalid.")?;
+                let entries = serde_json::from_slice(&index).context("App Files index is invalid.")?;
                 fs::write(directory.join("index.json"), index)?;
                 entries
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 fs::write(directory.join("index.json"), b"[]")?;
-                Vec::new()
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
+                Vec::new() } Err(error) => return Err(error.into()), } };
     let indexed_hashes: HashMap<_, _> = index
-        .iter()
-        .filter_map(|file| Some((file["id"].as_str()?, file["sha256"].as_str()?)))
-        .collect();
+.iter().filter_map(|file| Some((file["id"].as_str()?, file["sha256"].as_str()?))).collect();
     let mut reused = Vec::new();
     let mut versions = BTreeMap::new();
     let previous_versions: BTreeMap<String, Option<String>> = previous
         .and_then(|cut| cut.metadata().get("fileStoreVersions"))
         .filter(|versions| !versions.is_null())
-        .map(|versions| serde_json::from_value(versions.clone()))
-        .transpose()?
-        .unwrap_or_default();
+.map(|versions| serde_json::from_value(versions.clone())).transpose()?.unwrap_or_default();
     for reference in references {
-        ensure!(
-            crate::files::valid_file_id(&reference.id),
-            "Files inventory contains an invalid ID."
-        );
+        ensure!(crate::files::valid_file_id(&reference.id), "Files inventory contains an invalid ID.");
         let relative = format!("apps/{app_id}/data/files/{}.blob", reference.id);
         if let Some(previous) = previous
             && let Some(file) = previous.file(&relative)
@@ -682,74 +552,36 @@ async fn capture_files(
             }
             && let Some(version) = previous_versions.get(&reference.id)
         {
-            versions.insert(
-                reference.id.clone(),
-                version.clone(),
-            );
+            versions.insert(reference.id.clone(), version.clone());
             reused.push(relative);
             continue;
         }
         let (mut blob, version) = files
             .get_for_copy(app_id, &reference.id)
-            .await?
-            .with_context(|| format!("App Files blob {} is missing.", reference.id))?;
-        ensure!(
-            blob.length == reference.size,
-            "App Files blob {} changed size during capture.",
-            reference.id
-        );
+.await?.with_context(|| format!("App Files blob {} is missing.", reference.id))?;
+        ensure!(blob.length == reference.size, "App Files blob {} changed size during capture.", reference.id);
         let path = directory.join(format!("{}.blob", reference.id));
-        let mut output = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await?;
+        let mut output = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await?;
         let copied = tokio::io::copy(&mut blob.reader, &mut output).await?;
         output.flush().await?;
-        ensure!(
-            copied == reference.size,
-            "App Files blob {} ended early.",
-            reference.id
-        );
+        ensure!(copied == reference.size, "App Files blob {} ended early.", reference.id);
         versions.insert(reference.id.clone(), version);
     }
     Ok((versions, reused))
 }
 
 fn source_digest_sync(source: &Path) -> Result<String> {
-    let mut entries = Vec::<(String, Vec<u8>)>::new();
-    if !source.is_dir() {
-        anyhow::bail!("Restored app sources are missing.");
-    }
-    let mut pending = vec![source.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') || name == "node_modules" {
-                continue;
-            }
-            let kind = entry.file_type()?;
-            ensure!(
-                !kind.is_symlink(),
-                "Restored app sources contain a symbolic link."
-            );
-            if kind.is_dir() {
-                pending.push(entry.path());
-            } else if kind.is_file() {
-                let relative = entry
-                    .path()
-                    .strip_prefix(source)?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                entries.push((relative, fs::read(entry.path())?));
-            }
-        }
-    }
+    ensure!(source.is_dir(), "Restored app sources are missing.");
+    let mut entries = Vec::new();
+    visit_restored_files(
+        source,
+        |name| crate::sources::source_entry(&name.to_string_lossy()),
+        "Restored app sources contain a symbolic link.",
+        |relative, path| {
+            entries.push((relative, fs::read(path)?));
+            Ok(()) })?;
     Ok(crate::sources::digest(
-        entries
-            .iter()
-            .map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
+        entries.iter().map(|(path, bytes)| (path.as_str(), bytes.as_slice())),
     ))
 }
 
@@ -757,26 +589,13 @@ fn validate_package_files(root: &Path, app_id: &str, package: &AppCutPackage) ->
     let app_prefix = format!("apps/{app_id}/");
     let mut expected = HashSet::new();
     for file in &package.files {
-        ensure!(
-            file.path.starts_with(&app_prefix),
-            "App-cut manifest contains another app's files."
-        );
-        ensure!(
-            expected.insert(file.path.as_str()),
-            "App-cut manifest repeats a file path."
-        );
+        ensure!(file.path.starts_with(&app_prefix), "App-cut manifest contains another app's files.");
+        ensure!(expected.insert(file.path.as_str()), "App-cut manifest repeats a file path.");
         let path = root.join(&file.path);
-        ensure!(
-            crate::safe_relative_path(&file.path),
-            "App-cut manifest contains an unsafe path."
-        );
+        ensure!(crate::safe_relative_path(&file.path), "App-cut manifest contains an unsafe path.");
         let (size, digest) = copies::checksum_file(&path)
             .with_context(|| format!("App-cut file {} is missing.", file.path))?;
-        ensure!(
-            size == file.size && digest == file.sha256,
-            "App-cut file {} failed its digest check.",
-            file.path
-        );
+        ensure!(size == file.size && digest == file.sha256, "App-cut file {} failed its digest check.", file.path);
     }
     let actual = app_files(&layout::folder(root, app_id))?;
     ensure!(
@@ -784,76 +603,62 @@ fn validate_package_files(root: &Path, app_id: &str, package: &AppCutPackage) ->
             .iter()
             .all(|relative| expected.contains(format!("apps/{app_id}/{relative}").as_str()))
             && expected.len() == actual.len(),
-        "Restored app folder does not match the authenticated file inventory."
-    );
+        "Restored app folder does not match the authenticated file inventory.");
     Ok(())
 }
 
 fn app_files(root: &Path) -> Result<Vec<String>> {
     let mut output = Vec::new();
-    let mut pending = vec![(root.to_path_buf(), PathBuf::new())];
-    while let Some((directory, relative)) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            ensure!(
-                !kind.is_symlink(),
-                "Restored app folder contains a symbolic link."
-            );
-            let path = relative.join(entry.file_name());
-            if kind.is_dir() {
-                pending.push((entry.path(), path));
-            } else if kind.is_file() {
-                output.push(path.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
+    visit_restored_files(root, |_| true, "Restored app folder contains a symbolic link.", |relative, _| {
+        output.push(relative);
+        Ok(()) })?;
     output.sort();
     Ok(output)
+}
+
+fn visit_restored_files(
+    root: &Path,
+    include: impl Fn(&std::ffi::OsStr) -> bool,
+    symlink_message: &str,
+    mut visit: impl FnMut(String, PathBuf) -> Result<()>,
+) -> Result<()> {
+    crate::app_folders::tree::visit_entries(root, include, |entry, kind| {
+        ensure!(!kind.is_symlink(), "{symlink_message}");
+        if kind.is_file() {
+            let path = entry.path();
+            let relative = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+            visit(relative, path)?;
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn verify_file_owners_against_identity(root: &Path, app_id: &str) -> Result<()> {
     let settings = Settings::read(root, app_id)?;
     let identity = layout::identity(root, app_id);
     let fence = super::open_read_only(&identity)?;
-    validate_identity(
-        &identity,
-        &layout::files(root, app_id),
-        modules::is_on(&settings.modules, "auth"),
-    )?;
+    validate_identity(&identity, &layout::files(root, app_id), modules::is_on(&settings.modules, "auth"))?;
     fence.verify_read()
 }
 
 fn validate_identity(identity: &Path, files_dir: &Path, required: bool) -> Result<()> {
     let index: Vec<Value> = serde_json::from_slice(&fs::read(files_dir.join("index.json"))?)?;
     if !identity.is_file() {
-        ensure!(
-            !required,
-            "Auth is enabled but the app identity database is missing."
-        );
+        ensure!(!required, "Auth is enabled but the app identity database is missing.");
         ensure!(
             index.iter().all(|file| file.get("ownerId").is_none()),
-            "Restored Files entry requires app identity."
-        );
+            "Restored Files entry requires app identity.");
         return Ok(());
     }
     let db = Connection::open_with_flags(identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    ensure!(
-        integrity == "ok",
-        "Restored app identity failed SQLite integrity_check."
-    );
-    let users = table_exists(&db, "app_users")?;
-    ensure!(
-        !required || users,
-        "Auth is enabled but app identity has no accounts table."
-    );
+    check_integrity(&db, "Restored app identity failed SQLite integrity_check.")?;
+    let users = crate::table_exists(&db, "app_users")?;
+    ensure!(!required || users, "Auth is enabled but app identity has no accounts table.");
     if users {
         for file in index {
             ensure!(
                 file.get("ownerId").is_none_or(Value::is_string),
-                "Restored Files entry has an invalid owner ID."
-            );
+                "Restored Files entry has an invalid owner ID.");
             if let Some(owner) = file.get("ownerId").and_then(Value::as_str) {
                 ensure!(
                     db.query_row(
@@ -861,15 +666,13 @@ fn validate_identity(identity: &Path, files_dir: &Path, required: bool) -> Resul
                         [owner],
                         |row| row.get::<_, bool>(0)
                     )?,
-                    "Restored Files entry names an account that is absent from app identity."
-                );
+                    "Restored Files entry names an account that is absent from app identity.");
             }
         }
     } else {
         ensure!(
             index.iter().all(|file| file.get("ownerId").is_none()),
-            "Restored Files entry requires app identity."
-        );
+            "Restored Files entry requires app identity.");
     }
     Ok(())
 }
@@ -877,17 +680,12 @@ fn validate_identity(identity: &Path, files_dir: &Path, required: bool) -> Resul
 fn validate_database(database: &Path, schema_sql: &str) -> Result<()> {
     ensure!(database.is_file(), "Replayed business database is missing.");
     let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-    ensure!(
-        integrity == "ok",
-        "Replayed business database failed SQLite integrity_check."
-    );
+    check_integrity(&db, "Replayed business database failed SQLite integrity_check.")?;
     ensure!(
         crate::schema_transform::fingerprint(&db).map_err(anyhow::Error::new)?
             == crate::schema_transform::fingerprint_schema(schema_sql)
                 .map_err(anyhow::Error::new)?,
-        "Replayed business database schema differs from the published schema."
-    );
+        "Replayed business database schema differs from the published schema.");
     Ok(())
 }
 
@@ -899,85 +697,44 @@ fn validate_files(
 ) -> Result<()> {
     let blobs = verified_file_blobs(root, app_id, replayed_database, package)?;
     let expected = references_for_database(replayed_database, &layout::files(root, app_id))?;
-    ensure!(
-        blobs.len() == expected.len(),
-        "Restored Files inventory is incomplete."
-    );
-    let expected_ids = expected
-        .iter()
-        .map(|reference| reference.id.clone())
-        .collect::<HashSet<_>>();
+    ensure!(blobs.len() == expected.len(), "Restored Files inventory is incomplete.");
+    let expected_ids = expected.iter().map(|reference| reference.id.clone()).collect::<HashSet<_>>();
     let mut actual_ids = HashSet::new();
     for entry in fs::read_dir(layout::files(root, app_id))? {
         let entry = entry?;
         let name = entry.file_name();
         if let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".blob")) {
-            ensure!(
-                actual_ids.insert(id.to_owned()),
-                "Restored Files directory repeats a blob ID."
-            );
+            ensure!(actual_ids.insert(id.to_owned()), "Restored Files directory repeats a blob ID.");
         }
     }
-    ensure!(
-        actual_ids == expected_ids,
-        "Restored Files directory contains missing or unreferenced blobs."
-    );
+    ensure!(actual_ids == expected_ids, "Restored Files directory contains missing or unreferenced blobs.");
     let index_path = layout::files(root, app_id).join("index.json");
     let index: Vec<Value> = serde_json::from_slice(&fs::read(index_path)?)?;
     let limits = crate::file_store::FileLimits::from_env()?;
     let mut listed = HashSet::new();
     let mut total = 0u64;
     for file in index {
-        let id = file["id"]
-            .as_str()
-            .context("Restored Files index has an invalid ID.")?
-            .to_owned();
-        ensure!(
-            crate::files::valid_file_id(&id),
-            "Restored Files index has an invalid ID."
-        );
-        ensure!(
-            listed.insert(id.clone()),
-            "Restored Files index repeats a file ID."
-        );
+        let id = file["id"].as_str().context("Restored Files index has an invalid ID.")?.to_owned();
+        ensure!(crate::files::valid_file_id(&id), "Restored Files index has an invalid ID.");
+        ensure!(listed.insert(id.clone()), "Restored Files index repeats a file ID.");
         let blob = blobs
-            .iter()
-            .find(|blob| blob.id == id)
-            .context("Restored Files index points to a missing blob.")?;
-        ensure!(
-            file["size"].as_u64() == Some(blob.size),
-            "Restored Files index has a wrong blob size."
-        );
-        ensure!(
-            blob.size <= limits.max_file_bytes,
-            "Restored Files blob exceeds the configured per-file limit."
-        );
+.iter().find(|blob| blob.id == id).context("Restored Files index points to a missing blob.")?;
+        ensure!(file["size"].as_u64() == Some(blob.size), "Restored Files index has a wrong blob size.");
+        ensure!(blob.size <= limits.max_file_bytes, "Restored Files blob exceeds the configured per-file limit.");
         total = total.saturating_add(blob.size);
-        ensure!(
-            total <= limits.quota_bytes,
-            "Restored Files exceed the configured quota."
-        );
-        ensure!(
-            file.get("name").is_none_or(Value::is_string),
-            "Restored Files entry has an invalid name."
-        );
+        ensure!(total <= limits.quota_bytes, "Restored Files exceed the configured quota.");
+        ensure!(file.get("name").is_none_or(Value::is_string), "Restored Files entry has an invalid name.");
         ensure!(
             file.get("type").is_none_or(Value::is_string),
-            "Restored Files entry has an invalid content type."
-        );
+            "Restored Files entry has an invalid content type.");
         ensure!(
             file.get("visibility").is_none_or(Value::is_string),
-            "Restored Files entry has an invalid visibility."
-        );
+            "Restored Files entry has an invalid visibility.");
         ensure!(
             file.get("ownerOnly").is_none_or(Value::is_boolean),
-            "Restored Files entry has an invalid owner-only flag."
-        );
+            "Restored Files entry has an invalid owner-only flag.");
         if let Some(expected_hash) = file["sha256"].as_str() {
-            ensure!(
-                expected_hash == blob.sha256,
-                "Restored Files index has a wrong blob digest."
-            );
+            ensure!(expected_hash == blob.sha256, "Restored Files index has a wrong blob digest.");
         }
     }
     Ok(())
@@ -987,10 +744,8 @@ fn references_for_database(
     database: &Path,
     files_dir: &Path,
 ) -> Result<Vec<modules::BlobReference>> {
-    let parent = database
-        .parent()
-        .context("Replayed database has no parent directory.")?;
-    let scratch = Scratch::new(parent)?;
+    let parent = database.parent().context("Replayed database has no parent directory.")?;
+    let scratch = TemporaryDirectory::create_with_parents(parent, ".app-cut-")?;
     let data = scratch.0.join("data");
     fs::create_dir_all(&data)?;
     fs::hard_link(database, data.join("database.sqlite"))
@@ -1003,32 +758,33 @@ fn references_for_database(
     }
     modules::blob_references_in_data_dir(&data)
 }
-
-async fn digest_async(
-    mut reader: std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>,
-) -> Result<String> {
-    use tokio::io::AsyncReadExt;
-    let mut digest = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = reader.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        digest.update(&buffer[..read]);
-    }
-    Ok(hex::encode(digest.finalize()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use konae_backup::database_log::AppCutFile;
     use std::collections::HashMap;
 
+    #[cfg(unix)]
+    #[test]
+    fn restored_sources_filter_excluded_entries_before_checking_links() -> Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let scratch = TemporaryDirectory::create(&std::env::temp_dir(), "konae-restored-sources-")?;
+        let root = &scratch.0;
+        fs::write(root.join("index.html"), b"home")?;
+        symlink("index.html", root.join(".ignored"))?;
+
+        assert_eq!(source_digest_sync(root)?, crate::sources::digest([("index.html", b"home".as_slice())]));
+        assert_eq!(app_files(root).unwrap_err().to_string(), "Restored app folder contains a symbolic link.");
+
+        symlink("index.html", root.join("visible-link"))?;
+        assert_eq!(source_digest_sync(root).unwrap_err().to_string(), "Restored app sources contain a symbolic link.");
+        Ok(())
+    }
+
     #[test]
     fn validates_and_installs_a_synthetic_restored_cut() -> Result<()> {
-        let scratch = Scratch::new(&std::env::temp_dir())?;
+        let scratch = TemporaryDirectory::create_with_parents(&std::env::temp_dir(), ".app-cut-")?;
         let root = &scratch.0;
         let app_id = "synthetic_recovery";
         let app_folder = layout::folder(root, app_id);
@@ -1048,16 +804,8 @@ mod tests {
         let dist_files = crate::folder::read_dist(&dist_dir)?;
         let artifact_digest = crate::folder::version_of(&dist_files);
         let artifact_version = format!("v{}", uuid::Uuid::new_v4().simple());
-        let mut settings = Settings::new(
-            app_id,
-            "Synthetic recovery",
-            "synthetic-recovery",
-            &json!({"visibility":"private"}),
-        );
-        settings
-            .modules
-            .get_mut("auth")
-            .context("Auth module is missing.")?["on"] = Value::Bool(false);
+        let mut settings = Settings::new(app_id, "Synthetic recovery", "synthetic-recovery", &json!({"visibility":"private"}));
+        settings.modules.get_mut("auth").context("Auth module is missing.")?["on"] = Value::Bool(false);
         let released = ReleasedSettings {
             name: settings.name.clone(),
             slug: settings.slug.clone(),
@@ -1075,10 +823,7 @@ mod tests {
             released_at: Some(17),
         };
         settings.released = Some(released.clone());
-        fs::write(
-            layout::settings(root, app_id),
-            serde_json::to_vec_pretty(&settings)?,
-        )?;
+        fs::write(layout::settings(root, app_id), serde_json::to_vec_pretty(&settings)?)?;
         let installed = Installed {
             hostname: "synthetic-recovery.localhost".to_owned(),
             created_at: 10,
@@ -1088,27 +833,20 @@ mod tests {
             artifact_version,
             released: Some(released.clone()),
         };
-        fs::write(
-            layout::record(root, app_id),
-            serde_json::to_vec(&installed)?,
-        )?;
+        fs::write(layout::record(root, app_id), serde_json::to_vec(&installed)?)?;
         let persisted_settings = Settings::read(root, app_id)?;
 
         let replayed_database = root.join("replayed.sqlite");
         Connection::open(&replayed_database)?.execute_batch(schema)?;
         let artifacts = artifact_digests(&app_folder, &released)?;
         let package_files = app_files(&app_folder)?
-            .into_iter()
-            .map(|relative| {
-                let (size, sha256) = copies::checksum_file(&app_folder.join(&relative))?;
+.into_iter().map(|relative| { let (size, sha256) = copies::checksum_file(&app_folder.join(&relative))?;
                 Ok(AppCutFile {
                     path: format!("apps/{app_id}/{relative}"),
                     size,
                     sha256,
                     blocks: Vec::new(),
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
+                }) }).collect::<Result<Vec<_>>>()?;
         let package = AppCutPackage {
             version: 1,
             metadata: json!({
@@ -1138,8 +876,7 @@ mod tests {
             fs::write(&settings_path, serde_json::to_vec(settings)?)?;
             let entry = cut.files.iter_mut().find(|f| f.path == format!("apps/{app_id}/konae.json")).unwrap();
             (entry.size, entry.sha256) = copies::checksum_file(&settings_path)?;
-            Ok(())
-        };
+            Ok(()) };
         persist_legacy(&legacy_settings, &mut legacy)?;
         validate_restored(root, app_id, &legacy, &replayed_database)?;
         legacy_settings.modules.insert("search".into(), json!({"on":false}));
@@ -1158,27 +895,16 @@ mod tests {
         let mut without_build = package.clone();
         without_build.metadata["buildsOmitted"] = json!(true);
         without_build.files.retain(|file| {
-            !file.path.starts_with(&format!("apps/{app_id}/dist/"))
-                && !file.path.starts_with(&format!("apps/{app_id}/server/"))
-        });
+            !file.path.starts_with(&format!("apps/{app_id}/dist/")) && !file.path.starts_with(&format!("apps/{app_id}/server/")) });
         fs::remove_dir_all(installed_folder.join("dist"))?;
-        validate_restored(
-            &root.join("installed"),
-            app_id,
-            &without_build,
-            &replayed_database,
-        )?;
-        ensure!(
-            installed_folder
-                .join(".konae/rebuild-pending.json")
-                .is_file()
-        );
+        validate_restored(&root.join("installed"), app_id, &without_build, &replayed_database)?;
+        ensure!(installed_folder.join(".konae/rebuild-pending.json").is_file());
         Ok(())
     }
 
     #[test]
     fn identity_snapshot_clears_login_state_and_preserves_app_authority() -> Result<()> {
-        let scratch = Scratch::new(&std::env::temp_dir())?;
+        let scratch = TemporaryDirectory::create_with_parents(&std::env::temp_dir(), ".app-cut-")?;
         let identity = scratch.0.join("identity.sqlite");
         let db = Connection::open(&identity)?;
         db.execute_batch(
@@ -1204,14 +930,12 @@ mod tests {
         let db = Connection::open(&identity)?;
         for table in ["app_users", "app_memberships", "access_rules", "api_keys"] {
             let count: u64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })?;
+                row.get(0) })?;
             assert_eq!(count, 1, "App authority table {table} was changed.");
         }
         for table in ["app_sessions", "account_challenges", "entry_links"] {
             let count: u64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })?;
+                row.get(0) })?;
             assert_eq!(count, 0, "Login state table {table} was retained.");
         }
         Ok(())

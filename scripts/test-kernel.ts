@@ -1,21 +1,19 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { withScratchDirectory } from "./build-scratch";
 
 export const TEST_KERNEL_REQUIRED = "This Kernel does not support isolated local testing. Update the Kernel or set KONAE_KERNEL_BIN to a compatible binary before running dev. Local data was not imported.";
 
 export async function requireTestKernel(binary: string, timeoutMs = 15_000): Promise<{ executionTest: 1; schemaTransforms?: number }> {
-  const directory = await mkdtemp(path.join(tmpdir(), "konae-capabilities-"));
-  try {
+  return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-capabilities-")), async (directory) => {
     const env = {
       ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("KONAE_") && !name.startsWith("VITE_"))),
       KONAE_DATA_DIR: directory,
       KONAE_BIND: "127.0.0.1",
       KONAE_KERNEL_PORT: "0",
       KONAE_PUBLIC_ORIGIN: "http://localhost",
-      KONAE_HOST_SUFFIX: "localhost",
-      KONAE_MAIL_TRANSPORT: "development",
-    };
+      KONAE_HOST_SUFFIX: "localhost", KONAE_MAIL_TRANSPORT: "development" };
     const child = Bun.spawn([binary, "capabilities"], { cwd: directory, env, stdout: "pipe", stderr: "ignore" });
     const timer = setTimeout(() => child.kill(), timeoutMs);
     try {
@@ -30,7 +28,5 @@ export async function requireTestKernel(binary: string, timeoutMs = 15_000): Pro
       clearTimeout(timer);
       if (child.exitCode === null) { child.kill(); await child.exited; }
     }
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+  });
 }

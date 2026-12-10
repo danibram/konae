@@ -41,30 +41,21 @@ impl Containment {
         use std::os::unix::ffi::OsStrExt;
         let unavailable = || WorkerError::new("containment_unavailable");
         let root = root.canonicalize().map_err(|_| unavailable())?;
-        let c_root =
-            std::ffi::CString::new(root.as_os_str().as_bytes()).map_err(|_| unavailable())?;
+        let c_root = std::ffi::CString::new(root.as_os_str().as_bytes()).map_err(|_| unavailable())?;
         let mut filesystem = std::mem::MaybeUninit::<libc::statfs>::zeroed();
         if unsafe { libc::statfs(c_root.as_ptr(), filesystem.as_mut_ptr()) } != 0
             || unsafe { filesystem.assume_init().f_type as u64 } != libc::CGROUP2_SUPER_MAGIC as u64
         {
             return Err(unavailable().into());
         }
-        let enabled =
-            fs::read_to_string(root.join("cgroup.subtree_control")).map_err(|_| unavailable())?;
+        let enabled = fs::read_to_string(root.join("cgroup.subtree_control")).map_err(|_| unavailable())?;
         if !["memory", "pids"]
-            .iter()
-            .all(|name| enabled.split_whitespace().any(|word| word == *name))
-        {
-            return Err(unavailable().into());
+.iter().all(|name| enabled.split_whitespace().any(|word| word == *name)) { return Err(unavailable().into());
         }
         reap_orphaned_workers(&root).map_err(|_| unavailable())?;
         let supervisor = std::process::id();
-        let started = process_start_time(supervisor)
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)?;
-        let path = root.join(format!(
-            "{WORKER_CGROUP_PREFIX}{supervisor}-{started}-{generation}"
-        ));
+        let started = process_start_time(supervisor).map_err(|_| unavailable())?.ok_or_else(unavailable)?;
+        let path = root.join(format!("{WORKER_CGROUP_PREFIX}{supervisor}-{started}-{generation}"));
         fs::create_dir(&path).map_err(|_| unavailable())?;
         let group = Self {
             path: Some(path.clone()),
@@ -92,10 +83,8 @@ impl Containment {
             let pid = pid.to_string();
             write_control(path, "cgroup.procs", &pid).map_err(|error| {
                 eprintln!("functions cgroup attach failed: {error}");
-                unavailable()
-            })?;
-            let processes =
-                fs::read_to_string(path.join("cgroup.procs")).map_err(|_| unavailable())?;
+                unavailable() })?;
+            let processes = fs::read_to_string(path.join("cgroup.procs")).map_err(|_| unavailable())?;
             if !processes.lines().any(|line| line == pid) {
                 return Err(unavailable().into());
             }
@@ -108,10 +97,7 @@ impl Containment {
                 Ok(()) => true,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                 Err(error) => {
-                    eprintln!(
-                        "functions cgroup kill failed for {}: {error}",
-                        path.display()
-                    );
+                    eprintln!("functions cgroup kill failed for {}: {error}", path.display());
                     true
                 }
             }
@@ -132,20 +118,12 @@ impl Containment {
     }
     fn parse_oom_kill_count(events: &str) -> Option<u64> {
         let mut found = false;
-        let total = events
-            .lines()
-            .filter_map(|line| {
-                let mut fields = line.split_whitespace();
+        let total = events.lines().filter_map(|line| { let mut fields = line.split_whitespace();
                 let name = fields.next()?;
                 let count = fields.next()?.parse::<u64>().ok()?;
                 if name == "oom_kill" || name == "oom_group_kill" {
                     found = true;
-                    Some(count)
-                } else {
-                    None
-                }
-            })
-            .sum();
+                    Some(count) } else { None } }).sum();
         found.then_some(total)
     }
     pub(crate) fn cleanup(&mut self) -> bool {
@@ -186,23 +164,11 @@ fn process_start_time(pid: u32) -> std::io::Result<Option<u64>> {
         Err(error) => return Err(error),
     };
     let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid proc stat");
-    let fields = stat
-        .rsplit_once(") ")
-        .ok_or_else(invalid)?
-        .1
-        .split_whitespace()
-        .collect::<Vec<_>>();
+    let fields = stat.rsplit_once(") ").ok_or_else(invalid)?.1.split_whitespace().collect::<Vec<_>>();
     if fields
-        .first()
-        .is_some_and(|state| *state == "Z" || *state == "X")
-    {
-        return Ok(None);
+.first().is_some_and(|state| *state == "Z" || *state == "X") { return Ok(None);
     }
-    let started = fields
-        .get(19)
-        .ok_or_else(invalid)?
-        .parse()
-        .map_err(|_| invalid())?;
+    let started = fields.get(19).ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
     Ok(Some(started))
 }
 
@@ -219,9 +185,7 @@ fn reap_orphaned_workers(root: &std::path::Path) -> std::io::Result<()> {
             continue;
         };
         let mut parts = parts.splitn(3, '-');
-        let (Some(pid), Some(started), Some(_nonce)) = (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
+        let (Some(pid), Some(started), Some(_nonce)) = (parts.next(), parts.next(), parts.next()) else { continue;
         };
         let (Ok(pid), Ok(started)) = (pid.parse::<u32>(), started.parse::<u64>()) else {
             continue;
@@ -249,23 +213,15 @@ impl Drop for Containment {
         let _ = self.cleanup();
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn strict_policy_refuses_missing_delegation_without_creating_it() {
-        let root =
-            std::env::temp_dir().join(format!("konae-missing-delegation-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("konae-missing-delegation-{}", std::process::id()));
         assert!(!root.exists());
-        let result = Containment::prepare(
-            MemoryPolicy::LinuxCgroup {
-                delegated_root: root.clone(),
-            },
-            1024 * 1024,
-            "test",
-        );
+        let result = Containment::prepare(MemoryPolicy::LinuxCgroup { delegated_root: root.clone(), }, 1024 * 1024, "test");
         assert!(result.is_err());
         assert!(!root.exists());
     }
@@ -273,17 +229,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn ordinary_files_cannot_impersonate_cgroup_controls() {
-        let root =
-            std::env::temp_dir().join(format!("konae-fake-delegation-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("konae-fake-delegation-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("cgroup.subtree_control"), "memory pids").unwrap();
-        let result = Containment::prepare(
-            MemoryPolicy::LinuxCgroup {
-                delegated_root: root.clone(),
-            },
-            1024 * 1024,
-            "test",
-        );
+        let result = Containment::prepare(MemoryPolicy::LinuxCgroup { delegated_root: root.clone(), }, 1024 * 1024, "test");
         assert!(result.is_err());
         assert!(!root.join("konae-worker-test").exists());
         std::fs::remove_file(root.join("cgroup.subtree_control")).unwrap();
@@ -292,18 +241,9 @@ mod tests {
 
     #[test]
     fn oom_counter_uses_only_kernel_oom_events() {
-        assert_eq!(
-            Containment::parse_oom_kill_count("low 0\noom 3\noom_kill 2\n"),
-            Some(2)
-        );
-        assert_eq!(
-            Containment::parse_oom_kill_count("oom_group_kill 1\noom_kill 2\n"),
-            Some(3)
-        );
-        assert_eq!(
-            Containment::parse_oom_kill_count("low 8\nhigh 0\nmax 4\n"),
-            None
-        );
+        assert_eq!(Containment::parse_oom_kill_count("low 0\noom 3\noom_kill 2\n"), Some(2));
+        assert_eq!(Containment::parse_oom_kill_count("oom_group_kill 1\noom_kill 2\n"), Some(3));
+        assert_eq!(Containment::parse_oom_kill_count("low 8\nhigh 0\nmax 4\n"), None);
     }
 
     #[test]
@@ -311,16 +251,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!(
             "konae-cgroup-handle-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or_default()
-        ));
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|elapsed| elapsed.as_nanos()).unwrap_or_default()));
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("cgroup.kill"), "0").unwrap();
-        let containment = Containment {
-            path: Some(path.clone()),
-        };
+        let containment = Containment { path: Some(path.clone()), };
 
         {
             let kill = containment.kill_handle();

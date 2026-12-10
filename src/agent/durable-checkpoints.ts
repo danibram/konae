@@ -1,3 +1,4 @@
+import { encodeBase64, sha256Hex } from "../lib/bytes";
 import { sourceBytes } from "../lib/source-files";
 import type { SourceFiles } from "../lib/source-files";
 import type { DurableCheckpoint, DurableCheckpointDraft } from "./durable-storage";
@@ -53,12 +54,7 @@ export async function inspectCheckpointCandidate(checkpoint: DurableCheckpoint, 
   if (!refs || typeof refs !== "object" || !payload.base?.manifest || !payload.scratch?.manifest) throw new Error("The saved proposal file references are malformed.");
   const byteTotal = [payload.base, payload.scratch].reduce((total: number, set: any) => total + Object.values(set.manifest as Record<string, { byteLength?: number }>).reduce((sum, file) => sum + (Number.isSafeInteger(file.byteLength) ? file.byteLength! : 0), 0), 0);
   if (byteTotal > 2 * 1024 * 1024) throw new Error("Saved proposal comparison exceeds the 2 MiB keyless inspection limit.");
-  const cache = new Map<string, Promise<Uint8Array>>();
-  const cachedRead = (digest: string) => {
-    let pending = cache.get(digest);
-    if (!pending) { pending = readBlob(digest); cache.set(digest, pending); }
-    return pending;
-  };
+  const cachedRead = cacheBlobReads(readBlob);
   const [base, scratch] = await Promise.all([decodeFiles(payload.base, refs, cachedRead), decodeFiles(payload.scratch, refs, cachedRead)]);
   return { id: checkpoint.checkpointId, sequence: checkpoint.sequence, sourcesRevision: payload.sourcesRevision as number, status: payload.status as CheckpointStatus, base, scratch };
 }
@@ -67,9 +63,7 @@ export async function createCheckpointDraft(input: CheckpointInput): Promise<Dur
   const blobs: Array<{ key: string; bytes: Uint8Array }> = [];
   const fileSets = await Promise.all([
     encodeFiles("base", input.base, blobs),
-    encodeFiles("scratch", input.scratch, blobs),
-    encodeFiles("modelView", input.modelView, blobs),
-  ]);
+    encodeFiles("scratch", input.scratch, blobs), encodeFiles("modelView", input.modelView, blobs)]);
   const payload = {
     formatVersion: DURABLE_CHECKPOINT_FORMAT,
     projectId: input.projectId,
@@ -83,9 +77,7 @@ export async function createCheckpointDraft(input: CheckpointInput): Promise<Dur
     ...(input.parentCheckpointId ? { parentCheckpointId: input.parentCheckpointId } : {}),
     ...(input.restoreProvenance ? { restoreProvenance: input.restoreProvenance } : {}),
     ...(input.candidateId ? { candidateId: input.candidateId } : {}),
-    ...(input.lifecycle ? { lifecycle: input.lifecycle } : {}),
-    blobs: [] as string[],
-  };
+...(input.lifecycle ? { lifecycle: input.lifecycle } : {}), blobs: [] as string[] };
   return { payload, blobs };
 }
 
@@ -95,7 +87,7 @@ async function encodeFiles(prefix: string, files: CheckpointFiles, blobs: Array<
     const bytes = sourceBytes(files, path as never);
     const key = `${prefix}:${path}`;
     blobs.push({ key, bytes });
-    manifest[path] = { encoding: files.encodings?.[path as never] === "base64" ? "base64" : "utf8", digest: await digest(bytes), byteLength: bytes.byteLength, blobKey: key };
+    manifest[path] = { encoding: files.encodings?.[path as never] === "base64" ? "base64" : "utf8", digest: await sha256Hex(bytes), byteLength: bytes.byteLength, blobKey: key };
   }
   return { manifest, encodings: files.encodings ?? {} };
 }
@@ -114,12 +106,7 @@ export async function recoverCheckpoint(
     const refs = p.blobFiles as Record<string, string>;
     if (!Number.isSafeInteger(p.sourcesRevision) || p.sourcesRevision < 0 || !Array.isArray(p.blobs) || !["working", "proposal", "applied-unsaved", "saved", "discarded", "stale", "apply-unknown"].includes(p.status)) throw new Error("Checkpoint source revision or lifecycle status is malformed.");
     if (!refs || typeof refs !== "object" || !p.modelContext || p.modelContext.sequence !== checkpoint.sequence || p.modelContext.kind !== "native-prefix") throw new Error("Checkpoint references or model context boundary are malformed.");
-    const readCache = new Map<string, Promise<Uint8Array>>();
-    const cachedRead = (digestValue: string) => {
-      let pending = readCache.get(digestValue);
-      if (!pending) { pending = readBlob(digestValue); readCache.set(digestValue, pending); }
-      return pending;
-    };
+    const cachedRead = cacheBlobReads(readBlob);
     const base = await decodeFiles(p.base, refs, cachedRead);
     const scratch = await decodeFiles(p.scratch, refs, cachedRead);
     const modelView = await decodeFiles(p.modelView, refs, cachedRead);
@@ -169,9 +156,18 @@ async function sameFiles(left: CheckpointFiles, right: CheckpointFiles) {
   if (JSON.stringify(leftPaths) !== JSON.stringify(rightPaths)) return false;
   for (const path of leftPaths) {
     if ((left.encodings?.[path as never] === "base64") !== (right.encodings?.[path as never] === "base64")) return false;
-    if (await digest(sourceBytes(left, path as never)) !== await digest(sourceBytes(right, path as never))) return false;
+    if (await sha256Hex(sourceBytes(left, path as never)) !== await sha256Hex(sourceBytes(right, path as never))) return false;
   }
   return true;
+}
+
+function cacheBlobReads(readBlob: (digest: string) => Promise<Uint8Array>) {
+  const cache = new Map<string, Promise<Uint8Array>>();
+  return (digest: string) => {
+    let pending = cache.get(digest);
+    if (!pending) { pending = readBlob(digest); cache.set(digest, pending); }
+    return pending;
+  };
 }
 
 async function decodeFiles(value: any, refs: Record<string, string>, readBlob: (digest: string) => Promise<Uint8Array>): Promise<CheckpointFiles> {
@@ -181,22 +177,11 @@ async function decodeFiles(value: any, refs: Record<string, string>, readBlob: (
     const digestValue = refs[file.blobKey];
     if (!digestValue) throw new Error(`The checkpoint file reference for ${path} is missing.`);
     const bytes = await readBlob(digestValue);
-    if (bytes.byteLength !== file.byteLength || await digest(bytes) !== file.digest) throw new Error(`The checkpoint file ${path} failed its digest check.`);
+    if (bytes.byteLength !== file.byteLength || await sha256Hex(bytes) !== file.digest) throw new Error(`The checkpoint file ${path} failed its digest check.`);
     if (file.encoding === "base64") {
-      files[path] = toBase64(bytes);
+      files[path] = encodeBase64(bytes);
       encodings[path] = "base64";
     } else files[path] = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   }
   return { files, ...(Object.keys(encodings).length ? { encodings } : {}) };
-}
-
-function toBase64(bytes: Uint8Array) {
-  let binary = "";
-  for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  return btoa(binary);
-}
-
-async function digest(bytes: Uint8Array) {
-  const value = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice().buffer as ArrayBuffer));
-  return [...value].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }

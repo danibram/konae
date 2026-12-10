@@ -47,10 +47,7 @@ test("permissions, settings, owner and declared directories belong to the candid
     [project, { ...scope, modules: { files: { on: false } } }],
     [project, { ...scope, ownerId: "another-owner" }],
     [{ ...project, id: "another-project" }, scope],
-  ] as const) {
-    expect((await freezeCandidate(next, context)).candidateDigest).not.toBe(fixture.candidateDigest);
-  }
-});
+  ] as const) { expect((await freezeCandidate(next, context)).candidateDigest).not.toBe(fixture.candidateDigest); } });
 
 test("freezing isolates edits during hashing and distinguishes identical bytes declared as text or binary", async () => {
   const { project, scope } = structuredClone(fixture);

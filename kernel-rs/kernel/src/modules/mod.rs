@@ -40,7 +40,7 @@ pub fn switchable_permissions() -> impl Iterator<Item = &'static str> {
 }
 
 mod data;
-pub(crate) use data::blob_references_for_copy;
+pub(crate) use data::{blob_bytes, blob_references_for_copy};
 
 pub use data::{
     BlobReference, blob_references, blob_references_in_data_dir, blob_references_in_files_dir,
@@ -176,15 +176,21 @@ pub fn auth_enabled_defaults() -> BTreeMap<String, Value> {
 pub fn initial_for_release(initial: Option<&BTreeMap<String, Value>>, uses_files: bool, uses_auth: bool, uses_http: bool, uses_calls: bool) -> BTreeMap<String, Value> {
     let mut modules = initial.cloned().unwrap_or_else(defaults);
     complete(&mut modules);
-    if initial.is_none_or(|state| !state.contains_key("files")) && uses_files {
-        modules.get_mut("files").expect("files is switchable")["on"] = json!(true);
-    }
-    if initial.is_none_or(|state| !state.contains_key("auth")) && (uses_auth || uses_files) {
-        modules.get_mut("auth").expect("auth is switchable")["on"] = json!(true);
-    }
-    if initial.is_none_or(|state| !state.contains_key("http")) && uses_http { modules.get_mut("http").expect("http is switchable")["on"] = json!(true); }
-    if initial.is_none_or(|state| !state.contains_key("calls")) && uses_calls { modules.get_mut("calls").expect("calls is switchable")["on"] = json!(true); }
+    enable_inferred_modules(&mut modules, initial, [
+        ("files", uses_files), ("auth", uses_auth || uses_files), ("http", uses_http), ("calls", uses_calls),
+    ]);
     modules
+}
+
+pub(crate) fn enable_inferred_modules(
+    modules: &mut BTreeMap<String, Value>, initial: Option<&BTreeMap<String, Value>>,
+    used: impl IntoIterator<Item = (&'static str, bool)>,
+) {
+    for (name, enabled) in used {
+        if enabled && initial.is_none_or(|state| !state.contains_key(name)) {
+            modules.get_mut(name).expect("inferred module is switchable")["on"] = Value::Bool(true);
+        }
+    }
 }
 
 pub fn artifact_uses_files<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> bool {
@@ -192,7 +198,7 @@ pub fn artifact_uses_files<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> boo
 }
 
 pub fn sources_use_actions<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> bool {
-    files.into_iter().any(|bytes| contains(bytes, b"miniapp.actions") || serde_json::from_slice::<Value>(bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| !actions.is_empty())).unwrap_or(false))
+    files.into_iter().any(|bytes| contains(bytes, b"miniapp.actions") || try_action_source_use(bytes, |_| true).unwrap_or(false))
 }
 
 pub fn named_sources_use_actions<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
@@ -203,22 +209,30 @@ pub fn named_sources_use_actions<'a>(files: impl IntoIterator<Item = (&'a str, &
     })
 }
 
+fn declares_http(action: &Value) -> bool { action["http"].is_object() }
+fn declares_call(action: &Value) -> bool { action["kind"] == "call" }
+fn declares_search(action: &Value) -> bool {
+    action["statement"].as_str().is_some_and(|sql| !crate::app_data::search::references(sql).is_empty())
+}
+
 pub fn sources_use_http<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
-    files.into_iter().filter(|(name, _)| *name == "actions.json").any(|(_, bytes)| {
-        serde_json::from_slice::<Value>(bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(|action| action["http"].is_object()))).unwrap_or(false)
-    })
+    named_action_use(files, declares_http)
 }
 
 pub fn sources_use_calls<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
-    files.into_iter().filter(|(name, _)| *name == "actions.json").any(|(_, bytes)| {
-        serde_json::from_slice::<Value>(bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(|action| action["kind"] == "call"))).unwrap_or(false)
-    })
+    named_action_use(files, declares_call)
 }
 
 pub fn sources_use_documents<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> bool {
-    files.into_iter().filter(|(name, _)| *name == "actions.json").any(|(_, bytes)| {
-        serde_json::from_slice::<Value>(bytes).ok().and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(|action| !action["issue"].is_null()))).unwrap_or(false)
-    })
+    named_action_use(files, |action| !action["issue"].is_null())
+}
+
+fn named_action_use<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>, predicate: impl Fn(&Value) -> bool) -> bool {
+    files.into_iter().any(|(name, bytes)| name == "actions.json" && try_action_source_use(bytes, &predicate).unwrap_or(false))
+}
+
+pub(crate) fn action_source_uses_mcp(source: &[u8]) -> bool {
+    try_action_source_use(source, |action| !action["mcp"].is_null()).unwrap_or(false)
 }
 
 fn creates_schema_object(bytes: &[u8]) -> bool {
@@ -238,9 +252,7 @@ pub fn artifact_uses_auth<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> bool
 
 pub fn sources_use_auth<'a>(files: impl IntoIterator<Item = &'a [u8]>) -> bool {
     files.into_iter().any(|bytes| {
-        contains(bytes, b"miniapp.auth")
-            || contains(bytes, b"miniapp.files")
-            || contains(bytes, b"/_konae/files/")
+        artifact_uses_auth([bytes])
             || contains(bytes, b"\"access\":\"authenticated\"")
             || contains(bytes, b"\"access\": \"authenticated\"")
             || contains(bytes, b"\"source\":\"actor\"")
@@ -290,9 +302,12 @@ pub fn uses_auth(root: &std::path::Path, id: &str) -> bool {
             if settings["manifest"]["fileAccess"] == "app-users" || settings["released"]["manifest"]["fileAccess"] == "app-users" { return true; }
         } else { return true; }
     } else { return true; }
+    installed_auth_use(root, id) || walk(&crate::layout::sources(root, id), &|bytes| sources_use_auth([bytes]))
+}
+
+fn installed_auth_use(root: &std::path::Path, id: &str) -> bool {
     identity_has_accounts(root, id).unwrap_or(true)
-        || uses_files(root, id, &json!({}))
-        || walk(&crate::layout::sources(root, id), &|bytes| sources_use_auth([bytes]))
+        || file_index_has_files(root, id)
         || walk(&crate::layout::dist(root, id), &|bytes| artifact_uses_auth([bytes]))
 }
 
@@ -304,12 +319,10 @@ fn identity_has_accounts(root: &std::path::Path, id: &str) -> Result<bool> {
         ("app_invitations", "SELECT EXISTS(SELECT 1 FROM app_invitations)"),
     ] {
         if crate::table_exists(&connection, table)? && connection.query_row(sql, [], |row| row.get(0))? {
-            connection.verify_read()?;
-            return Ok(true);
+            return connection.verified_read(true);
         }
     }
-    connection.verify_read()?;
-    Ok(false)
+    connection.verified_read(false)
 }
 
 fn file_index_has_files(root: &std::path::Path, id: &str) -> bool {
@@ -322,23 +335,9 @@ fn file_index_has_files(root: &std::path::Path, id: &str) -> bool {
 }
 
 fn walk(directory: &std::path::Path, matches: &dyn Fn(&[u8]) -> bool) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else { return true };
-    for entry in entries {
-        let Ok(entry) = entry else { return true };
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else { return true };
-        if kind.is_symlink() { return true; }
-        if kind.is_dir() {
-            if walk(&path, matches) { return true; }
-        } else {
-            match std::fs::read(path) {
-                Ok(bytes) if matches(&bytes) => return true,
-                Ok(_) => {}
-                Err(_) => return true,
-            }
-        }
-    }
-    false
+    crate::app_folders::tree::any_entry(directory, |_| true, |entry, kind| {
+        Ok(kind.is_symlink() || matches(&std::fs::read(entry.path())?))
+    }).unwrap_or(true)
 }
 
 pub fn check_expected(module: &str, current: &Value, expected: Option<&Value>) -> std::result::Result<(), crate::refusal::Refusal> {
@@ -387,9 +386,7 @@ pub fn check_in_use_action(module: &str, action: &str) -> std::result::Result<()
 }
 
 pub fn release_use_order() -> Vec<String> {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("../module-cases.json")).expect("module cases are valid JSON");
-    cases.into_iter().find(|case| case["rule"] == "release-order").and_then(|case| case["order"].as_array().cloned())
-        .unwrap_or_default().into_iter().filter_map(|module| module.as_str().map(str::to_owned)).collect()
+    serde_json::from_str(include_str!("../module-release-order.json")).expect("module release order is valid JSON")
 }
 
 pub fn check_private_auth(on: bool) -> std::result::Result<(), crate::refusal::Refusal> {
@@ -400,15 +397,20 @@ pub fn check_private_auth(on: bool) -> std::result::Result<(), crate::refusal::R
 pub fn check_requirements(modules: &BTreeMap<String, Value>) -> std::result::Result<(), crate::refusal::Refusal> {
     for (module, description) in registry()["modules"].as_object().into_iter().flatten() {
         if description["switch"] != true || !is_on(modules, module) { continue; }
-        for required in description["requires"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            check_requires(module, required, is_on(modules, required))?;
-        }
+        check_module_requirements(modules, module, description)?;
+    }
+    Ok(())
+}
+
+fn check_module_requirements(modules: &BTreeMap<String, Value>, module: &str, description: &Value) -> std::result::Result<(), crate::refusal::Refusal> {
+    for required in description["requires"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        check_requires(module, required, is_on(modules, required))?;
     }
     Ok(())
 }
 
 pub fn is_on(modules: &BTreeMap<String, Value>, module: &str) -> bool {
-    let description = registry()["modules"][module].clone();
+    let description = &registry()["modules"][module];
     description["switch"] != true || modules.get(module).is_some_and(|state| state["on"] == true)
 }
 
@@ -426,8 +428,7 @@ pub fn require_not_in_use(module: &str, used: bool) -> std::result::Result<(), c
     let message = if module == "actions" {
         "Module actions is in use by actions.json, which declares Server Actions, HTTP routes, calls, schedules, notices, Signals or page paths, or by schema.sql or miniapp.actions. Remove those uses before turning it off.".to_owned()
     } else {
-        format!("Module {module} is in use by the published app. Remove its use before turning it off.")
-    };
+        format!("Module {module} is in use by the published app. Remove its use before turning it off.") };
     Err(crate::refusal::refuse("module.in-use", message))
 }
 
@@ -442,7 +443,7 @@ fn check_option(module: &str, description: &Value, key: &str, value: &Value) -> 
         Some("enum") => option["values"].as_array().into_iter().flatten().any(|candidate| candidate == value),
         Some("signup-policy") => value.is_null() || (matches!(value["mode"].as_str(), Some("open" | "invitation" | "closed" | "allowlist")) && value["allowlist"].as_array().is_some_and(|items| items.iter().all(Value::is_string))),
         Some("sign-in-methods") => value.as_array().is_some_and(|items| items.len() == 1 && items[0] == "password" || items.len() == 2 && items[0] == "password" && items[1] == "google"),
-        Some("path") => value.is_null() || value.as_str().is_some_and(|path| !path.is_empty() && !path.starts_with('/') && !path.contains('\\') && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")),
+        Some("path") => value.is_null() || value.as_str().is_some_and(crate::safe_relative_path),
         _ => false,
     };
     if !valid {
@@ -483,10 +484,7 @@ pub fn preserve_release_state(
     if let Some(previous) = previous {
         next.updated_at = previous.updated_at;
         next.modules = if previous.released.is_none() {
-            next.modules.clone()
-        } else {
-            previous.modules
-        };
+            next.modules.clone() } else { previous.modules };
     } else if let Some(initial) = initial {
         next.modules = initial.clone();
     }
@@ -517,7 +515,12 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
             let address = crate::seo::address(state, deployment);
             let root = crate::layout::dist(&state.data_root, &deployment.id);
             let mut excluded = Vec::new();
-            collect_pages(&root, &root, &mut excluded);
+            crate::seo::visit_html(&root, |path, relative| {
+                let has_title = std::fs::read(path).ok().is_some_and(|html| crate::seo::title(&html).is_some());
+                if !has_title {
+                    excluded.push(json!({"page":relative,"reason":"The page has no title."}));
+                }
+            });
             module["current"] = json!({"canonical":{"url":address.url,"reason":address.reason},"excluded":excluded});
         }
         if name == "search" {
@@ -529,21 +532,8 @@ pub fn read(state: &crate::AppState, deployment: &crate::Deployment) -> Value {
             let crons = manifest.into_iter().flat_map(|manifest| manifest.crons.keys()).collect::<Vec<_>>();
             module["current"] = json!({"functions": functions, "crons": crons});
         }
-        (name.clone(), module)
-    }).collect::<Map<String, Value>>();
+        (name.clone(), module) }).collect::<Map<String, Value>>();
     json!({"projectId":deployment.id,"modules":modules})
-}
-
-fn collect_pages(root: &std::path::Path, dir: &std::path::Path, excluded: &mut Vec<Value>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() { collect_pages(root, &path, excluded); continue; }
-        if !path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")) { continue; }
-        let Some(relative) = path.strip_prefix(root).ok().map(|path| path.to_string_lossy().replace('\\', "/")) else { continue };
-        let has_title = std::fs::read(&path).ok().is_some_and(|html| crate::seo::title(&html).is_some());
-        if !has_title { excluded.push(json!({"page":relative,"reason":"The page has no title."})); }
-    }
 }
 
 #[cfg(test)]
@@ -569,13 +559,11 @@ pub async fn set_for_app(
     options: Option<&Value>,
     expected: Option<&Value>,
 ) -> Result<Value> {
-    let _project = crate::AppLock::Project.acquire(state, id, true).await;
-    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
+    let _publication = crate::AppLock::lock_project_publication(state, id, id, true).await;
     state.app_recovery.ensure_available(id)?;
     let deployment = {
         let deployments = state.deployments.read().await;
-        crate::find_project_deployment(&deployments, id)
-    };
+        crate::find_project_deployment(&deployments, id) };
     let root = &state.data_root;
     ensure!(deployment.is_some() || !crate::layout::record(root, id).try_exists()?, "Rebuild the published app before changing its modules.");
     let settings = Settings::read(root, id)?;
@@ -590,14 +578,9 @@ pub async fn set_for_app(
         let search_change = if module == "search" {
             let before = crate::app_data::search::Search::published(&deployment)?;
             let after = crate::app_data::search::Search::from_manifest(&deployment.manifest, is_on(&settings.modules, "search"))?;
-            Some((crate::layout::database(root, id), before, after))
-        } else {
-            None
-        };
+            Some((crate::layout::database(root, id), before, after)) } else { None };
         if let Some((path, _, after)) = &search_change
-            && after.active()
-        {
-            crate::app_data::search::synchronize(path, after)?;
+            && after.active() { crate::app_data::search::synchronize(path, after)?;
         }
         deployment.modules = settings.modules;
         deployment.signup_policy = settings.signup_policy;
@@ -614,9 +597,7 @@ pub async fn set_for_app(
         }
         state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
         if let Some((path, _, after)) = search_change
-            && !after.active()
-        {
-            crate::app_data::search::synchronize(&path, &after)?;
+            && !after.active() { crate::app_data::search::synchronize(&path, &after)?;
         }
     } else {
         persist_draft_configuration(root, &settings).await?;
@@ -635,12 +616,10 @@ async fn persist_draft_configuration(root: &std::path::Path, settings: &Settings
     settings.write(root).await?;
     let result = async {
         let references = crate::installation::source_objects::capture_configuration(root, id).await?;
-        crate::installation::source_objects::confirm_configuration(root, id, references.as_ref())
-    }.await;
+        crate::installation::source_objects::confirm_configuration(root, id, references.as_ref()) }.await;
     if let Err(failure) = result {
         crate::write_atomic(&path, &previous).await.with_context(|| {
-            format!("Could not restore the app configuration after its confirmation failed: {failure:#}")
-        })?;
+            format!("Could not restore the app configuration after its confirmation failed: {failure:#}") })?;
         return Err(failure);
     }
     Ok(())
@@ -666,24 +645,11 @@ fn prepare_change(
     let description = &registry()["modules"][module];
     check_known(module, !description.is_null())?;
     check_switch(module, description["switch"] == true)?;
-    let mut current = settings
-        .modules
-        .get(module)
-        .cloned()
-        .unwrap_or_else(|| defaults()[module].clone());
+    let mut current = settings.modules.get(module).cloned().unwrap_or_else(|| defaults()[module].clone());
     check_expected(module, &current, expected)?;
     if let Some(on) = on {
         if on {
-            for required in description["requires"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-            {
-                    if !is_on(&settings.modules, required) {
-                        check_requires(module, required, false)?;
-                }
-            }
+            check_module_requirements(&settings.modules, module, description)?;
         } else {
             for (dependent, description) in registry()["modules"].as_object().into_iter().flatten() {
                 let depends_on_module = description["switch"] == true && description["requires"].as_array().into_iter().flatten().any(|required| required == module);
@@ -692,26 +658,24 @@ fn prepare_change(
                 }
             }
             let used = published_app_uses_module(root, &settings, deployment, module, &current);
-            if module == "http" && used {
-                let action = released_action_name(root, id, |action| action["http"].is_object()).unwrap_or_else(|| "a published action".to_owned());
-                check_in_use_action(module, &action)?;
-            }
-            if module == "search" && used {
-                let action = released_action_name(root, id, |action| action["statement"].as_str().is_some_and(|sql| !crate::app_data::search::references(sql).is_empty())).unwrap_or_else(|| "a published action".to_owned());
-                check_in_use_action(module, &action)?;
-            }
-            if module == "calls" && used {
-                let action = released_action_name(root, id, |action| action["kind"] == "call").unwrap_or_else(|| "a published action".to_owned());
-                check_in_use_action(module, &action)?;
+            if used {
+                let predicate: Option<fn(&Value) -> bool> = match module {
+                    "http" => Some(declares_http),
+                    "search" => Some(declares_search),
+                    "calls" => Some(declares_call),
+                    _ => None,
+                };
+                if let Some(predicate) = predicate {
+                    let action = released_action_name(root, id, predicate).unwrap_or_else(|| "a published action".to_owned());
+                    check_in_use_action(module, &action)?;
+                }
             }
             require_not_in_use(module, used)?;
         }
         current["on"] = json!(on);
     }
     if let Some(options) = options {
-        let incoming = options
-            .as_object()
-            .ok_or_else(|| anyhow!("Module options must be an object."))?;
+        let incoming = options.as_object().ok_or_else(|| anyhow!("Module options must be an object."))?;
         for (key, value) in incoming {
             if module == "auth" && key == "signInMethods" {
                 settings.sign_in_methods = crate::google::requested_sign_in_methods(root, id, value)?;
@@ -752,78 +716,75 @@ fn published_app_uses_module(root: &std::path::Path, settings: &Settings, deploy
                     action["access"] == "authenticated"
                         || action["bindings"].as_array().into_iter().flatten().any(|binding| binding["source"] == "actor")
                 })
-                || identity_has_accounts(root, id).unwrap_or(true)
-                || file_index_has_files(root, id)
-                || walk(&crate::layout::dist(root, id), &|bytes| artifact_uses_auth([bytes]))
+                || installed_auth_use(root, id)
         }
         "actions" => uses_actions(root, id),
         "http" => uses_http(root, id),
         "calls" => uses_calls(root, id),
         "search" => deployment.map(|app| app.actions.as_str()).or_else(|| settings.released.as_ref().map(|release| release.actions.as_str())).is_some_and(crate::app_data::search::used),
-        "mcp" => released_action_use(root, id, |action| action["mcp"].is_object()),
+        "mcp" => released_action_use(root, id, |action| action["mcp"].is_object(), true),
         "documents" => uses_documents(root, id),
         "file-intake" => released_manifest.is_some_and(|manifest| manifest.get("fileIntake").is_some()),
         _ => false,
     }
 }
 
-fn released_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
-    released_action_use_with_missing_source(root, id, predicate, true)
-}
-
 fn action_source_uses(source: &[u8], predicate: impl Fn(&Value) -> bool) -> bool {
-    serde_json::from_slice::<Value>(source).ok()
-        .and_then(|value| value["actions"].as_object().map(|actions| actions.values().any(predicate)))
-        .unwrap_or(true)
+    try_action_source_use(source, predicate).unwrap_or(true)
 }
 
-fn released_action_use_with_missing_source(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool) -> bool {
-    match std::fs::read(crate::layout::record(root, id)) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok()
-            .and_then(|installed| installed["actions"].as_str().map(|actions| action_source_uses(actions.as_bytes(), predicate)))
-            .unwrap_or(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-            source_action_use(root, id, predicate, missing_source),
+fn try_action_source_use(source: &[u8], predicate: impl Fn(&Value) -> bool) -> Option<bool> {
+    Some(crate::actions::shape::action_entries(source)?.values().any(predicate))
+}
+
+fn released_action_use(
+    root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool,
+) -> bool {
+    match released_action_program(root, id) {
+        Ok(Some(actions)) => actions.values().any(predicate),
+        Ok(None) => source_action_use(root, id, predicate, missing_source),
         Err(_) => true,
     }
 }
 
+fn released_action_program(root: &std::path::Path, id: &str) -> Result<Option<Map<String, Value>>> {
+    let Some(bytes) = crate::optional_file(std::fs::read(crate::layout::record(root, id)))? else {
+        return Ok(None);
+    };
+    let installed: Value = serde_json::from_slice(&bytes)?;
+    let source = installed["actions"].as_str().context("Missing published actions")?;
+    crate::actions::shape::action_entries(source.as_bytes()).map(Some).context("Invalid published action program")
+}
+
 pub fn uses_http(root: &std::path::Path, id: &str) -> bool {
-    released_action_use_or_false_when_source_is_missing(root, id, |action| action["http"].is_object())
+    released_action_use(root, id, declares_http, false)
 }
 
 pub fn uses_calls(root: &std::path::Path, id: &str) -> bool {
-    released_action_use_or_false_when_source_is_missing(root, id, |action| action["kind"] == "call")
+    released_action_use(root, id, declares_call, false)
 }
 
 pub fn folder_uses_actions(root: &std::path::Path, id: &str) -> bool {
     let sources = crate::layout::sources(root, id);
-    let actions = match std::fs::read(sources.join("actions.json")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => b"{\"version\":1,\"actions\":{}}".to_vec(),
-        Err(_) => return true,
-    };
-    let schema = match std::fs::read(sources.join("schema.sql")) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(_) => return true,
-    };
-    if crate::action_shape::read(std::str::from_utf8(&actions).unwrap_or("")).is_err() { return true; }
-    named_sources_use_actions([("actions.json", actions.as_slice()), ("schema.sql", schema.as_slice())])
+    let Ok(actions) = crate::optional_file(std::fs::read(sources.join("actions.json"))) else { return true; };
+    let Ok(schema) = crate::optional_file(std::fs::read(sources.join("schema.sql"))) else { return true; };
+    released_actions_used(root, id, actions.as_deref().unwrap_or(br#"{"version":1,"actions":{}}"#),
+        schema.as_deref().unwrap_or_default(), true)
+}
+
+fn released_actions_used(root: &std::path::Path, id: &str, actions: &[u8], schema: &[u8], check_database: bool) -> bool {
+    crate::action_shape::read(std::str::from_utf8(actions).unwrap_or("")).is_err()
+        || sources_use_actions([actions]) || creates_schema_object(schema)
         || walk(&crate::layout::dist(root, id), &|bytes| contains(bytes, b"miniapp.actions"))
-        || database_has_tables(&crate::layout::database(root, id))
+        || (check_database && database_has_tables(&crate::layout::database(root, id)))
 }
 
 pub fn folder_uses_http(root: &std::path::Path, id: &str) -> bool {
-    folder_action_use(root, id, |action| action["http"].is_object())
+    source_action_use(root, id, declares_http, false)
 }
 
 pub fn folder_uses_calls(root: &std::path::Path, id: &str) -> bool {
-    folder_action_use(root, id, |action| action["kind"] == "call")
-}
-
-fn folder_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
-    source_action_use(root, id, predicate, false)
+    source_action_use(root, id, declares_call, false)
 }
 
 fn source_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool, missing_source: bool) -> bool {
@@ -835,16 +796,9 @@ fn source_action_use(root: &std::path::Path, id: &str, predicate: impl Fn(&Value
     }
 }
 
-fn released_action_use_or_false_when_source_is_missing(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> bool {
-    released_action_use_with_missing_source(root, id, predicate, false)
-}
-
 fn released_action_name(root: &std::path::Path, id: &str, predicate: impl Fn(&Value) -> bool) -> Option<String> {
-    let bytes = std::fs::read(crate::layout::record(root, id)).ok()?;
-    let installed = serde_json::from_slice::<Value>(&bytes).ok()?;
-    let actions = installed.get("actions")?.as_str()?;
-    let program = serde_json::from_str::<Value>(actions).ok()?;
-    program["actions"].as_object()?.iter().find_map(|(name, action)| predicate(action).then(|| name.clone()))
+    released_action_program(root, id).ok().flatten()?.into_iter()
+        .find_map(|(name, action)| predicate(&action).then_some(name))
 }
 
 pub fn uses_actions(root: &std::path::Path, id: &str) -> bool {
@@ -858,37 +812,30 @@ pub fn uses_actions(root: &std::path::Path, id: &str) -> bool {
                     .and_then(|settings| settings.pointer("/released/schemaSql").and_then(Value::as_str).map(str::to_owned))
             }).flatten();
             let schema_snapshot = record_schema.or(settings_schema.as_deref());
-            let schema = schema_snapshot.unwrap_or("");
-            if crate::action_shape::read(actions).is_err() { return true; }
-            if named_sources_use_actions([("actions.json", actions.as_bytes()), ("schema.sql", schema.as_bytes())]) { return true; }
-            if walk(&crate::layout::dist(root, id), &|bytes| contains(bytes, b"miniapp.actions")) { return true; }
-            return schema_snapshot.is_none() && database_has_tables(&crate::layout::database(root, id));
+            return released_actions_used(root, id, actions.as_bytes(),
+                schema_snapshot.unwrap_or("").as_bytes(), schema_snapshot.is_none());
         }
         return true;
     }
     let sources = crate::layout::sources(root, id);
     let actions = std::fs::read(sources.join("actions.json")).unwrap_or_default();
     let schema = std::fs::read(sources.join("schema.sql")).unwrap_or_default();
-    named_sources_use_actions([("actions.json", actions.as_slice()), ("schema.sql", schema.as_slice())])
+    sources_use_actions([actions.as_slice()]) || creates_schema_object(&schema)
 }
 
 pub fn uses_documents(root: &std::path::Path, id: &str) -> bool {
-    released_action_use_or_false_when_source_is_missing(root, id, |action| action["issue"].is_object())
+    released_action_use(root, id, |action| action["issue"].is_object(), false)
 }
 
 fn database_has_tables(path: &std::path::Path) -> bool {
     if !path.is_file() { return false; }
-    let connection = match rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Ok(connection) => connection,
-        Err(_) => return true,
-    };
+    let Ok(connection) = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) else { return true; };
     match connection.query_row("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1", [], |_| Ok(())) {
         Ok(()) => true,
         Err(rusqlite::Error::QueryReturnedNoRows) => false,
         Err(_) => true,
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -899,9 +846,7 @@ mod tests {
         let state = crate::AppState::for_test(&root);
         let app = "app_module_auth";
         let options = json!({"signInMethods":["google","password","google"]});
-        Settings::new(app, "Auth", "auth", &json!({"version":1,"visibility":"private"}))
-            .write(&root)
-            .await?;
+        Settings::new(app, "Auth", "auth", &json!({"version":1,"visibility":"private"})).write(&root).await?;
         let changed = set_for_app(&state, app, "auth", None, Some(&options), Some(&json!({"on":false}))).await.unwrap_err();
         assert_eq!(crate::refusal::of(&changed).unwrap().code, "module.changed");
         let error = set_for_app(&state, app, "auth", None, Some(&options), None).await.unwrap_err();
@@ -1245,10 +1190,8 @@ mod tests {
 
     #[tokio::test]
     async fn module_state_survives_release_rewrite_and_export_import() {
-        let source =
-            std::env::temp_dir().join(format!("konae-modules-export-{}", uuid::Uuid::new_v4()));
-        let target =
-            std::env::temp_dir().join(format!("konae-modules-import-{}", uuid::Uuid::new_v4()));
+        let source = std::env::temp_dir().join(format!("konae-modules-export-{}", uuid::Uuid::new_v4()));
+        let target = std::env::temp_dir().join(format!("konae-modules-import-{}", uuid::Uuid::new_v4()));
         let mut before = Settings::new("app", "App", "app", &json!({"visibility":"public"}));
         before.modules.get_mut("seo").unwrap()["on"] = json!(true);
         before.modules.get_mut("seo").unwrap()["canonical"] = json!("path");
@@ -1269,20 +1212,14 @@ mod tests {
             "https://example.test",
         );
         let mut next = Settings::of(&deployment);
-        preserve_release_state(
-            &mut next,
-            Some(Settings::read(&source, "app").unwrap()),
-            None,
-        );
+        preserve_release_state(&mut next, Some(Settings::read(&source, "app").unwrap()), None);
         assert_eq!(next.updated_at, 42);
         assert_eq!(next.modules["seo"]["on"], true);
         assert_eq!(next.modules["seo"]["canonical"], "path");
         assert_eq!(next.modules["files"]["on"], true);
         next.write(&source).await.unwrap();
 
-        let exported = crate::sources::settings_for_export(&source, "app")
-            .await
-            .unwrap();
+        let exported = crate::sources::settings_for_export(&source, "app").await.unwrap();
         exported.write(&target).await.unwrap();
         let imported = Settings::read(&target, "app").unwrap();
         assert_eq!(imported.modules["seo"]["on"], true);

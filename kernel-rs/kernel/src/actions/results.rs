@@ -26,9 +26,7 @@ impl ResultBudget {
     }
 
     pub(crate) fn begin_row(&mut self, row_overhead: usize) -> bool {
-        self.bytes = self.bytes
-            .saturating_add(usize::from(self.rows > 0))
-            .saturating_add(row_overhead);
+        self.bytes = self.bytes.saturating_add(usize::from(self.rows > 0)).saturating_add(row_overhead);
         self.rows = self.rows.saturating_add(1);
         self.within_limit()
     }
@@ -36,9 +34,7 @@ impl ResultBudget {
     pub(crate) fn spend_column(&mut self, name: &str, value: rusqlite::types::ValueRef<'_>, first: bool) -> bool {
         self.bytes = self.bytes
             .saturating_add(usize::from(!first))
-            .saturating_add(json_string_cost(name.as_bytes()))
-            .saturating_add(1)
-            .saturating_add(sql_json_cost(value));
+.saturating_add(json_string_cost(name.as_bytes())).saturating_add(1).saturating_add(sql_json_cost(value));
         self.within_limit()
     }
 
@@ -69,11 +65,7 @@ pub(crate) fn json_string_cost(bytes: &[u8]) -> usize {
                 let valid = &remaining[..error_value.valid_up_to()];
                 cost = cost.saturating_add(
                     std::str::from_utf8(valid)
-                        .expect("Utf8Error marks the prefix as valid")
-                        .chars()
-                        .map(json_char_cost)
-                        .sum::<usize>(),
-                );
+.expect("Utf8Error marks the prefix as valid").chars().map(json_char_cost).sum::<usize>());
                 remaining = &remaining[error_value.valid_up_to()..];
                 let invalid_bytes = error_value.error_len().unwrap_or(remaining.len()).max(1);
                 cost = cost.saturating_add(invalid_bytes.saturating_mul(3));

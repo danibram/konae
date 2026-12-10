@@ -122,6 +122,16 @@ pub enum Admission {
     Run(Invocation),
 }
 
+pub(super) fn required_receipt_key<K: AsRef<str>>(key: Option<K>) -> Result<K> {
+    let key = key.filter(|key| !key.as_ref().is_empty())
+        .ok_or_else(|| Failure::new("idempotency_key_required", 400, "Idempotency-Key is required for this function."))?;
+    let bytes = key.as_ref().as_bytes();
+    if bytes.len() > 128 || !bytes.iter().all(|byte| (0x21..=0x7e).contains(byte)) {
+        return Err(Failure::new("invalid_input", 400, "Idempotency-Key must contain 1 to 128 visible ASCII bytes."));
+    }
+    Ok(key)
+}
+
 enum ReceiptSchema {
     ReadOnly,
     Create,
@@ -150,16 +160,12 @@ fn statement_uses_connection_counters(sql: &str) -> bool {
             let start = index;
             index += 1;
             while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
-            {
-                index += 1;
+                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_') { index += 1;
             }
             let token = &sql[start..index];
             if token.eq_ignore_ascii_case("changes")
                 || token.eq_ignore_ascii_case("total_changes")
-                || token.eq_ignore_ascii_case("last_insert_rowid")
-            {
-                return true;
+                || token.eq_ignore_ascii_case("last_insert_rowid") { return true;
             }
         } else {
             index += 1;
@@ -224,36 +230,18 @@ fn admit_inner(
         ));
     }
     if config.function.access == "authenticated" && config.actor.is_none() {
-        return Err(Failure::new(
-            "authentication-required",
-            401,
-            "authentication-required",
-        ));
+        return Err(Failure::new("authentication-required", 401, "authentication-required"));
     }
     if config.body_len > 100_000_000 || config.path.len() > 8192 {
-        return Err(Failure::new(
-            "body_too_large",
-            413,
-            "The function request is too large.",
-        ));
+        return Err(Failure::new("body_too_large", 413, "The function request is too large."));
     }
     for name in &config.function.actions {
         let action = config.program.actions.get(name).ok_or_else(|| {
             Failure::new(
                 "function.action-missing",
                 400,
-                format!(
-                    "Function {} names unknown action {name}.",
-                    config.function_name
-                ),
-            )
-        })?;
-        crate::functions::check_function_action(
-            &config.function_name,
-            name,
-            action,
-            &config.program,
-        )?;
+                format!("Function {} names unknown action {name}.", config.function_name)) })?;
+        crate::functions::check_function_action(&config.function_name, name, action, &config.program)?;
         crate::functions::check_scheduled_action(&config.function_name, &config.function, name, &action.access)?;
         if validate_action_declarations {
             crate::validate_action(name, action)?;
@@ -264,27 +252,7 @@ fn admit_inner(
         return Err(Failure::storage());
     }
     let key = if config.method == "POST" && has_data {
-        let key = config
-            .idempotency_key
-            .filter(|key| !key.is_empty())
-            .ok_or_else(|| {
-                Failure::new(
-                    "idempotency_key_required",
-                    400,
-                    "Idempotency-Key is required for this function.",
-                )
-            })?;
-        if key.len() > 128 || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
-            return Err(Failure::new(
-                "invalid_input",
-                400,
-                "Idempotency-Key must contain 1 to 128 visible ASCII bytes.",
-            ));
-        }
-        Some(key)
-    } else {
-        None
-    };
+        Some(required_receipt_key(config.idempotency_key)?) } else { None };
     let fingerprint = config.fingerprint;
     let actor_scope = serde_json::to_string(&config.actor).map_err(|_| Failure::storage())?;
     let mut invocation = Invocation {
@@ -366,47 +334,26 @@ impl Invocation {
         sequence: u16,
     ) -> Result<Value> {
         if !self.active {
-            return Err(Failure::new(
-                "function.invocation-closed",
-                403,
-                "The function invocation is closed.",
-            ));
+            return Err(Failure::new("function.invocation-closed", 403, "The function invocation is closed."));
         }
-        if let Some(error) = &self.poisoned {
-            return Err(error.clone());
-        }
+        if let Some(error) = &self.poisoned { return Err(error.clone()); }
         let started = std::time::Instant::now();
         let trace_start_us = trace.map(TraceBuffer::elapsed_us);
         let resolved = self.context.operation(name).is_some();
-        let span_index = trace.map(|trace| {
-            trace.push(TraceRecord {
-                parent: Some(0),
-                name: "konae.action",
-                start_us: trace_start_us.unwrap_or_default(),
-                duration_us: 0,
-                action_name: Some(if resolved { name } else { "<unknown>" }),
-                origin: Some("function"),
-                sequence: Some(sequence),
-                rows_read: None,
-                rows_written: None,
-                reply_bytes: None,
-                sqlite_us: None,
-                error_code: None,
-            })
-        });
-        let result = self.action_inner(name, input, trace, sequence, span_index.flatten());
+        let span = TraceRecord::action(
+            if resolved { name } else { "<unknown>" },
+            sequence,
+            trace_start_us.unwrap_or_default(),
+        );
+        let span_index = trace.and_then(|trace| trace.push(span));
+        let result = self.action_inner(name, input, trace, sequence, span_index);
         if let Some(trace) = trace {
-            let (rows_read, rows_written, reply_bytes) =
-                result.as_ref().ok().map_or((None, None, None), |answer| {
-                    let read = answer
-                        .as_array()
-                        .map(|rows| rows.len().min(u32::MAX as usize) as u32);
+            let (rows_read, rows_written) =
+                result.as_ref().ok().map_or((None, None), |answer| {
+                    let read = answer.as_array().map(|rows| rows.len().min(u32::MAX as usize) as u32);
                     let written = answer
-                        .get("changes")
-                        .and_then(Value::as_u64)
-                        .map(|n| n.min(u32::MAX as u64) as u32);
-                    (read, written, None)
-                });
+.get("changes").and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
+                    (read, written) });
             let code = result.as_ref().err().map(|error| match error.code {
                 "function.invocation-closed" => "function.invocation-closed",
                 "function.action-not-allowed" => "function.action-not-allowed",
@@ -419,24 +366,15 @@ impl Invocation {
                 _ => "function.action-failed",
             });
             let duration_us = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
-            if let Some(index) = span_index.flatten() {
+            if let Some(index) = span_index {
                 trace.update(
                     index,
                     TraceRecord {
-                        parent: Some(0),
-                        name: "konae.action",
-                        start_us: trace_start_us.unwrap_or_default(),
                         duration_us,
-                        action_name: Some(if resolved { name } else { "<unknown>" }),
-                        origin: Some("function"),
-                        sequence: Some(sequence),
                         rows_read,
                         rows_written,
-                        reply_bytes,
-                        sqlite_us: None,
                         error_code: code,
-                    },
-                );
+..span });
             }
         }
         if let Err(error) = &result {
@@ -458,8 +396,7 @@ impl Invocation {
                 "function.action-not-allowed",
                 403,
                 "The function cannot invoke this Server Action.",
-            )
-        })?;
+) })?;
         self.operations += 1;
         if self.operations > MAX_OPERATIONS {
             return Err(Failure::new(
@@ -470,24 +407,10 @@ impl Invocation {
         }
         bounded_json(input, konae_functions_executor::protocol::MAX_OPERATION_BYTES)
         .map_err(|_| {
-            Failure::new(
-                "function.input-too-large",
-                413,
-                "The Server Action input is too large.",
-            )
-        })?;
-        let action = self
-            .program
-            .actions
-            .get(operation.name())
-            .ok_or_else(Failure::storage)?
-            .clone();
+            Failure::new("function.input-too-large", 413, "The Server Action input is too large.") })?;
+        let action = self.program.actions.get(operation.name()).ok_or_else(Failure::storage)?.clone();
         if self.method == "GET" && action.kind != "query" {
-            return Err(Failure::new(
-                "function.get-mutation",
-                405,
-                "GET functions cannot invoke mutations.",
-            ));
+            return Err(Failure::new("function.get-mutation", 405, "GET functions cannot invoke mutations."));
         }
         let authorized = operation
             .authorize_action(&action.access)
@@ -509,8 +432,7 @@ impl Invocation {
         let result = if action.kind == "query" {
             crate::run_query_on_connection(conn.db(), &action, params).map(Value::from)
         } else {
-            crate::run_mutation_on_connection(conn.db(), &action, params).map(|ran| ran.answer)
-        };
+            crate::run_mutation_on_connection(conn.db(), &action, params).map(|ran| ran.answer) };
         let sqlite_us = sqlite_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
         if let Some(trace) = trace {
             let _ = trace.push(TraceRecord {
@@ -518,19 +440,13 @@ impl Invocation {
                 name: "konae.sqlite",
                 start_us: trace.elapsed_us().saturating_sub(sqlite_us),
                 duration_us: sqlite_us,
-                action_name: None,
-                origin: None,
                 sequence: Some(sequence),
-                rows_read: None,
-                rows_written: None,
-                reply_bytes: None,
                 sqlite_us: Some(sqlite_us),
                 error_code: result.as_ref().err().map(|_| "function.action-failed"),
-            });
+..TraceRecord::default() });
         }
         self.budget.check()?;
-        let answer = result
-            .map_err(|error| Failure::new("function.action-failed", 400, error.to_string()))?;
+        let answer = result.map_err(|error| Failure::new("function.action-failed", 400, error.to_string()))?;
         if let crate::guard::Outcome::Refused(message) =
             crate::guard::outcome(name, &action, &answer)
         {
@@ -556,11 +472,7 @@ impl Invocation {
     }
     pub fn finish(mut self, output: Output) -> Result<Output> {
         if !self.active {
-            return Err(Failure::new(
-                "function.invocation-closed",
-                403,
-                "The function invocation is closed.",
-            ));
+            return Err(Failure::new("function.invocation-closed", 403, "The function invocation is closed."));
         }
         if let Some(error) = self.poisoned.take() {
             self.abort()?;
@@ -589,28 +501,20 @@ impl Invocation {
                     fingerprint: &self.fingerprint,
                 };
                 conn.internal(|| {
-                    conn.sql(|| crate::execution::prepare_effect(conn.db(), &effect))
-                })?;
+                    conn.sql(|| crate::execution::prepare_effect(conn.db(), &effect)) })?;
                 self.budget.commit(|| conn.commit())?;
                 if self.budget.check().is_err() {
                     return Err(Failure::unknown());
                 }
-                Ok(())
-            })();
+                Ok(()) })();
             if result.is_ok() {
                 self.record_transaction("committed", commit_started.elapsed(), None);
             }
             if let Err(error) = result {
                 let code = if self.budget.mutation_outcome().may_have_committed() {
-                    "mutation_outcome_unknown"
-                } else {
-                    error.code
-                };
+                    "mutation_outcome_unknown" } else { error.code };
                 let result_outcome = if code == "mutation_outcome_unknown" {
-                    "unknown"
-                } else {
-                    "rolled_back"
-                };
+                    "unknown" } else { "rolled_back" };
                 self.record_transaction(result_outcome, commit_started.elapsed(), Some(code));
                 self.abort()?;
                 if self.budget.mutation_outcome().may_have_committed() {
@@ -628,10 +532,7 @@ impl Invocation {
             let result = conn.rollback();
             if !self.transaction_recorded {
                 let outcome = if result.is_ok() {
-                    "rolled_back"
-                } else {
-                    "unknown"
-                };
+                    "rolled_back" } else { "unknown" };
                 self.record_transaction(
                     outcome,
                     started.elapsed(),
@@ -660,14 +561,8 @@ impl Invocation {
                 start_us: trace.elapsed_us().saturating_sub(duration_us),
                 duration_us,
                 action_name: Some(outcome),
-                origin: None,
-                sequence: None,
-                rows_read: None,
-                rows_written: None,
-                reply_bytes: None,
-                sqlite_us: None,
                 error_code,
-            });
+..TraceRecord::default() });
         }
         self.transaction_recorded = true;
     }
@@ -697,9 +592,7 @@ impl RequestConnection {
         budget: &Budget,
     ) -> Result<Self> {
         budget.check()?;
-        let pool_slot = allow_pool
-            .then(|| crate::app_db::FunctionPoolSlot::eligible(path, read_only))
-            .flatten();
+        let pool_slot = allow_pool.then(|| crate::app_db::FunctionPoolSlot::eligible(path, read_only)).flatten();
         if let Some((db, internal)) = pool_slot
             .as_ref()
             .and_then(crate::app_db::FunctionPoolSlot::take)
@@ -717,16 +610,11 @@ impl RequestConnection {
             return Ok(connection);
         }
         let flags = if read_only {
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-        } else {
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-        };
+            OpenFlags::SQLITE_OPEN_READ_ONLY } else { OpenFlags::SQLITE_OPEN_READ_WRITE };
         let db = if read_only && verify_read_response {
             crate::app_recovery::open_read_for_response(path)
         } else {
-            crate::app_recovery::open_database(path, flags)
-        }
-        .map_err(|_| Failure::storage())?;
+            crate::app_recovery::open_database(path, flags) }.map_err(|_| Failure::storage())?;
         let mut connection = Self {
             db: Some(db),
             internal: Arc::new(AtomicBool::new(false)),
@@ -735,8 +623,7 @@ impl RequestConnection {
         };
         connection.arm_progress()?;
         connection.sql(|| {
-            crate::restrict_function_database(connection.db(), connection.internal.clone())
-        })?;
+            crate::restrict_function_database(connection.db(), connection.internal.clone()) })?;
         connection.db().set_prepared_statement_cache_capacity(64);
         connection.arm_commit_hooks()?;
         budget.check()?;
@@ -758,9 +645,7 @@ impl RequestConnection {
 
     fn arm_commit_hooks(&self) -> Result<()> {
         let commit = self.budget.clone();
-        self.db()
-            .commit_hook(Some(move || commit.check().is_err()))
-            .map_err(|_| Failure::storage())?;
+        self.db().commit_hook(Some(move || commit.check().is_err())).map_err(|_| Failure::storage())?;
         let rollback = self.budget.clone();
         self.db()
             .rollback_hook(Some(move || rollback.rolled_back()))
@@ -778,12 +663,7 @@ impl RequestConnection {
                     if matches!(
                         error.sqlite_error_code(),
                         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
-                    ) =>
-                {
-                    self.budget.wait_retry()?
-                }
-                Err(_) => {
-                    self.budget.check()?;
+) => { self.budget.wait_retry()? } Err(_) => { self.budget.check()?;
                     return Err(Failure::storage());
                 }
             }
@@ -815,9 +695,8 @@ impl RequestConnection {
                 "SELECT count(*) FROM sqlite_schema WHERE lower(tbl_name)=lower(?1) AND lower(name)!=lower(?1) AND type IN ('trigger','view','index') LIMIT 1", [RECEIPTS], |row| row.get(0)))?;
             if extras != 0 { return Err(Failure::schema()); }
             let columns: Vec<(String, String, bool, i64, i64)> = self.sql(|| {
-                let mut statement = self.db().prepare_cached("PRAGMA table_xinfo(__konae_function_receipts)")?;
-                statement.query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?, row.get(6)?)))?.collect()
-            })?;
+                crate::query_rows(self.db(), "PRAGMA table_xinfo(__konae_function_receipts)", [],
+                    |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?, row.get(6)?))) })?;
             let expected: Vec<_> = ["actor_scope","function_name","idempotency_key","fingerprint","response_json"].into_iter()
                 .enumerate().map(|(index,name)| (name.to_owned(), "TEXT".to_owned(), true, if index < 3 { index as i64 + 1 } else { 0 }, 0)).collect();
             if columns != expected { return Err(Failure::schema()); }
@@ -859,9 +738,7 @@ impl RequestConnection {
     }
     fn rollback(&self) -> Result<()> {
         if !self.db().is_autocommit() {
-            self.db()
-                .progress_handler(0, None::<fn() -> bool>)
-                .map_err(|_| Failure::storage())?;
+            self.db().progress_handler(0, None::<fn() -> bool>).map_err(|_| Failure::storage())?;
             if self.db().execute_batch("ROLLBACK").is_err() {
                 self.budget.uncertain();
                 return Err(Failure::unknown());
@@ -877,17 +754,11 @@ impl Drop for RequestConnection {
         let Some(protected) = self.db.take() else { return };
         if !rolled_back_cleanly
             || self.budget.check().is_err()
-            || self.internal.load(Ordering::Relaxed)
-            || !protected.is_autocommit()
-        {
-            return;
+            || self.internal.load(Ordering::Relaxed) || !protected.is_autocommit() { return;
         }
         let Some(db) = protected.into_unguarded() else { return };
         if db.progress_handler(0, None::<fn() -> bool>).is_err()
-            || db.commit_hook(None::<fn() -> bool>).is_err()
-            || db.rollback_hook(None::<fn()>).is_err()
-        {
-            return;
+            || db.commit_hook(None::<fn() -> bool>).is_err() || db.rollback_hook(None::<fn()>).is_err() { return;
         }
         slot.give_back(db, self.internal.clone());
     }
@@ -905,11 +776,7 @@ pub fn request_fingerprint_v3(
     let mut canonical: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut bytes = 0usize;
     if headers.len() > MAX_HEADERS {
-        return Err(Failure::new(
-            "invalid_input",
-            400,
-            "The function request has too many headers.",
-        ));
+        return Err(Failure::new("invalid_input", 400, "The function request has too many headers."));
     }
     for (name, value) in headers {
         bytes = bytes.saturating_add(name.len()).saturating_add(value.len());
@@ -917,11 +784,7 @@ pub fn request_fingerprint_v3(
             || axum::http::HeaderName::from_bytes(name.as_bytes()).is_err()
             || axum::http::HeaderValue::from_str(value).is_err()
         {
-            return Err(Failure::new(
-                "invalid_input",
-                400,
-                "The function request has invalid headers.",
-            ));
+            return Err(Failure::new("invalid_input", 400, "The function request has invalid headers."));
         }
         let name = name.to_ascii_lowercase();
         if [
@@ -930,15 +793,9 @@ pub fn request_fingerprint_v3(
             "proxy-authorization",
             "idempotency-key",
             "host",
-        ]
-        .contains(&name.as_str())
-        {
-            continue;
+        ].contains(&name.as_str()) { continue;
         }
-        canonical
-            .entry(name)
-            .or_default()
-            .push(value.trim_matches([' ', '\t']).to_owned());
+        canonical.entry(name).or_default().push(value.trim_matches([' ', '\t']).to_owned());
     }
     let mut digest = Sha256::new();
     digest.update(b"konae-function-request-v3");
@@ -973,9 +830,7 @@ fn validate_output(output: &Output) -> Result<String> {
         return Err(output_too_large());
     }
     for (name, value) in &output.headers {
-        header_bytes = header_bytes
-            .saturating_add(name.len())
-            .saturating_add(value.len());
+        header_bytes = header_bytes.saturating_add(name.len()).saturating_add(value.len());
         if header_bytes > MAX_RESPONSE_HEADER_BYTES {
             return Err(output_too_large());
         }
@@ -1029,13 +884,7 @@ fn bounded_json(value: &impl serde::Serialize, maximum: usize) -> std::result::R
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut output = Bounded {
-        bytes: Vec::new(),
-        maximum,
-    };
+            Ok(()) } } let mut output = Bounded { bytes: Vec::new(), maximum, };
     serde_json::to_writer(&mut output, value).map_err(|_| ())?;
     String::from_utf8(output.bytes).map_err(|_| ())
 }

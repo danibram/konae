@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
+import { readBoundedText } from "./bounded-input";
 import type { McpClient } from "../src/mcp/client";
-import { usageRange, type UsageSummary } from "../src/lib/usage";
-import { whatHappened, type Call, type Notice, type Signal, type Sources } from "../src/lib/what-happened";
+import { usageRange } from "../src/lib/usage";
+import { readDeploymentActivity, whatHappened, type Sources } from "../src/lib/what-happened";
 
 type FunctionTrace = { at: number; traceId: string; spanId: string; runnerKind: "deno" | "wasm"; status: number; outcome: string; truncated: boolean; spans: { parent: number | null; name: string; startUs: number; durationUs: number; action?: string | null; origin?: string | null; sequence?: number | null; rowsRead?: number | null; rowsWritten?: number | null; replyBytes?: number | null; sqliteUs?: number | null; errorCode?: string | null }[] };
 
@@ -18,6 +19,14 @@ export type AppEvent = {
 };
 
 type MailboxLine = { to?: string; purpose?: string; scope?: string; action?: string; subject?: string; text?: string; link?: string; expiresAt?: number };
+
+export function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function errorResponse(error: unknown, status: number, headers: Record<string, string>) {
+  return Response.json({ error: errorMessage(error) }, { status, headers });
+}
 
 export function mailEvents(mailbox: string, deploymentId: string, seen = new Map<number, number>(), now = Date.now()): AppEvent[] {
   const events: AppEvent[] = [];
@@ -46,32 +55,8 @@ export type LocalTestControls = {
   schedule(action: string): Promise<unknown>;
 };
 
-async function boundedBody(request: Request, maxBytes: number) {
-  const reader = request.body?.getReader();
-  if (!reader) return "";
-  const chunks: Uint8Array[] = []; let length = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.byteLength;
-    if (length > maxBytes) { await reader.cancel(); throw Error(`Request body exceeds ${maxBytes} bytes.`); }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(length); let offset = 0;
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-}
-
 export function deploymentRecord(client: Pick<McpClient, "call">, deploymentId: string): ReadRecord {
-  return async (range) => {
-    const [summary, calls, notices, signals] = await Promise.all([
-      client.call<UsageSummary>("usage_summary", { projectId: deploymentId, ...range }),
-      client.call<{ calls: Call[] }>("calls_read", { projectId: deploymentId }),
-      client.call<{ notices: Notice[] }>("notices_read", { projectId: deploymentId }),
-      client.call<{ signals: Signal[] }>("signals_read", { projectId: deploymentId }),
-    ]);
-    return { summary, calls: calls.calls, notices: notices.notices, signals: signals.signals };
-  };
+  return (range) => readDeploymentActivity(client, deploymentId, range);
 }
 
 export async function kernelEvents(read: ReadRecord, days = 7, mailboxShowsDelivered = false): Promise<AppEvent[]> {
@@ -79,8 +64,7 @@ export async function kernelEvents(read: ReadRecord, days = 7, mailboxShowsDeliv
   const notices = mailboxShowsDelivered ? record.notices.filter((notice) => notice.state !== "delivered") : record.notices;
   const events = whatHappened({ ...record, notices }).map((entry) => ({
     id: entry.id, at: entry.at, kind: entry.kind, title: entry.title, detail: entry.detail, outcome: entry.outcome.words,
-    ...(entry.outcome.fix ? { fix: entry.outcome.fix.what } : {}),
-  }));
+...(entry.outcome.fix ? { fix: entry.outcome.fix.what } : {}) }));
   for (const trace of record.functionTraces ?? []) {
     const actions = trace.spans.filter((span) => span.name === "konae.action").length;
     events.push({ id: `function:${trace.traceId}:${trace.spanId}`, at: trace.at, kind: "function",
@@ -245,9 +229,7 @@ export function serveEvents(read: ReadRecord, deploymentId: string, mailbox: str
   const token = crypto.randomUUID();
   let origin = "";
   const server = Bun.serve({
-    port, hostname: "127.0.0.1",
-    async fetch(request) {
-      const url = new URL(request.url);
+    port, hostname: "127.0.0.1", async fetch(request) { const url = new URL(request.url);
       const headers = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'" };
       const host = request.headers.get("host");
       const expectedHost = `localhost:${server.port}`;
@@ -260,18 +242,18 @@ export function serveEvents(read: ReadRecord, deploymentId: string, mailbox: str
         const days = Number(url.searchParams.get("days") ?? 7);
         try {
           return Response.json(await readEvents(read, deploymentId, { mailbox, seen, days: Number.isInteger(days) && days >= 1 && days <= 400 ? days : 7 }), { headers });
-        } catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502, headers }); }
+        } catch (error) { return errorResponse(error, 502, headers); }
       }
       if (controls && request.method === "GET" && ["/test/status", "/test/calls"].includes(url.pathname)) {
         try { return Response.json(url.pathname.endsWith("status") ? await controls.status() : await controls.calls(), { headers }); }
-        catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 502, headers }); }
+        catch (error) { return errorResponse(error, 502, headers); }
       }
       const match = /^\/test\/(reply|schedule)\/([^/]+)$/.exec(url.pathname);
       if (controls && match && request.method === "POST") {
         if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") return Response.json({ error: "Content-Type must be application/json." }, { status: 415, headers });
         let body: string;
-        try { body = await boundedBody(request, 65536); }
-        catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 413, headers }); }
+        try { body = await readBoundedText(request.body, 65536, "Request body"); }
+        catch (error) { return errorResponse(error, 413, headers); }
         try {
           if (match[1] === "schedule") {
             const value = JSON.parse(body);
@@ -279,12 +261,11 @@ export function serveEvents(read: ReadRecord, deploymentId: string, mailbox: str
           }
           const result = match[1] === "reply" ? await controls.reply(decodeURIComponent(match[2]), body) : await controls.schedule(decodeURIComponent(match[2]));
           return Response.json(result, { headers });
-        } catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400, headers }); }
+        } catch (error) { return errorResponse(error, 400, headers); }
       }
       if (url.pathname.startsWith("/test/")) return Response.json({ error: controls ? "Method refused." : "Local test controls are unavailable." }, { status: controls ? 405 : 404, headers });
       return new Response("Not found", { status: 404, headers });
-    },
-  });
+    } });
   origin = `http://localhost:${server.port}`;
   return { url: `${origin}/#control=${token}`, origin, token, stop: () => { clearInterval(timer); server.stop(true); } };
 }

@@ -3,18 +3,12 @@ import type { SqlValue } from "sql.js";
 export const runtimeLimits = {
   databaseBytes: 10 * 1024 * 1024,
   parameterBytes: 256 * 1024,
-  parameters: 100,
-  resultBytes: 2 * 1024 * 1024,
-  resultRows: 1_000,
-  sqlLength: 20_000,
-} as const;
+  parameters: 100, resultBytes: 2 * 1024 * 1024, resultRows: 1_000, sqlLength: 20_000 } as const;
 
 type RuntimeSqlOperation = "query" | "execute";
 
 const allowedKeywords: Record<RuntimeSqlOperation, ReadonlySet<string>> = {
-  query: new Set(["SELECT"]),
-  execute: new Set(["DELETE", "INSERT", "REPLACE", "UPDATE"]),
-};
+  query: new Set(["SELECT"]), execute: new Set(["DELETE", "INSERT", "REPLACE", "UPDATE"]) };
 
 export function assertRuntimeSql(operation: RuntimeSqlOperation, sql: string) {
   if (!sql.trim()) throw new Error("A SQL string is required.");

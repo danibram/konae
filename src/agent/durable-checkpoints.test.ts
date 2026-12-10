@@ -19,8 +19,7 @@ describe("Durable recovery checkpoints", () => {
       nativeSequence: 19,
       validationSettings: { actions: true, fileAccess: "app-users" }, historicalGate: { ok: true, checked: ["sources"] }, status: "proposal", candidateId: "candidate-1",
       parentConversationId: "parent-conversation", parentCheckpointId: "chosen-checkpoint",
-      restoreProvenance: { parentConversationId: "parent-conversation", parentCheckpointId: "chosen-checkpoint", parentSequence: 19 },
-    });
+      restoreProvenance: { parentConversationId: "parent-conversation", parentCheckpointId: "chosen-checkpoint", parentSequence: 19 } });
     const stored = new Map<string, Uint8Array>();
     for (const item of draft.blobs ?? []) stored.set(item.key, item.bytes);
     const blobFiles = Object.fromEntries(await Promise.all([...stored].map(async ([key, bytes]) => [key, await sha(bytes)] as const)));
@@ -49,8 +48,7 @@ describe("Durable recovery checkpoints", () => {
     const payload = { formatVersion: 1, sourcesRevision: 3, status: "proposal", validationSettings: {}, historicalGate: { ok: true }, modelContext: { sequence: 4, kind: "native-prefix" }, blobs: [digest], blobFiles: { "base:index.html": digest, "scratch:index.html": digest, "modelView:index.html": digest },
       base: { manifest: { "index.html": { blobKey: "base:index.html", encoding: "utf8", digest, byteLength: bytes.length } } },
       scratch: { manifest: { "index.html": { blobKey: "scratch:index.html", encoding: "utf8", digest, byteLength: bytes.length } } },
-      modelView: { manifest: { "index.html": { blobKey: "modelView:index.html", encoding: "utf8", digest, byteLength: bytes.length } } },
-      };
+      modelView: { manifest: { "index.html": { blobKey: "modelView:index.html", encoding: "utf8", digest, byteLength: bytes.length } } } };
     const recovered = await recoverCheckpoint({ checkpointId: "old", sequence: 4, createdAt: 0, payload }, async () => bytes, { revision: 4, files: { files: { "index.html": "hand-edited" } } }, async () => ({ ...modelContext, sequence: 4 }));
     expect(recovered.stale).toBe(true);
     expect(recovered.status).toBe("proposal");
@@ -73,8 +71,7 @@ describe("Durable recovery checkpoints", () => {
     const payload = { formatVersion: 1, sourcesRevision: 1, status: "proposal", validationSettings: {}, blobs: [digest], blobFiles: { "base:index.html": digest, "scratch:index.html": digest, "modelView:index.html": digest }, modelContext: { sequence: 5, kind: "native-prefix" },
       base: { manifest: { "index.html": { blobKey: "base:index.html", encoding: "utf8", digest, byteLength: bytes.length } } },
       scratch: { manifest: { "index.html": { blobKey: "scratch:index.html", encoding: "utf8", digest, byteLength: bytes.length } } },
-      modelView: { manifest: { "index.html": { blobKey: "modelView:index.html", encoding: "utf8", digest, byteLength: bytes.length } } },
-    };
+      modelView: { manifest: { "index.html": { blobKey: "modelView:index.html", encoding: "utf8", digest, byteLength: bytes.length } } } };
     const recovered = await recoverCheckpoint({ checkpointId: "cp-5", sequence: 5, createdAt: 1, payload }, async () => bytes, { revision: 2, files: { files: {} } }, async () => { throw new Error("native prefix advanced"); });
     expect(recovered.readable).toBe(false);
     expect(recovered.stale).toBe(true);

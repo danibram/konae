@@ -45,14 +45,10 @@ export async function createSavedProject(
   sources: Pick<ProjectSources, "save">,
   projects: MiniAppProject[],
   name: string,
-  template: TemplateId | "scratch",
-  description?: string,
-) {
-  const base = createWorkspaceProject(name, projects);
+  template: TemplateId | "scratch", description?: string) { const base = createWorkspaceProject(name, projects);
   const described = description?.trim() ?? "";
   const project = template === "scratch"
-    ? plainListProject(base, described)
-    : (await import("../lib/templates")).applyTemplate(base, template);
+    ? plainListProject(base, described) : (await import("../lib/templates")).applyTemplate(base, template);
   if (described) writeDescribeDraft(storage, project.id, described);
   rememberCreatedDigest(storage, project);
   try {

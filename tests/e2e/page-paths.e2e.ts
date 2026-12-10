@@ -8,24 +8,18 @@ import { expect, test } from "playwright/test";
 
 let buildRoot: string | undefined;
 
-test.afterEach(async () => {
-  if (buildRoot) await rm(buildRoot, { recursive: true, force: true });
-  buildRoot = undefined;
-});
+test.afterEach(async () => { if (buildRoot) await rm(buildRoot, { recursive: true, force: true }); buildRoot = undefined; });
 
 test("page files load scripts at host and path addresses", async ({ page, baseURL }) => {
   const email = `page-${crypto.randomUUID()}@example.test`;
   const password = "Owner-test-password-2026";
   const response = await page.request.post(new URL("/_konae/owner/signup", baseURL).href, {
-    headers: { "x-forwarded-for": "198.51.100.22" },
-    data: { email, password, setupKey: "local-development-key" },
-  });
+    headers: { "x-forwarded-for": "198.51.100.22" }, data: { email, password, setupKey: "local-development-key" } });
   expect(response.ok()).toBe(true);
   const cookies = await page.context().cookies();
   const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
   const client = new McpClient(new URL("/mcp", baseURL).href, {
-    fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }),
-  });
+    fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
   const id = `app_${crypto.randomUUID().replaceAll("-", "")}`;
   const slug = `page-${crypto.randomUUID().slice(0, 8)}`;
   const blog = new URL("../../examples/product-fit/blog/", import.meta.url);
@@ -36,10 +30,7 @@ test("page files load scripts at host and path addresses", async ({ page, baseUR
   await writeFile(path.join(buildRoot, "konae.json"), JSON.stringify({ manifest: {} }));
   await Promise.all(Object.entries(files).map(([name, contents]) => writeFile(path.join(app, name), contents)));
   const artifact = JSON.parse(execFileSync("bun", ["-e", "import { buildLocal } from './scripts/konae.ts'; const { artifact } = await buildLocal(process.env.KONAE_BUILD_ROOT); process.stdout.write(JSON.stringify(artifact));"], {
-    cwd: path.resolve(import.meta.dirname, "../.."),
-    env: { ...process.env, KONAE_BUILD_ROOT: buildRoot },
-    encoding: "utf8",
-  }));
+    cwd: path.resolve(import.meta.dirname, "../.."), env: {...process.env, KONAE_BUILD_ROOT: buildRoot }, encoding: "utf8" }));
   const project = { id, name: "Browser page", slug, manifest: { version: 1, visibility: "public" }, updatedAt: Date.now(), directories: [], files };
   const transfer = await client.upload(new TextEncoder().encode(JSON.stringify(project)));
   let created: { sourcesRevision: number };
@@ -51,8 +42,7 @@ test("page files load scripts at host and path addresses", async ({ page, baseUR
   const { receipt } = await publishProject<{ url: string }>(client, {
     project,
     prepare: () => ({ sources: project, visibility: "public", artifact, observedSourcesRevision: created.sourcesRevision }),
-    confirm: async () => true,
-  });
+    confirm: async () => true });
   await client.call("database_execute", { projectId: id, operation: "sql", input: { sql: "INSERT INTO posts VALUES ('hello', 'Hello', 'Summary', 'cover.png', 'Body rendered by the page script', 1, 1)" } });
   const address = new URL(receipt.url);
   const outcomes: string[] = [];

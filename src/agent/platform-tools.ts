@@ -1,7 +1,6 @@
 import type { AgentTool } from "./contracts";
 import { sdkContract, type SdkModuleOption } from "../sdk/contract";
-import { limitIndex } from "../lib/query-bound";
-import { sqlTokens, type SqlToken } from "../lib/sql-tokens";
+import { agentSqlHasBoundedLimit } from "../lib/sql-checks";
 
 export type McpToolDefinition = {
   name: string;
@@ -56,11 +55,7 @@ export const platformToolPolicy: Readonly<Record<string, Policy>> = {
   app_invitations_create: "confirm",
   hostname_set: "confirm",
   domain_set: "confirm",
-  domain_clear: "confirm",
-  path_set: "confirm",
-  path_clear: "confirm",
-  module_set: "confirm",
-};
+  domain_clear: "confirm", path_set: "confirm", path_clear: "confirm", module_set: "confirm" };
 
 const readOnlyDatabaseOperations = new Set(["inspect", "browse", "list-backups"]);
 
@@ -79,15 +74,7 @@ export function isReadOnlySelect(sql: string): boolean {
 }
 
 export function isBoundedReadOnlySelect(sql: string): boolean {
-  if (!isReadOnlySelect(sql)) return false;
-  const statement = sql.trim().replace(/;\s*$/, "");
-  const top = sqlTokens(statement).filter((token) => token.depth === 0);
-  const index = limitIndex(top);
-  if (index < 0) return false;
-  const [limit, offset, rows, ...extra] = top.slice(index + 1);
-  const integer = (token: SqlToken | undefined) => token?.kind === "symbol" && /^\d+$/.test(token.text);
-  if (limit?.kind !== "symbol" || !integer(limit) || Number(limit.text) < 1 || Number(limit.text) > 1000) return false;
-  return !offset || (offset.kind === "word" && offset.text.toUpperCase() === "OFFSET" && integer(rows) && extra.length === 0);
+  return isReadOnlySelect(sql) && agentSqlHasBoundedLimit(sql.trim().replace(/;\s*$/, ""));
 }
 
 function needsConfirmation(name: string, args: Record<string, unknown>): boolean {
@@ -152,8 +139,7 @@ const publishedProjectTools = new Set([
   "app_user_resume", "app_invitations_create", "app_invitations_list", "app_invitation_resend",
   "app_invitation_revoke", "api_keys_create", "api_keys_revoke", "project_import", "contact_email_set",
   "maintenance_set", "hostname_set", "domain_set", "domain_clear", "path_set", "path_clear",
-  "modules_read", "module_set",
-]);
+  "modules_read", "module_set"]);
 
 function modelSchema(schema: McpToolDefinition["inputSchema"]) {
   const properties = { ...(schema?.properties ?? {}) };
@@ -188,9 +174,7 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
   }
   const listed = await binding.listTools(signal);
   const tools = listed
-    .filter((tool) => tool.name in platformToolPolicy)
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map(platformTool);
+.filter((tool) => tool.name in platformToolPolicy).sort((a, b) => a.name.localeCompare(b.name)).map(platformTool);
   if (binding.publish) tools.push(publishTool(binding.publish));
   return tools;
 
@@ -259,29 +243,27 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
           }
           throw explain(error);
         }
-        const writeResponse = result;
-        if (tool.name === "module_set") {
-          try { result = await (binding.callAgent ? binding.callAgent("modules_read", { projectId }, `${_id}-readback`, signal, _id) : binding.call("modules_read", { projectId }, signal)); }
-          catch (error) { result = { outcome: "unknown", writeResponse, message: "The write response arrived, but its documented modules_read read-back failed. The write has not been verified; do not repeat it until its outcome is reconciled.", error: (error as { status?: number } | null)?.status === 401 ? "The owner session expired during read-back." : explain(error).message }; }
-          if (result && typeof result === "object" && (result as { outcome?: string }).outcome !== "unknown") result = { outcome: "observed", writeResponse, readBackTool: "modules_read", observation: result };
-        } else if (binding.callAgent && needsConfirmation(tool.name, given)) {
-          const readTool = readBackMap[tool.name];
-          if (readTool && readTool !== "database_execute") {
-            try {
-              const readArgs: Record<string,unknown> = {};
-              if (readTool !== "auth_session" && readTool !== "mail_status") readArgs.projectId = projectId;
-              const observation = await binding.callAgent(readTool, readArgs, `${_id}-readback`, signal, _id);
-              result = { outcome: "observed", writeResponse, readBackTool: readTool, observation };
-            } catch (error) {
-              result = { outcome: "unknown", writeResponse, message: `The write response arrived, but the documented ${readTool} read-back failed. The write has not been verified; do not repeat it until its outcome is reconciled.`, error: (error as { status?: number } | null)?.status === 401 ? "The owner session expired during read-back." : explain(error).message };
-            }
+        const moduleWrite = tool.name === "module_set";
+        const readTool = moduleWrite ? "modules_read" : readBackMap[tool.name];
+        if (readTool && readTool !== "database_execute" && (moduleWrite || (binding.callAgent && needsConfirmation(tool.name, given)))) {
+          const writeResponse = result;
+          const readArgs = readTool === "auth_session" || readTool === "mail_status" ? {} : { projectId };
+          try {
+            const observation = await (binding.callAgent
+              ? binding.callAgent(readTool, readArgs, `${_id}-readback`, signal, _id)
+              : binding.call(readTool, readArgs, signal));
+            const unverifiedModuleState = moduleWrite
+              && (!observation || typeof observation !== "object" || (observation as { outcome?: string }).outcome === "unknown");
+            result = unverifiedModuleState ? observation : { outcome: "observed", writeResponse, readBackTool: readTool, observation };
+          } catch (error) {
+            const documented = moduleWrite ? "its documented" : "the documented";
+            result = { outcome: "unknown", writeResponse, message: `The write response arrived, but ${documented} ${readTool} read-back failed. The write has not been verified; do not repeat it until its outcome is reconciled.`, error: (error as { status?: number } | null)?.status === 401 ? "The owner session expired during read-back." : explain(error).message };
           }
         }
         check(signal);
         if (confirm) binding.onChanged?.(tool.name);
         return { content: [{ type: "text" as const, text: text(result) }], details: result };
-      },
-    };
+      } };
   }
 
   function needsConfirmationAtAll(name: string) {
@@ -304,7 +286,6 @@ export async function createPlatformTools(context: PlatformToolContext, signal?:
         if (outcome.status === "failed") throw new Error(`Publishing was refused: ${outcome.error}`);
         binding.onChanged?.("publish");
         return { content: [{ type: "text" as const, text: `Published as a ${outcome.visibility} app at ${outcome.url}. Open it and call one Server Action to see that it works.` }], details: outcome };
-      },
-    };
+      } };
   }
 }

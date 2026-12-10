@@ -1,9 +1,10 @@
 import { parseFunctionSources, withCronModules, validateFunctions, validateServerArtifact, validateFunctionSources } from "../kernel/functions";
 import { servedPath } from "../lib/static-artifact.js";
 import type { Database, SqlJsStatic } from "sql.js";
+import { tableColumnNames } from "../runtime/preview-sqlite";
 import { checkSearchActions, installSearch, parseSearch, removeSearch, SEARCH_FILE } from "../kernel/search-index";
 import { notifyColumnRefusal, notifyReturning, notifyReturningStatement, parseServerActionSource, resolveServerAction, type ServerActionDefinition, type ServerActionProgram } from "../kernel/actions";
-import { sqlStatementTokens, sqlWordsOf, type SqlToken } from "../lib/sql-tokens";
+import { checkSchemaSql } from "../lib/sql-policy";
 import { contractFromProgram } from "../lib/action-contract";
 import { entryNeverRunsMessage, rootRelativeWarnings } from "../lib/static-artifact.js";
 import { releaseRefusal, type ReleaseFacts } from "./release-check";
@@ -13,7 +14,7 @@ import { checkModuleChange, checkModuleRequirements, moduleCheckOrder } from "..
 import { sdkRequired, sourcesUseActions, sourcesUseAuth, sourcesUseCalls, sourcesUseDocuments, sourcesUseFiles, sourcesUseHttp, sourcesUseMcp } from "../lib/module-use";
 import { checkSourceFiles } from "../lib/source-rules";
 import { SCHEMA_TRANSFORMS_FILE, schemaTransformsRefusal } from "./schema-transforms";
-import { parseFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions, type FileIntakeDeclaration } from "../kernel/file-intake";
+import { parseFileIntake, validateFileIntakeConsumers, validateFileIntakeFunctions } from "../kernel/file-intake";
 import { parseFtpsDeclaration } from "../kernel/ftps";
 import { parseFileDestinations, validateFileDestinationActions } from "../kernel/file-destinations";
 import type { SourceFiles } from "../lib/source-files";
@@ -22,12 +23,7 @@ import type {
   CapsuleFiles,
   CapsuleValidator,
   LiveDatabase,
-  ValidationError,
-  ValidationResult,
-  ValidationStage,
-  ValidationWarning,
-  ValidationFacts,
-} from "./contracts";
+  ValidationError, ValidationResult, ValidationStage, ValidationWarning, ValidationFacts } from "./contracts";
 
 export { ownerFixes, releaseRefusal, type ReleaseFacts };
 
@@ -37,9 +33,7 @@ let browserSql: Promise<SqlJsStatic> | undefined;
 
 export const loadBrowserSqlJs: SqlJsLoader = () => {
   browserSql ??= import("../runtime/host")
-    .then((module) => module.loadSqlJs())
-    .catch((error) => {
-      browserSql = undefined;
+.then((module) => module.loadSqlJs()).catch((error) => { browserSql = undefined;
       throw error;
     });
   return browserSql;
@@ -65,9 +59,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       const refused = refusalOf(error);
       return failure({
         stage: "sources",
-        message: describe(error),
-        ...(refused ? { code: refused.code, hint: hintOf(refused.code) } : {}),
-      });
+        message: describe(error),...(refused ? { code: refused.code, hint: hintOf(refused.code) } : {}) });
     }
     const functionsSource = files["functions.json"];
     const cronsSource = files["crons.json"];
@@ -91,36 +83,20 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         }
         if (facts.serverArtifact !== undefined) validateServerArtifact(manifest, facts.serverArtifact);
       } catch (error) {
-        const refused = refusalOf(error);
-        return failure({ stage: "actions", message: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) }, ["sources"]);
+        return refusalFailure("actions", error, ["sources"]);
       }
     }
     const SQL = await this.loadSql();
     const schemaSource = files["schema.sql"] ?? "";
-    let intakeDeclaration: FileIntakeDeclaration | undefined;
-    if (files["file-intake.json"] !== undefined) {
-      try {
-        intakeDeclaration = parseFileIntake(files["file-intake.json"]);
-      } catch (error) {
-        return failure({ stage: "actions", message: describe(error), detail: "Declare version 1 sources and consumers in file-intake.json." }, ["sources"]);
-      }
-    }
-    let ftpsDeclaration: ReturnType<typeof parseFtpsDeclaration> | undefined;
-    if (files["ftp.json"] !== undefined) {
-      try {
-        ftpsDeclaration = parseFtpsDeclaration(files["ftp.json"]);
-      } catch (error) {
-        return failure({ stage: "actions", message: describe(error), code: "ftps.invalid", hint: hintOf("ftps.invalid") }, ["sources"]);
-      }
-    }
-    let fileDestinations: ReturnType<typeof parseFileDestinations> | undefined;
-    if (files["files.json"] !== undefined) {
-      try {
-        fileDestinations = parseFileDestinations(files["files.json"]);
-      } catch (error) {
-        return failure({ stage: "actions", message: describe(error), code: "files.destination-invalid", hint: hintOf("files.destination-invalid") }, ["sources"]);
-      }
-    }
+    const intake = readDeclaration(files["file-intake.json"], parseFileIntake, { detail: "Declare version 1 sources and consumers in file-intake.json." });
+    if ("error" in intake) return intake.error;
+    const ftp = readDeclaration(files["ftp.json"], parseFtpsDeclaration, { code: "ftps.invalid", hint: hintOf("ftps.invalid") });
+    if ("error" in ftp) return ftp.error;
+    const destinations = readDeclaration(files["files.json"], parseFileDestinations, { code: "files.destination-invalid", hint: hintOf("files.destination-invalid") });
+    if ("error" in destinations) return destinations.error;
+    const { value: intakeDeclaration } = intake;
+    const { value: ftpsDeclaration } = ftp;
+    const { value: fileDestinations } = destinations;
     const filesCall = sourcesUseFiles(Object.values(files));
     const used = {
       files: filesCall || fileDestinations !== undefined,
@@ -128,9 +104,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       http: sourcesUseHttp(files),
       calls: sourcesUseCalls(files),
       mcp: sourcesUseMcp(files),
-      documents: sourcesUseDocuments(files),
-      "file-intake": intakeDeclaration !== undefined,
-    };
+      documents: sourcesUseDocuments(files), "file-intake": intakeDeclaration !== undefined };
     const usesFtpsMember = Object.values(ftpsDeclaration?.destinations ?? {}).some((destination) => destination.kind === "member");
     for (const module of moduleCheckOrder) {
       if (!used[module as keyof typeof used] && !(usesFtpsMember && module === "files")) continue;
@@ -168,13 +142,13 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
           });
         }
       }
-      const refused = refusedStatements(schemaSource);
-      if (refused.length > 0) {
+      const schemaRefusal = checkSchemaSql(schemaSource);
+      if (schemaRefusal) {
         return failure({
           stage: "schema",
           code: "schema.statement-refused",
           hint: hintOf("schema.statement-refused"),
-          message: `schema.sql may only create tables and indexes, but it contains ${refused.join(", ")}.`,
+          message: schemaRefusal,
           detail:
             "The Kernel applies schema.sql with an authorizer that allows CREATE TABLE and CREATE [UNIQUE] INDEX and nothing else, " +
             "and refuses the functions that load extensions or read and write host files, so any of these fails at deploy. " +
@@ -183,24 +157,12 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       }
 
       fresh = new SQL.Database();
-      try {
-        fresh.run(schemaSource);
-      } catch (error) {
-        return failure({
-          stage: "schema",
-          message: "schema.sql does not run on an empty database.",
-          detail: describe(error),
-        }, checked);
-      }
-
-      try {
-        fresh.run(schemaSource);
-      } catch (error) {
-        return failure({
-          stage: "schema",
-          message: "schema.sql is not idempotent: it fails when it is run a second time.",
-          detail: `${describe(error)}. The preview runs schema.sql again on every open, so use CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS.`,
-        }, checked);
+      for (const [message, remedy] of [
+        ["schema.sql does not run on an empty database.", ""],
+        ["schema.sql is not idempotent: it fails when it is run a second time.", ". The preview runs schema.sql again on every open, so use CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS."],
+      ]) {
+        try { fresh.run(schemaSource); }
+        catch (error) { return failure({ stage: "schema", message, detail: describe(error) + remedy }, checked); }
       }
       const reserved = fresh.exec("SELECT name FROM sqlite_master WHERE lower(name) IN ('__konae_schema_state','__konae_schema_history','__konae_function_receipts') OR lower(name) GLOB '__konae_fts_*' ORDER BY lower(name), name LIMIT 1")[0]?.values[0]?.[0];
       if (typeof reserved === "string") return failure({
@@ -215,8 +177,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
       } catch (error) {
         const refused = refusalOf(error);
         const message = refused?.code === "search.declaration" || refused?.code === "search.predicate"
-          ? refused.message
-          : "actions.json is not a valid server action program.";
+          ? refused.message : "actions.json is not a valid server action program.";
         errors.push({ stage: "actions", message, detail: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) });
       }
 
@@ -228,8 +189,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         if (program) checkSearchActions(search, program.actions, searchEnabled);
         installSearch(fresh, search, searchEnabled);
       } catch (error) {
-        const refused = refusalOf(error);
-        return failure({ stage: "actions", message: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}) }, checked);
+        return refusalFailure("actions", error, checked);
       }
       if (program) {
         errors.push(...checkActions(fresh, program, "actions"));
@@ -265,8 +225,7 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
         errors.push({
           stage: "preview-rows",
           message: "The current database could not be read, so the preview-rows stage could not run.",
-          detail: live.reason,
-        });
+          detail: live.reason });
       }
 
       if (live.state === "loaded") {
@@ -305,61 +264,12 @@ export class SqlJsCapsuleValidator implements CapsuleValidator {
   }
 }
 
-function refusedStatements(schema: string): string[] {
-  const found = new Set<string>();
-  for (const tokens of sqlStatementTokens(schema)) {
-    const words = sqlWordsOf(tokens);
-    if (words.length === 0) {
-      found.add("a statement that is not CREATE TABLE or CREATE INDEX");
-      continue;
-    }
-    const refused = words[0] === "CREATE" ? refusedCreate(tokens, words) : words[0];
-    if (refused) found.add(refused);
-    for (const name of refusedFunctions(tokens)) found.add(`${name}()`);
-  }
-  return [...found];
-}
-
-const refusedFunctionNames = new Set(["load_extension", "readfile", "writefile", "edit", "fts3_tokenizer"]);
-
-function refusedFunctions(tokens: SqlToken[]): string[] {
-  const found: string[] = [];
-  tokens.forEach((token, index) => {
-    if (token.kind !== "word" && token.kind !== "identifier") return;
-    const next = tokens[index + 1];
-    const name = token.text.toLowerCase();
-    if (next?.kind === "symbol" && next.text === "(" && refusedFunctionNames.has(name)) found.push(name);
-  });
-  return found;
-}
-
-function refusedCreate(tokens: SqlToken[], words: string[]): string | null {
-  const object = words[1] === "UNIQUE" ? words[2] : words[1];
-  if (object !== "INDEX" && object !== "TABLE") return `CREATE ${words[1] ?? ""}`.trim();
-
-  const start = tokens.findIndex((token) => token.kind === "word" && token.text.toUpperCase() === object);
-  let index = start + 1;
-  if (isWord(tokens[index], "IF")) index += 3;
-  const schema = tokens[index + 1]?.kind === "symbol" && (tokens[index + 1] as { text: string }).text === "." ? nameOf(tokens[index]) : null;
-  if (schema && ["temp", "temporary"].includes(schema.toLowerCase())) return `CREATE ${object} ${schema}.*`;
-  if (object === "INDEX") return null;
-
-  const outer = tokens[start].depth;
-  for (let at = index; at < tokens.length; at += 1) {
-    const token = tokens[at];
-    if (token.depth !== outer) continue;
-    if (token.kind === "symbol" && token.text === "(") return null;
-    if (isWord(token, "AS")) return "CREATE TABLE ... AS";
-  }
-  return null;
-}
-
-function isWord(token: SqlToken | undefined, word: string): boolean {
-  return token?.kind === "word" && token.text.toUpperCase() === word;
-}
-
-function nameOf(token: SqlToken | undefined): string | null {
-  return token && (token.kind === "word" || token.kind === "identifier") ? token.text : null;
+function readDeclaration<T>(
+  source: string | undefined, parse: (source: string) => T,
+  diagnostic: Pick<ValidationError, "code" | "hint" | "detail">,
+): { value: T | undefined } | { error: ValidationResult } {
+  try { return { value: source === undefined ? undefined : parse(source) }; }
+  catch (error) { return { error: failure({ stage: "actions", message: describe(error), ...diagnostic }, ["sources"]) }; }
 }
 
 function checkActions(db: Database, program: ServerActionProgram, stage: "actions" | "preview-rows"): ValidationError[] {
@@ -378,9 +288,7 @@ function checkActions(db: Database, program: ServerActionProgram, stage: "action
         errors.push({
           stage,
           message: refused?.message ?? `Server action ${action.name} does not prepare against ${target}.`,
-          detail: describe(error),
-          ...(refused ? { code: refused.code, hint: refused.hint } : {}),
-        });
+          detail: describe(error),...(refused ? { code: refused.code, hint: refused.hint } : {}) });
         continue;
       }
       for (const refused of [notifyColumnsRefusal(db, action), documentsSnapshotRefusal(db, action)]) {
@@ -396,8 +304,7 @@ function checkActions(db: Database, program: ServerActionProgram, stage: "action
       errors.push({
         stage,
         message: `The bindings of server action ${action.name} cannot be resolved.`,
-        detail: describe(error),
-      });
+        detail: describe(error) });
       continue;
     }
 
@@ -437,8 +344,8 @@ function divergence(fresh: Database, clone: Database): string[] {
       found.push(`It has no table ${table}.`);
       continue;
     }
-    const existing = new Set(tableColumns(clone, table));
-    const missing = tableColumns(fresh, table).filter((column) => !existing.has(column));
+    const existing = new Set(tableColumnNames(clone, table));
+    const missing = tableColumnNames(fresh, table).filter((column) => !existing.has(column));
     if (missing.length > 0) found.push(`Its table ${table} has no ${missing.join(", ")}.`);
   }
   return found;
@@ -482,13 +389,13 @@ function userTables(db: Database): string[] {
     ?.values.flat().map(String) ?? [];
 }
 
-function tableColumns(db: Database, table: string): string[] {
-  const escaped = table.replaceAll('"', '""');
-  return db.exec(`PRAGMA table_info("${escaped}")`)[0]?.values.map((row) => String(row[1])) ?? [];
-}
-
 function failure(error: ValidationError, checked: ValidationStage[] = []): ValidationResult {
   return { ok: false, errors: [error], checked };
+}
+
+function refusalFailure(stage: ValidationStage, error: unknown, checked: ValidationStage[], extra: Omit<ValidationError, "stage" | "message"> = {}) {
+  const refused = refusalOf(error);
+  return failure({ stage, message: describe(error), ...(refused ? { code: refused.code, hint: refused.hint } : {}), ...extra }, checked);
 }
 
 function describe(error: unknown): string {

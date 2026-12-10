@@ -11,10 +11,7 @@ function summary(): FunctionLatencySummary {
     series: [{
       name: "orders", version: "build-a", limitMs: 100, samples: 100,
       coldStarts: 3, timeouts: 2, failures: 2, uncertain: 1, replays: 4, lastAt: 2,
-      budgetP95Percent: 80, total: percentiles, queue: percentiles,
-      initialization: percentiles, execution: percentiles,
-    }],
-  };
+      budgetP95Percent: 80, total: percentiles, queue: percentiles, initialization: percentiles, execution: percentiles }] };
 }
 
 describe("function latency in Usage", () => {

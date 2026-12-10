@@ -1,5 +1,21 @@
+import { isRecord } from "../lib/records";
 import signaturePresets from "../../kernel-rs/kernel/src/signature-presets.json";
+import { isSecretName, isSignatureHeader } from "./signature-fields";
 import { joinRefusals, refusal, type RefusalError } from "./refusal";
+
+const reservedActionSegments = new Set(["_konae", "oauth", ".well-known", "mcp"]);
+
+export function isReservedActionSegment(segment: string): boolean {
+  return reservedActionSegments.has(segment.toLowerCase());
+}
+
+export function actionPathSegments(path: string, parameters: boolean): string[] | null {
+  if (path.length > 200 || !path.startsWith("/")) return null;
+  const segments = path.slice(1).split("/");
+  return segments.every((segment, index) =>
+    segment !== "." && segment !== ".." && (/^[A-Za-z0-9._~-]+$/.test(segment)
+      || parameters && index > 0 && /^:[A-Za-z][A-Za-z0-9_]*$/.test(segment))) ? segments : null;
+}
 
 export type SignatureScheme = "konae" | "hmac-body" | "timestamped" | "svix";
 
@@ -18,12 +34,7 @@ const SCHEMES: readonly SignatureScheme[] = ["konae", "hmac-body", "timestamped"
 const SCHEME_KEYS: Record<SignatureScheme, readonly string[]> = {
   konae: ["scheme", "header", "secret"],
   "hmac-body": ["scheme", "header", "secret", "algorithm", "encoding", "prefix"],
-  timestamped: ["scheme", "header", "secret", "prefix", "tag", "window"],
-  svix: ["scheme", "secret"],
-};
-const SIGNATURE_HEADER = /^[A-Za-z0-9-]{1,64}$/;
-const UNSIGNABLE_HEADERS = new Set(["authorization", "cookie", "host", "content-type", "content-length"]);
-const SECRET_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+  timestamped: ["scheme", "header", "secret", "prefix", "tag", "window"], svix: ["scheme", "secret"] };
 const BODY_PREFIX = /^[A-Za-z0-9=\-_.:]{1,32}$/;
 const FIELD_PREFIX = /^[A-Za-z0-9_-]{1,15}=$/;
 const MAX_WINDOW = 3600;
@@ -45,9 +56,8 @@ function quotedChoices(keys: readonly string[]): string {
   return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(", ")} or ${quoted[quoted.length - 1]}`;
 }
 
-export function parseRouteSignature(name: string, method: "GET" | "POST", value: unknown): RouteSignature {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw refusal("route.invalid", `Action ${name} has an invalid http binding.`);
-  const record = value as Record<string, unknown>;
+export function parseRouteSignature(name: string, method: "GET" | "POST", record: unknown): RouteSignature {
+  if (!isRecord(record)) throw refusal("route.invalid", `Action ${name} has an invalid http binding.`);
   if (record.provider === undefined) return parseLongForm(name, method, record);
   const provider = typeof record.provider === "string" && Object.hasOwn(PRESETS, record.provider) ? record.provider : undefined;
   if (provider === undefined) throw refusal("signature.provider-unknown", `Action ${name} names an unknown signature provider. Use ${quotedChoices(PROVIDERS)}.`);
@@ -71,13 +81,9 @@ function parseLongForm(name: string, method: "GET" | "POST", record: Record<stri
     throw joinRefusals(problems);
   }
   const header =
-    scheme === "svix"
-      ? "svix-signature"
-      : typeof record.header === "string" && SIGNATURE_HEADER.test(record.header) && !UNSIGNABLE_HEADERS.has(record.header.toLowerCase())
-        ? record.header
-        : undefined;
+    scheme === "svix" ? "svix-signature" : isSignatureHeader(record.header) ? record.header : undefined;
   if (header === undefined) problems.push(refusal("signature.header-invalid", `Action ${name} has an invalid signature header.`));
-  const secret = typeof record.secret === "string" && SECRET_NAME.test(record.secret) ? record.secret : undefined;
+  const secret = isSecretName(record.secret) ? record.secret : undefined;
   if (secret === undefined) problems.push(refusal("signature.secret-invalid", `Action ${name} names an invalid signature secret. Use lowercase letters, digits and "_", starting with a letter.`));
   let settings: Omit<RouteSignature, "header" | "secret"> = {};
   if (scheme === "hmac-body") {
@@ -120,15 +126,14 @@ export function jsonPathSteps(path: string): Array<string | number> | null {
   return steps.length >= 1 && steps.length <= MAX_PATH_STEPS ? steps : null;
 }
 
-export function parseRouteFields(name: string, method: "GET" | "POST", inputs: ReadonlySet<string>, value: unknown): Record<string, string> {
+export function parseRouteFields(name: string, method: "GET" | "POST", inputs: ReadonlySet<string>, record: unknown): Record<string, string> {
   if (method === "GET") throw refusal("route.fields-on-get", `Action ${name} binds GET, so it cannot declare fields. Fields read a POST body.`);
-  const count = value && typeof value === "object" && !Array.isArray(value) ? Object.keys(value).length : 0;
-  if (count < 1 || count > MAX_FIELDS) {
-    throw refusal("route.fields-invalid", `Action ${name} has an invalid fields map. Map 1 to 32 input keys to JSON paths, such as "$.data.object.id".`);
-  }
-  const record = value as Record<string, unknown>;
+  const invalid = () => refusal("route.fields-invalid", `Action ${name} has an invalid fields map. Map 1 to 32 input keys to JSON paths, such as "$.data.object.id".`);
+  if (!isRecord(record)) throw invalid();
+  const keys = Object.keys(record);
+  if (keys.length < 1 || keys.length > MAX_FIELDS) throw invalid();
   const fields: Record<string, string> = {};
-  for (const key of Object.keys(record).sort()) {
+  for (const key of keys.sort()) {
     if (!inputs.has(key)) throw refusal("route.field-unbound", `Action ${name} maps ${key}, which is not one of its input bindings.`);
     const path = record[key];
     if (typeof path !== "string" || !jsonPathSteps(path)) {

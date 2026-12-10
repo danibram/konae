@@ -24,10 +24,7 @@ function exported() {
     { path: "app/node_modules/x/index.js", contents: "export {}" },
     { path: "dist/index.html", contents: "<!doctype html><main>Notes</main>" },
     { path: "dist/logo.png", contents: new Uint8Array([0x89, 0x50, 0xff, 0x00]) },
-    ...dataEntries("database", bytes("database bytes")),
-    ...dataEntries("identity", bytes("identity bytes")),
-    ...dataEntries("files", files),
-  ];
+...dataEntries("database", bytes("database bytes")),...dataEntries("identity", bytes("identity bytes")),...dataEntries("files", files)];
   return { archive: createTar(entries.map((entry) => ({ path: `notes/${entry.path}`, contents: entry.contents }))), files };
 }
 

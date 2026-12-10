@@ -32,10 +32,7 @@ export const PROVIDERS: readonly ProviderConfig[] = [
       { id: "anthropic/claude-sonnet-5", label: "Claude Sonnet 5" },
       { id: "anthropic/claude-opus-5", label: "Claude Opus 5" },
       { id: "anthropic/claude-haiku-4.5", label: "Claude Haiku 4.5" },
-      { id: "openai/gpt-5.1", label: "GPT-5.1" },
-    ],
-  },
-];
+      { id: "openai/gpt-5.1", label: "GPT-5.1" }] }];
 
 export function providerConfig(provider: ProviderId): ProviderConfig {
   const config = PROVIDERS.find((candidate) => candidate.id === provider);

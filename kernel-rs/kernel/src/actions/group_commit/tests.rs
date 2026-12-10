@@ -1,10 +1,4 @@
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc,
-    },
+use std::{ path::PathBuf, sync::{ Arc, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc, },
 };
 
 use aws_sdk_s3::{
@@ -16,10 +10,7 @@ use aws_sdk_s3::{
     error::BoxError,
 };
 use futures_util::FutureExt;
-use konae_backup::{
-    CopyKey,
-    database_log::{Database, Repository},
-};
+use konae_backup::{ CopyKey, database_log::{Database, Repository}, };
 use serde_json::json;
 use tokio::{sync::Notify, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -52,8 +43,7 @@ fn mutation(statement: &str) -> ActionDefinition {
 
 fn seed(path: &Path) -> Result<()> {
     crate::initialize_database(path)?;
-    Connection::open(path)?
-        .execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, actor TEXT)")?;
+    Connection::open(path)?.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, actor TEXT)")?;
     Ok(())
 }
 
@@ -65,30 +55,20 @@ fn separate_transactions_preserve_each_result_and_wal_boundary() -> Result<()> {
     let mut batch = BatchConnection::open(&path)?;
     let mut frames = Vec::new();
 
-    let ran = batch.transaction(
-        &mut frames,
-        &mutation("INSERT INTO items (id) VALUES (1)"),
-        vec![],
-    )??;
+    let ran = batch.transaction(&mut frames, &mutation("INSERT INTO items (id) VALUES (1)"), vec![])??;
     assert_eq!(ran.answer, json!({"changes": 1, "lastInsertId": 1}));
     let failed = mutation("INSERT OR FAIL INTO items (id) VALUES (2), (1)");
     assert!(batch.transaction(&mut frames, &failed, vec![])?.is_err());
     let noop = mutation("UPDATE items SET id = 4 WHERE id = 5");
     let ran = batch.transaction(&mut frames, &noop, vec![])??;
     assert_eq!(ran.answer, json!({"changes": 0, "lastInsertId": 0}));
-    let ran = batch.transaction(
-        &mut frames,
-        &mutation("INSERT INTO items (id) VALUES (3)"),
-        vec![],
-    )??;
+    let ran = batch.transaction(&mut frames, &mutation("INSERT INTO items (id) VALUES (3)"), vec![])??;
     assert_eq!(ran.answer, json!({"changes": 1, "lastInsertId": 3}));
     assert_eq!(frames.len(), 2);
     assert!(frames[0] < frames[1]);
     let rows = batch
         .connection
-        .prepare("SELECT id FROM items ORDER BY id")?
-        .query_map([], |row| row.get::<_, i64>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+.prepare("SELECT id FROM items ORDER BY id")?.query_map([], |row| row.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     assert_eq!(rows, vec![1, 3]);
     Ok(())
 }
@@ -128,30 +108,17 @@ async fn queue_refuses_overflow_and_drops_cancelled_and_stale_jobs() {
     let observed = deployment();
     let mut replacement = observed.clone();
     replacement.artifact_version = "replacement".into();
-    state
-        .deployments
-        .write()
-        .await
-        .insert(replacement.hostname.clone(), replacement);
+    state.deployments.write().await.insert(replacement.hostname.clone(), replacement);
     let action = mutation("INSERT INTO items (id) VALUES (1)");
 
     let lock = action_lock(&state, &observed.id, "mutation").await;
     let mut replies = Vec::new();
     for _ in 0..MAX_QUEUED {
-        let mut response = Box::pin(submit(
-            &state,
-            &observed,
-            &action,
-            vec![],
-            admit(&state).await,
-        ));
+        let mut response = Box::pin(submit(&state, &observed, &action, vec![], admit(&state).await));
         assert!((&mut response).now_or_never().is_none());
         replies.push(response);
     }
-    let busy = submit(&state, &observed, &action, vec![], admit(&state).await)
-        .await
-        .err()
-        .unwrap();
+    let busy = submit(&state, &observed, &action, vec![], admit(&state).await).await.err().unwrap();
     assert!(matches!(busy, ActionFailure::Busy(_)));
 
     drop(replies.pop());
@@ -170,9 +137,7 @@ async fn queue_refuses_overflow_and_drops_cancelled_and_stale_jobs() {
         while !state.guards.action_commits.lock().is_empty() {
             tokio::task::yield_now().await;
         }
-    })
-    .await
-    .unwrap();
+    }).await.unwrap();
     assert!(state.copies.operations.try_write().is_ok());
 }
 
@@ -208,9 +173,7 @@ impl Intercept for ObservePublication {
             self.0.awaiting_head.store(true, Ordering::Relaxed);
         } else if path.ends_with("/head")
             && self.0.awaiting_head.swap(false, Ordering::Relaxed)
-            && let Some(resume) = self.0.pause.lock().unwrap().take()
-        {
-            self.0.entered.notify_one();
+            && let Some(resume) = self.0.pause.lock().unwrap().take() { self.0.entered.notify_one();
             if !resume.recv_timeout(Duration::from_secs(10))? {
                 return Err(std::io::Error::other("The test refused the head update.").into());
             }
@@ -222,11 +185,7 @@ impl Intercept for ObservePublication {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the loopback S3 endpoint from tests/smoke/with-minio.py"]
 async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() -> Result<()> {
-    use axum::{
-        Router,
-        body::{Body, to_bytes},
-        http::Request,
-    };
+    use axum::{ Router, body::{Body, to_bytes}, http::Request, };
     use tower::ServiceExt;
 
     let directory = Directory::new();
@@ -241,8 +200,7 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     let endpoint = std::env::var("KONAE_TEST_S3_ENDPOINT")?;
     ensure!(
         endpoint.starts_with("http://127.0.0.1:"),
-        "The test needs a loopback S3 endpoint."
-    );
+        "The test needs a loopback S3 endpoint.");
     let client = Client::from_conf(
         aws_sdk_s3::Config::builder()
             .behavior_version(BehaviorVersion::latest())
@@ -255,11 +213,7 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
                 "grouped-action-test",
             ))
             .endpoint_url(endpoint)
-            .force_path_style(true)
-            .retry_config(RetryConfig::disabled())
-            .interceptor(ObservePublication(publication.clone()))
-            .build(),
-    );
+.force_path_style(true).retry_config(RetryConfig::disabled()).interceptor(ObservePublication(publication.clone())).build());
     let repository = Repository::new(
         client,
         std::env::var("KONAE_TEST_S3_BUCKET")?,
@@ -268,26 +222,14 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
         Duration::from_secs(30),
     )?;
     let database = Database::create(repository.clone(), image, path).await?;
-    state.app_recovery.install(
-        &state.data_root,
-        deployment.id.clone(),
-        repository,
-        database.clone(),
-    )?;
-    state
-        .deployments
-        .write()
-        .await
-        .insert(deployment.hostname.clone(), deployment.clone());
-    state.guards =
-        Arc::new(crate::limits::Guards::new(vec![]).with_statement_wait(Duration::from_millis(25)));
+    state.app_recovery.install(&state.data_root, deployment.id.clone(), repository, database.clone())?;
+    state.deployments.write().await.insert(deployment.hostname.clone(), deployment.clone());
+    state.guards = Arc::new(crate::limits::Guards::new(vec![]).with_statement_wait(Duration::from_millis(25)));
 
     let stack = crate::server::stack(state.clone(), Router::new());
     let call =
         |name: &str, session: Option<&str>| {
-            let request = Request::post("/_konae/mcp")
-                .header("host", &deployment.hostname)
-                .header("content-type", "application/json");
+            let request = Request::post("/_konae/mcp").header("host", &deployment.hostname).header("content-type", "application/json");
             let request = match session {
                 Some(token) => request.header("authorization", format!("Bearer {token}")),
                 None => request,
@@ -295,35 +237,21 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
             request.body(Body::from(json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "actions_invoke", "arguments": {"name": name, "input": {}}}
-        }).to_string()))
-        .unwrap()
-        };
+        }).to_string())).unwrap() };
     let mut held = Vec::new();
     for _ in 0..crate::limits::STATEMENTS_PER_DEPLOYMENT {
         held.push(state.guards.statement_permit(&deployment.id).await.unwrap());
     }
-    let busy = timeout(
-        Duration::from_secs(5),
-        stack.clone().oneshot(call("items.add", None)),
-    )
-    .await??;
+    let busy = timeout(Duration::from_secs(5), stack.clone().oneshot(call("items.add", None))).await??;
     assert!(busy.headers().contains_key("retry-after"));
     let body: serde_json::Value = serde_json::from_slice(&to_bytes(busy.into_body(), 4096).await?)?;
     assert_eq!(body["result"]["content"][0]["text"], "rate-limited");
     drop(held);
 
-    let session = crate::accounts::app_store(&state, &deployment)?
-        .signup("member@example.test", "correct horse battery")?;
-    let solo = timeout(
-        Duration::from_secs(5),
-        stack.oneshot(call("items.bind", Some(&session.token))),
-    )
-    .await??;
+    let session = crate::accounts::app_store(&state, &deployment)?.signup("member@example.test", "correct horse battery")?;
+    let solo = timeout(Duration::from_secs(5), stack.oneshot(call("items.bind", Some(&session.token)))).await??;
     let body: serde_json::Value = serde_json::from_slice(&to_bytes(solo.into_body(), 4096).await?)?;
-    assert_eq!(
-        body["result"]["structuredContent"]["result"]["lastInsertId"], 100,
-        "{body}"
-    );
+    assert_eq!(body["result"]["structuredContent"]["result"]["lastInsertId"], 100, "{body}");
     assert_eq!(publication.segments.load(Ordering::Relaxed), 1);
     let path = crate::layout::database(&state.data_root, &deployment.id);
     let actor: String = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -331,9 +259,7 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
             "SELECT actor FROM items WHERE id = 100",
             [],
             |row| row.get(0),
-        )?)
-    })
-    .await??;
+)?) }).await??;
     assert_eq!(actor, session.user.user_id);
 
     let lock = action_lock(&state, &deployment.id, "mutation").await;
@@ -343,13 +269,7 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     let cancelled = mutation("INSERT INTO items (id) VALUES (3)");
     let mut replies = Vec::new();
     for action in [&first, &failed, &second] {
-        let mut response = Box::pin(submit(
-            &state,
-            &deployment,
-            action,
-            vec![],
-            admit(&state).await,
-        ));
+        let mut response = Box::pin(submit(&state, &deployment, action, vec![], admit(&state).await));
         assert!((&mut response).now_or_never().is_none());
         replies.push(response);
     }
@@ -364,14 +284,7 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     timeout(Duration::from_secs(5), publication.entered.notified()).await?;
     assert!(database.try_local_read().is_none());
     assert!(state.copies.operations.try_write().is_err());
-    assert!(
-        timeout(
-            Duration::from_millis(25),
-            action_lock(&state, &deployment.id, "query")
-        )
-        .await
-        .is_err()
-    );
+    assert!(timeout(Duration::from_millis(25), action_lock(&state, &deployment.id, "query")).await.is_err());
     for response in &mut replies {
         assert!(response.now_or_never().is_none());
     }
@@ -387,24 +300,12 @@ async fn protected_actions_reply_after_publication_and_fence_reads_on_failure() 
     let action = mutation("INSERT INTO items (id) VALUES (4)");
     let (resume, wait) = mpsc::channel();
     *publication.pause.lock().unwrap() = Some(wait);
-    let mut response = Box::pin(submit(
-        &state,
-        &deployment,
-        &action,
-        vec![],
-        admit(&state).await,
-    ));
+    let mut response = Box::pin(submit(&state, &deployment, &action, vec![], admit(&state).await));
     assert!((&mut response).now_or_never().is_none());
     timeout(Duration::from_secs(5), publication.entered.notified()).await?;
     resume.send(false)?;
     assert!(matches!(response.await, Err(ActionFailure::Unavailable(_))));
     assert!(state.app_recovery.ensure_available(&deployment.id).is_err());
-    assert!(
-        crate::app_recovery::open_read_only(&crate::layout::database(
-            &state.data_root,
-            &deployment.id
-        ))
-        .is_err()
-    );
+    assert!(crate::app_recovery::open_read_only(&crate::layout::database(&state.data_root, &deployment.id)).is_err());
     Ok(())
 }

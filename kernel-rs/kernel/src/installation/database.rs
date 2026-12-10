@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
+use crate::quote_identifier as quoted;
 pub use crate::app_recovery::ProtectedConnection;
 
 pub const FILE: &str = "konae.sqlite";
@@ -43,8 +44,7 @@ pub async fn read<T: Send + 'static>(
     tokio::task::spawn_blocking(move || {
         let connection = open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let result = work(&connection)?;
-        connection.verify_read()?;
-        Ok(result)
+        connection.verified_read(result)
     }).await?
 }
 
@@ -53,9 +53,7 @@ pub async fn transaction<T: Send + 'static>(
     work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
     let path = path(&state.data_root);
-    if let Some(database) = state.app_recovery.database_for_path(&path)? {
-        return database.write(work).await;
-    }
+    if let Some(database) = state.app_recovery.database_for_path(&path)? { return database.write(work).await; }
 
     tokio::task::spawn_blocking(move || {
         let mut connection = open_path(path)?;
@@ -69,8 +67,6 @@ pub async fn transaction<T: Send + 'static>(
 fn local_write_transaction(connection: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
     connection.transaction_with_behavior(TransactionBehavior::Immediate)
 }
-
-fn quoted(name: &str) -> String { format!("\"{}\"", name.replace('"', "\"\"")) }
 
 pub fn migrate(root: &Path) -> Result<()> {
     std::fs::create_dir_all(root)?;
@@ -90,29 +86,21 @@ pub fn migrate(root: &Path) -> Result<()> {
     std::fs::write(&marker, serde_json::to_vec(&sources)?)?;
     std::fs::File::open(&marker)?.sync_all()?;
     let temporary = root.join(TEMP);
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let file = root.join(format!("{TEMP}{suffix}"));
-        match std::fs::remove_file(file) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
-        }
-    }
+    konae_backup::sqlite_files::remove_database(&temporary)?;
     let mut target = Connection::open(&temporary)?;
     target.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA foreign_keys=OFF;")?;
     let transaction = target.transaction()?;
     for source in sources {
         copy_source(&transaction, &root.join(source)).with_context(|| format!("Cannot consolidate {source}. The original databases are unchanged."))?;
     }
-    let integrity: String = transaction.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let integrity = konae_backup::sqlite_files::integrity_check(&transaction)?;
     ensure!(integrity == "ok", "Consolidated installation failed integrity_check: {integrity}");
     ensure!(!transaction.prepare("PRAGMA foreign_key_check")?.query([])?.next()?.is_some(),
         "Consolidated installation has foreign key violations.");
     transaction.execute_batch("CREATE TABLE __konae_installation_migration(version INTEGER PRIMARY KEY); INSERT INTO __konae_installation_migration VALUES(1)")?;
     transaction.commit()?;
     target.close().map_err(|(_, error)| error)?;
-    std::fs::File::open(&temporary)?.sync_all()?;
-    std::fs::rename(&temporary, path(root))?;
-    std::fs::File::open(root)?.sync_all()?;
+    crate::temporary::commit_synced_file(std::fs::File::open(&temporary)?, &temporary, &path(root))?;
     std::fs::remove_file(marker)?;
     Ok(())
 }
@@ -121,22 +109,21 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
     let source = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     source.busy_timeout(std::time::Duration::from_secs(5))?;
     source.execute_batch("BEGIN")?;
-    let integrity: String = source.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let integrity = konae_backup::sqlite_files::integrity_check(&source)?;
     ensure!(integrity == "ok", "Source failed integrity_check: {integrity}");
     let version: i64 = source.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     ensure!(version == 0, "Unsupported legacy schema version {version}.");
-    let objects = source.prepare("SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name")?
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let objects = crate::query_rows(&source,
+        "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name",
+        [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)))?;
     for (kind, name, sql) in objects {
         let collision: bool = target.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name=?1)", [&name], |row| row.get(0))?;
         ensure!(!collision, "Schema object {name} collides with another installation store.");
         target.execute_batch(&sql)?;
         if kind != "table" { continue; }
         let table = quoted(&name);
-        let columns = source.prepare(&format!("PRAGMA table_xinfo({table})"))?
-            .query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(6)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?.into_iter()
+        let columns = crate::app_data::database::table_xinfo(&source, &name,
+            |row| Ok((row.get::<_, String>(1)?, row.get::<_, i64>(6)?)))?.into_iter()
             .filter(|(_, hidden)| *hidden == 0).map(|(name, _)| quoted(&name)).collect::<Vec<_>>();
         ensure!(!columns.is_empty(), "Table {name} has no stored columns.");
         let list = columns.join(",");
@@ -166,9 +153,8 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
         }
     }
     if crate::table_exists(&source, "sqlite_sequence")? {
-        let sequences = source.prepare("SELECT name,seq FROM sqlite_sequence")?
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let sequences = crate::query_rows(&source, "SELECT name,seq FROM sqlite_sequence",
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
         for (name, sequence) in sequences {
             if target.execute("UPDATE sqlite_sequence SET seq=?2 WHERE name=?1", rusqlite::params![name, sequence])? == 0 {
                 target.execute("INSERT INTO sqlite_sequence(name,seq) VALUES(?1,?2)", rusqlite::params![name, sequence])?;
@@ -178,7 +164,6 @@ fn copy_source(target: &Connection, path: &Path) -> Result<()> {
     source.execute_batch("ROLLBACK")?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,18 +234,14 @@ mod tests {
             )?;
             let database = Database::create(repository.clone(), seed, destination.clone()).await?;
             state.app_recovery.install_database(INSTALLATION_ID.into(), destination, repository, database.clone())?;
-            Ok(database)
-        };
+            Ok(database) };
 
         let legacy = crate::accounts::tests::fixture(crate::auth::Verification::Local, false);
         let app = protect(&legacy.state, crate::layout::database(&legacy.root, INSTALLATION_ID)).await?;
         transaction(&legacy.state, |tx| {
             tx.execute_batch("CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES('installation');")?;
-            Ok(())
-        }).await?;
-        let value = |db: &Connection| -> Result<String> {
-            Ok(db.query_row("SELECT value FROM fixture", [], |row| row.get(0))?)
-        };
+            Ok(()) }).await?;
+        let value = |db: &Connection| -> Result<String> { Ok(db.query_row("SELECT value FROM fixture", [], |row| row.get(0))?) };
         assert_eq!(read(&legacy.state, value).await?, "installation");
         assert_eq!(app.read(value).await?, "protected");
 
@@ -305,9 +286,7 @@ pub async fn offline(root: &Path) -> Result<OfflineStore> {
 pub fn retire_recovered_work(root: &Path, installation: &super::Installation) -> Result<()> {
     let mut db = open(root)?;
     let tx = db.transaction()?;
-    for table in ["transfers", "app_oauth_codes", "app_oauth_tokens"] {
-        if crate::table_exists(&tx, table)? { tx.execute(&format!("DELETE FROM {table}"), [])?; }
-    }
+    crate::app_data::clear_existing_tables(&tx, &["transfers", "app_oauth_codes", "app_oauth_tokens"])?;
     (installation.retire_work)(&tx)?;
     super::mail::retire_inflight_after_recovery(&tx)?;
     tx.commit()?;

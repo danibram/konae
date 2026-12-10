@@ -90,9 +90,7 @@ describe("konae push", () => {
         if (name === "project_import") return { imported: true, backup: { id: "backup_1" } };
         if (name === "database_execute") return [{ id: "backup_1" }];
         return {};
-      },
-      cancel: async () => {},
-    };
+      }, cancel: async () => {} };
     const result = await pushData(root, client as never, { id: "project_1", name: "Static app", visibility: "public" }, { yes: true, log: () => {} });
     expect(result.backupId).toBe("backup_1");
     expect(calls).not.toContain("database_execute inspect");

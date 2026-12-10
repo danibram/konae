@@ -4,7 +4,7 @@ import { clampThinkingLevel, type Models } from "@earendil-works/pi-ai";
 import type { MiniAppProject, ProjectFile } from "../lib/types";
 import { isEncoded, textFiles } from "../lib/source-files";
 import { capsuleFileFor, createCapsuleWorkspace } from "./capsule-env";
-import { AgentSubmissionNotAdmitted } from "./contracts";
+import { AgentSubmissionNotAdmitted, gateStatusFor } from "./contracts";
 import type {
   AgentKeyStore,
   AgentProposal,
@@ -13,12 +13,7 @@ import type {
   ApplyGateStatus,
   CapsuleFiles,
   CapsuleMutation,
-  CapsuleValidator,
-  CapsuleWorkspace,
-  KonaeAgent,
-  LiveDatabaseExport,
-  ValidationResult,
-} from "./contracts";
+  CapsuleValidator, CapsuleWorkspace, KonaeAgent, LiveDatabaseExport, ValidationResult } from "./contracts";
 import { createPlatformTools, type AgentPlatformBinding } from "./platform-tools";
 export type { AgentPlatformBinding, PlatformConfirmation, PublishOutcome } from "./platform-tools";
 import { createCapsuleValidator, type ReleaseFacts, type SqlJsLoader } from "./gate";
@@ -66,9 +61,10 @@ export function createKonaeAgent(
 }
 
 const riskyFiles: ProjectFile[] = ["schema.sql", "actions.json"];
+const runChangedMessage = "The agent run changed before your message was submitted.";
 
 class KonaeAgentSession implements KonaeAgentHandle {
-  private readonly workspace: WorkspaceHolder;
+  private readonly workspace: CapsuleWorkspace;
   private readonly validator: CapsuleValidator;
   private readonly agent: Agent;
   private readonly listeners = new Set<(event: AgentUiEvent) => void>();
@@ -91,13 +87,11 @@ class KonaeAgentSession implements KonaeAgentHandle {
     project: MiniAppProject,
     sessionConfig: AgentSessionConfig,
     private readonly keyStore: AgentKeyStore,
-    private readonly options: KonaeAgentOptions,
-  ) {
-    this.project = project;
+    private readonly options: KonaeAgentOptions) { this.project = project;
     this.config = sessionConfig;
     this.thinkingLevel = options.thinkingLevel ?? "low";
     this.riskyThinkingLevel = options.riskyThinkingLevel ?? "medium";
-    this.workspace = new WorkspaceHolder(textFiles(project));
+    this.workspace = createCapsuleWorkspace(textFiles(project));
     this.seedFiles = { ...textFiles(project) };
     this.validator = options.validator ?? createCapsuleValidator(options.loadSql);
     this.unsubscribes.push(this.workspace.onMutation((mutation) => this.onMutation(mutation)));
@@ -116,9 +110,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
       afterToolCall: async ({ toolCall, result }) => {
         if (["preview_test", "preview_errors"].includes(toolCall.name) && result.details?.scope === "isolated-candidate" && result.details.ok === false) return { isError: true };
         return undefined;
-      },
-      prepareNextTurn: () => (this.risky ? { thinkingLevel: this.escalated() } : undefined),
-    });
+      }, prepareNextTurn: () => (this.risky ? { thinkingLevel: this.escalated() } : undefined) });
     this.unsubscribes.push(this.agent.subscribe((event) => this.onAgentEvent(event)));
   }
 
@@ -134,14 +126,14 @@ class KonaeAgentSession implements KonaeAgentHandle {
     if (!text) return;
     const queuedFor = this.runToken;
     await this.pending;
-    if (queuedFor !== this.runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
+    if (queuedFor !== this.runToken) throw new AgentSubmissionNotAdmitted(runChangedMessage);
     this.risky = false;
     this.aborted = false;
     this.reported = "";
     if (!this.applyConfig()) return;
     const token = ++this.runToken;
     const tools = await this.toolsForRun(token);
-    if (token !== this.runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
+    if (token !== this.runToken) throw new AgentSubmissionNotAdmitted(runChangedMessage);
     this.agent.state.tools = tools;
     try {
       await this.agent.prompt(this.seeded ? text : this.seedMessage(text));
@@ -168,10 +160,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
 
   applyGateStatus(): ApplyGateStatus {
     const changedFiles = this.workspace.changedFiles();
-    if (changedFiles.length === 0) return { state: "empty" };
-    const result = this.currentValidation();
-    if (!result) return { state: "unvalidated", changedFiles };
-    return result.ok && result.functionPreparation?.status !== "pending" ? { state: "ready", changedFiles, result } : { state: "blocked", changedFiles, result };
+    return gateStatusFor(changedFiles, changedFiles.length ? this.currentValidation() : null);
   }
 
   configure(config: AgentSessionConfig) {
@@ -245,8 +234,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
       previewTest: this.options.previewTest,
       releaseFacts: this.options.releaseFacts,
       sourceFiles: this.options.sourceFiles ?? (() => this.project),
-      functionPreparation: this.options.functionPreparation,
-    };
+      functionPreparation: this.options.functionPreparation };
   }
 
   private capsuleTools() {
@@ -260,10 +248,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
     const projectId = this.project.id;
     try {
       return [...tools, ...await createPlatformTools({
-        projectId,
-        isCurrent: () => this.project.id === projectId && this.runToken === token,
-        binding,
-      })];
+        projectId, isCurrent: () => this.project.id === projectId && this.runToken === token, binding })];
     } catch {
       return tools;
     }
@@ -278,7 +263,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
   }
 
   private replaceWorkspace(files: CapsuleFiles) {
-    this.workspace.replace(files);
+    this.workspace.reseed(files);
     this.seedFiles = { ...files };
     this.validated = null;
   }
@@ -330,11 +315,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
       case "tool_execution_end": {
         this.emit({
           type: "tool-end",
-          id: event.toolCallId,
-          name: event.toolName,
-          ok: !event.isError,
-          detail: resultText(event.result),
-        });
+          id: event.toolCallId, name: event.toolName, ok: !event.isError, detail: resultText(event.result) });
         return;
       }
       case "turn_end": {
@@ -346,8 +327,7 @@ class KonaeAgentSession implements KonaeAgentHandle {
         this.emit({ type: "turn-end" });
         return;
       }
-      default:
-        return;
+      default: return;
     }
   }
 
@@ -399,64 +379,6 @@ class KonaeAgentSession implements KonaeAgentHandle {
 
   private emit(event: AgentUiEvent) {
     for (const listener of this.listeners) listener(event);
-  }
-}
-
-class WorkspaceHolder implements CapsuleWorkspace {
-  private workspace: CapsuleWorkspace;
-  private unsubscribe: () => void;
-  private readonly listeners = new Set<(mutation: CapsuleMutation) => void>();
-
-  constructor(seed: CapsuleFiles) {
-    this.workspace = createCapsuleWorkspace(seed);
-    this.unsubscribe = this.forward();
-  }
-
-  replace(seed: CapsuleFiles) {
-    this.unsubscribe();
-    this.workspace = createCapsuleWorkspace(seed);
-    this.unsubscribe = this.forward();
-  }
-
-  get files() {
-    return this.workspace.files;
-  }
-
-  get env() {
-    return this.workspace.env;
-  }
-
-  onMutation(callback: (mutation: CapsuleMutation) => void) {
-    this.listeners.add(callback);
-    return () => {
-      this.listeners.delete(callback);
-    };
-  }
-
-  changedFiles() {
-    return this.workspace.changedFiles();
-  }
-
-  serialize() {
-    return this.workspace.serialize();
-  }
-
-  reset() {
-    this.workspace.reset();
-  }
-
-  reseed(files: CapsuleFiles) {
-    this.workspace.reseed(files);
-  }
-
-  adoptBaseline(files: CapsuleFiles) {
-    this.workspace.adoptBaseline(files);
-  }
-
-  private forward() {
-    return this.workspace.onMutation((mutation) => {
-      for (const listener of this.listeners) listener(mutation);
-    });
   }
 }
 

@@ -1,19 +1,19 @@
 import { Check, Copy, Download, ExternalLink, Globe2 } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { clearDomain, domainTrafficTarget, readDomain, setDomain, type DomainView } from "../deployments/domains";
 import { hostnameLabel, readGeneratedAddress, setHostname, type HostnameMove } from "../deployments/hostnames";
 import { isSharedOriginRefusal, pathAddressLabel, pathNeedsDomain, readPath, setPath, type PathChange, type PathView } from "../deployments/paths";
 import { checkHostname } from "../lib/domain-name";
 import { checkPathName } from "../lib/path-name";
 import { isSettingChanged } from "../deployments/client";
-import { sdkContract } from "../sdk/contract";
 import { AppContactEmail } from "./AppContactEmail";
 import { AppImport } from "./AppImport";
 import { AppMaintenance } from "./AppMaintenance";
 import { ModulesSettings } from "./ModulesSettings";
-import { useLoadingHold } from "./loading-hold";
+import { usePublishedSetting } from "./use-published-setting";
 import { isSignedOutError } from "./owner-session";
 import { Badge, Button, Dialog, Field, Input, LoadingBlock, Switch, TabBar } from "./ui";
+import { message as errorText } from "./access-requests";
 import "./app-settings.css";
 
 type Props = {
@@ -40,101 +40,61 @@ type Section = "addresses" | "modules" | "email" | "move";
 const sections: { id: Section; label: string }[] = [
   { id: "addresses", label: "Addresses" },
   { id: "modules", label: "Modules" },
-  { id: "email", label: "Contact email" },
-  { id: "move", label: "Move this app" },
-];
+  { id: "email", label: "Contact email" }, { id: "move", label: "Move this app" }];
 
 export type AppSettingsSection = Section;
 
-export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, search, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
-  const initialModules = modules ?? Object.fromEntries(sdkContract.modules.filter((module) => module.switch).map((module) => [module.name, { on: false, ...Object.fromEntries(module.options.map((option) => [option.key, option.default])) }]));
-  const [view, setView] = useState<DomainView | null>(null);
-  const [hostname, setHostname] = useState("");
-  const [reading, setLoading] = useState(Boolean(deploymentId));
-
-  const loading = useLoadingHold(reading);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [inputError, setInputError] = useState("");
+function useAddressSetting<Name extends string, View extends Record<Name, string | null>, Confirmation>(
+  deploymentId: string | undefined, read: (id: string) => Promise<View>, nameField: Name, onSignedOut: () => void,
+) {
+  const [name, setName] = useState("");
   const [notice, setNotice] = useState("");
   const [signedOut, setSignedOut] = useState(false);
-  const [reload, setReload] = useState(0);
-  const [confirmation, setConfirmation] = useState<{ kind: "replace" | "remove"; hostname: string } | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const confirmationRef = useRef<HTMLElement>(null);
-  const errorRef = useRef<HTMLParagraphElement>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const reportSignedOut = useCallback(() => { setSignedOut(true); onSignedOut(); }, [onSignedOut]);
+  const syncName = useCallback((value: View | null, source: "load" | "write") => {
+    if (value) setName(value[nameField] ?? "");
+    if (source === "write") setConfirmation(null);
+  }, [nameField]);
+  const setting = usePublishedSetting(deploymentId, read, reportSignedOut, { onRead: syncName, holdWhileReading: true });
   useEffect(() => { if (confirmation) confirmationRef.current?.focus(); }, [confirmation]);
-  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
   useEffect(() => { if (notice) noticeRef.current?.focus(); }, [notice]);
-  useEffect(() => { if (inputError) inputRef.current?.focus(); }, [inputError]);
-  useEffect(() => {
-    if (!deploymentId) return;
-    let current = true;
-    setLoading(true);
-    setError("");
-    readDomain(deploymentId).then((value) => {
-      if (!current) return;
-      setView(value);
-      setHostname(value.hostname ?? "");
-    }, (cause) => {
-      if (!current) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
-    }).finally(() => { if (current) setLoading(false); });
-    return () => { current = false; };
-  }, [deploymentId, reload, onSignedOut]);
+  return { ...setting, name, setName, notice, setNotice, signedOut, reportSignedOut, confirmation, setConfirmation, confirmationRef, noticeRef };
+}
 
-  const perform = async (operation: "set" | "remove", nextHostname: string) => {
+export function AppSettingsDialog({ projectId, projectName, section, onSectionChange, modules, files, search, importTarget, deploymentId, onClose, onSignedOut, onAddressMoved, signInHref, onExport }: Props) {
+  const [inputError, setInputError] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { state: view, setState: setView, name: hostname, setName: setHostname, signedOut, reportSignedOut: signedOutOfDomain,
+    busy, pending: loading, error, errorRef, save, setError, retry, notice, setNotice, noticeRef, confirmation, setConfirmation, confirmationRef } =
+    useAddressSetting<"hostname", DomainView, { kind: "replace" | "remove"; hostname: string }>(deploymentId, readDomain, "hostname", onSignedOut);
+  useEffect(() => { if (inputError) inputRef.current?.focus(); }, [inputError]);
+
+  const perform = (operation: "set" | "remove", nextHostname: string) => {
     if (!deploymentId || busy) return;
-    setBusy(true);
-    setError("");
     setNotice("");
-    let awaitingObservation = false;
-    try {
-      let written: DomainView | null = null;
-      if (operation === "remove") await clearDomain(deploymentId, view?.hostname ?? null);
-      else written = await setDomain(deploymentId, nextHostname, view?.hostname ?? null);
-      awaitingObservation = true;
-      const observed = await readDomain(deploymentId);
-      if (!alive.current) return;
-      if (observed.deploymentId !== deploymentId) {
-        throw new Error("The domain does not show the change yet. Reload the app settings and check it again.");
-      }
-      awaitingObservation = false;
-      const dns = written?.hostname === observed.hostname && written?.record?.name === observed.record?.name
-        && written?.record?.value === observed.record?.value && written?.status === observed.status ? written?.dns : undefined;
-      setView(dns ? { ...observed, dns } : observed);
-      setHostname(observed.hostname ?? "");
-      setConfirmation(null);
-      if (observed.hostname !== (written?.hostname ?? null)) {
-        throw new Error("The domain does not show the change yet. Reload the app settings and check it again.");
-      }
-      setNotice(operation === "remove"
-        ? "Domain removed. The generated address still works."
-        : observed.status === "active"
-          ? "Ownership verified. Your hosting provider must also connect traffic and HTTPS."
-          : "Ownership is still pending. Check the TXT record below and try again.");
-    } catch (cause) {
-      if (!alive.current) return;
-      if (awaitingObservation) { setView(null); setConfirmation(null); }
-      if (isSettingChanged(cause)) {
-        try {
-          const current = await readDomain(deploymentId);
-          if (alive.current) { setView(current); setHostname(current.hostname ?? ""); setConfirmation(null); }
-        } catch (readError) {
-          if (alive.current) {
-            setView(null);
-            setConfirmation(null);
-            if (isSignedOutError(readError)) { setSignedOut(true); onSignedOut(); }
-          }
-        }
-      }
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
-    } finally { if (alive.current) setBusy(false); }
+    const notObserved = "The domain does not show the change yet. Reload the app settings and check it again.";
+    return save(async () => {
+      if (operation === "set") return setDomain(deploymentId, nextHostname, view?.hostname ?? null);
+      await clearDomain(deploymentId, view?.hostname ?? null);
+      return null;
+    }, {
+      prepare(observed, written) {
+        if (observed.deploymentId !== deploymentId) throw new Error(notObserved);
+        const dns = written?.hostname === observed.hostname && written?.record?.name === observed.record?.name
+          && written?.record?.value === observed.record?.value && written?.status === observed.status ? written?.dns : undefined;
+        return dns ? { ...observed, dns } : observed;
+      },
+      confirm(observed, written) {
+        if (observed.hostname !== (written?.hostname ?? null)) throw new Error(notObserved);
+        setNotice(operation === "remove"
+          ? "Domain removed. The generated address still works."
+          : observed.status === "active"
+            ? "Ownership verified. Your hosting provider must also connect traffic and HTTPS."
+            : "Ownership is still pending. Check the TXT record below and try again.");
+      } });
   };
 
   const submit = (event: FormEvent) => {
@@ -156,26 +116,21 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
     <TabBar label="App settings" className="app-settings-tabs" value={section} onChange={onSectionChange}
       items={sections.filter((item) => deploymentId || item.id === "addresses" || item.id === "modules").map((item) => ({ ...item, tabId: `app-settings-tab-${item.id}`, controls: `app-settings-${item.id}` }))} />
     <div className="app-settings-body" aria-busy={busy || loading}>
-      {!deploymentId ? <>
-        <div className="app-settings-section" role="tabpanel" id="app-settings-addresses" aria-labelledby="app-settings-tab-addresses" hidden={section !== "addresses"}>
-        <header className="domain-heading"><Globe2 size={20} /><h3>Addresses</h3></header>
-        <p>Deploy this app first. Then its addresses appear here.</p>
-        </div>
-        <div className="app-settings-section" role="tabpanel" id="app-settings-modules" aria-labelledby="app-settings-tab-modules" hidden={section !== "modules"}>
-          <ModulesSettings projectId={null} initial={initialModules} files={files} search={search} onSignedOut={onSignedOut} />
-        </div>
-      </> : <>
       <div className="app-settings-section" role="tabpanel" id="app-settings-addresses" aria-labelledby="app-settings-tab-addresses" hidden={section !== "addresses"}>
+        {!deploymentId ? <>
+          <header className="domain-heading"><Globe2 size={20} /><h3>Addresses</h3></header>
+          <p>Deploy this app first. Then its addresses appear here.</p>
+        </> : <>
         {loading && <LoadingBlock label="Reading domain settings" rows={2} />}
         {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
         {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
-        {!loading && !view && !signedOut && <Button onClick={() => setReload((value) => value + 1)}>Retry loading</Button>}
+        {!loading && !view && !signedOut && <Button onClick={retry}>Retry loading</Button>}
         {!loading && view && <>
           <section className="domain-step" aria-label="Generated address">
             <h4>Generated address</h4>
             <a className="domain-address" href={view.generatedUrl} target="_blank" rel="noreferrer">{view.generatedUrl}<ExternalLink size={14} /></a>
             <p>Always on. Sessions on this address stay on this app's own origin.</p>
-            <GeneratedAddressName key={deploymentId} projectId={projectId} deploymentId={deploymentId} url={view.generatedUrl} disabled={busy || signedOut} onSignedOut={() => { setSignedOut(true); onSignedOut(); }} onMoved={(url) => { setView((current) => current && { ...current, generatedUrl: url }); onAddressMoved?.(url); }} />
+            <GeneratedAddressName key={deploymentId} projectId={projectId} deploymentId={deploymentId} url={view.generatedUrl} disabled={busy || signedOut} onSignedOut={signedOutOfDomain} onMoved={(url) => { setView((current) => current && { ...current, generatedUrl: url }); onAddressMoved?.(url); }} />
           </section>
           <section className="domain-step" aria-label="Custom domain">
             <h4>Custom domain</h4>
@@ -216,14 +171,15 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
           </section>
         </>}
         <PathAddress key={deploymentId} deploymentId={deploymentId} signInHref={signInHref} onSignedOut={onSignedOut} />
+        </>}
       </div>
-      <div className="app-settings-section" role="tabpanel" id="app-settings-email" aria-labelledby="app-settings-tab-email" hidden={section !== "email"}>
+      {deploymentId && <div className="app-settings-section" role="tabpanel" id="app-settings-email" aria-labelledby="app-settings-tab-email" hidden={section !== "email"}>
         <AppContactEmail key={`contact-${deploymentId}`} deploymentId={deploymentId} onSignedOut={onSignedOut} />
-      </div>
+      </div>}
       <div className="app-settings-section" role="tabpanel" id="app-settings-modules" aria-labelledby="app-settings-tab-modules" hidden={section !== "modules"}>
-        <ModulesSettings key={`modules-${deploymentId}`} projectId={deploymentId} initial={initialModules} files={files} search={search} onSignedOut={onSignedOut} />
+        <ModulesSettings key={`modules-${deploymentId}`} projectId={deploymentId ?? null} initial={modules} files={files} search={search} onSignedOut={onSignedOut} />
       </div>
-      <div className="app-settings-section" role="tabpanel" id="app-settings-move" aria-labelledby="app-settings-tab-move" hidden={section !== "move"}>
+      {deploymentId && <div className="app-settings-section" role="tabpanel" id="app-settings-move" aria-labelledby="app-settings-tab-move" hidden={section !== "move"}>
         <p>To take this app to another machine with its accounts, rows and rules, export its folder here and import it there. Pause it first so nothing changes in between.</p>
         {onExport && <section className="domain-step" aria-label="Export">
           <header className="domain-heading"><Download size={20} /><h3>Export</h3></header>
@@ -232,8 +188,7 @@ export function AppSettingsDialog({ projectId, projectName, section, onSectionCh
         </section>}
         <AppMaintenance key={`maintenance-${deploymentId}`} deploymentId={deploymentId} onSignedOut={onSignedOut} />
         {importTarget && <AppImport deploymentId={deploymentId} {...importTarget} onSignedOut={onSignedOut} />}
-      </div>
-      </>}
+      </div>}
     </div>
   </Dialog>;
 }
@@ -282,7 +237,7 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
           if (alive.current && readBack) onMoved(readBack);
         } catch {  }
       }
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
       if (isSignedOutError(cause)) onSignedOut();
     } finally { if (alive.current) setBusy(false); }
   };
@@ -311,86 +266,30 @@ function GeneratedAddressName({ projectId, deploymentId, url, disabled, onMoved,
 type PathConfirmation = { kind: "accept"; change: PathChange; message: string } | { kind: "remove-name" };
 
 function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: string; signInHref: string; onSignedOut: () => void }) {
-  const [view, setView] = useState<PathView | null>(null);
-  const [reading, setLoading] = useState(true);
-  const loading = useLoadingHold(reading);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [signedOut, setSignedOut] = useState(false);
-  const [reload, setReload] = useState(0);
-  const [name, setName] = useState("");
-  const [confirmation, setConfirmation] = useState<PathConfirmation | null>(null);
-  const confirmationRef = useRef<HTMLElement>(null);
-  const errorRef = useRef<HTMLParagraphElement>(null);
-  const noticeRef = useRef<HTMLParagraphElement>(null);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useEffect(() => { if (confirmation) confirmationRef.current?.focus(); }, [confirmation]);
-  useEffect(() => { if (error) errorRef.current?.focus(); }, [error]);
-  useEffect(() => { if (notice) noticeRef.current?.focus(); }, [notice]);
-  useEffect(() => {
-    let current = true;
-    setLoading(true);
-    setError("");
-    readPath(deploymentId).then((value) => {
-      if (!current) return;
-      setView(value);
-      setName(value.name ?? "");
-    }, (cause) => {
-      if (!current) return;
-      setError(cause instanceof Error ? cause.message : String(cause));
-      if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
-    }).finally(() => { if (current) setLoading(false); });
-    return () => { current = false; };
-  }, [deploymentId, reload, onSignedOut]);
+  const { state: view, name, setName, signedOut, busy, pending: loading, error, errorRef, save, setError, retry,
+    notice, setNotice, noticeRef, confirmation, setConfirmation, confirmationRef } =
+    useAddressSetting<"name", PathView, PathConfirmation>(deploymentId, readPath, "name", onSignedOut);
 
-  const apply = async (next: PathChange) => {
+  const apply = (next: PathChange) => {
     if (!view || busy) return;
-    setBusy(true);
-    setError("");
     setNotice("");
-    let awaitingObservation = false;
-    try {
-      await setPath(deploymentId, next, { enabled: view.enabled, name: view.name, acceptSharedOrigin: view.acceptSharedOrigin });
-      awaitingObservation = true;
-      const readBack = await readPath(deploymentId);
-      if (!alive.current) return;
-      if (readBack.deploymentId !== deploymentId) {
-        throw new Error("The path address does not show the change yet. Reload the app settings and check it again.");
-      }
-      awaitingObservation = false;
-      setView(readBack);
-      setName(readBack.name ?? "");
-      setConfirmation(null);
-      if (readBack.enabled !== next.enabled
-        || (next.name !== undefined && readBack.name !== next.name)
-        || (next.acceptSharedOrigin !== undefined && readBack.acceptSharedOrigin !== next.acceptSharedOrigin)) {
-        throw new Error("The path address does not show the change yet. Reload the app settings and check it again.");
-      }
-      setNotice(next.name === null ? "Name removed. The id address keeps answering." : next.name !== undefined ? "Name saved." : readBack.enabled ? "Path address on." : "Path address off. Its name is free for another app.");
-    } catch (cause) {
-      if (!alive.current) return;
-      if (awaitingObservation) { setView(null); setConfirmation(null); }
-      if (isSharedOriginRefusal(cause)) {
-        setConfirmation({ kind: "accept", change: next, message: cause instanceof Error ? cause.message : String(cause) });
-      } else {
-        if (isSettingChanged(cause)) {
-          try {
-            const readBack = await readPath(deploymentId);
-            if (alive.current) { setView(readBack); setName(readBack.name ?? ""); setConfirmation(null); }
-          } catch (readError) {
-            if (alive.current) {
-              setView(null);
-              setConfirmation(null);
-              if (isSignedOutError(readError)) { setSignedOut(true); onSignedOut(); }
-            }
-          }
+    const notObserved = "The path address does not show the change yet. Reload the app settings and check it again.";
+    return save(() => setPath(deploymentId, next, { enabled: view.enabled, name: view.name, acceptSharedOrigin: view.acceptSharedOrigin }), {
+      prepare(readBack) {
+        if (readBack.deploymentId !== deploymentId) throw new Error(notObserved);
+        return readBack;
+      },
+      confirm(readBack) {
+        if (readBack.enabled !== next.enabled
+          || (next.name !== undefined && readBack.name !== next.name)
+          || (next.acceptSharedOrigin !== undefined && readBack.acceptSharedOrigin !== next.acceptSharedOrigin)) {
+          throw new Error(notObserved);
         }
-        setError(cause instanceof Error ? cause.message : String(cause));
-      }
-      if (isSignedOutError(cause)) { setSignedOut(true); onSignedOut(); }
-    } finally { if (alive.current) setBusy(false); }
+        setNotice(next.name === null ? "Name removed. The id address keeps answering." : next.name !== undefined ? "Name saved." : readBack.enabled ? "Path address on." : "Path address off. Its name is free for another app.");
+      }, handleRefusal(cause) { if (!isSharedOriginRefusal(cause)) return false;
+        setConfirmation({ kind: "accept", change: next, message: errorText(cause) });
+        return true;
+      } });
   };
 
   const checked = name.trim() ? checkPathName(name) : null;
@@ -408,7 +307,7 @@ function PathAddress({ deploymentId, signInHref, onSignedOut }: { deploymentId: 
     {loading && <LoadingBlock label="Reading path address" rows={2} />}
     {error && <p className="domain-error" role="alert" tabIndex={-1} ref={errorRef}>{error}</p>}
     {signedOut && <a href={signInHref}>Sign in again to manage this app</a>}
-    {!loading && !view && !signedOut && <Button onClick={() => setReload((value) => value + 1)}>Retry loading</Button>}
+    {!loading && !view && !signedOut && <Button onClick={retry}>Retry loading</Button>}
     {!loading && view && pathNeedsDomain(view) && <p className="domain-notice" role="status">This installation has no short links. Its operator turns them on.</p>}
     {!loading && view && !pathNeedsDomain(view) && <>
       <p>Answers on the installation's domain, under /p/. Other apps on that domain share its origin.</p>

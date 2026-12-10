@@ -54,10 +54,7 @@ pub struct ExternalCommitGuard {
 
 impl ExternalCommitGuard {
     pub async fn confirm_commits(&self, cumulative_wal_frames: Vec<u32>) -> Result<u64> {
-        let requests = self
-            .requests
-            .upgrade()
-            .context("Durable database is unavailable.")?;
+        let requests = self.requests.upgrade().context("Durable database is unavailable.")?;
         Database {
             requests,
             external: self.external.clone(),
@@ -67,9 +64,7 @@ impl ExternalCommitGuard {
     }
 
     pub fn finish(mut self) {
-        self.external
-            .active
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.external.active.store(false, std::sync::atomic::Ordering::SeqCst);
         self.resolved = true;
     }
 }
@@ -78,12 +73,8 @@ impl Drop for ExternalCommitGuard {
     fn drop(&mut self) {
         let external = &self.external;
         if !self.resolved && external.active.load(std::sync::atomic::Ordering::SeqCst) {
-            external
-                .uncertain
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-            external
-                .active
-                .store(false, std::sync::atomic::Ordering::SeqCst);
+            external.uncertain.store(true, std::sync::atomic::Ordering::SeqCst);
+            external.active.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -133,65 +124,28 @@ impl Database {
     async fn start(startup: Startup) -> Result<Self> {
         let interval = match &startup {
             Startup::Create { repository, .. } | Startup::Recover { repository, .. } => {
-                repository.heartbeat_interval()
-            }
-            Startup::Recovered(recovery) => recovery.heartbeat_interval(),
-        };
+                repository.heartbeat_interval() } Startup::Recovered(recovery) => recovery.heartbeat_interval(), };
         let external = Arc::new(ExternalState::default());
         let (requests, receiver) = mpsc::channel(WAITING_OPERATIONS);
         let (ready, waiting) = oneshot::channel();
-        std::thread::Builder::new()
-            .name("konae-durable-sqlite".into())
-            .spawn({
-                let external = external.clone();
+        std::thread::Builder::new().name("konae-durable-sqlite".into()).spawn({ let external = external.clone();
                 move || {
                     let runtime = match tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                    {
-                        Ok(runtime) => runtime,
-                        Err(failure) => {
-                            let _ = ready.send(Err(failure.into()));
+.enable_all().build() { Ok(runtime) => runtime, Err(failure) => { let _ = ready.send(Err(failure.into()));
                             return;
                         }
                     };
                     runtime.block_on(async move {
                         let opened = match startup {
-                            Startup::Create {
-                                repository,
-                                seed,
-                                destination,
-                                app_cut: Some(app_cut),
-                            } => {
-                                Writer::create_with_app_cut(
-                                    repository,
-                                    &seed,
-                                    &destination,
-                                    app_cut,
-                                    external,
-                                )
-                                .await
-                            }
-                            Startup::Create {
-                                repository,
-                                seed,
-                                destination,
-                                app_cut: None,
-                            } => {
-                                Writer::create_with_state(repository, &seed, &destination, external)
-                                    .await
+                            Startup::Create { repository, seed, destination, app_cut } => {
+                                Writer::create_with_state(repository, &seed, &destination, app_cut, external).await
                             }
                             Startup::Recover {
                                 repository,
                                 destination,
                             } => {
                                 recover_after_takeover(repository, &destination, interval, external)
-                                    .await
-                            }
-                            Startup::Recovered(recovery) => {
-                                Writer::open_recovered(recovery, external).await
-                            }
-                        };
+.await } Startup::Recovered(recovery) => { Writer::open_recovered(recovery, external).await } };
                         match opened {
                             Ok(writer) => {
                                 if ready.send(Ok(())).is_ok() {
@@ -205,9 +159,7 @@ impl Database {
                     });
                 }
             })?;
-        waiting
-            .await
-            .context("Durable database stopped during recovery.")??;
+        waiting.await.context("Durable database stopped during recovery.")??;
         Ok(Self { requests, external })
     }
 
@@ -221,21 +173,11 @@ impl Database {
     }
 
     pub async fn sequence(&self) -> Result<u64> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.confirmed_sequence());
-            })
-        })
-        .await
+        self.run(async |writer| writer.confirmed_sequence()).await
     }
 
     pub async fn read_revision(&self) -> Result<ReadRevision> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.confirmed_read_revision());
-            })
-        })
-        .await
+        self.run(async |writer| writer.confirmed_read_revision()).await
     }
 
     pub async fn verify_reader(&self) -> Result<()> {
@@ -243,12 +185,7 @@ impl Database {
             self.external.record_skipped();
             return Ok(());
         }
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.verify_reader().await);
-            })
-        })
-        .await
+        self.run(async |writer| writer.verify_live_lease().await).await
     }
 
     pub async fn verify_read_response(&self) -> Result<()> {
@@ -279,13 +216,7 @@ impl Database {
         if !self.is_ready_for_read() {
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
-        let result = self
-            .run(move |writer, reply| {
-                Box::pin(async move {
-                    let _ = reply.send(writer.read_confirmed(work).await);
-                })
-            })
-            .await?;
+        let result = self.run(async move |writer| writer.read_confirmed(work).await).await?;
         if !self.is_ready_for_read() {
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
@@ -313,12 +244,7 @@ impl Database {
         work: impl FnOnce(&Transaction<'_>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let access = self.external.access.clone().write_owned().await;
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.write_admitted(access, app_cut, work).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.write_admitted(access, app_cut, work).await).await
     }
 
     pub async fn prepare_app_cut(
@@ -328,40 +254,21 @@ impl Database {
         published_revision: u64,
         permissions_sha256: String,
     ) -> Result<PreparedAppCut> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(
-                    writer
-                        .prepare_app_cut(
-                            &staging,
-                            metadata,
-                            published_revision,
-                            &permissions_sha256,
-                        )
-                        .await,
-                );
-            })
+        self.run(async move |writer| {
+            writer
+                .prepare_app_cut(&staging, metadata, published_revision, &permissions_sha256)
+                .await
         })
         .await
     }
 
     pub async fn publish_app_cut(&self, app_cut: PreparedAppCut) -> Result<AppCutRef> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.publish_app_cut(app_cut).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.publish_app_cut(app_cut).await).await
     }
 
     pub async fn app_cut_ref(&self) -> Result<Option<AppCutRef>> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let result = writer.confirmed_sequence().map(|_| writer.app_cut_ref());
-                let _ = reply.send(result);
-            })
-        })
-        .await
+        self.run(async |writer| writer.confirmed_sequence().map(|_| writer.app_cut_ref()))
+            .await
     }
 
     pub async fn replace_with_app_cut(
@@ -369,21 +276,11 @@ impl Database {
         image: PathBuf,
         app_cut: PreparedAppCut,
     ) -> Result<()> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.replace_with_app_cut(&image, app_cut).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.replace_with_app_cut(&image, app_cut).await).await
     }
 
     pub async fn replace_image(&self, image: PathBuf) -> Result<()> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.replace_image(&image).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.replace_image(&image).await).await
     }
 
     pub async fn begin_external_commit(&self) -> Result<ExternalCommitGuard> {
@@ -393,27 +290,17 @@ impl Database {
         let gate = self.external.access.clone().write_owned().await;
         let requests = self.requests.downgrade();
         let external = self.external.clone();
-        let guard = self
-            .run(move |writer, reply| {
-                Box::pin(async move {
-                    let guard = ExternalCommitGuard {
-                        requests,
-                        external,
-                        _gate: gate,
-                        resolved: false,
-                    };
-                    match writer.begin_external_commit().await {
-                        Ok(()) => {
-                            let _ = reply.send(Ok(guard));
-                        }
-                        Err(failure) => {
-                            let _ = reply.send(Err(failure));
-                        }
-                    }
-                })
-            })
-            .await?;
-        Ok(guard)
+        self.run(async move |writer| {
+            let guard = ExternalCommitGuard {
+                requests,
+                external,
+                _gate: gate,
+                resolved: false,
+            };
+            writer.begin_external_commit().await?;
+            Ok(guard)
+        })
+        .await
     }
 
     pub async fn confirm_external_commit(
@@ -421,53 +308,31 @@ impl Database {
         frames: u32,
         app_cut: Option<PreparedAppCut>,
     ) -> Result<u64> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.confirm_external_commit(frames, app_cut).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.confirm_external_commit(frames, app_cut).await).await
     }
 
     pub async fn confirm_external_commits(&self, frames: Vec<u32>) -> Result<u64> {
-        self.run(move |writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.confirm_external_commits(&frames).await);
-            })
-        })
-        .await
+        self.run(async move |writer| writer.confirm_external_commits(&frames).await).await
     }
 
     pub async fn maintain(&self) -> Result<()> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.maintain().await);
-            })
-        })
-        .await
+        self.run(async |writer| writer.maintain().await).await
     }
 
     pub async fn snapshot(&self) -> Result<()> {
-        self.run(|writer, reply| {
-            Box::pin(async move {
-                let _ = reply.send(writer.snapshot().await);
-            })
-        })
-        .await
+        self.run(async |writer| writer.snapshot().await).await
     }
 
     async fn run<T: Send + 'static>(
         &self,
-        work: impl for<'a> FnOnce(
-            &'a mut Writer,
-            oneshot::Sender<Result<T>>,
-        ) -> Pin<Box<dyn Future<Output = ()> + 'a>>
-        + Send
-        + 'static,
+        work: impl for<'a> AsyncFnOnce(&'a mut Writer) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let (reply, waiting) = oneshot::channel();
-        self.send(Job::Run(Box::new(move |writer| work(writer, reply))))
-            .await?;
+        let job = Job::Run(Box::new(move |writer| {
+            Box::pin(async move {
+                let _ = reply.send(work(writer).await);
+            }) }));
+        self.send(job).await?;
         waiting
             .await
             .context("Durable database stopped before returning a result.")?
@@ -528,7 +393,7 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
                 Some(Job::Run(work)) => work(&mut writer).await,
                 Some(Job::VerifyResponse(first)) => {
                     let batch = completed_responses(first, &mut requests, &mut next_job);
-                    let result = writer.verify_reader().await.map_err(|failure| Arc::from(format!("{failure:#}")));
+                    let result = writer.verify_live_lease().await.map_err(|failure| Arc::from(format!("{failure:#}")));
                     for reply in batch {
                         let _ = reply.send(result.clone());
                     }

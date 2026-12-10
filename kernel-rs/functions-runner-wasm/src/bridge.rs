@@ -1,12 +1,9 @@
 use anyhow::{Result, bail};
-#[cfg(feature = "starling-runner")]
 use konae_functions_executor::protocol::ResourceRequest;
 use konae_functions_executor::protocol::{
     self, BODY_CHUNK_BYTES, Capability, ChildMessage, ParentMessage,
 };
 use serde_json::Value;
-#[cfg(feature = "quickjs-runner")]
-use std::sync::OnceLock;
 use std::{
     collections::HashMap,
     io,
@@ -18,8 +15,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use wasmtime::StoreLimits;
-#[cfg(feature = "quickjs-runner")]
-use wasmtime::{Caller, Linker, Memory};
 
 const RUNNER_WATCHDOG: Duration = Duration::from_secs(300);
 
@@ -49,18 +44,14 @@ pub struct Bridge {
     next_pollable: u32,
     pollables: HashMap<u32, Instant>,
     pub request: Option<Arc<Request>>,
-    #[cfg(feature = "starling-runner")]
     pub crypto: crate::crypto::Keys,
     replies: Arc<Receiver<ParentMessage>>,
     max_operations: usize,
     operations: u64,
     body_reads: u64,
-    #[cfg(feature = "starling-runner")]
     resource_sequence: u64,
     response_limit: usize,
     response_bytes: Vec<u8>,
-    #[cfg(feature = "quickjs-runner")]
-    action_result: Option<Vec<u8>>,
     pub failure: Option<String>,
     pub failure_detail: Option<String>,
 }
@@ -82,18 +73,14 @@ impl Bridge {
             next_pollable: 1,
             pollables: HashMap::new(),
             request,
-            #[cfg(feature = "starling-runner")]
             crypto: crate::crypto::Keys::default(),
             replies,
             max_operations,
             operations: 0,
             body_reads: 0,
-            #[cfg(feature = "starling-runner")]
             resource_sequence: 0,
             response_limit,
             response_bytes: Vec::new(),
-            #[cfg(feature = "quickjs-runner")]
-            action_result: None,
             failure: None,
             failure_detail: None,
         }
@@ -130,9 +117,7 @@ impl Bridge {
     pub(crate) fn add_pollable(&mut self, deadline: Instant) -> Result<u32> {
         let id = self.next_pollable;
         self.next_pollable = self
-            .next_pollable
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("pollable id overflow"))?;
+.next_pollable.checked_add(1).ok_or_else(|| anyhow::anyhow!("pollable id overflow"))?;
         self.pollables.insert(id, deadline);
         Ok(id)
     }
@@ -176,26 +161,19 @@ impl Bridge {
         loop {
             self.check()?;
             match self.replies.recv_timeout(Duration::from_millis(1)) {
-                Ok(message @ ParentMessage::OperationResult { .. })
-                | Ok(message @ ParentMessage::BodyChunk { .. })
-                | Ok(message @ ParentMessage::ResourceChunk { .. }) => {
-                    let received = match &message {
-                        ParentMessage::OperationResult { capability, .. }
-                        | ParentMessage::BodyChunk { capability, .. }
-                        | ParentMessage::ResourceChunk { capability, .. } => capability,
-                        _ => unreachable!(),
+                Ok(message) => {
+                    let Some(received) = message.reply_capability() else {
+                        bail!("worker_protocol_error");
                     };
                     if received == capability {
                         self.check()?;
                         return Ok(message);
                     }
                     if received.generation != capability.generation
-                        || received.request >= capability.request
-                    {
-                        bail!("worker_protocol_error");
+                        || received.request >= capability.request { bail!("worker_protocol_error");
                     }
                 }
-                Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     bail!("worker_protocol_error")
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -213,28 +191,19 @@ impl Bridge {
         if !protocol::operation_fits(operation, &args) {
             self.failure("operation_too_large");
         }
-        if let Some(code) = &self.failure {
-            return Ok(serde_json::to_vec(&Err::<Value, _>(code))?);
-        }
+        if let Some(code) = &self.failure { return Ok(serde_json::to_vec(&Err::<Value, _>(code))?); }
         let message = ChildMessage::Operation {
             capability: capability.clone(),
             sequence,
             operation: operation.into(),
             args,
         };
-        match self.exchange(message, &capability)? {
-            ParentMessage::OperationResult {
-                sequence: received,
-                result,
-                ..
-            } if received == sequence => {
-                if let Err(code) = &result {
-                    self.failure(code.clone());
-                }
-                Ok(serde_json::to_vec(&result)?)
-            }
-            _ => bail!("worker_protocol_error"),
+        let result = self.exchange(message, &capability)?.operation_result(&capability, sequence)
+            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))?;
+        if let Err(code) = &result {
+            self.failure(code.clone());
         }
+        Ok(serde_json::to_vec(&result)?)
     }
 
     pub(crate) fn body(&mut self, maximum: usize) -> Result<protocol::BodyChunk> {
@@ -249,17 +218,10 @@ impl Bridge {
             sequence,
             maximum,
         };
-        match self.exchange(message, &capability)? {
-            ParentMessage::BodyChunk {
-                sequence: received,
-                bytes,
-                done,
-                ..
-            } if received == sequence && bytes.len() <= maximum && (done || !bytes.is_empty()) => {
-                Ok(protocol::BodyChunk { bytes, done })
-            }
-            _ => bail!("worker_protocol_error"),
-        }
+        self.exchange(message, &capability)?.body_reply(&capability, sequence, maximum)
+            .filter(|(_, chunk)| chunk.done || !chunk.bytes.is_empty())
+            .map(|(_, chunk)| chunk)
+            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))
     }
 
     pub(crate) fn response_chunk(&mut self, bytes: Vec<u8>) -> Result<bool> {
@@ -274,7 +236,6 @@ impl Bridge {
         Ok(true)
     }
 
-    #[cfg(feature = "starling-runner")]
     pub(crate) fn resource(
         &mut self,
         handle: u32,
@@ -294,21 +255,8 @@ impl Bridge {
             request,
             bytes,
         };
-        match self.exchange(message, &capability)? {
-            ParentMessage::ResourceChunk {
-                sequence: received,
-                handle: received_handle,
-                bytes,
-                done,
-                ..
-            } if received == sequence
-                && received_handle == handle
-                && request.validates_reply(&bytes, done) =>
-            {
-                Ok(protocol::BodyChunk { bytes, done })
-            }
-            _ => bail!("worker_protocol_error"),
-        }
+        self.exchange(message, &capability)?.resource_reply(&capability, sequence, handle, request)
+            .ok_or_else(|| anyhow::anyhow!("worker_protocol_error"))
     }
 
     pub(crate) fn take_response(&mut self) -> Vec<u8> {
@@ -316,125 +264,4 @@ impl Bridge {
     }
 }
 
-#[cfg(feature = "quickjs-runner")]
-fn memory(caller: &mut Caller<'_, Bridge>) -> Result<Memory> {
-    caller
-        .get_export("memory")
-        .and_then(wasmtime::Extern::into_memory)
-        .ok_or_else(|| anyhow::anyhow!("guest memory missing"))
-}
 
-#[cfg(feature = "quickjs-runner")]
-fn input<'a>(
-    memory: Memory,
-    caller: &'a Caller<'_, Bridge>,
-    offset: u32,
-    length: u32,
-) -> Result<&'a [u8]> {
-    let end = offset as usize + length as usize;
-    memory
-        .data(caller)
-        .get(offset as usize..end)
-        .ok_or_else(|| anyhow::anyhow!("guest buffer out of bounds"))
-}
-
-#[cfg(feature = "quickjs-runner")]
-pub fn link(linker: &mut Linker<Bridge>) -> Result<()> {
-    linker.func_wrap(
-        "konae",
-        "op_worker_call",
-        |mut caller: Caller<'_, Bridge>,
-         offset: u32,
-         length: u32,
-         out: u32,
-         capacity: u32|
-         -> Result<i32> {
-            let memory = memory(&mut caller)?;
-            if length == 0 {
-                let Some(bytes) = caller.data_mut().action_result.take() else {
-                    bail!("missing action result");
-                };
-                if bytes.len() != capacity as usize {
-                    bail!("invalid action result length");
-                }
-                memory.write(&mut caller, out as usize, &bytes)?;
-                return Ok(capacity as i32);
-            }
-            let bytes = if length as usize > protocol::MAX_OPERATION_BYTES {
-                caller.data_mut().failure("operation_too_large");
-                serde_json::to_vec(&Err::<Value, _>("operation_too_large"))?
-            } else {
-                let args = serde_json::from_slice(input(memory, &caller, offset, length)?)?;
-                caller.data_mut().call("action", args)?
-            };
-            let count = i32::try_from(bytes.len())?;
-            caller.data_mut().action_result = Some(bytes);
-            Ok(count)
-        },
-    )?;
-    linker.func_wrap(
-        "konae",
-        "op_worker_body_read",
-        |mut caller: Caller<'_, Bridge>, offset: u32, capacity: u32| -> Result<i32> {
-            let memory = memory(&mut caller)?;
-            let chunk = caller.data_mut().body(capacity as usize)?;
-            memory.write(&mut caller, offset as usize, &chunk.bytes)?;
-            Ok(chunk.bytes.len() as i32)
-        },
-    )?;
-    linker.func_wrap(
-        "konae",
-        "op_worker_failure",
-        |mut caller: Caller<'_, Bridge>, offset: u32, length: u32| -> Result<()> {
-            let memory = memory(&mut caller)?;
-            if length > 64 {
-                bail!("invalid failure code");
-            }
-            let code = std::str::from_utf8(input(memory, &caller, offset, length)?)?;
-            let code = match code {
-                "unsupported_runtime_api" => "unsupported_runtime_api",
-                "response_too_large" => "response_too_large",
-                _ => "invalid_response",
-            };
-            caller.data_mut().failure(code);
-            Ok(())
-        },
-    )?;
-    link_clock_and_refuse_file_descriptors(linker)
-}
-
-#[cfg(feature = "quickjs-runner")]
-fn link_clock_and_refuse_file_descriptors(linker: &mut Linker<Bridge>) -> Result<()> {
-    const WASI_BADF: i32 = 8;
-    let wasi = "wasi_snapshot_preview1";
-    linker.func_wrap(
-        wasi,
-        "clock_time_get",
-        |mut caller: Caller<'_, Bridge>, clock: i32, _precision: i64, out: u32| -> Result<i32> {
-            static STARTED: OnceLock<Instant> = OnceLock::new();
-            let duration = match clock {
-                0 => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?,
-                1 => STARTED.get_or_init(Instant::now).elapsed(),
-                _ => return Ok(28),
-            };
-            let nanos = duration.as_nanos() as u64;
-            memory(&mut caller)?.write(&mut caller, out as usize, &nanos.to_le_bytes())?;
-            Ok(0)
-        },
-    )?;
-    linker.func_wrap(wasi, "fd_close", |_fd: u32| -> i32 { WASI_BADF })?;
-    linker.func_wrap(wasi, "fd_fdstat_get", |_fd: u32, _out: u32| -> i32 {
-        WASI_BADF
-    })?;
-    linker.func_wrap(
-        wasi,
-        "fd_seek",
-        |_fd: u32, _offset: i64, _whence: i32, _out: u32| -> i32 { WASI_BADF },
-    )?;
-    linker.func_wrap(
-        wasi,
-        "fd_write",
-        |_fd: u32, _iov: u32, _len: u32, _out: u32| -> i32 { WASI_BADF },
-    )?;
-    Ok(())
-}

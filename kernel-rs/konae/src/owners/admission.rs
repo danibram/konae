@@ -2,7 +2,6 @@
 use super::*;
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
-use sha2::{Digest, Sha256};
 
 const DEFAULT_TTL_SECONDS: i64 = 14 * 24 * 60 * 60;
 const MIN_TTL_SECONDS: i64 = 60 * 60;
@@ -57,7 +56,7 @@ fn install(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 fn hash_code(normalized: &str) -> String {
-    hex::encode(Sha256::digest(format!("{STORED_CODE_HASH_PREFIX}{normalized}").as_bytes()))
+    kernel::digest(format!("{STORED_CODE_HASH_PREFIX}{normalized}").as_bytes())
 }
 
 fn normalize_code(raw: &str) -> Option<String> {
@@ -79,9 +78,7 @@ fn normalize_code(raw: &str) -> Option<String> {
 
 fn new_code() -> Result<String> {
     let mut bytes = [0_u8; CODE_SYMBOLS];
-    SystemRandom::new()
-        .fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("The system random source failed."))?;
+    SystemRandom::new().fill(&mut bytes).map_err(|_| anyhow::anyhow!("The system random source failed."))?;
     let symbols: Vec<char> = bytes.iter().map(|byte| ALPHABET[(byte % 32) as usize] as char).collect();
     Ok(symbols.chunks(5).map(|group| group.iter().collect::<String>()).collect::<Vec<_>>().join("-"))
 }
@@ -98,8 +95,7 @@ pub(crate) fn read(state: &Konae, body: &Value) -> std::result::Result<Admission
     let code = body["code"].as_str().unwrap_or("");
     if !code.trim().is_empty() {
         return normalize_code(code)
-            .map(|code| Admission::Code(hash_code(&code)))
-            .ok_or(AuthError::AdmissionRefused(CODE_REFUSED));
+.map(|code| Admission::Code(hash_code(&code))).ok_or(AuthError::AdmissionRefused(CODE_REFUSED));
     }
     let key = body["setupKey"].as_str().unwrap_or("");
     if !key.is_empty() && crate::digest(key.as_bytes()) == crate::digest(state.setup_key.as_bytes()) {
@@ -168,19 +164,13 @@ fn store_counts(root: &Path) -> Result<(i64, i64)> {
         return Ok((0, 0));
     }
     let connection = kernel::installation::database::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
     let snapshot = connection.unchecked_transaction()?;
     let count = |table: &str| -> rusqlite::Result<i64> {
-        let exists: bool = snapshot.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-            [table],
-            |row| row.get(0),
-        )?;
+        let exists: bool = kernel::exact_table_exists(&snapshot, table)?;
         if !exists {
             return Ok(0);
         }
-        snapshot.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
-    };
+        snapshot.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)) };
     Ok((count("creator_codes")?, count("app_users")?))
 }
 
@@ -239,16 +229,11 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
             }
             anyhow::ensure!(
                 note.chars().count() <= MAX_NOTE_CHARS && !note.chars().any(char::is_control),
-                "A note holds up to {MAX_NOTE_CHARS} characters on one line."
-            );
+                "A note holds up to {MAX_NOTE_CHARS} characters on one line.");
             let (id, code, expires_at) = create(root, &note, ttl, now)?;
             Ok(format!(
                 "Invitation code, shown once: {code}\nID: {id}\nExpires: {}\nIt creates one owner account. The setup key no longer creates accounts on this installation.",
-                timestamp(expires_at)
-            ))
-        }
-        Some("owner-code-list") => {
-            anyhow::ensure!(args.len() == 1, "{USAGE}");
+                timestamp(expires_at))) } Some("owner-code-list") => { anyhow::ensure!(args.len() == 1, "{USAGE}");
             let rows = list(root, now)?;
             if rows.is_empty() {
                 return Ok("No invitation codes have been issued.".into());
@@ -256,9 +241,7 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
             let mut out = String::from("ID\tSTATE\tCREATED\tEXPIRES\tOWNER\tNOTE");
             for row in rows {
                 let creator = row
-                    .creator
-                    .map(|(email, state)| format!("{email} ({state})"))
-                    .unwrap_or_else(|| "-".into());
+.creator.map(|(email, state)| format!("{email} ({state})")).unwrap_or_else(|| "-".into());
                 out.push_str(&format!(
                     "\n{}\t{}\t{}\t{}\t{}\t{}",
                     row.id,
@@ -266,13 +249,9 @@ fn run(root: &Path, args: &[String], now: i64) -> Result<String> {
                     timestamp(row.created_at),
                     timestamp(row.expires_at),
                     creator,
-                    row.note
-                ));
+                    row.note));
             }
-            Ok(out)
-        }
-        Some("owner-code-revoke") => {
-            anyhow::ensure!(args.len() == 2, "{USAGE}");
+            Ok(out) } Some("owner-code-revoke") => { anyhow::ensure!(args.len() == 2, "{USAGE}");
             revoke(root, &args[1], now)
         }
         _ => anyhow::bail!("{USAGE}"),
@@ -283,7 +262,6 @@ fn open_store(root: &Path) -> Result<kernel::installation::database::ProtectedCo
     std::fs::create_dir_all(root)?;
     AuthService::open(owners_path(root))?;
     let connection = kernel::installation::database::open_path(owners_path(root))?;
-    connection.busy_timeout(std::time::Duration::from_secs(5))?;
     install(&connection)?;
     Ok(connection)
 }
@@ -302,13 +280,11 @@ fn create(root: &Path, note: &str, ttl: i64, now: i64) -> Result<(String, String
 
 fn list(root: &Path, now: i64) -> Result<Vec<CodeRow>> {
     let connection = open_store(root)?;
-    let mut statement = connection.prepare(
+    Ok(kernel::query_rows(&connection,
         "SELECT c.id, c.note, c.created_at, c.expires_at, c.revoked_at, c.used_at, u.email, u.state
          FROM creator_codes c LEFT JOIN app_users u ON u.id = c.creator_id
          ORDER BY c.created_at, c.id",
-    )?;
-    let rows = statement
-        .query_map([], |row| {
+        [], |row| {
             let revoked: Option<i64> = row.get(4)?;
             let used: Option<i64> = row.get(5)?;
             let expires_at: i64 = row.get(3)?;
@@ -330,9 +306,7 @@ fn list(root: &Path, now: i64) -> Result<Vec<CodeRow>> {
                 },
                 creator: email.zip(account_state),
             })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+        })?)
 }
 
 fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
@@ -343,8 +317,7 @@ fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
              LEFT JOIN app_users u ON u.id = c.creator_id WHERE c.id = ?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
+).optional()?;
     match record {
         None => anyhow::bail!("No invitation code has the ID {id}."),
         Some((_, Some(_), Some(email))) => anyhow::bail!(
@@ -365,8 +338,7 @@ fn revoke(root: &Path, id: &str, now: i64) -> Result<String> {
 fn parse_duration(value: &str) -> Result<i64> {
     let invalid = || anyhow::anyhow!("--expires-in takes hours or days, such as 36h or 14d, from 1h to 90d.");
     let (number, unit_seconds) = value.strip_suffix('h').map(|number| (number, 3600))
-        .or_else(|| value.strip_suffix('d').map(|number| (number, 86400)))
-        .ok_or_else(invalid)?;
+.or_else(|| value.strip_suffix('d').map(|number| (number, 86400))).ok_or_else(invalid)?;
     let amount: i64 = number.parse().map_err(|_| invalid())?;
     let seconds = amount.checked_mul(unit_seconds).ok_or_else(invalid)?;
     anyhow::ensure!((MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&seconds), invalid());
@@ -376,18 +348,9 @@ fn parse_duration(value: &str) -> Result<i64> {
 fn timestamp(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400);
     let in_day = seconds.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (year, month, day) = kernel::copies::civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}Z", in_day / 3600, in_day / 60 % 60)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,10 +402,7 @@ mod tests {
             let request = Request::builder()
                 .method("POST")
                 .uri("/_konae/owner/signup")
-                .header(header::HOST, "localhost")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body.to_string()))
-                .unwrap();
+.header(header::HOST, "localhost").header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
             let mut state = self.state.clone();
             state.kernel.guards = Arc::new(Guards::new(Vec::new()));
             mcp::owner_signup(State(state), request).await
@@ -523,9 +483,7 @@ mod tests {
     fn the_operator_creates_lists_and_revokes_codes() {
         let fixture = fixture(Verification::Local, KEY);
         assert_eq!(fixture.cli(&["owner-code-list"]).unwrap(), "No invitation codes have been issued.");
-        let created = fixture
-            .cli(&["owner-code-create", "--expires-in", "2d", "--note", "For Ada"])
-            .unwrap();
+        let created = fixture.cli(&["owner-code-create", "--expires-in", "2d", "--note", "For Ada"]).unwrap();
         assert!(created.starts_with("Invitation code, shown once: "));
         assert!(created.ends_with("The setup key no longer creates accounts on this installation."), "{created}");
         let id = created.lines().nth(1).unwrap().trim_start_matches("ID: ").to_owned();
@@ -555,9 +513,7 @@ mod tests {
         fixture.cli(&["owner-code-create"]).unwrap();
         fixture.cli(&["owner-code-list"]).unwrap();
         let recorded: String = Connection::open(owners_path(&fixture.root))
-            .unwrap()
-            .query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0))
-            .unwrap();
+.unwrap().query_row("SELECT value FROM account_meta WHERE key = 'verification'", [], |row| row.get(0)).unwrap();
         assert_eq!(recorded, "required");
     }
 

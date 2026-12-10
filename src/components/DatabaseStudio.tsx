@@ -1,3 +1,4 @@
+import { byteSizeLabel } from "../lib/size";
 import {
   Check,
   ChevronDown,
@@ -12,24 +13,15 @@ import {
   History,
   Pencil,
   Play,
-  Plus,
-  RefreshCw,
-  Table2,
-  Trash2,
-  X,
-} from "lucide-react";
+  Plus, RefreshCw, Table2, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { SqlValue } from "sql.js";
 import type {
-  DatabasePage,
-  DatabaseBackup,
-  DatabaseRunResult,
-  DatabaseTable,
-  DatabaseAdminHost,
-} from "../runtime/host";
+  DatabasePage, DatabaseBackup, DatabaseRunResult, DatabaseTable, DatabaseAdminHost } from "../runtime/host";
 import { Badge, Button, Dialog, EmptyState, LoadingBlock, Segmented, TabBar } from "./ui";
 import { SqlEditor } from "./SqlEditor";
 import { classifySql } from "./sql-statements";
+import { message as errorText } from "./access-requests";
 
 type StudioTab = "data" | "sql" | "schema" | "backups";
 type SortState = { column: string; direction: "ASC" | "DESC" } | null;
@@ -61,7 +53,7 @@ export function DatabaseStudio({ host, onEditSchema, onExportDatabase, target = 
       });
       setTableError("");
     } catch (cause) {
-      setTableError(cause instanceof Error ? cause.message : String(cause));
+      setTableError(errorText(cause));
     } finally {
       setTablesReady(true);
     }
@@ -189,11 +181,7 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
     setError("");
     try {
       const next = await host.browseTable(tableName, {
-        page,
-        pageSize: 50,
-        sortColumn: sort?.column,
-        sortDirection: sort?.direction,
-      });
+        page, pageSize: 50, sortColumn: sort?.column, sortDirection: sort?.direction });
       const lastPage = Math.max(0, Math.ceil(next.totalRows / 50) - 1);
       if (page > lastPage) {
         setPage(lastPage);
@@ -201,7 +189,7 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
       }
       setData(next);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     } finally {
       setLoading(false);
     }
@@ -218,15 +206,21 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
     setPage(0);
   };
 
-  const commitEdit = async () => {
-    if (!editing) return;
+  const writeRow = async (change: () => Promise<unknown>, finish: () => void) => {
     try {
-      await host.updateCell(tableName, editing.rowId, editing.column, editing.value === "" ? null : editing.value);
-      setEditing(null);
+      await change();
+      finish();
       onMutated();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     }
+  };
+
+  const commitEdit = async () => {
+    if (!editing) return;
+    await writeRow(
+      () => host.updateCell(tableName, editing.rowId, editing.column, editing.value === "" ? null : editing.value),
+      () => setEditing(null));
   };
 
   const openInsert = () => {
@@ -237,37 +231,23 @@ function EditableTable({ host, tableName, refreshVersion, onMutated, onExport }:
 
   const commitInsert = async () => {
     if (!data) return;
-    try {
+    await writeRow(() => {
       const values = Object.fromEntries(
         data.columns
-          .filter((column) => !column.primaryKey)
-          .flatMap((column) => {
-            const value = insertValues[column.name] ?? "";
+.filter((column) => !column.primaryKey).flatMap((column) => { const value = insertValues[column.name] ?? "";
             if (value === "" && column.defaultValue !== null) return [];
             return [[column.name, value === "" ? null : value]];
-          }),
-      );
-      await host.insertRow(
-        tableName,
-        values,
-      );
+          }));
+      return host.insertRow(tableName, values);
+    }, () => {
       setInsertOpen(false);
       setPage(0);
-      onMutated();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
+    });
   };
 
   const commitDelete = async () => {
     if (deleteRowId === null) return;
-    try {
-      await host.deleteRow(tableName, deleteRowId);
-      setDeleteRowId(null);
-      onMutated();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
+    await writeRow(() => host.deleteRow(tableName, deleteRowId), () => setDeleteRowId(null));
   };
 
   const pages = Math.max(1, Math.ceil((data?.totalRows ?? 0) / 50));
@@ -365,7 +345,7 @@ function SqlConsole({ host, tables, onMutated }: {
       if (!kind.read || next.changes > 0) onMutated();
     } catch (cause) {
       setResult(null);
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
       setHistory((current) => [{ sql: query, elapsedMs: performance.now() - started, ok: false }, ...current].slice(0, 30));
       if (!kind.read) onMutated();
     } finally {
@@ -454,40 +434,37 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
     setBackups(await host.listDatabaseBackups());
   };
 
-  useEffect(() => { void loadBackups().catch((cause) => setError(String(cause))); }, [host]);
+  useEffect(() => { void loadBackups().catch((cause) => setError(errorText(cause))); }, [host]);
 
-  const createBackup = async () => {
-    if (!host.createDatabaseBackup) return;
+  const saveBackup = async (change: () => Promise<unknown>, success: string, afterReadBack?: () => void) => {
     setBusy(true);
     setError("");
     setMessage("");
     try {
-      await host.createDatabaseBackup("Manual backup");
+      await change();
       await loadBackups();
-      setMessage("Backup created");
+      afterReadBack?.();
+      setMessage(success);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(errorText(cause));
     } finally {
       setBusy(false);
     }
   };
 
-  const restoreBackup = async () => {
-    if (!host.restoreDatabaseBackup || !restoreId) return;
-    setBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      await host.restoreDatabaseBackup(restoreId);
+  const createBackup = () => {
+    const create = host.createDatabaseBackup;
+    if (!create) return;
+    return saveBackup(() => create.call(host, "Manual backup"), "Backup created");
+  };
+
+  const restoreBackup = () => {
+    const restore = host.restoreDatabaseBackup;
+    if (!restore || !restoreId) return;
+    return saveBackup(async () => {
+      await restore.call(host, restoreId);
       setRestoreId("");
-      await loadBackups();
-      onRestored();
-      setMessage("Backup restored");
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
+    }, "Backup restored", onRestored);
   };
 
   return (
@@ -510,7 +487,7 @@ function BackupsView({ host, tables, deployed, onExport, onRestored }: {
           <ul className="backup-list" aria-label="Database backups">
             {backups.map((backup) => (
               <li key={backup.id}>
-                <div><strong>{backup.label}</strong><small>{new Date(backup.createdAt).toLocaleString()} · {formatBytes(backup.sizeBytes)}{backup.holds?.length ? ` · ${backupHolds(backup.holds)}` : ""}</small></div>
+                <div><strong>{backup.label}</strong><small>{new Date(backup.createdAt).toLocaleString()} · {byteSizeLabel(backup.sizeBytes)}{backup.holds?.length ? ` · ${backupHolds(backup.holds)}` : ""}</small></div>
                 {restoreId === backup.id ? (
                   <div className="backup-confirm"><span>{backup.holds?.length ? `Replace the app's ${backupHolds(backup.holds)}?` : "Replace the current database?"}</span><button onClick={() => void restoreBackup()} disabled={busy}>Confirm restore</button><button onClick={() => setRestoreId("")} disabled={busy}>Cancel</button></div>
                 ) : <button onClick={() => setRestoreId(backup.id)} disabled={busy}>Restore</button>}
@@ -565,9 +542,4 @@ function formatCellText(value: unknown): string {
   if (value instanceof Uint8Array) return `[blob · ${value.byteLength} bytes]`;
   if (typeof value === "number" && value > 1_000_000_000_000) return new Date(value).toLocaleString();
   return String(value);
-}
-
-function formatBytes(value: number): string {
-  if (value < 1024) return `${value} B`;
-  return `${(value / 1024).toFixed(1)} KiB`;
 }

@@ -119,10 +119,7 @@ impl Budget {
     }
     pub fn remaining(&self) -> Result<Duration, BudgetError> {
         self.check()?;
-        let left = self
-            .shared
-            .deadline
-            .saturating_duration_since(Instant::now());
+        let left = self.shared.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             Err(BudgetError::DeadlineExceeded)
         } else {
@@ -138,8 +135,7 @@ impl Budget {
     pub fn abort(&self) -> MutationOutcomeState {
         let handler = {
             let mut abort = self.shared.abort.lock().unwrap();
-            std::mem::replace(&mut *abort, AbortState::Requested)
-        };
+            std::mem::replace(&mut *abort, AbortState::Requested) };
         let outcome = self.cancel();
         if let AbortState::Armed(handler) = handler {
             handler();
@@ -193,35 +189,20 @@ impl Budget {
         &self,
         commit: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        self.transition_mutation(
-            MutationOutcomeState::Clean,
-            MutationOutcomeState::Committing,
-        );
+        self.transition_mutation(MutationOutcomeState::Clean, MutationOutcomeState::Committing);
         self.check()?;
         let value = commit()?;
-        self.shared
-            .mutation
-            .store(MutationOutcomeState::Committed as u8, Ordering::SeqCst);
+        self.shared.mutation.store(MutationOutcomeState::Committed as u8, Ordering::SeqCst);
         Ok(value)
     }
     pub fn rolled_back(&self) {
-        self.transition_mutation(
-            MutationOutcomeState::Committing,
-            MutationOutcomeState::Clean,
-        );
+        self.transition_mutation(MutationOutcomeState::Committing, MutationOutcomeState::Clean);
     }
     pub fn uncertain(&self) {
-        self.shared
-            .mutation
-            .store(MutationOutcomeState::Uncertain as u8, Ordering::SeqCst);
+        self.shared.mutation.store(MutationOutcomeState::Uncertain as u8, Ordering::SeqCst);
     }
     fn transition_mutation(&self, from: MutationOutcomeState, to: MutationOutcomeState) {
-        let _ = self.shared.mutation.compare_exchange(
-            from as u8,
-            to as u8,
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        );
+        let _ = self.shared.mutation.compare_exchange(from as u8, to as u8, Ordering::SeqCst, Ordering::SeqCst);
     }
 }
 
@@ -239,7 +220,6 @@ impl crate::ExecutionBudget for Budget {
         Budget::clear_abort_handler(self);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,19 +269,11 @@ mod tests {
     fn finished_invocation_disarms_an_abort_already_taken_from_the_budget() {
         let budget = Budget::new(Duration::from_secs(1));
         let registration = AbortRegistration::new(&budget, || panic!("invocation already ended"));
-        let previous = std::mem::replace(
-            &mut *budget.shared.abort.lock().unwrap(),
-            AbortState::Requested,
-        );
-        let AbortState::Armed(handler) = previous else {
-            panic!("expected an armed abort");
-        };
+        let previous = std::mem::replace(&mut *budget.shared.abort.lock().unwrap(), AbortState::Requested);
+        let AbortState::Armed(handler) = previous else { panic!("expected an armed abort"); };
         drop(registration);
         handler();
-        assert!(matches!(
-            *budget.shared.abort.lock().unwrap(),
-            AbortState::Requested
-        ));
+        assert!(matches!(*budget.shared.abort.lock().unwrap(), AbortState::Requested));
     }
 
     #[test]

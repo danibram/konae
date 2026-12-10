@@ -11,10 +11,7 @@ const methods: Record<string, string> = {
   preview_files_upload: "files.upload",
   preview_files_url: "files.url",
   files_update: "files.update",
-  files_delete: "files.delete",
-  preview_ready: "runtime.ready",
-  preview_error: "preview.error",
-};
+  files_delete: "files.delete", preview_ready: "runtime.ready", preview_error: "preview.error" };
 
 export const previewToolNames = Object.fromEntries(Object.entries(methods).map(([tool, method]) => [method, tool]));
 

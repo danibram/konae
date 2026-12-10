@@ -1,9 +1,9 @@
 
+use super::records;
 use crate::refusal::{refuse, Refusal};
 use crate::*;
 use std::net::{IpAddr, SocketAddr};
 use anyhow::{bail, ensure, Context};
-use std::sync::OnceLock;
 
 pub const RECORD_FILE: &str = "domain.json";
 pub const TXT_LABEL: &str = "_konae";
@@ -63,7 +63,7 @@ pub fn in_namespace(suffix: &str, host: &str) -> bool {
 
 pub async fn reserve_host_namespace(state: &mut AppState, suffix: String) -> Result<()> {
     let active = state.deployments.read().await.keys().any(|host| in_namespace(&suffix, host));
-    let domains = with_index(state, |index| index.keys().any(|host| in_namespace(&suffix, host)));
+    let domains = RECORDS.with_index(state, |index| index.keys().any(|host| in_namespace(&suffix, host)));
     if active || domains || crate::hostname::has_alias_in(state, &suffix) {
         anyhow::bail!("The review namespace {suffix} overlaps an assigned app address.");
     }
@@ -81,13 +81,7 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
         return Err(refuse("domain.too-long", "A hostname has at most 253 characters."));
     }
     let labels: Vec<&str> = hostname.split('.').collect();
-    let valid_label = |label: &&str| {
-        (1..=63).contains(&label.len())
-            && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-    };
-    if !labels.iter().all(valid_label) {
+    if !labels.iter().all(|label| super::address::is_dns_label(label)) {
         return Err(refuse("domain.name-invalid", format!(
             "{hostname} is not a valid DNS name. Use labels of letters, digits and hyphens, 1 to 63 characters each, that do not start or end with a hyphen."
         )));
@@ -101,8 +95,7 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
     if !rules.suffix.is_empty() && (hostname == rules.suffix || hostname.ends_with(&format!(".{}", rules.suffix))) {
         return Err(refuse("domain.app-suffix", format!(
             "{hostname} is under this installation's app suffix {}, where Konae names apps itself. Move the app's generated hostname there with hostname_set, or name a hostname outside the suffix.",
-            rules.suffix
-        )));
+            rules.suffix)));
     }
     if hostname == "localhost" || hostname.ends_with(".localhost") {
         return Err(refuse("domain.local", format!("{hostname} is a local name. Name a hostname under a domain you control.")));
@@ -115,24 +108,13 @@ pub fn check_hostname(raw: &str, rules: &Rules) -> std::result::Result<String, R
 
 
 type Index = HashMap<String, (String, bool)>;
-static INDEXES: OnceLock<std::sync::Mutex<HashMap<PathBuf, Index>>> = OnceLock::new();
-
-fn with_index<T>(state: &AppState, f: impl FnOnce(&mut Index) -> T) -> T {
-    let mut indexes = INDEXES.get_or_init(Default::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let index = indexes.entry(state.data_root.clone()).or_insert_with(|| load_index(&state.data_root));
-    f(index)
-}
+static RECORDS: records::Store<Record, Index> = records::Store::new(RECORD_FILE, load_index, update_index);
 
 fn load_index(root: &Path) -> Index {
     let mut index = Index::new();
-    let Ok(entries) = std::fs::read_dir(crate::layout::apps(&root)) else { return index };
-    for entry in entries.flatten() {
-        let Some(id) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        if let Some(record) = std::fs::read(crate::layout::private(root, &id).join(RECORD_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok()) {
-            let keep = index.get(&record.hostname).is_none_or(|(_, verified)| !verified && record.verified);
-            if keep {
-                index.insert(record.hostname, (id, record.verified));
-            }
+    for (id, record) in RECORDS.installed(root) {
+        if index.get(&record.hostname).is_none_or(|(_, verified)| !verified && record.verified) {
+            index.insert(record.hostname, (id, record.verified));
         }
     }
     index
@@ -140,54 +122,35 @@ fn load_index(root: &Path) -> Index {
 
 pub async fn forget(state: &AppState, id: &str) -> Result<()> {
     let _domains = database_lock(state, "domains").await;
-    write_record(state, id, None).await
+    RECORDS.write(state, id, None).await
 }
 
 pub fn read_record(state: &AppState, id: &str) -> Option<Record> {
-    let bytes = std::fs::read(crate::layout::private(&state.data_root, id).join(RECORD_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    RECORDS.read(&state.data_root, id)
 }
 
-async fn write_record(state: &AppState, id: &str, record: Option<&Record>) -> Result<()> {
-    let path = crate::layout::private(&state.data_root, id).join(RECORD_FILE);
-    let previous = read_record(state, id);
-    match record {
-        Some(record) => write_atomic(&path, &serde_json::to_vec_pretty(record)?).await?,
-        None => match tokio::fs::remove_file(&path).await {
-            Err(error_value) if error_value.kind() != std::io::ErrorKind::NotFound => return Err(error_value.into()),
-            _ => {}
-        },
+fn update_index(index: &mut Index, id: &str, previous: Option<Record>, record: Option<&Record>) {
+    if let Some(previous) = previous {
+        if index.get(&previous.hostname).is_some_and(|(holder, _)| holder == id) {
+            index.remove(&previous.hostname);
+        }
     }
-    with_index(state, |index| {
-        if let Some(previous) = previous {
-            if index.get(&previous.hostname).is_some_and(|(holder, _)| holder == id) {
-                index.remove(&previous.hostname);
-            }
-        }
-        if let Some(record) = record {
-            index.insert(record.hostname.clone(), (id.to_owned(), record.verified));
-        }
-    });
-    Ok(())
-}
-
-fn request_host(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let host = host.split(':').next()?.trim_end_matches('.');
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    if let Some(record) = record {
+        index.insert(record.hostname.clone(), (id.to_owned(), record.verified));
+    }
 }
 
 pub fn serving(state: &AppState, host: &str) -> Option<String> {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    with_index(state, |index| index.get(&host).filter(|(_, verified)| *verified).map(|(id, _)| id.clone()))
+    RECORDS.with_index(state, |index| index.get(&host).filter(|(_, verified)| *verified).map(|(id, _)| id.clone()))
 }
 
 pub fn claimed(state: &AppState, host: &str) -> bool {
-    with_index(state, |index| index.contains_key(host))
+    RECORDS.with_index(state, |index| index.contains_key(host))
 }
 
 pub fn is_alias_request(state: &AppState, headers: &HeaderMap) -> bool {
-    request_host(headers).is_some_and(|host| serving(state, &host).is_some())
+    super::address::request_dns_host(headers).is_some_and(|host| serving(state, &host).is_some())
 }
 
 pub fn app_url(state: &AppState, deployment: &Deployment) -> String {
@@ -198,9 +161,9 @@ pub fn app_url(state: &AppState, deployment: &Deployment) -> String {
 }
 
 async fn ensure_free(state: &AppState, id: &str, hostname: &str) -> Result<()> {
-    let holder = with_index(state, |index| index.get(hostname).filter(|(holder, verified)| *verified && holder != id).map(|(holder, _)| holder.clone()));
+    let holder = RECORDS.with_index(state, |index| index.get(hostname).filter(|(holder, verified)| *verified && holder != id).map(|(holder, _)| holder.clone()));
     if let Some(holder) = holder {
-        if state.deployments.read().await.values().any(|d| d.id == holder) {
+        if crate::deployments::deployment_exists(state, &holder).await {
             bail!("{hostname} already serves another Deployment on this installation. Clear it there with domain_clear first.");
         }
     }
@@ -348,24 +311,7 @@ fn view(state: &AppState, deployment: &Deployment, record: Option<&Record>, dns:
 }
 
 pub async fn admin_call(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
-    if name.ends_with("_read") || !state.app_recovery.protects(&deployment.id) {
-        return admin_call_inner(state, deployment, name, a).await;
-    }
-    let id = &deployment.id;
-    let _publication = crate::AppLock::Publication.acquire(state, id, true).await;
-    let _switch = crate::app_data::lock_release_switch(state, id).await;
-    state.app_recovery.ensure_available(id)?;
-    let previous = read_record(state, id);
-    let result = async {
-        let answer = admin_call_inner(state, deployment, name, a).await?;
-        state.app_recovery.publish_app_cut(&state.data_root, id, state.files.store.as_ref()).await?;
-        Ok(answer)
-    }.await;
-    if result.is_err() {
-        state.app_recovery.mark_unavailable(id);
-        write_record(state, id, previous.as_ref()).await?;
-    }
-    result
+    RECORDS.with_recovery(state, &deployment.id, name, admin_call_inner(state, deployment, name, a)).await
 }
 
 async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str, a: &Value) -> Result<Value> {
@@ -374,12 +320,9 @@ async fn admin_call_inner(state: &AppState, deployment: &Deployment, name: &str,
             let mut value = view(state, &deployment, read_record(state, &deployment.id).as_ref(), None);
             let rules = Rules::of(state);
             value["rules"] = json!({"suffix": rules.suffix, "installationHosts": rules.installation_hosts});
-            Ok(value)
-        }
-        "domain_clear" => {
-            let _domains = database_lock(state, "domains").await;
+            Ok(value) } "domain_clear" => { let _domains = database_lock(state, "domains").await;
             let previous = read_record(state, &deployment.id);
-            write_record(state, &deployment.id, None).await?;
+            RECORDS.write(state, &deployment.id, None).await?;
             Ok(json!({"deploymentId": deployment.id, "cleared": previous.map(|record| record.hostname), "status": "none", "generatedUrl": deployment.url}))
         }
         "domain_set" => set(state, deployment, a["hostname"].as_str().unwrap_or_default(), resolver()).await,
@@ -401,9 +344,8 @@ async fn set(state: &AppState, deployment: &Deployment, raw: &str, server: Resul
             Some(record) if record.hostname == hostname => (record, false),
             _ => (Record::pending(hostname, token), true),
         };
-        write_record(state, &deployment.id, Some(&record)).await?;
-        (record, fresh)
-    };
+        RECORDS.write(state, &deployment.id, Some(&record)).await?;
+        (record, fresh) };
     let name = record.txt_name();
     let found = match server {
         Ok(server) => lookup_txt(server, &name).await,
@@ -447,7 +389,7 @@ impl<'a> TxtProof<'a> {
         if !current.verified {
             current.verified = true;
             current.verified_at = Some(now_ms());
-            write_record(state, id, Some(&current)).await?;
+            RECORDS.write(state, id, Some(&current)).await?;
         }
         Ok(current)
     }
@@ -463,9 +405,8 @@ pub async fn arrive(state: &AppState, id: &str, hostname: Option<&str>) -> Resul
     let _domains = database_lock(state, "domains").await;
     ensure_free(state, &id, &hostname).await?;
     let record = Record::pending(hostname, new_token());
-    write_record(state, &id, Some(&record)).await
+    RECORDS.write(state, &id, Some(&record)).await
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,8 +481,7 @@ mod tests {
         let server = fake_resolver(zone(&[("_konae.notes.example.org", &["konae-verify-abc", "v=spf1 -all"])])).await;
         assert_eq!(
             lookup_txt(server, "_konae.notes.example.org").await.unwrap(),
-            Some(vec!["konae-verify-abc".to_owned(), "v=spf1 -all".to_owned()])
-        );
+            Some(vec!["konae-verify-abc".to_owned(), "v=spf1 -all".to_owned()]));
         assert_eq!(lookup_txt(server, "_konae.other.example.org").await.unwrap(), None);
     }
 
@@ -585,9 +525,7 @@ mod tests {
             let (state, id, hostname) = (state.clone(), id.to_owned(), hostname.to_owned());
             async move {
                 let deployment = deployment_by_id(&state, &id).await.unwrap();
-                set(&state, &deployment, &hostname, Ok(server)).await
-            }
-        };
+                set(&state, &deployment, &hostname, Ok(server)).await } };
 
         assert_eq!(
             set(&notes.id, "notes.apps.example.com").await.unwrap_err().to_string(),
@@ -688,8 +626,7 @@ mod tests {
         assert_eq!(replacement.token, claim.token);
         assert_eq!(
             proof.activate(&state).await.unwrap_err().to_string(),
-            "The custom domain of this Deployment changed during the check. Call domain_set again."
-        );
+            "The custom domain of this Deployment changed during the check. Call domain_set again.");
         assert_eq!(read_record(&state, &deployment.id), Some(replacement));
         assert_eq!(serving(&state, original), None);
         assert_eq!(serving(&state, changed), None);

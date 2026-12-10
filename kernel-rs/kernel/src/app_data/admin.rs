@@ -12,18 +12,12 @@ use crate::{
     AppState, MAX_APP_DATABASE_BYTES, QUERY_RESULT_TOO_LARGE, ResultBudget, ResultTooLarge,
     SqlTokKind, bounded_row, bounded_rows, browse_column_json_cost,
     database_path, error, limit_database_size, list_backups, modules,
-    refusal_error, restrict_database, schema_transform, sql_json, sql_tokens,
+    quote_identifier, refusal_error, restrict_database, schema_transform, sql_json, sql_tokens,
 };
 use super::{backups::{BackupRestore, create_backup_held}, locks::lock_admin_database};
 
 pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response {
-    let Some(deployment) = state
-        .deployments
-        .read()
-        .await
-        .values()
-        .find(|d| d.id == id)
-        .cloned()
+    let Some(deployment) = crate::deployment_by_id(state, id).await
     else {
         return error(StatusCode::NOT_FOUND, "Deployment not found.");
     };
@@ -33,10 +27,7 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
     let body: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
         Err(_) => {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "Database request must be valid JSON.",
-            );
+            return error(StatusCode::BAD_REQUEST, "Database request must be valid JSON.");
         }
     };
     let operation = body.get("operation").and_then(Value::as_str).unwrap_or("");
@@ -61,57 +52,40 @@ pub async fn admin_database(state: &AppState, id: &str, body: &[u8]) -> Response
                 None => error(StatusCode::BAD_REQUEST, &failure.to_string()),
             },
         };
-        return match prepared.restore().await {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(failure) => error(StatusCode::BAD_REQUEST, &failure.to_string()),
-        };
+        return database_result(prepared.restore().await, StatusCode::BAD_REQUEST);
     }
     let _locks = lock_admin_database(state, &deployment.id, &deployment.project_id).await;
     let path = database_path(&state, &deployment.id);
     match operation {
-        "inspect" => match inspect_database(&path) {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-        },
-        "browse" => match browse_table(&path, &body) {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-        },
-        "sql" => {
-            match run_admin_sql(&path, body.get("sql").and_then(Value::as_str).unwrap_or("")) {
-                Ok(result) => Json(json!({"result": result})).into_response(),
-                Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-            }
-        }
+        "inspect" => database_result(inspect_database(&path), StatusCode::BAD_REQUEST),
+        "browse" => database_result(browse_table(&path, &body), StatusCode::BAD_REQUEST),
+        "sql" => database_result(
+            run_admin_sql(&path, body.get("sql").and_then(Value::as_str).unwrap_or("")),
+            StatusCode::BAD_REQUEST,
+        ),
         "update-cell" => admin_update_cell(&path, &body),
         "insert-row" => admin_insert_row(&path, &body),
         "delete-row" => admin_delete_row(&path, &body),
-        "list-backups" => match list_backups(&state, &deployment.id).await {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
-        "create-backup" => match create_backup_held(
-            &state,
-            &deployment.id,
-            body.get("label")
-                .and_then(Value::as_str)
-                .unwrap_or("Manual backup"),
-        )
-        .await
-        {
-            Ok(result) => Json(json!({"result": result})).into_response(),
-            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-        },
+        "list-backups" => database_result(list_backups(&state, &deployment.id).await, StatusCode::INTERNAL_SERVER_ERROR),
+        "create-backup" => {
+            let label = body.get("label").and_then(Value::as_str).unwrap_or("Manual backup");
+            database_result(create_backup_held(&state, &deployment.id, label).await, StatusCode::INTERNAL_SERVER_ERROR)
+        }
         _ => error(StatusCode::BAD_REQUEST, "Unknown database operation."),
+    }
+}
+
+fn database_result(result: Result<impl serde::Serialize>, failure: StatusCode) -> Response {
+    match result {
+        Ok(result) => Json(json!({"result": result})).into_response(),
+        Err(cause) => error(failure, &cause.to_string()),
     }
 }
 
 pub fn inspect_database(path: &Path) -> Result<Vec<Value>> {
     let db = crate::app_recovery::open_read_write(path)?;
-    let mut statement = db.prepare(&format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names()))?;
-    let names = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sql = format!("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND lower(name) NOT IN ({}) AND lower(name) NOT GLOB '__konae_fts_*' ORDER BY name", crate::modules::reserved_sql_names());
+    let names = crate::query_rows(&db, &sql, [], |row| row.get::<_, String>(0))?;
     names.into_iter().map(|name| {
         let columns = table_columns(&db, &name)?;
         let count_sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(&name));
@@ -126,13 +100,11 @@ pub fn table_columns(db: &Connection, table: &str) -> Result<Vec<Value>> {
         anyhow::bail!("Table not found: {table}");
     }
     let sql = format!("PRAGMA table_info({})", quote_identifier(table));
-    let mut statement = db.prepare(&sql)?;
-    let rows = statement.query_map([], |row| Ok(json!({
+    Ok(crate::query_rows(db, &sql, [], |row| Ok(json!({
         "name": row.get::<_, String>(1)?, "type": row.get::<_, String>(2)?,
         "notNull": row.get::<_, i64>(3)? != 0, "defaultValue": row.get::<_, Option<String>>(4)?,
         "primaryKey": row.get::<_, i64>(5)? != 0,
-    })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+    })))?)
 }
 
 pub fn table_exists(db: &Connection, table: &str) -> Result<bool> {
@@ -146,8 +118,28 @@ pub fn table_exists(db: &Connection, table: &str) -> Result<bool> {
         .is_some())
 }
 
-pub fn quote_identifier(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
+pub fn clear_existing_tables(db: &Connection, tables: &[&str]) -> Result<usize> {
+    delete_existing_rows(db, tables, "", [])
+}
+
+pub(crate) fn clear_existing_app_rows(db: &Connection, tables: &[&str], app: &str) -> Result<()> {
+    delete_existing_rows(db, tables, " WHERE app_id=?1", [app]).map(|_| ())
+}
+
+fn delete_existing_rows(
+    db: &Connection,
+    tables: &[&str],
+    predicate: &str,
+    params: impl rusqlite::Params + Copy,
+) -> Result<usize> {
+    let mut removed = 0;
+    for table in tables {
+        if table_exists(db, table)? {
+            let sql = format!("DELETE FROM {}{predicate}", quote_identifier(table));
+            removed += db.execute(&sql, params)?;
+        }
+    }
+    Ok(removed)
 }
 
 pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
@@ -155,45 +147,22 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
     restrict_database(&db)?;
     let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
     let columns = table_columns(&db, table)?;
-    let names = columns
-        .iter()
-        .filter_map(|v| v["name"].as_str())
-        .collect::<Vec<_>>();
-    let page_size = body
-        .get("pageSize")
-        .and_then(Value::as_u64)
-        .unwrap_or(50)
-        .clamp(1, 100) as i64;
-    let page = body
-        .get("page")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(i64::MAX as u64) as i64;
+    let names = columns.iter().filter_map(|v| v["name"].as_str()).collect::<Vec<_>>();
+    let page_size = body.get("pageSize").and_then(Value::as_u64).unwrap_or(50).clamp(1, 100) as i64;
+    let page = body.get("page").and_then(Value::as_u64).unwrap_or(0).min(i64::MAX as u64) as i64;
     let sort = body
         .get("sortColumn")
-        .and_then(Value::as_str)
-        .filter(|s| names.contains(s))
-        .map(quote_identifier)
-        .unwrap_or_else(|| "rowid".into());
+.and_then(Value::as_str).filter(|s| names.contains(s)).map(quote_identifier).unwrap_or_else(|| "rowid".into());
     let direction = if body.get("sortDirection").and_then(Value::as_str) == Some("DESC") {
-        "DESC"
-    } else {
-        "ASC"
-    };
+        "DESC" } else { "ASC" };
     let sql = format!(
         "SELECT rowid AS __konae_rowid, * FROM {} ORDER BY {sort} {direction} LIMIT ?1 OFFSET ?2",
-        quote_identifier(table)
-    );
+        quote_identifier(table));
     let mut statement = db.prepare(&sql)?;
-    let col_names = statement
-        .column_names()
-        .iter()
-        .map(|s| s.to_string())
-        .collect::<Vec<_>>();
+    let col_names = statement.column_names().iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut budget = ResultBudget::default();
     let metadata_bytes = columns.iter().fold(128usize, |bytes, column| {
-        bytes.saturating_add(browse_column_json_cost(column))
-    });
+        bytes.saturating_add(browse_column_json_cost(column)) });
     anyhow::ensure!(budget.reserve(metadata_bytes), "{QUERY_RESULT_TOO_LARGE}");
     let rows = bounded_rows(statement
         .query_map([page_size, page.saturating_mul(page_size)], |row| {
@@ -219,8 +188,7 @@ pub fn browse_table(path: &Path, body: &Value) -> Result<Value> {
                     values.insert(name.clone(), sql_json(value));
                 }
             }
-            Ok(json!({"rowId": row_id, "values": values}))
-        })?)?;
+            Ok(json!({"rowId": row_id, "values": values})) })?)?;
     let count_sql = format!("SELECT COUNT(*) FROM {}", quote_identifier(table));
     let total: i64 = db.query_row(&count_sql, [], |row| row.get(0))?;
     Ok(
@@ -243,19 +211,10 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
     let db = crate::app_recovery::open_read_write(path)?;
     restrict_database(&db)?;
     let started = std::time::Instant::now();
-    let first = sql
-        .trim()
-        .split_whitespace()
-        .next()
-        .unwrap_or("SQL")
-        .to_ascii_uppercase();
+    let first = sql.trim().split_whitespace().next().unwrap_or("SQL").to_ascii_uppercase();
     if ["SELECT", "PRAGMA", "EXPLAIN", "WITH"].contains(&first.as_str()) {
         let mut statement = db.prepare(sql)?;
-        let names = statement
-            .column_names()
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>();
+        let names = statement.column_names().iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let mut rows = statement.query([])?;
         let mut values = Vec::new();
         let mut result_bytes = 0;
@@ -275,13 +234,10 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
         }
         Ok(
             json!({"columns": names, "rows": values, "changes": 0, "elapsedMs": started.elapsed().as_millis(), "statement": first}),
-        )
-    } else {
-        let mut db = db;
+) } else { let mut db = db;
         let tx = db.transaction()?;
         let protected_schema = if crate::app_recovery::protects_path(path) {
-            Some(crate::schema_transform::fingerprint(&tx)?)
-        } else { None };
+            Some(crate::schema_transform::fingerprint(&tx)?) } else { None };
         if let Some(before) = protected_schema {
             super::database::restrict_admin_transaction(&tx, true)?;
             let result = tx.execute_batch(sql);
@@ -301,102 +257,56 @@ pub fn run_admin_sql(path: &Path, sql: &str) -> Result<Value> {
 }
 
 pub fn admin_update_cell(path: &Path, body: &Value) -> Response {
-    let result = (|| -> Result<()> {
-        let db = crate::app_recovery::open_read_write(path)?;
-        limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
-        let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
+    mutate_row(path, body, |db, table, columns| {
         let column = body.get("columnName").and_then(Value::as_str).unwrap_or("");
-        let names = table_columns(&db, table)?;
-        if !names.iter().any(|c| c["name"].as_str() == Some(column)) {
-            anyhow::bail!("Unknown column.");
-        }
-        let sql = format!(
-            "UPDATE {} SET {}=?1 WHERE rowid=?2",
-            quote_identifier(table),
-            quote_identifier(column)
-        );
-        db.execute(
-            &sql,
-            (
-                value_to_sql(body.get("value"))?,
-                value_to_sql(body.get("rowId"))?,
-            ),
-        )?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => Json(json!({"result":{"ok":true}})).into_response(),
-        Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-    }
+        require_columns(columns, [column])?;
+        let sql = format!("UPDATE {table} SET {}=?1 WHERE rowid=?2", quote_identifier(column));
+        let value = value_to_sql(body.get("value"))?;
+        let row_id = value_to_sql(body.get("rowId"))?;
+        Ok(db.execute(&sql, (value, row_id))?)
+    })
 }
 
 pub fn admin_insert_row(path: &Path, body: &Value) -> Response {
-    let result = (|| -> Result<()> {
+    mutate_row(path, body, |db, table, columns| {
+        let Some(values) = body.get("values").and_then(Value::as_object).filter(|values| !values.is_empty()) else {
+            return Ok(db.execute(&format!("INSERT INTO {table} DEFAULT VALUES"), [])?);
+        };
+        require_columns(columns, values.keys().map(String::as_str))?;
+        let names = values.keys().map(|name| quote_identifier(name)).collect::<Vec<_>>().join(",");
+        let bindings = (1..=values.len()).map(|index| format!("?{index}")).collect::<Vec<_>>().join(",");
+        let sql = format!("INSERT INTO {table} ({names}) VALUES ({bindings})");
+        let params = values.values().map(|value| value_to_sql(Some(value))).collect::<Result<Vec<_>>>()?;
+        Ok(db.execute(&sql, params_from_iter(params))?)
+    })
+}
+
+pub fn admin_delete_row(path: &Path, body: &Value) -> Response {
+    mutate_row(path, body, |db, table, _| {
+        let row_id = value_to_sql(body.get("rowId"))?;
+        Ok(db.execute(&format!("DELETE FROM {table} WHERE rowid=?1"), [row_id])?)
+    })
+}
+
+fn require_columns<'a>(columns: &[Value], names: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let known = |name| columns.iter().any(|column| column["name"].as_str() == Some(name));
+    anyhow::ensure!(names.into_iter().all(known), "Unknown column.");
+    Ok(())
+}
+
+fn mutate_row(
+    path: &Path,
+    body: &Value,
+    write: impl FnOnce(&Connection, &str, &[Value]) -> Result<usize>,
+) -> Response {
+    let result = (|| -> Result<Value> {
         let db = crate::app_recovery::open_read_write(path)?;
         limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
         let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
         let columns = table_columns(&db, table)?;
-        let values = body
-            .get("values")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let names = values.keys().cloned().collect::<Vec<_>>();
-        if names
-            .iter()
-            .any(|n| !columns.iter().any(|c| c["name"].as_str() == Some(n)))
-        {
-            anyhow::bail!("Unknown column.");
-        }
-        if names.is_empty() {
-            db.execute(
-                &format!("INSERT INTO {} DEFAULT VALUES", quote_identifier(table)),
-                [],
-            )?;
-        } else {
-            let sql = format!(
-                "INSERT INTO {} ({}) VALUES ({})",
-                quote_identifier(table),
-                names
-                    .iter()
-                    .map(|n| quote_identifier(n))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                (1..=names.len())
-                    .map(|i| format!("?{i}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            );
-            let params = names
-                .iter()
-                .map(|n| value_to_sql(values.get(n)))
-                .collect::<Result<Vec<_>>>()?;
-            db.execute(&sql, params_from_iter(params))?;
-        }
-        Ok(())
-    })();
-    match result {
-        Ok(()) => Json(json!({"result":{"ok":true}})).into_response(),
-        Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-    }
-}
-
-pub fn admin_delete_row(path: &Path, body: &Value) -> Response {
-    let result = (|| -> Result<()> {
-        let db = crate::app_recovery::open_read_write(path)?;
-        limit_database_size(&db, MAX_APP_DATABASE_BYTES)?;
-        let table = body.get("tableName").and_then(Value::as_str).unwrap_or("");
-        table_columns(&db, table)?;
-        db.execute(
-            &format!("DELETE FROM {} WHERE rowid=?1", quote_identifier(table)),
-            [value_to_sql(body.get("rowId"))?],
-        )?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => Json(json!({"result":{"ok":true}})).into_response(),
-        Err(e) => error(StatusCode::BAD_REQUEST, &e.to_string()),
-    }
+        write(&db, &quote_identifier(table), &columns)?;
+        Ok(json!({"ok": true})) })();
+    database_result(result, StatusCode::BAD_REQUEST)
 }
 
 pub fn value_to_sql(value: Option<&Value>) -> Result<SqlValue> {

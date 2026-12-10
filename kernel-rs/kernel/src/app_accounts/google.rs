@@ -3,12 +3,13 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use axum::extract::Query;
+use axum::{extract::Query, http::Method};
 use ring::rand::{SecureRandom, SystemRandom};
 use rusqlite::params;
 use sha2::{Digest, Sha256};
 
 use crate::*;
+use super::identity::writable_identity_deployment;
 use auth::{IdentityIntent, IdentityOutcome, VerifiedIdentity};
 
 mod provider;
@@ -167,12 +168,9 @@ fn random_hex() -> String {
     hex::encode(bytes)
 }
 
-fn digest(value: &str) -> String {
-    hex::encode(Sha256::digest(value.as_bytes()))
-}
-
 fn base64url(bytes: &[u8]) -> String {
-    encode_base64(bytes).trim_end_matches('=').replace('+', "-").replace('/', "_")
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
 fn app_origin(state: &AppState, headers: &HeaderMap) -> Option<String> {
@@ -190,34 +188,12 @@ fn cookie_name(state: &AppState, deployment: &Deployment, headers: &HeaderMap) -
 
 fn browser_cookie(state: &AppState, deployment: &Deployment, headers: &HeaderMap, value: &str, max_age: i64) -> HeaderValue {
     let name = cookie_name(state, deployment, headers);
-    let secure = if name.starts_with("__Host-") { "; Secure" } else { "" };
-    HeaderValue::from_str(&format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")).unwrap()
+    crate::http_only_cookie(&name, value, max_age, crate::CookieSameSite::Lax).unwrap()
 }
 
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route(START_PATH, get(start_get).post(start_post)).route(CALLBACK_PATH, get(callback))
-}
-
-async fn start_get(State(state): State<AppState>, request: Request) -> Response {
-    if state.execution_mode.is_test() { return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."); }
-    let headers = request.headers().clone();
-    let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0);
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    match begin(&state, &deployment, &headers, peer, IdentityIntent::SignIn).await {
-        Ok((location, cookie)) => {
-            let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response();
-            response.headers_mut().insert(header::SET_COOKIE, cookie);
-            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-        }
-        Err((status, message)) => login_link_page(status, &message),
-    }
+    Router::new().route(START_PATH, get(start).post(start)).route(CALLBACK_PATH, get(callback))
 }
 
 #[derive(Deserialize)]
@@ -225,35 +201,43 @@ struct InvitationStart {
     invitation: String,
 }
 
-async fn start_post(State(state): State<AppState>, request: Request) -> Response {
-    if state.execution_mode.is_test() { return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."); }
+async fn start(State(state): State<AppState>, request: Request) -> Response {
+    start_flow(state, request).await.into_response()
+}
+
+async fn start_flow(state: AppState, request: Request) -> Result<Response, Response> {
+    if state.execution_mode.is_test() {
+        return Err(error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."));
+    }
+    let accepting_invite = request.method() == Method::POST;
     let headers = request.headers().clone();
-    if !same_origin(&headers) {
-        return error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected.");
+    if accepting_invite && !same_origin(&headers) {
+        return Err(error(StatusCode::FORBIDDEN, "Cross-origin auth request rejected."));
     }
-    let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0);
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        return error(StatusCode::NOT_FOUND, "Deployment not found.");
-    };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let Ok(bytes) = axum::body::to_bytes(request.into_body(), 4096).await else {
-        return error(StatusCode::BAD_REQUEST, "Authentication request is too large.");
-    };
-    let Ok(input) = serde_json::from_slice::<InvitationStart>(&bytes) else {
-        return error(StatusCode::BAD_REQUEST, "Send the invitation token.");
-    };
-    let intent = IdentityIntent::Invitation { token_hash: auth::hash_token(&input.invitation) };
-    match begin(&state, &deployment, &headers, peer, intent).await {
-        Ok((location, cookie)) => {
-            let mut response = Json(json!({"result": {"location": location}})).into_response();
-            response.headers_mut().insert(header::SET_COOKIE, cookie);
-            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            response
-        }
-        Err((status, message)) => error(status, &message),
-    }
+    let peer = crate::request_peer(&request);
+    let not_found = if accepting_invite { "Deployment not found." } else { "Konae deployment not found." };
+    let deployment = writable_identity_deployment(&state, &headers, not_found, "start Google sign-in").await?;
+    let intent = if accepting_invite {
+        let input: InvitationStart = crate::accounts::read_account_json(
+            request, "Authentication request is too large.", "Send the invitation token.",
+        ).await?;
+        IdentityIntent::Invitation { token_hash: auth::hash_token(&input.invitation) }
+    } else {
+        IdentityIntent::SignIn };
+    let (location, cookie) = begin(&state, &deployment, &headers, peer, intent).await
+        .map_err(|(status, message)| {
+            if accepting_invite { error(status, &message) } else { login_link_page(status, &message) }
+        })?;
+    let mut response = if accepting_invite {
+        Json(json!({"result": {"location": location}})).into_response()
+    } else {
+        (StatusCode::SEE_OTHER, [(header::LOCATION, location)]).into_response() };
+    response.headers_mut().insert(header::SET_COOKIE, cookie);
+    Ok(crate::security::no_store(response))
+}
+
+fn enabled_client(state: &AppState, deployment: &Deployment) -> Option<Client> {
+    client(state, deployment).filter(|_| deployment.sign_in_methods.contains(&SignInMethod::Google))
 }
 
 async fn begin(
@@ -265,10 +249,7 @@ async fn begin(
 ) -> std::result::Result<(String, HeaderValue), (StatusCode, String)> {
     state.app_recovery.allow_store_change(&deployment.id, "start Google sign-in")
         .map_err(|failure| (StatusCode::CONFLICT, failure.to_string()))?;
-    let client = match client(state, deployment) {
-        Some(client) if deployment.sign_in_methods.contains(&SignInMethod::Google) => client,
-        _ => return Err((StatusCode::NOT_FOUND, NOT_ON.into())),
-    };
+    let client = enabled_client(state, deployment).ok_or((StatusCode::NOT_FOUND, NOT_ON.into()))?;
     let ip = state.guards.client_ip(peer, headers);
     if let Err(wait) = state.guards.auth_attempt(&deployment.id, ip, "google") {
         return Err((StatusCode::TOO_MANY_REQUESTS, format!("Too many sign-in attempts. Try again in {} seconds.", wait.as_secs().max(1))));
@@ -290,10 +271,9 @@ async fn begin(
         db.execute(
             "INSERT INTO google_flows (state_hash, browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![digest(&flow_state), digest(&browser), deployment.id, origin, nonce, verifier, intent_name, intent_value, now + FLOW_TTL_SECONDS],
+            params![crate::digest(flow_state.as_bytes()), crate::digest(browser.as_bytes()), deployment.id, origin, nonce, verifier, intent_name, intent_value, now + FLOW_TTL_SECONDS],
         )?;
-        Ok(())
-    })();
+        Ok(()) })();
     if let Err(error_value) = stored {
         eprintln!("Google sign-in could not record a flow: {error_value}");
         return Err((StatusCode::INTERNAL_SERVER_ERROR, FAILED.into()));
@@ -309,8 +289,7 @@ async fn begin(
         .append_pair("state", &flow_state)
         .append_pair("nonce", &nonce)
         .append_pair("code_challenge", &challenge)
-        .append_pair("code_challenge_method", "S256")
-        .append_pair("prompt", "select_account");
+.append_pair("code_challenge_method", "S256").append_pair("prompt", "select_account");
     Ok((location.into(), browser_cookie(state, deployment, headers, &browser, FLOW_TTL_SECONDS)))
 }
 
@@ -335,21 +314,19 @@ fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &st
         .query_row(
             "SELECT browser_hash, deployment_id, app_origin, nonce, verifier, intent, intent_value, expires_at
              FROM google_flows WHERE state_hash = ?1",
-            [digest(flow_state)],
+            [crate::digest(flow_state.as_bytes())],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
-        )
-        .optional()
-        .map_err(|_| FAILED)?;
+).optional().map_err(|_| FAILED)?;
     let Some((browser_hash, flow_deployment, flow_origin, nonce, verifier, intent, intent_value, expires_at)) = row else {
         return Err(STALE);
     };
     if expires_at <= now || flow_deployment != deployment_id || flow_origin != origin {
         return Err(STALE);
     }
-    if browser.map(digest).as_deref() != Some(browser_hash.as_str()) {
+    if browser.map(|value| crate::digest(value.as_bytes())).as_deref() != Some(browser_hash.as_str()) {
         return Err(OTHER_BROWSER);
     }
-    let taken = db.execute("DELETE FROM google_flows WHERE state_hash = ?1", [digest(flow_state)]).map_err(|_| FAILED)?;
+    let taken = db.execute("DELETE FROM google_flows WHERE state_hash = ?1", [crate::digest(flow_state.as_bytes())]).map_err(|_| FAILED)?;
     if taken != 1 {
         return Err(STALE);
     }
@@ -362,73 +339,47 @@ fn take_flow(db: &Connection, flow_state: &str, deployment_id: &str, origin: &st
 
 async fn callback(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<CallbackQuery>) -> Response {
     if state.execution_mode.is_test() { return error(StatusCode::FORBIDDEN, "Google sign-in is unavailable in local test mode."); }
-    let Some(deployment) = deployment_for(&state, &headers).await else {
-        return error(StatusCode::NOT_FOUND, "Konae deployment not found.");
+    let deployment = match writable_identity_deployment(
+        &state, &headers, "Konae deployment not found.", "change app identity through Google sign-in",
+    ).await {
+        Ok(deployment) => deployment,
+        Err(response) => return response,
     };
-    if let Err(failure) = state.app_recovery.allow_store_change(&deployment.id, "change app identity through Google sign-in") {
-        return error(StatusCode::CONFLICT, &failure.to_string());
-    }
-    let mut response = callback_in(&state, &deployment, &headers, query).await;
+    let mut response = callback_in(&state, &deployment, &headers, query).await.into_response();
     response.headers_mut().append(header::SET_COOKIE, browser_cookie(&state, &deployment, &headers, "", 0));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response = crate::security::no_store(response);
     response.headers_mut().insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     response
 }
 
-async fn callback_in(state: &AppState, deployment: &Deployment, headers: &HeaderMap, query: CallbackQuery) -> Response {
-    let Some(origin) = app_origin(state, headers) else {
-        return login_link_page(StatusCode::BAD_REQUEST, FAILED);
-    };
-    let Some(flow_state) = query.state.filter(|value| value.len() <= 128) else {
-        return login_link_page(StatusCode::BAD_REQUEST, FAILED);
-    };
+async fn callback_in(state: &AppState, deployment: &Deployment, headers: &HeaderMap, query: CallbackQuery) -> Result<Response, Response> {
+    let bad_request = || login_link_page(StatusCode::BAD_REQUEST, FAILED);
+    let origin = app_origin(state, headers).ok_or_else(bad_request)?;
+    let flow_state = query.state.filter(|value| value.len() <= 128).ok_or_else(bad_request)?;
     let now = auth::now_seconds();
     let browser = cookie_value(headers, &cookie_name(state, deployment, headers));
     let flow = open(state)
         .map_err(|_| FAILED)
-        .and_then(|db| take_flow(&db, &flow_state, &deployment.id, &origin, browser.as_deref(), now));
-    let flow = match flow {
-        Ok(flow) => flow,
-        Err(message) => return login_link_page(StatusCode::GONE, message),
-    };
+        .and_then(|db| take_flow(&db, &flow_state, &deployment.id, &origin, browser.as_deref(), now))
+        .map_err(|message| login_link_page(StatusCode::GONE, message))?;
     if query.error.is_some() {
-        return login_link_page(StatusCode::FORBIDDEN, "Google sign-in was cancelled.");
+        return Err(login_link_page(StatusCode::FORBIDDEN, "Google sign-in was cancelled."));
     }
-    let Some(code) = query.code.filter(|code| !code.is_empty() && code.len() <= 2048) else {
-        return login_link_page(StatusCode::BAD_REQUEST, FAILED);
-    };
-    let client = match client(state, deployment) {
-        Some(client) if deployment.sign_in_methods.contains(&SignInMethod::Google) => client,
-        _ => return login_link_page(StatusCode::NOT_FOUND, NOT_ON),
-    };
+    let code = query.code.filter(|code| !code.is_empty() && code.len() <= 2048).ok_or_else(bad_request)?;
+    let client = enabled_client(state, deployment).ok_or_else(|| login_link_page(StatusCode::NOT_FOUND, NOT_ON))?;
     let google = state.accounts.google.clone();
-    let Ok(redirect_uri) = callback_uri(state, deployment, headers, &origin) else {
-        return login_link_page(StatusCode::BAD_REQUEST, FAILED);
-    };
-    let token = match google.exchange(&client, &code, &flow.verifier, &redirect_uri).await {
-        Ok(token) => token,
-        Err(error_value) => {
-            eprintln!("Google sign-in exchange failed: {error_value}");
-            return login_link_page(StatusCode::BAD_GATEWAY, FAILED);
-        }
-    };
-    let identity = match google.verify(&token, &client.id, &flow.nonce, now).await {
-        Ok(identity) => identity,
-        Err(message) => return login_link_page(StatusCode::FORBIDDEN, message),
-    };
+    let redirect_uri = callback_uri(state, deployment, headers, &origin).map_err(|_| bad_request())?;
+    let token = google.exchange(&client, &code, &flow.verifier, &redirect_uri).await.map_err(|failure| {
+        eprintln!("Google sign-in exchange failed: {failure}");
+        login_link_page(StatusCode::BAD_GATEWAY, FAILED) })?;
+    let identity = google.verify(&token, &client.id, &flow.nonce, now).await
+        .map_err(|message| login_link_page(StatusCode::FORBIDDEN, message))?;
     let email = identity.email.clone();
-    match sign_in(state, deployment, flow.intent, identity).await {
-        Ok(signed) => {
-            let operation = if signed.outcome == IdentityOutcome::Created { usage::Operation::Signup } else { usage::Operation::Login };
-            usage::count(&state.data_root, &deployment.id, operation);
-            let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
-            let session_cookie = crate::app_cookie_name(state, &deployment.id, headers);
-            response.headers_mut().insert(header::SET_COOKIE, accounts::app_session_cookie(&session_cookie, &signed.session));
-            response
-        }
+    let signed = match sign_in(state, deployment, flow.intent, identity).await {
+        Ok(signed) => signed,
         Err(AuthError::AccountPending) => {
             let invited = accounts::invitation_pending(state, deployment, &email).await;
-            login_link_page(StatusCode::FORBIDDEN, &accounts::pending_message(state, invited))
+            return Err(login_link_page(StatusCode::FORBIDDEN, &accounts::pending_message(state, invited)));
         }
         Err(error_value) => {
             let status = match &error_value {
@@ -437,9 +388,15 @@ async fn callback_in(state: &AppState, deployment: &Deployment, headers: &Header
                 AuthError::AccountExists => StatusCode::CONFLICT,
                 _ => StatusCode::FORBIDDEN,
             };
-            login_link_page(status, &error_value.to_string())
+            return Err(login_link_page(status, &error_value.to_string()));
         }
-    }
+    };
+    let operation = if signed.outcome == IdentityOutcome::Created { usage::Operation::Signup } else { usage::Operation::Login };
+    usage::count(&state.data_root, &deployment.id, operation);
+    let mut response = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    let session_cookie = crate::app_cookie_name(state, &deployment.id, headers);
+    response.headers_mut().insert(header::SET_COOKIE, accounts::app_session_cookie(&session_cookie, &signed.session));
+    Ok(response)
 }
 
 async fn sign_in(
@@ -490,7 +447,7 @@ const PAGE_HEAD: &str = crate::own_page::inline_stylesheet!(
 fn html(status: StatusCode, body: String) -> Response {
     let mut response = (status, body).into_response();
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response = crate::security::no_store(response);
     response.headers_mut().insert("x-robots-tag", HeaderValue::from_static("noindex"));
     response
 }
@@ -504,7 +461,6 @@ fn login_link_page(status: StatusCode, message: &str) -> Response {
 }
 
 pub const BUTTON: &str = r##"<a class="google" href="/_konae/auth/google/start"><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#ea4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5z"/><path fill="#4285f4" d="M46.1 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.4c-.5 2.9-2.2 5.4-4.7 7l7.6 5.9c4.4-4.1 6.8-10.1 6.8-17.4z"/><path fill="#fbbc05" d="M10.5 28.6c-.5-1.4-.8-3-.8-4.6s.3-3.2.8-4.6l-7.9-6.1C1 16.6 0 20.2 0 24s1 7.4 2.7 10.7l7.8-6.1z"/><path fill="#34a853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.2 0-11.5-4.2-13.4-9.9l-7.9 6.1C6.6 42.6 14.6 48 24 48z"/></svg>Continue with Google</a><p class="or"><span>or</span></p><script>{const m=/^\/p\/([^\/]+)(\/|$)/.exec(location.pathname);if(m)document.querySelector('a.google').href='/p/'+m[1]+'/_konae/auth/google/start'}</script>"##;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -549,8 +505,7 @@ mod tests {
         let message = format!(
             "{}.{}",
             encode(json!({"alg": "RS256", "kid": kid}).to_string().as_bytes()),
-            encode(claims.to_string().as_bytes())
-        );
+            encode(claims.to_string().as_bytes()));
         let mut signature = vec![0; key.public().modulus_len()];
         key.sign(&RSA_PKCS1_SHA256, &SystemRandom::new(), message.as_bytes(), &mut signature).unwrap();
         format!("{message}.{}", encode(&signature))
@@ -561,27 +516,17 @@ mod tests {
         let fake = Fake::default();
         let jwks_fake = fake.clone();
         let token_fake = fake.clone();
-        let router = Router::new()
-            .route(
-                "/jwks",
-                get(move || {
-                    let fake = jwks_fake.clone();
+        let router = Router::new().route("/jwks", get(move || { let fake = jwks_fake.clone();
                     async move {
                         fake.key_fetches.fetch_add(1, Ordering::SeqCst);
                         ([(header::CACHE_CONTROL, "public, max-age=300")], include_str!("../../../test-fixtures/clerk/jwks.json"))
                     }
                 }),
-            )
-            .route(
-                "/token",
-                post(move |body: String| {
-                    let fake = token_fake.clone();
+).route("/token", post(move |body: String| { let fake = token_fake.clone();
                     async move {
                         let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
                         let grant = fake.grants.lock().unwrap().remove(form.get("code").map(String::as_str).unwrap_or(""));
-                        let Some(grant) = grant else {
-                            return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"})));
-                        };
+                        let Some(grant) = grant else { return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_grant"}))); };
                         let verifier = form.get("code_verifier").cloned().unwrap_or_default();
                         if form.get("client_secret").map(String::as_str) != Some(CLIENT_SECRET_VALUE)
                             || form.get("redirect_uri") != Some(&grant.redirect_uri)
@@ -589,10 +534,7 @@ mod tests {
                         {
                             return (StatusCode::BAD_REQUEST, Json(json!({"error": "invalid_request"})));
                         }
-                        (StatusCode::OK, Json(json!({"id_token": signed(grant.kid, &grant.claims)})))
-                    }
-                }),
-            );
+                        (StatusCode::OK, Json(json!({"id_token": signed(grant.kid, &grant.claims)}))) } }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -658,8 +600,7 @@ mod tests {
             },
             public_origin: KERNEL.into(),
             path_origin: Some(PATH_ORIGIN.into()),
-            ..AppState::for_test(&root)
-        };
+..AppState::for_test(&root) };
         let fixture = Fixture { state, fake, base, root };
         set_client(&fixture.state, &fixture.deployment(APP).await.project_id, APP_CLIENT);
         set_client(&fixture.state, &fixture.deployment(OTHER).await.project_id, OTHER_CLIENT);
@@ -718,7 +659,7 @@ mod tests {
         /// authorization URL's query.
         async fn start(&self, host: &str) -> (String, HashMap<String, String>) {
             let request = Request::builder().uri(START_PATH).header(header::HOST, host).body(Body::empty()).unwrap();
-            let response = start_get(State(self.state.clone()), request).await;
+            let response = start(State(self.state.clone()), request).await;
             assert_eq!(response.status(), StatusCode::SEE_OTHER, "{}", text(response).await);
             let url = url::Url::parse(&location(&response)).unwrap();
             assert!(url.as_str().starts_with(&format!("{}/authorize?", self.base)));
@@ -761,8 +702,7 @@ mod tests {
                 crate::layout::identity(&self.root, &deployment.id),
                 &auth::deployment_scope(&deployment.id),
                 auth::Verification::Local,
-            )
-            .unwrap();
+).unwrap();
             let session = store.create_account(auth::NewAccount::prepare(email, "correct horse battery").unwrap()).unwrap();
             self.identity(&deployment.id).execute("UPDATE app_users SET verified_at = 1 WHERE email = ?1", [email]).unwrap();
             session.user.user_id
@@ -790,9 +730,7 @@ mod tests {
         assert_eq!(fixture.session_user(APP, &again).await["userId"], user["userId"]);
         let app = fixture.deployment(APP).await;
         let (verified, hash): (Option<i64>, String) = fixture
-            .identity(&app.id)
-            .query_row("SELECT verified_at, password_hash FROM app_users", [], |row| Ok((row.get(0)?, row.get(1)?)))
-            .unwrap();
+.identity(&app.id).query_row("SELECT verified_at, password_hash FROM app_users", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap();
         assert!(verified.is_some());
         assert!(hash.starts_with("pbkdf2-sha256$600000$") && hash != auth::NO_PASSWORD);
         assert_eq!(fixture.users(&fixture.deployment(OTHER).await.id), 0);
@@ -812,7 +750,7 @@ mod tests {
         let shown = redirect_uris(&fixture.state, &app);
         assert_eq!(shown[1], format!("http://practice.example.com:8790{CALLBACK_PATH}"));
         let request = Request::builder().uri(START_PATH).header(header::HOST, "practice.localhost:9999").body(Body::empty()).unwrap();
-        let refused = start_get(State(fixture.state.clone()), request).await;
+        let refused = start(State(fixture.state.clone()), request).await;
         assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
         assert!(text(refused).await.contains(&escape(FAILED)));
     }
@@ -832,8 +770,7 @@ mod tests {
             if let Some(cookie) = cookie {
                 request = request.header(header::COOKIE, cookie);
             }
-            request.body(Body::empty()).unwrap()
-        };
+            request.body(Body::empty()).unwrap() };
         let started = router(fixture.state.clone()).oneshot(get("/p/spring-practice/_konae/auth/google/start".into(), None)).await.unwrap();
         assert_eq!(started.status(), StatusCode::SEE_OTHER);
         let query: HashMap<String, String> = url::Url::parse(&location(&started)).unwrap().query_pairs().into_owned().collect();
@@ -1026,12 +963,8 @@ mod tests {
 
     async fn accept_with_google(fixture: &Fixture, token: &str, person: &Person) -> Response {
         let request = Request::builder()
-            .method("POST")
-            .uri(START_PATH)
-            .header(header::HOST, APP)
-            .body(Body::from(json!({"invitation": token}).to_string()))
-            .unwrap();
-        let started = start_post(State(fixture.state.clone()), request).await;
+.method("POST").uri(START_PATH).header(header::HOST, APP).body(Body::from(json!({"invitation": token}).to_string())).unwrap();
+        let started = start(State(fixture.state.clone()), request).await;
         assert_eq!(started.status(), StatusCode::OK);
         let cookie = set_cookies(&started).into_iter().next().unwrap();
         let body: Value = serde_json::from_str(&text(started).await).unwrap();
@@ -1047,13 +980,7 @@ mod tests {
         let fixture = fixture(SignupMode::Invitation).await;
         let get_invitation = || {
             invitations::routes().with_state(fixture.state.clone()).oneshot(
-                Request::builder()
-                    .uri("/_konae/invitation")
-                    .header(header::HOST, APP)
-                    .body(Body::empty())
-                    .unwrap()
-            )
-        };
+                Request::builder().uri("/_konae/invitation").header(header::HOST, APP).body(Body::empty()).unwrap()) };
 
         let enabled = get_invitation().await.unwrap();
         assert_eq!(enabled.status(), StatusCode::OK);
@@ -1064,8 +991,7 @@ mod tests {
         assert!(!page.contains(crate::own_page::MARKER));
 
         let hostname = fixture.deployment(APP).await.hostname;
-        fixture.state.deployments.write().await.get_mut(&hostname).unwrap().sign_in_methods =
-            vec![SignInMethod::Password];
+        fixture.state.deployments.write().await.get_mut(&hostname).unwrap().sign_in_methods = vec![SignInMethod::Password];
         let disabled = get_invitation().await.unwrap();
         assert_eq!(disabled.status(), StatusCode::OK);
         assert!(!text(disabled).await.contains(button));
@@ -1089,8 +1015,7 @@ mod tests {
                 "SELECT u.state, i.state FROM app_users u JOIN app_invitations i ON i.user_id = u.id WHERE u.email = ?1",
                 [BEA.email],
                 |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .unwrap();
+).unwrap();
         assert_eq!((state.as_str(), invitation.as_str()), ("active", "accepted"));
         assert_eq!(accept_with_google(&fixture, &token, &BEA).await.status(), StatusCode::GONE);
         assert_eq!(fixture.sign_in(APP, &BEA).await.status(), StatusCode::SEE_OTHER);
@@ -1111,8 +1036,7 @@ mod tests {
         fixture.state.accounts.mail = Some(mailbox.clone());
         let inviter = invitations::Inviter { id: "owner".into(), email: None };
         invitations::run(&fixture.state, &app, &inviter, "app_invitations_create", &json!({
-            "emails":[BEA.email], "idempotencyKey":"google-invitation"
-        })).await.unwrap();
+            "emails":[BEA.email], "idempotencyKey":"google-invitation" })).await.unwrap();
         let token = mailbox.0.lock().unwrap()[0].link.split_once('=').unwrap().1.to_owned();
         let accepted = accept_with_google(&fixture, &token, &BEA).await;
         let status = accepted.status();
@@ -1120,8 +1044,7 @@ mod tests {
         let auth = accounts::app_store(&fixture.state, &app).unwrap();
         let stored: (String, String, i64) = auth.read(|db| {
             Ok(db.query_row("SELECT id, state, verified_at FROM app_users WHERE email=?1", [BEA.email],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?)
-        }).unwrap();
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?) }).unwrap();
         assert_eq!(stored.0, original.user.user_id);
         assert_eq!(stored.1, "active");
         assert!(stored.2 > 0);
@@ -1134,8 +1057,7 @@ mod tests {
         let fixture = fixture(SignupMode::Open).await;
         let start = |state: AppState| async move {
             let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-            start_get(State(state), request).await
-        };
+            start(State(state), request).await };
         for item in fixture.state.deployments.write().await.values_mut() {
             item.sign_in_methods = vec![SignInMethod::Password];
         }
@@ -1159,7 +1081,7 @@ mod tests {
         let app = fixture.deployment(APP).await;
         assert!(!offered(&fixture.state, &app));
         let request = Request::builder().uri(START_PATH).header(header::HOST, APP).body(Body::empty()).unwrap();
-        assert_eq!(start_get(State(fixture.state.clone()), request).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(start(State(fixture.state.clone()), request).await.status(), StatusCode::FORBIDDEN);
         let response = super::callback(State(fixture.state.clone()), headers(APP, None), Query(CallbackQuery {
             code: Some("code".into()), state: Some("state".into()), error: None,
         })).await;

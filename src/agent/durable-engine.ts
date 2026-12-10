@@ -3,7 +3,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable/storage/memory";
 import { defineExtension, defineTool, hook, Harness, createRegistry, GenerationTask, ToolTask, ToolResultEntry, ROOT_CONVERSATION_ID, type ToolRegistration } from "@earendil-works/pi-durable";
 import type { MiniAppProject } from "../lib/types";
 import type { AgentExecution } from "../mcp/client";
-import { textFiles, type SourceFiles } from "../lib/source-files";
+import { changedSourcePaths, textFiles, type SourceFiles } from "../lib/source-files";
 import { materializeScratch } from "./apply";
 import { buildSystemPrompt } from "./system-prompt";
 import { createDurableModels, durableModelFor, modelsWithConfiguredModel } from "./durable-models";
@@ -13,7 +13,7 @@ import { createCapsuleWorkspace } from "./capsule-env";
 import { createCapsuleValidator, type SqlJsLoader } from "./gate";
 import { createCapsuleTools, validateCapsuleCandidate, type CapsuleToolHooks } from "./tools";
 import { createPlatformTools, type AgentPlatformBinding } from "./platform-tools";
-import { AgentSubmissionNotAdmitted, isAgentSubmissionNotAdmitted, type AgentKeyStore, type AgentSessionConfig, type CapsuleFiles, type AgentUiEvent, type ApplyGateStatus, type KonaeAgent, type AgentProposal, type ValidationResult } from "./contracts";
+import { AgentSubmissionNotAdmitted, gateStatusFor, isAgentSubmissionNotAdmitted, type AgentKeyStore, type AgentSessionConfig, type CapsuleFiles, type AgentUiEvent, type ApplyGateStatus, type KonaeAgent, type AgentProposal, type ValidationResult } from "./contracts";
 
 export const SHARED_DURABLE_ACTIVATION = false;
 
@@ -56,18 +56,15 @@ export type DurableEngineOptions = {
 export async function openDurableHistory(projectId: string, conversationId: string, ownerId?: string, throughSequence?: number) {
   const info = await readDurableConversation(projectId, conversationId, ownerId);
   const sourceStorage = await openDurableStorage({ projectId, conversationId, ownerId });
-  const nativeBoundary = (sourceStorage as any).hydratedSequence as number;
-  const reportedBoundary = await (sourceStorage as any).lastSequence() as number;
-  if (nativeBoundary !== info.lastSeq || reportedBoundary !== info.lastSeq || (throughSequence !== undefined && (!Number.isSafeInteger(throughSequence) || throughSequence < 0 || throughSequence > info.lastSeq))) {
-    await sourceStorage.close(BACKGROUND_CONTEXT);
-    throw new Error("Native conversation replay does not match its reported high-water sequence.");
-  }
-  const fullSnapshot = (sourceStorage as any).nativeSnapshot as import("./durable-storage").NativeBatchSnapshot;
-  const prefix = throughSequence === undefined ? fullSnapshot : nativePrefixThrough(fullSnapshot, throughSequence);
-  if (throughSequence !== undefined && throughSequence !== 0 && prefix.at(-1)?.sequence !== throughSequence) {
-    await sourceStorage.close(BACKGROUND_CONTEXT);
-    throw new Error("The selected checkpoint does not end at a complete native commit boundary.");
-  }
+  const prefix = await closeOnFailure(sourceStorage, async () => {
+    const nativeBoundary = (sourceStorage as any).hydratedSequence as number;
+    const reportedBoundary = await (sourceStorage as any).lastSequence() as number;
+    if (nativeBoundary !== info.lastSeq || reportedBoundary !== info.lastSeq || (throughSequence !== undefined && (!Number.isSafeInteger(throughSequence) || throughSequence < 0 || throughSequence > info.lastSeq))) {
+      throw new Error("Native conversation replay does not match its reported high-water sequence.");
+    }
+    const snapshot = (sourceStorage as any).nativeSnapshot as import("./durable-storage").NativeBatchSnapshot;
+    return throughSequence === undefined ? snapshot : nativePrefixThrough(snapshot, throughSequence);
+  });
   let storage: import("@earendil-works/pi-durable").Storage = sourceStorage;
   if (throughSequence !== undefined) {
     await sourceStorage.close(BACKGROUND_CONTEXT);
@@ -78,8 +75,18 @@ export async function openDurableHistory(projectId: string, conversationId: stri
   const prefixSequence = prefix.at(-1)?.sequence ?? 0;
   const registry = createRegistry();
   const models = createDurableModels(emptyKeyStore());
-  const harness = await Harness.open(storage, { models, registry, readOnly: true }, BACKGROUND_CONTEXT);
-  return { info, harness, conversation: await harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT), nativeSnapshot: prefix, prefixSequence, close: () => harness.close(BACKGROUND_CONTEXT) };
+  const harness = await closeOnFailure(storage, () => Harness.open(storage, { models, registry, readOnly: true }, BACKGROUND_CONTEXT));
+  const conversation = await closeOnFailure(harness, () => harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT));
+  return { info, harness, conversation, nativeSnapshot: prefix, prefixSequence, close: () => harness.close(BACKGROUND_CONTEXT) };
+}
+
+async function closeOnFailure<T>(resource: Pick<import("@earendil-works/pi-durable").Storage, "close">, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    await resource.close(BACKGROUND_CONTEXT).catch(() => undefined);
+    throw error;
+  }
 }
 
 export function nativePrefixThrough(snapshot: import("./durable-storage").NativeBatchSnapshot, throughSequence: number) {
@@ -103,10 +110,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
   };
   const proposal = () => {
     const candidate = candidateSnapshot();
-    const paths = new Set([...workspace.changedFiles(), ...Object.keys(currentProject.files), ...Object.keys(candidate.files)]);
-    const changedFiles = [...paths].filter((path) =>
-      currentProject.files[path] !== candidate.files[path] || currentProject.encodings?.[path] !== candidate.encodings[path]);
-    return { ...candidate, changedFiles };
+    return { ...candidate, changedFiles: changedSourcePaths(currentProject, candidate, workspace.changedFiles()) };
   };
   const validator = createCapsuleValidator(options.loadSql);
   const hooks: CapsuleToolHooks = {
@@ -118,8 +122,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
     previewTest: options.previewTest,
     candidateSources: candidateSnapshot,
     functionPreparation: options.functionPreparation,
-    onValidated: (files, result, encodings) => options.onValidation?.(result, files, encodings),
-  };
+    onValidated: (files, result, encodings) => options.onValidation?.(result, files, encodings) };
   const validateCandidate = async (candidate: Required<SourceFiles>) => {
     const result = await validateCapsuleCandidate(validator, candidate.files, hooks, candidate.encodings);
     options.onValidation?.(result, candidate.files, candidate.encodings);
@@ -137,8 +140,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       isCurrent: options.isCurrent ?? (() => false),
       binding: options.platform,
       refreshSession: Boolean(options.openStorage),
-      onCallBoundary: (callId, boundary) => platformBoundaries.set(callId, boundary),
-    });
+      onCallBoundary: (callId, boundary) => platformBoundaries.set(callId, boundary) });
     tools.push(...platformTools);
   }
   const durableModels = createDurableModels(options.keyStore);
@@ -150,37 +152,22 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       hook(ToolTask, {
         beforeTool(call) {
           return { arguments: redactDurableValue(call.arguments, currentCredentials(options)) as Record<string, never> };
-        },
-        afterTool(_call, result) {
-          const credentials = currentCredentials(options);
+        }, afterTool(_call, result) { const credentials = currentCredentials(options);
           const output = result.output?.map((part: any) => part.type === "text" ? { ...part, text: redactDurableValue(part.text, credentials) as string } : part);
           return { ...result, ...(output ? { output } : {}), ...(result.details !== undefined ? { details: redactDurableValue(result.details, credentials) as never } : {}) };
-        },
-      }),
-      hook(GenerationTask, {
-        async beforeRequest(request) {
-          await options.assertExecution?.();
+        } }), hook(GenerationTask, { async beforeRequest(request) { await options.assertExecution?.();
           const messages = request.messages.map((message: any) => ({ ...message, content: Array.isArray(message.content) ? message.content.filter((part: any) => part.type !== "thinking" && part.type !== "redacted_thinking") : message.content }));
           return { messages };
         },
         afterResponse(message: any) {
           if (Array.isArray(message.content)) message.content = message.content.filter((part: any) => part.type !== "thinking" && part.type !== "redacted_thinking");
-        },
-      }),
-    ],
-  });
+        } })] });
   const registry = createRegistry();
   registry.install(extension);
   const storage = options.openStorage ? await options.openStorage() : options.storage ?? await openDurableStorage({ projectId, conversationId: "local-only", localOnly: true });
   const harnessModels = modelsWithConfiguredModel(durableModels, options.sessionConfig, options.keyStore, options.onModelEvent);
-  const harness = await Harness.open(storage, { models: () => harnessModels, registry, settings: { toolExecution: "sequential" } }, BACKGROUND_CONTEXT).catch(async (error) => {
-    await storage.close(BACKGROUND_CONTEXT).catch(() => undefined);
-    throw error;
-  });
-  const conversation = await initializeConversation().catch(async (error) => {
-    await harness.close(BACKGROUND_CONTEXT).catch(() => undefined);
-    throw error;
-  });
+  const harness = await closeOnFailure(storage, () => Harness.open(storage, { models: () => harnessModels, registry, settings: { toolExecution: "sequential" } }, BACKGROUND_CONTEXT));
+  const conversation = await closeOnFailure(harness, initializeConversation);
   async function initializeConversation() {
     const root = await harness.root(BACKGROUND_CONTEXT, {
       agent: {
@@ -188,8 +175,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
         thinkingLevel: "off",
         extensions: [extension],
         instructions: `${buildSystemPrompt(options.project)}${options.sessionConfig.systemAppend ? `\n\n${options.sessionConfig.systemAppend}` : ""}`,
-      },
-    });
+      } });
     if (options.restoredModelContext) {
       const messages = options.restoredModelContext.messages;
       if (!Array.isArray(messages)) throw new Error("The selected checkpoint has no complete model-visible context.");
@@ -238,9 +224,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
         options.onMutation?.(files, encodings);
         options.onValidation?.({ ok: false, errors: [], checked: [] }, files, encodings);
       }
-    },
-    adoptSavedBaseline(project: MiniAppProject, revision: number) {
-      currentProject = project;
+    }, adoptSavedBaseline(project: MiniAppProject, revision: number) { currentProject = project;
       workspace.adoptBaseline(textFiles(project));
       options.onSavedSourceReadback?.(revision, project);
     },
@@ -251,9 +235,7 @@ export async function openLocalDurableEngine(options: DurableEngineOptions) {
       const configured = modelsWithConfiguredModel(durableModels, config, options.keyStore);
       const configuredModel = durableModelFor(config, configured);
       pendingConfiguration = conversation.configure({ model: { provider: config.provider, modelId: configuredModel.id }, thinkingLevel: "off", instructions: `${buildSystemPrompt(project)}${config.systemAppend ? `\n\n${config.systemAppend}` : ""}` }, BACKGROUND_CONTEXT).catch((error) => { options.onModelEvent?.({ type: "error", error }); });
-    },
-    proposal,
-  };
+    }, proposal };
 }
 
 export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: AgentSessionConfig, keyStore: AgentKeyStore, options: Omit<DurableEngineOptions, "project" | "sessionConfig" | "keyStore" | "localOnly">): KonaeAgent & { initialize(): Promise<void>; dispose(): void; configure(config: AgentSessionConfig): void; discard(): void; reseed(files: CapsuleFiles, encodings?: MiniAppProject["encodings"]): void; adoptSavedBaseline(project: MiniAppProject, revision: number): void; retarget(next: MiniAppProject): void; assertExecution(): Promise<void>; exportLocalHistory(): Promise<Omit<LocalHistoryAttachment, "attachmentId" | "recordIdMap">>; execution(callId: string, observesCallId?: string): AgentExecution | null; recordDisposition?(status: import("./durable-checkpoints").CheckpointStatus, files: CapsuleFiles, saved?: { revision: number; project: MiniAppProject }): Promise<void> } {
@@ -261,8 +243,7 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
   const modelConfig = { ...sessionConfig };
   let engine: Awaited<ReturnType<typeof openLocalDurableEngine>> | null = null;
   let opening: Promise<Awaited<ReturnType<typeof openLocalDurableEngine>>> | null = null;
-  let validation: ValidationResult | null = null;
-  let validationSignature = "";
+  let validation: { result: ValidationResult; signature: string } | null = null;
   let serial = Promise.resolve();
   const listeners = new Set<(event: AgentUiEvent) => void>();
   const emit = (event: AgentUiEvent) => listeners.forEach((listener) => listener(event));
@@ -288,8 +269,7 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
           if (event.type === "error") emit({ type: "error", message: safeString(event.error) });
         },
         onValidation: (result, files, encodings) => {
-          validation = result;
-          validationSignature = signature(files, encodings);
+          validation = { result, signature: sourceSignature({ files, encodings }) };
           options.onValidation?.(result, files, encodings);
           emit({ type: "validation", result });
         },
@@ -305,23 +285,19 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
   const proposal = (): AgentProposal | null => {
     const current = engine?.proposal();
     if (!current || current.changedFiles.length === 0) return null;
-    const result = signature(current.files, current.encodings) === validationSignature ? validation : null;
+    const result = validation?.signature === sourceSignature(current) ? validation.result : null;
     return { ...current, validation: result };
   };
   const applyGateStatus = (): ApplyGateStatus => {
     const current = proposal();
-    if (!current) return { state: "empty" };
-    if (!current.validation) return { state: "unvalidated", changedFiles: current.changedFiles };
-    return current.validation.ok && current.validation.functionPreparation?.status !== "pending"
-      ? { state: "ready", changedFiles: current.changedFiles, result: current.validation }
-      : { state: "blocked", changedFiles: current.changedFiles, result: current.validation };
+    return gateStatusFor(current?.changedFiles ?? [], current?.validation ?? null);
   };
 
   return {
     subscribe(callback) { listeners.add(callback); return () => listeners.delete(callback); },
     async initialize() {
       await ensure();
-      if (validation) emit({ type: "validation", result: validation });
+      if (validation) emit({ type: "validation", result: validation.result });
     },
     proposal,
     applyGateStatus,
@@ -363,19 +339,13 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
           current: currentFiles, encodings: currentProject.encodings,
           ...(candidate && candidateFiles ? { candidate: candidateFiles, candidateEncodings: candidate.encodings ?? {} } : {}),
           changedFiles: candidate ? [...candidate.changedFiles].sort() : [],
-        },
-        continuation: { eligible: reasons.length === 0, reasons },
-      };
+        }, continuation: { eligible: reasons.length === 0, reasons } };
       const encoded = JSON.stringify(exportValue);
       if (new TextEncoder().encode(encoded).byteLength > 4 * 1024 * 1024) throw new Error("This local conversation is too large for a safe browser handoff. Download it or shorten it before attaching.");
       return exportValue;
-    },
-    execution(callId: string, observesCallId?: string) {
-      const identity = options.executionIdentity?.();
+    }, execution(callId: string, observesCallId?: string) { const identity = options.executionIdentity?.();
       return identity ? { ...identity, callId, ...(observesCallId ? { observesCallId } : {}) } : null;
-    },
-    async send(prompt, requestId = crypto.randomUUID()) {
-      const queuedFor = runToken;
+    }, async send(prompt, requestId = crypto.randomUUID()) { const queuedFor = runToken;
       try { await options.assertExecution?.(); }
       catch (error) { throw new AgentSubmissionNotAdmitted(safeString(error), { cause: error }); }
       if (queuedFor !== runToken) throw new AgentSubmissionNotAdmitted("The agent run changed before your message was submitted.");
@@ -386,7 +356,6 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
       const run = serial.then(async () => {
         assertCurrent();
         validation = null;
-        validationSignature = "";
         let current: Awaited<ReturnType<typeof openLocalDurableEngine>>;
         try { current = await ensure(); }
         catch (error) {
@@ -419,9 +388,7 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
       });
       serial = run.then(() => undefined, () => undefined);
       await run;
-    },
-    interrupt() {
-      runToken += 1;
+    }, interrupt() { runToken += 1;
       if (engine) {
         const stopped = engine;
         void stopped.interrupt().then(async () => {
@@ -432,59 +399,46 @@ export function createDurableKonaeAgent(project: MiniAppProject, sessionConfig: 
           emit({ type: "turn-end" });
         }).catch((error) => emit({ type: "error", message: safeString(error) }));
       }
-    },
-    configure(config) {
-      Object.assign(modelConfig, config);
+    }, configure(config) { Object.assign(modelConfig, config);
       if (engine) void engine.conversation.configure({ model: { provider: config.provider, modelId: config.modelId }, thinkingLevel: "off", instructions: `${buildSystemPrompt(currentProject)}${config.systemAppend ? `\n\n${config.systemAppend}` : ""}` }, BACKGROUND_CONTEXT).catch((error) => emit({ type: "error", message: safeString(error) }));
-    },
-    discard() {
-      runToken += 1;
+    }, discard() { runToken += 1;
       validation = null;
-      validationSignature = "";
       const old = engine;
       engine = null;
       if (old) void old.close();
-    },
-    reseed(files, encodings) {
-      const next = { ...currentProject, files, encodings };
-      if (JSON.stringify(currentProject.files) === JSON.stringify(next.files) && JSON.stringify(currentProject.encodings ?? {}) === JSON.stringify(next.encodings ?? {})) return;
+    }, reseed(files, encodings) { const next = {...currentProject, files, encodings };
+      if (sourceSignature(currentProject) === sourceSignature(next)) return;
       currentProject = next;
       validation = null;
-      validationSignature = "";
       engine?.reseed(currentProject, modelConfig);
-    },
-    adoptSavedBaseline(project, revision) {
-      currentProject = project;
+    }, adoptSavedBaseline(project, revision) { currentProject = project;
       validation = null;
-      validationSignature = "";
       engine?.adoptSavedBaseline(project, revision);
     },
     retarget(next) {
-      const changed = currentProject.id !== next.id || JSON.stringify(currentProject.files) !== JSON.stringify(next.files) || JSON.stringify(currentProject.encodings ?? {}) !== JSON.stringify(next.encodings ?? {});
+      const changed = currentProject.id !== next.id || sourceSignature(currentProject) !== sourceSignature(next);
       currentProject = next;
       if (changed) this.discard();
-    },
-    dispose() {
-      runToken += 1;
+    }, dispose() { runToken += 1;
       listeners.clear();
       const old = engine;
       engine = null;
       if (old) void old.close();
-    },
-  };
+    } };
 }
 
-function signature(files: CapsuleFiles, encodings?: SourceFiles["encodings"]) { return JSON.stringify([files, encodings ?? {}]); }
+function sourceSignature({ files, encodings }: SourceFiles) { return JSON.stringify([files, encodings ?? {}]); }
 
 async function appendDurableEntry(conversation: any, input: { kind: string; content?: string }) {
-  const submission = await conversation.submit({ type: "write", entry: { kind: input.kind, ...(input.content ? { model: [{ role: "user", content: input.content, timestamp: Date.now() }] } : {}) } }, BACKGROUND_CONTEXT);
-  const settled = await submission.wait(BACKGROUND_CONTEXT);
-  if (settled.status !== "done") throw new Error(`Conversation lifecycle write was not stored: ${"reason" in settled ? String(settled.reason) : settled.status}.`);
+  const entry = { kind: input.kind, ...(input.content ? { model: [{ role: "user", content: input.content, timestamp: Date.now() }] } : {}) };
+  await submitDurableWrite(conversation, entry, "Conversation lifecycle write was not stored");
 }
 async function appendDurableModelEntry(conversation: any, kind: string, model: unknown[]) {
-  const submission = await conversation.submit({ type: "write", entry: { kind, model } }, BACKGROUND_CONTEXT);
-  const settled = await submission.wait(BACKGROUND_CONTEXT);
-  if (settled.status !== "done") throw new Error(`Restored model context was not stored: ${"reason" in settled ? String(settled.reason) : settled.status}.`);
+  await submitDurableWrite(conversation, { kind, model }, "Restored model context was not stored");
+}
+async function submitDurableWrite(conversation: any, entry: Record<string, unknown>, failure: string) {
+  const settled = await (await conversation.submit({ type: "write", entry }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+  if (settled.status !== "done") throw new Error(`${failure}: ${"reason" in settled ? String(settled.reason) : settled.status}.`);
 }
 function safeString(value: unknown) {
   return typeof value === "string" ? value : JSON.stringify(redactDurableValue(value)) ?? String(value);
@@ -501,10 +455,7 @@ function durableTool(tool: any, options: DurableEngineOptions, platformBoundarie
     async execute(args, api, context) {
       await options.assertExecution?.();
       if (options.isCurrent?.() === false) throw new Error("The current project or agent execution changed. Continue again from the current saved conversation.");
-      const knownCredentials = ["anthropic", "openai", "openrouter"].flatMap((provider) => {
-        try { const value = options.keyStore.getKey(provider as AgentSessionConfig["provider"]); return value ? [value] : []; }
-        catch { return []; }
-      });
+      const knownCredentials = currentCredentials(options);
       const safeArgs = redactDurableValue(args, knownCredentials);
       let original: unknown;
       const effectiveArgs = safeArgs;
@@ -531,11 +482,8 @@ function durableTool(tool: any, options: DurableEngineOptions, platformBoundarie
       if (bounded.truncated || bounded.redacted) api.diagnostic({ severity: "info", code: bounded.truncated ? "konae.output_truncated" : "konae.output_redacted", message: `Stored model output ${bounded.truncated ? "was bounded" : "was redacted"}; original structured details are stored separately.` });
       return {
         output: [{ type: "text", text: bounded.text }],
-        details: detail as never,
-        isError: Boolean(result.isError),
-      };
-    },
-  });
+        details: detail as never, isError: Boolean(result.isError) };
+    } });
 }
 
 function serializeError(error: unknown) {
@@ -547,8 +495,7 @@ function serializeError(error: unknown) {
     message: typeof value.message === "string" ? value.message : String(error),
     ...(refusal && typeof refusal === "object" ? { refusal: redactDurableValue(refusal) } : {}),
     ...(typeof value.code === "string" ? { code: value.code } : {}),
-    ...(typeof value.stack === "string" ? { stack: value.stack } : {}),
-  };
+...(typeof value.stack === "string" ? { stack: value.stack } : {}) };
 }
 
 function emptyKeyStore(): AgentKeyStore {
@@ -556,8 +503,8 @@ function emptyKeyStore(): AgentKeyStore {
 }
 
 function currentCredentials(options: DurableEngineOptions) {
-  return ["anthropic", "openai", "openrouter"].flatMap((provider) => {
-    try { const value = options.keyStore.getKey(provider as AgentSessionConfig["provider"]); return value ? [value] : []; }
+  return (["anthropic", "openai", "openrouter"] as const).flatMap((provider) => {
+    try { const value = options.keyStore.getKey(provider); return value ? [value] : []; }
     catch { return []; }
   });
 }

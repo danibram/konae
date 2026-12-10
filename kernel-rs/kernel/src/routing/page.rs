@@ -18,37 +18,21 @@ pub fn validate_action(name: &str, action: &ActionDefinition) -> Result<(), crat
     if record.keys().any(|key| !["path", "file", "list"].contains(&key.as_str())) { return Err(invalid()) }
     let Some(path) = record.get("path").and_then(Value::as_str) else { return Err(invalid()) };
     let Some(file) = record.get("file").and_then(Value::as_str) else { return Err(invalid()) };
-    if path.len() > 200 || !path.starts_with('/') || path[1..].split('/').any(|part| {
-        part.is_empty() || part == "." || part == ".." || if let Some(key) = part.strip_prefix(':') {
-            key.is_empty() || !key.as_bytes()[0].is_ascii_alphabetic() || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        } else {
-            !part.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte))
-        }
-    }) {
+    if !super::valid_action_path(path, true) {
         return Err(crate::refusal::refuse("page.path-invalid", format!("Action {name} has an invalid page path. Use a leading \"/\" and segments of letters, digits, \".\", \"_\", \"~\" or \"-\", with parameters such as \":slug\" after the first segment.")));
     }
-    let parts = path[1..].split('/').collect::<Vec<_>>();
-    let first = parts.first().copied().unwrap_or("").to_ascii_lowercase();
-    if ["_konae", "oauth", ".well-known", "mcp"].contains(&first.as_str()) {
+    let parts = path[1..].split('/');
+    if super::is_reserved_action_segment(parts.clone().next().unwrap_or("")) {
         return Err(crate::refusal::refuse("page.path-reserved", format!("Action {name} binds the reserved path {path}. Paths under /_konae, /oauth, /.well-known and /mcp belong to the Kernel.")));
     }
-    let mut params = Vec::new();
-    for (index, part) in parts.iter().enumerate() {
-        if part.starts_with(':') {
-            let key = &part[1..];
-            if index == 0 || key.is_empty() || !key.as_bytes()[0].is_ascii_alphabetic() || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
-                return Err(crate::refusal::refuse("page.path-invalid", format!("Action {name} has an invalid page path. Use a leading \"/\" and segments of letters, digits, \".\", \"_\", \"~\" or \"-\", with parameters such as \":slug\" after the first segment.")));
-            }
-            params.push(key);
-        }
-    }
-    let inputs = action.bindings.iter().filter(|binding| binding.source == "input").filter_map(|binding| binding.key.as_deref()).collect::<Vec<_>>();
+    let params = parts.filter_map(|part| part.strip_prefix(':')).collect::<Vec<_>>();
+    let inputs = action.input_keys().collect::<Vec<_>>();
     if params.iter().collect::<HashSet<_>>().len() != params.len() || params.len() != inputs.len() || params.iter().any(|param| !inputs.contains(param)) {
         return Err(crate::refusal::refuse("page.bindings", format!("Action {name} declares page parameters that do not match its input bindings.")));
     }
-    if !safe_file(file) { return Err(invalid()) }
+    if !crate::safe_relative_path(file) { return Err(invalid()) }
     if let Some(list) = record.get("list") {
-        if !list.as_str().is_some_and(|value| value.split('.').count() >= 2 && value.split('.').all(|word| !word.is_empty() && word.as_bytes()[0].is_ascii_lowercase() && word.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()))) {
+        if !list.as_str().is_some_and(crate::action_shape::dotted_name) {
             return Err(crate::refusal::refuse("page.list-invalid", format!("Action {name} has an invalid page list. Name an anonymous query with no input bindings.")));
         }
     }
@@ -85,7 +69,7 @@ pub fn check_program(program: &ActionProgram) -> Result<(), crate::refusal::Refu
         let Some(target) = program.actions.get(list) else {
             return Err(crate::refusal::refuse("page.list-undeclared", format!("Action {name} names {list} as its page list, which is not declared.")));
         };
-        if target.kind != "query" || target.access != "anonymous" || target.bindings.iter().any(|binding| binding.source == "input") {
+        if target.kind != "query" || target.access != "anonymous" || target.inputs().next().is_some() {
             return Err(crate::refusal::refuse("page.list-invalid", format!("Action {name} has an invalid page list. Name an anonymous query with no input bindings.")));
         }
         let Some(columns) = selected_columns(&target.statement) else { continue };
@@ -107,27 +91,5 @@ fn page_paths_overlap(left: &str, right: &str) -> bool {
 
 fn selected_columns(statement: &str) -> Option<HashSet<String>> {
     let tokens = crate::sql_tokens(statement);
-    let select = tokens.iter().position(|token| token.depth == 0 && token.is_word("SELECT"))?;
-    let from = tokens.iter().enumerate().skip(select + 1).find(|(_, token)| token.depth == 0 && token.is_any(&["FROM", "WHERE", "GROUP", "ORDER", "LIMIT", "UNION"])).map_or(tokens.len(), |(index, _)| index);
-    let projection = &tokens[select + 1..from];
-    if projection.len() == 1 && projection[0].depth == 0 && projection[0].is_symbol("*") { return None }
-    let mut columns = HashSet::new();
-    let mut start = 0;
-    for end in 0..=projection.len() {
-        if end != projection.len() && !(projection[end].depth == 0 && projection[end].is_symbol(",")) { continue }
-        let expression = &projection[start..end];
-        let alias = expression.iter().rposition(|token| token.depth == 0 && token.is_word("AS")).and_then(|index| expression.get(index + 1));
-        let column = alias.or_else(|| expression.last());
-        if let Some(column) = column {
-            if matches!(column.kind, crate::SqlTokKind::Word | crate::SqlTokKind::Ident) {
-                columns.insert(column.text.to_ascii_lowercase());
-            }
-        }
-        start = end + 1;
-    }
-    Some(columns)
-}
-
-fn safe_file(file: &str) -> bool {
-    !file.is_empty() && !file.starts_with('/') && !file.contains('\\') && file.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+    Some(crate::actions::sql::page_column_tokens(&tokens)?.map(|token| token.text.to_ascii_lowercase()).collect())
 }

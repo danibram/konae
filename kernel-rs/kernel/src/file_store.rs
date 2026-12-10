@@ -1,3 +1,4 @@
+use crate::boxed_async::boxed_async;
 
 use std::{
     future::Future,
@@ -8,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use crate::temporary::TemporaryFile;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 mod migration;
@@ -16,6 +18,7 @@ mod s3;
 pub(crate) use migration::convert_files;
 pub use migration::{Migrated, migrate};
 pub use s3::{S3Settings, S3Store, s3_client};
+pub(crate) use s3::parse_flag;
 
 const MIB: u64 = 1024 * 1024;
 pub const DEFAULT_QUOTA_BYTES: u64 = 20 * MIB;
@@ -53,8 +56,7 @@ pub trait FileStore: Send + Sync {
     ) -> BoxFuture<'a, Result<(), UploadStreamError>> {
         Box::pin(async move {
             let (staged, mut output) = receive_stream(staging, file, stream)
-                .await
-                .map_err(UploadStreamError::Receive)?;
+.await.map_err(UploadStreamError::Receive)?;
             output.flush().await.map_err(UploadStreamError::Flush)?;
             drop(output);
             self.put(deployment, file, staged.path()).await.map_err(UploadStreamError::Store)
@@ -110,72 +112,34 @@ impl LocalFolder {
         let directory = target.parent().context("A file has no folder.")?;
         let stream = UploadStream { body, size: expected_size, sha256: expected_sha256 };
         let (staged, output) = receive_stream(directory, file, stream).await?;
-        staged.commit(output, &target).await
+        commit_blob(staged, output, &target).await
     }
 }
 
-struct StagedBlob(PathBuf);
-
-impl StagedBlob {
-    fn path(&self) -> &Path {
-        &self.0
-    }
-
-    async fn commit(self, file: tokio::fs::File, target: &Path) -> Result<()> {
-        file.sync_all().await?;
-        drop(file);
-        tokio::fs::rename(self.path(), target).await?;
-        let directory = target.parent().context("A file has no folder.")?.to_owned();
-        tokio::task::spawn_blocking(move || {
-            std::fs::File::open(&directory)?.sync_all()?;
-            if let Some(parent) = directory.parent() {
-                std::fs::File::open(parent)?.sync_all()?;
-            }
-            Ok::<_, std::io::Error>(())
-        }).await??;
-        Ok(())
-    }
-
-    async fn create(path: PathBuf) -> Result<(Self, tokio::fs::File)> {
-        let (file, staged) = tokio::task::spawn_blocking(move || {
-            let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-            Ok::<_, std::io::Error>((file, Self(path)))
-        }).await??;
-        Ok((staged, tokio::fs::File::from_std(file)))
-    }
-}
-
-impl Drop for StagedBlob {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+async fn commit_blob(staged: TemporaryFile, file: tokio::fs::File, target: &Path) -> Result<()> {
+    file.sync_all().await?;
+    drop(file);
+    tokio::fs::rename(staged.path(), target).await?;
+    let directory = target.parent().context("A file has no folder.")?.to_owned();
+    tokio::task::spawn_blocking(move || {
+        std::fs::File::open(&directory)?.sync_all()?;
+        if let Some(parent) = directory.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
+        Ok::<_, std::io::Error>(()) }).await??;
+    Ok(())
 }
 
 async fn receive_stream(
     directory: &Path,
     file: &str,
     upload: UploadStream<'_>,
-) -> Result<(StagedBlob, tokio::fs::File)> {
-    use futures_util::StreamExt;
-    use sha2::Digest;
-
+) -> Result<(TemporaryFile, tokio::fs::File)> {
     tokio::fs::create_dir_all(directory).await?;
     let path = directory.join(format!(".{file}.blob.upload-{}", uuid::Uuid::new_v4()));
-    let (staged, mut output) = StagedBlob::create(path).await?;
-    let mut stream = upload.body.into_data_stream();
-    let mut hasher = sha2::Sha256::new();
-    let mut size = 0u64;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        size = size.saturating_add(chunk.len() as u64);
-        ensure!(size <= upload.size, "Upload size or SHA-256 mismatch.");
-        hasher.update(&chunk);
-        output.write_all(&chunk).await?;
-    }
-    ensure!(
-        size == upload.size && hex::encode(hasher.finalize()) == upload.sha256,
-        "Upload size or SHA-256 mismatch."
-    );
+    let (staged, mut output) = TemporaryFile::create_async(path).await?;
+    let (size, sha256) = crate::body_file::write(upload.body, &mut output, upload.size).await?;
+    ensure!(size == upload.size && sha256 == upload.sha256, "Upload size or SHA-256 mismatch.");
     Ok((staged, output))
 }
 
@@ -184,39 +148,33 @@ impl FileStore for LocalFolder {
         "local"
     }
 
-    fn put_stream<'a>(
-        &'a self,
-        deployment: &'a str,
-        file: &'a str,
-        _staging: &'a Path,
-        stream: UploadStream<'a>,
-    ) -> BoxFuture<'a, Result<(), UploadStreamError>> {
-        Box::pin(async move {
+    boxed_async! {
+        async fn put_stream<'a>(
+            &'a self,
+            deployment: &'a str,
+            file: &'a str,
+            _staging: &'a Path,
+            stream: UploadStream<'a>,
+        ) -> Result<(), UploadStreamError> {
             self.receive_upload(deployment, file, stream.body, stream.size, stream.sha256)
                 .await
                 .map_err(UploadStreamError::Receive)
-        })
-    }
+        }
 
-    fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
+        async fn put<'a>(&'a self, deployment: &'a str, file: &'a str, source: &'a Path) -> Result<()> {
             let target = self.path(deployment, file);
             let directory = target.parent().context("A file has no folder.")?;
             tokio::fs::create_dir_all(directory).await?;
             let temp = directory.join(format!(".{file}.blob.tmp-{}", uuid::Uuid::new_v4()));
-            let (staged, mut output) = StagedBlob::create(temp).await?;
+            let (staged, mut output) = TemporaryFile::create_async(temp).await?;
             let mut input = tokio::fs::File::open(source).await?;
             tokio::io::copy(&mut input, &mut output).await?;
-            staged.commit(output, &target).await
-        })
-    }
+            commit_blob(staged, output, &target).await
+        }
 
-    fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> BoxFuture<'a, Result<Option<Blob>>> {
-        Box::pin(async move {
-            let mut handle = match tokio::fs::File::open(self.path(deployment, file)).await {
-                Ok(handle) => handle,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-                Err(error) => return Err(error.into()),
+        async fn get<'a>(&'a self, deployment: &'a str, file: &'a str, range: Option<Range<u64>>) -> Result<Option<Blob>> {
+            let Some(mut handle) = crate::optional_file(tokio::fs::File::open(self.path(deployment, file)).await)? else {
+                return Ok(None);
             };
             let size = handle.metadata().await?.len();
             let range = range.unwrap_or(0..size);
@@ -224,25 +182,19 @@ impl FileStore for LocalFolder {
             handle.seek(std::io::SeekFrom::Start(range.start)).await?;
             let length = range.end - range.start;
             Ok(Some(Blob { length, reader: Box::pin(handle.take(length)) }))
-        })
-    }
+        }
 
-    fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
+        async fn delete<'a>(&'a self, deployment: &'a str, file: &'a str) -> Result<()> {
             match tokio::fs::remove_file(self.path(deployment, file)).await {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
                 _ => Ok(()),
             }
-        })
-    }
+        }
 
-    fn objects<'a>(&'a self, deployment: &'a str) -> BoxFuture<'a, Result<Vec<StoredObject>>> {
-        Box::pin(async move {
+        async fn objects<'a>(&'a self, deployment: &'a str) -> Result<Vec<StoredObject>> {
             let mut objects = Vec::new();
-            let mut entries = match tokio::fs::read_dir(crate::layout::files(&self.root, deployment)).await {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(objects),
-                Err(error) => return Err(error.into()),
+            let Some(mut entries) = read_dir_optional(&crate::layout::files(&self.root, deployment)).await? else {
+                return Ok(objects);
             };
             while let Some(entry) = entries.next_entry().await? {
                 if let Some(id) = entry.file_name().to_str().and_then(|name| name.strip_suffix(".blob")) {
@@ -250,25 +202,19 @@ impl FileStore for LocalFolder {
                         let metadata = entry.metadata().await?;
                         let modified_ms = metadata
                             .modified()
-                            .ok()
-                            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|elapsed| elapsed.as_millis() as u64);
+.ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|elapsed| elapsed.as_millis() as u64);
                         objects.push(StoredObject { id: id.to_owned(), size: metadata.len(), modified_ms });
                     }
                 }
             }
             objects.sort_by(|a, b| a.id.cmp(&b.id));
             Ok(objects)
-        })
-    }
+        }
 
-    fn deployments(&self) -> BoxFuture<'_, Result<Vec<String>>> {
-        Box::pin(async move {
+        async fn deployments<'a>(&'a self) -> Result<Vec<String>> {
             let mut ids = Vec::new();
-            let mut entries = match tokio::fs::read_dir(crate::layout::apps(&self.root)).await {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ids),
-                Err(error) => return Err(error.into()),
+            let Some(mut entries) = read_dir_optional(&crate::layout::apps(&self.root)).await? else {
+                return Ok(ids);
             };
             while let Some(entry) = entries.next_entry().await? {
                 if entry.file_type().await?.is_dir() {
@@ -279,7 +225,7 @@ impl FileStore for LocalFolder {
             }
             ids.sort();
             Ok(ids)
-        })
+        }
     }
 }
 
@@ -327,8 +273,7 @@ impl FileLimits {
             limits.max_file_bytes <= limits.quota_bytes,
             "KONAE_FILE_MAX_BYTES ({}) is larger than KONAE_FILES_QUOTA_BYTES ({}), so no file that size could be stored.",
             human_bytes(limits.max_file_bytes),
-            human_bytes(limits.quota_bytes)
-        );
+            human_bytes(limits.quota_bytes));
         Ok(limits)
     }
 
@@ -421,6 +366,14 @@ impl BlockingFiles {
 pub const MARKER_FILE: &str = "files-store.json";
 const ORPHAN_GRACE_MS: u64 = 60 * 60 * 1000;
 
+async fn read_dir_optional(path: &Path) -> Result<Option<tokio::fs::ReadDir>> {
+    match tokio::fs::read_dir(path).await {
+        Ok(entries) => Ok(Some(entries)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub(crate) fn describe(settings: Option<&S3Settings>) -> serde_json::Value {
     match settings {
         None => serde_json::json!({"store": "local"}),
@@ -440,19 +393,16 @@ pub(crate) fn spoken(recorded: &serde_json::Value) -> String {
 }
 
 pub(crate) async fn read_marker(data_root: &Path) -> Result<Option<serde_json::Value>> {
-    match tokio::fs::read(data_root.join(MARKER_FILE)).await {
-        Ok(bytes) => {
-            let marker: serde_json::Value = serde_json::from_slice(&bytes)
-                .with_context(|| format!("{MARKER_FILE} is not valid JSON."))?;
-            ensure!(
-                marker.get("prefix").is_none_or(|prefix| prefix == ""),
-                "{MARKER_FILE} records an unsupported S3 key layout. Upgrade the file store with version 0.14.4 before starting this version."
-            );
-            Ok(Some(marker))
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    let Some(bytes) = crate::optional_file(tokio::fs::read(data_root.join(MARKER_FILE)).await)? else {
+        return Ok(None);
+    };
+    let marker: serde_json::Value = serde_json::from_slice(&bytes)
+        .with_context(|| format!("{MARKER_FILE} is not valid JSON."))?;
+    ensure!(
+        marker.get("prefix").is_none_or(|prefix| prefix == ""),
+        "{MARKER_FILE} records an unsupported S3 key layout. Upgrade the file store with version 0.14.4 before starting this version."
+    );
+    Ok(Some(marker))
 }
 
 pub(crate) async fn write_marker(data_root: &Path, value: &serde_json::Value) -> Result<()> {
@@ -497,10 +447,7 @@ impl Files {
         let recorded = read_marker(data_root).await?.unwrap_or_else(|| describe(None));
         let wanted = describe(Some(target));
         let settings = if root_marker_matches(&recorded, &wanted) {
-            Some(target.clone())
-        } else {
-            S3Settings::from_env()?
-        };
+            Some(target.clone()) } else { S3Settings::from_env()? };
         Self::open(data_root, limits, settings).await
     }
 
@@ -558,43 +505,34 @@ fn root_marker_matches(recorded: &serde_json::Value, wanted: &serde_json::Value)
 pub async fn indexed_files(data_root: &Path, deployment: &str) -> Result<Option<Vec<(String, u64)>>> {
     let path = crate::layout::files(&data_root, &deployment).join("index.json");
     let references = crate::modules::blob_references(data_root, deployment)?;
-    match tokio::fs::metadata(&path).await {
-        Ok(_) => Ok(Some(references.into_iter().map(|reference| (reference.id, reference.size)).collect())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound && references.is_empty() => Ok(None),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(references.into_iter().map(|reference| (reference.id, reference.size)).collect())),
-        Err(error) => Err(error.into()),
-    }
+    let exists = tokio::fs::try_exists(path).await?;
+    Ok((exists || !references.is_empty()).then(|| {
+        references.into_iter().map(|reference| (reference.id, reference.size)).collect()
+    }))
 }
 
 pub(crate) fn file_index_references_in(directory: &Path) -> Result<Vec<(String, u64)>> {
     let path = directory.join("index.json");
-    match std::fs::read(&path) {
-        Ok(bytes) => parse_indexed_files(&bytes, &path),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error.into()),
-    }
+    let Some(bytes) = crate::optional_file(std::fs::read(&path))? else {
+        return Ok(Vec::new());
+    };
+    parse_indexed_files(&bytes, &path)
 }
 
 pub(crate) fn file_references_with_pending_uploads(directory: &Path, database: &Path) -> Result<Vec<(String, u64)>> {
     let connection = crate::app_db::database_entry_present(database)?
         .then(|| rusqlite::Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY))
-        .transpose()
-        .with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
+.transpose().with_context(|| format!("Could not read FTPS receipts from {}.", database.display()))?;
     file_references_from_view(directory, connection.as_ref())
 }
 
 pub(crate) fn file_references_from_view(directory: &Path, connection: Option<&rusqlite::Connection>) -> Result<Vec<(String, u64)>> {
     let mut references = file_index_references_in(directory)?;
     if let Some(connection) = connection {
-        let has_journal: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='__konae_ftps_uploads')",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_journal {
-            let mut statement = connection.prepare("SELECT file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending'")?;
-            let pending = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+        if crate::exact_table_exists(connection, "__konae_ftps_uploads")? {
+            let pending = crate::query_rows(connection,
+                "SELECT file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending'",
+                [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
             for (id, metadata) in pending {
                 if references.iter().any(|(existing, _)| existing == &id) { continue; }
                 let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
@@ -635,26 +573,17 @@ pub async fn save_blob(blob: Blob, target: &Path) -> Result<(u64, String)> {
     save_blob_to(blob, tokio::fs::File::create(target).await?).await
 }
 
-async fn save_blob_to(mut blob: Blob, mut output: tokio::fs::File) -> Result<(u64, String)> {
-    let mut hasher = sha2::Sha256::default();
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut length = 0u64;
-    loop {
-        let read = blob.reader.read(&mut buffer).await?;
-        if read == 0 {
-            break;
-        }
-        ensure!(length.saturating_add(read as u64) <= blob.length, "The file store sent more bytes than declared.");
-        sha2::Digest::update(&mut hasher, &buffer[..read]);
-        output.write_all(&buffer[..read]).await?;
-        length += read as u64;
-    }
-    output.sync_all().await?;
-    Ok((length, hex::encode(sha2::Digest::finalize(hasher))))
+async fn save_blob_to(blob: Blob, output: tokio::fs::File) -> Result<(u64, String)> {
+    measure_blob(blob, Some(output)).await
 }
 
-pub(crate) async fn blob_digest(mut blob: Blob) -> Result<(u64, String)> {
-    let mut hasher = sha2::Sha256::default();
+pub(crate) async fn blob_digest(blob: Blob) -> Result<(u64, String)> {
+    measure_blob(blob, None).await
+}
+
+async fn measure_blob(mut blob: Blob, mut output: Option<tokio::fs::File>) -> Result<(u64, String)> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut length = 0u64;
     loop {
@@ -662,10 +591,18 @@ pub(crate) async fn blob_digest(mut blob: Blob) -> Result<(u64, String)> {
         if read == 0 {
             break;
         }
-        sha2::Digest::update(&mut hasher, &buffer[..read]);
-        length += read as u64;
+        let bytes = &buffer[..read];
+        if let Some(output) = &mut output {
+            ensure!(length.saturating_add(read as u64) <= blob.length, "The file store sent more bytes than declared.");
+            output.write_all(bytes).await?;
+        }
+        hasher.update(bytes);
+        length = length.checked_add(read as u64).context("Restored Files size overflow.")?;
     }
-    Ok((length, hex::encode(sha2::Digest::finalize(hasher))))
+    if let Some(output) = output {
+        output.sync_all().await?;
+    }
+    Ok((length, hex::encode(hasher.finalize())))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -692,9 +629,7 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
             anyhow::bail!("Deployment {deployment} has no readable Files index. Nothing was deleted.");
         }
         let indexed: std::collections::HashSet<String> = indexed_files.unwrap_or_default()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+.into_iter().map(|(id, _)| id).collect();
         let mut unreferenced = Vec::new();
         for object in store.objects(&deployment).await? {
             if indexed.contains(&object.id) {
@@ -727,30 +662,26 @@ pub async fn reconcile(data_root: &Path, store: &dyn FileStore, now_ms: u64, dry
 
 pub const KERNEL_LOCK_FILE: &str = "kernel.lock";
 
-fn lock_file(data_root: &Path) -> Result<std::fs::File> {
+fn lock_kernel_file(data_root: &Path, blocked: impl FnOnce() -> String) -> Result<std::fs::File> {
     std::fs::create_dir_all(data_root)?;
     let path = data_root.join(KERNEL_LOCK_FILE);
-    std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .with_context(|| format!("Could not open {}.", path.display()))
+.truncate(false).write(true).open(&path).with_context(|| format!("Could not open {}.", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => bail!(blocked()),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 pub fn hold_kernel_lock(data_root: &Path) -> Result<std::fs::File> {
-    let file = lock_file(data_root)?;
-    match file.try_lock() {
-        Ok(()) => {
-            crate::copies::check_activation(data_root)?;
-            Ok(file)
-        },
-        Err(std::fs::TryLockError::WouldBlock) => bail!(
-            "Another Kernel or a files command is using {}. Stop it before starting this Kernel.",
-            data_root.display()
-        ),
-        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
-    }
+    let file = lock_kernel_file(data_root, || format!(
+        "Another Kernel or a files command is using {}. Stop it before starting this Kernel.",
+        data_root.display(),
+    ))?;
+    crate::copies::check_activation(data_root)?;
+    Ok(file)
 }
 
 pub fn external_operation(root: &Path) -> Result<std::fs::File> {
@@ -767,19 +698,13 @@ pub struct StoppedVolume {
 }
 
 pub fn hold_while_stopped(data_root: &Path, command: &str) -> Result<StoppedVolume> {
-    let file = lock_file(data_root)?;
-    match file.try_lock() {
-        Ok(()) => {
-            let volume = std::fs::File::open(data_root)?;
-            volume.try_lock().with_context(|| format!("An operator command is using the volume. Retry {command} after it exits."))?;
-            Ok(StoppedVolume { _kernel: file, _volume: volume })
-        }
-        Err(std::fs::TryLockError::WouldBlock) => bail!(
-            "A Kernel is running on {}. Stop it before {command}, so no upload lands while the command reads the files.",
-            data_root.display()
-        ),
-        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
-    }
+    let file = lock_kernel_file(data_root, || format!(
+        "A Kernel is running on {}. Stop it before {command}, so no upload lands while the command reads the files.",
+        data_root.display(),
+    ))?;
+    let volume = std::fs::File::open(data_root)?;
+    volume.try_lock().with_context(|| format!("An operator command is using the volume. Retry {command} after it exits."))?;
+    Ok(StoppedVolume { _kernel: file, _volume: volume })
 }
 
 fn migrate_usage() -> String {
@@ -822,15 +747,11 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             let recorded = read_marker(&data_root).await?.unwrap_or_else(|| describe(None));
             let bucket = describe(Some(&settings));
             let recovery = if storage.as_ref().is_some_and(|config| !config.bootstrap) {
-                Some(recover_files_command(&data_root, installation).await?)
-            } else { None };
+                Some(recover_files_command(&data_root, installation).await?) } else { None };
             let local = LocalFolder::new(&data_root);
             let s3 = S3Store::open(settings);
             let recorded = if recovery.is_some() {
-                read_marker(&data_root).await?.unwrap_or(recorded)
-            } else {
-                recorded
-            };
+                read_marker(&data_root).await?.unwrap_or(recorded) } else { recorded };
             let (source, target, marker): (&dyn FileStore, &dyn FileStore, serde_json::Value) = match to {
                 "s3" if root_marker_matches(&recorded, &bucket) => {
                     if recorded != bucket { write_marker(&data_root, &bucket).await?; }
@@ -865,8 +786,7 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
             let _stopped = hold_while_stopped(&data_root, "files-reconcile")?;
             let storage = crate::app_recovery::StorageConfig::from_env()?;
             let _state = if storage.is_some() {
-                Some(recover_files_command(&data_root, installation).await?)
-            } else { None };
+                Some(recover_files_command(&data_root, installation).await?) } else { None };
             let files = Files::from_env(&data_root).await?;
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
             let summary = reconcile(&data_root, files.store.as_ref(), now, dry_run).await?;
@@ -876,8 +796,7 @@ pub async fn operator_command(installation: &crate::installation::Installation) 
                 summary.removed,
                 files.store.kind(),
                 summary.kept_recent,
-                summary.kept_unowned
-            );
+                summary.kept_unowned);
             Ok(true)
         }
         _ => Ok(false),

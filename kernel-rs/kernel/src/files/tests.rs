@@ -10,10 +10,7 @@ macro_rules! on_both_stores {
             }
             #[tokio::test]
             async fn s3() {
-                super::$name(true).await
-            }
-        }
-    };
+                super::$name(true).await } } };
 }
 
 async fn login_on(root: &std::path::Path, visibility: &str, s3: bool) -> (AppState, HeaderMap) {
@@ -78,19 +75,10 @@ async fn app_users_policy_covers_existing_and_new_files() {
     assert_eq!(response_json(upload_file(State(state.clone()), alice.clone(), upload_body(2, Some("app-users"))).await).await["result"]["visibility"], "app-users");
     assert_eq!(status_and_error(upload_file(State(state.clone()), visitor.clone(), upload_body(2, None)).await).await.0, StatusCode::UNAUTHORIZED);
     let id = created["result"]["id"].as_str().unwrap();
-    assert_eq!(
-        serve_file(State(state.clone()), AxumPath(id.to_owned()), bob.clone()).await.status(),
-        StatusCode::OK,
-    );
+    assert_eq!(serve_file(State(state.clone()), AxumPath(id.to_owned()), bob.clone()).await.status(), StatusCode::OK);
     state.deployments.write().await.insert(deployment.hostname.clone(), deployment);
-    assert_eq!(
-        serve_file(State(state.clone()), AxumPath(id.to_owned()), bob).await.status(),
-        StatusCode::NOT_FOUND,
-    );
-    assert_eq!(
-        serve_file(State(state.clone()), AxumPath(id.to_owned()), alice).await.status(),
-        StatusCode::OK,
-    );
+    assert_eq!(serve_file(State(state.clone()), AxumPath(id.to_owned()), bob).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(serve_file(State(state.clone()), AxumPath(id.to_owned()), alice).await.status(), StatusCode::OK);
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
@@ -123,8 +111,7 @@ async fn published_policy_protects_existing_file_routes() {
     let request = |headers: HeaderMap, id: &str| {
         let mut request = Request::builder().method("GET").uri(format!("/_konae/files/{id}")).body(Body::empty()).unwrap();
         *request.headers_mut() = headers;
-        request
-    };
+        request };
     let read = |headers: HeaderMap, id: &str| crate::stack(state.clone(), Router::new()).oneshot(request(headers, id));
     let public = read(visitor.clone(), &stored[0].0).await.unwrap();
     assert_eq!(public.status(), StatusCode::OK);
@@ -194,11 +181,7 @@ async fn file_route_uses_safe_headers_and_keeps_the_stored_type_in_listing() {
         ("text/javascript", "application/octet-stream", "attachment"),
         ("image/svg+xml", "application/octet-stream", "attachment"),
         ("image/png", "image/png", "inline"),
-    ] {
-        let payload = json!({
-            "name": "sample", "visibility": "public", "type": stored_type,
-            "dataUrl": encode_base64(b"sample"),
-        });
+    ] { let payload = json!({ "name": "sample", "visibility": "public", "type": stored_type, "dataUrl": encode_base64(b"sample"), });
         let request = Request::new(Body::from(payload.to_string()));
         let uploaded = response_json(upload_file(State(state.clone()), alice.clone(), request).await).await;
         let id = uploaded["result"]["id"].as_str().unwrap();
@@ -236,24 +219,18 @@ async fn concurrent_streams_check_quota_again_before_publishing() {
         let ready = ready.clone();
         let body = Body::from_stream(futures_util::stream::once(async move {
             ready.wait().await;
-            Ok::<_, std::io::Error>(Bytes::from_static(bytes))
-        }));
+            Ok::<_, std::io::Error>(Bytes::from_static(bytes)) }));
         let upload = Upload { name: Some("example"), content_type: None, visibility: None, folder: None };
-        super::upload::upload_body(&state, &deployment, &actor, upload, body, (id, size, &checksum))
-    };
+        super::upload::upload_body(&state, &deployment, &actor, upload, body, (id, size, &checksum)) };
     let first_id = Uuid::new_v4().to_string();
     let second_id = Uuid::new_v4().to_string();
     let (first, second) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(send(&first_id), send(&second_id))
-    }).await.unwrap();
+        tokio::join!(send(&first_id), send(&second_id)) }).await.unwrap();
     let (accepted, refused) = match (first, second) {
         (Ok(accepted), Err(refused)) | (Err(refused), Ok(accepted)) => (accepted, refused),
         pair => panic!("Expected one accepted file and one quota refusal, got {pair:?}"),
     };
-    assert_eq!(
-        status_and_error(refused).await,
-        (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached())),
-    );
+    assert_eq!(status_and_error(refused).await, (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached())));
     let files = response_json(list_files(State(state), alice).await).await;
     assert_eq!(files["result"], json!([accepted]));
     tokio::fs::remove_dir_all(root).await.unwrap();
@@ -295,44 +272,32 @@ async fn the_uploader_publishes_a_private_file_and_takes_it_back(s3: bool) {
 
     assert_eq!(
         status_and_error(update_file(&state, &bob, &draft, Some("private")).await).await,
-        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER))
-    );
-    assert_eq!(
-        status_and_error(delete_file(&state, &bob, &draft).await).await,
-        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER))
-    );
+        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER)));
+    assert_eq!(status_and_error(delete_file(&state, &bob, &draft).await).await, (StatusCode::FORBIDDEN, json!(NOT_UPLOADER)));
 
     let hidden = response_json(update_file(&state, &alice, &draft, Some("private")).await).await;
     assert_eq!(hidden["result"]["visibility"], "private");
     assert_eq!(serve_file(State(state.clone()), AxumPath(draft.clone()), visitor.clone()).await.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         status_and_error(update_file(&state, &bob, &draft, Some("public")).await).await,
-        (StatusCode::NOT_FOUND, json!("File not found."))
-    );
-    assert_eq!(
-        status_and_error(delete_file(&state, &bob, &draft).await).await,
-        (StatusCode::NOT_FOUND, json!("File not found."))
-    );
+        (StatusCode::NOT_FOUND, json!("File not found.")));
+    assert_eq!(status_and_error(delete_file(&state, &bob, &draft).await).await, (StatusCode::NOT_FOUND, json!("File not found.")));
 
     for value in [None, Some("organizers"), Some("Public")] {
         assert_eq!(
             status_and_error(update_file(&state, &alice, &draft, value).await).await,
-            (StatusCode::BAD_REQUEST, json!(BAD_VISIBILITY))
-        );
+            (StatusCode::BAD_REQUEST, json!(BAD_VISIBILITY)));
     }
     assert_eq!(
         status_and_error(update_file(&state, &visitor, &draft, Some("public")).await).await,
-        (StatusCode::UNAUTHORIZED, json!("authentication-required"))
-    );
+        (StatusCode::UNAUTHORIZED, json!("authentication-required")));
     assert_eq!(
         status_and_error(delete_file(&state, &visitor, &draft).await).await,
-        (StatusCode::UNAUTHORIZED, json!("authentication-required"))
-    );
+        (StatusCode::UNAUTHORIZED, json!("authentication-required")));
     for missing in [Uuid::new_v4().to_string(), "../index.json".to_owned()] {
         assert_eq!(
             status_and_error(update_file(&state, &alice, &missing, Some("public")).await).await,
-            (StatusCode::NOT_FOUND, json!("File not found."))
-        );
+            (StatusCode::NOT_FOUND, json!("File not found.")));
     }
     let _ = tokio::fs::remove_dir_all(root).await;
 }
@@ -366,10 +331,7 @@ async fn a_deleted_file_frees_its_quota_and_reads_as_missing(s3: bool) {
         ids.push(upload(&state, &alice, 2 * 1024 * 1024, Some("public")).await);
     }
     let full = upload_file(State(state.clone()), alice.clone(), upload_body(1, None)).await;
-    assert_eq!(
-        status_and_error(full).await,
-        (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached()))
-    );
+    assert_eq!(status_and_error(full).await, (StatusCode::PAYLOAD_TOO_LARGE, json!(state.files.limits.quota_reached())));
 
     let gone = ids.pop().unwrap();
     let deleted = response_json(delete_file(&state, &alice, &gone).await).await;
@@ -380,10 +342,7 @@ async fn a_deleted_file_frees_its_quota_and_reads_as_missing(s3: bool) {
     assert_eq!(serve_file(State(state.clone()), AxumPath(gone.clone()), visitor.clone()).await.status(), StatusCode::NOT_FOUND);
     let listed = response_json(list_files(State(state.clone()), alice.clone()).await).await;
     assert!(listed["result"].as_array().unwrap().iter().all(|file| file["id"] != gone.as_str()));
-    assert_eq!(
-        status_and_error(delete_file(&state, &alice, &gone).await).await,
-        (StatusCode::NOT_FOUND, json!("File not found."))
-    );
+    assert_eq!(status_and_error(delete_file(&state, &alice, &gone).await).await, (StatusCode::NOT_FOUND, json!("File not found.")));
 
     let again = upload_file(State(state.clone()), alice.clone(), upload_body(2 * 1024 * 1024, None)).await;
     assert_eq!(again.status(), StatusCode::OK);
@@ -449,8 +408,7 @@ async fn the_file_path_serves_one_byte_range(s3: bool) {
     let ranged = |range: &'static str| {
         let mut headers = visitor.clone();
         headers.insert(header::RANGE, HeaderValue::from_static(range));
-        serve_file(State(state.clone()), AxumPath(id.clone()), headers)
-    };
+        serve_file(State(state.clone()), AxumPath(id.clone()), headers) };
     let part = ranged("bytes=10-19").await;
     assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(part.headers()[header::CONTENT_RANGE], "bytes 10-19/1000");
@@ -482,8 +440,7 @@ async fn a_browser_that_holds_a_file_revalidates_it_without_the_store(s3: bool) 
     let asking = |tag: &str| {
         let mut headers = visitor.clone();
         headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(tag).unwrap());
-        headers
-    };
+        headers };
     let tag = etag.to_str().unwrap().to_owned();
     let kept = read(asking(&tag)).await;
     assert_eq!(kept.status(), StatusCode::NOT_MODIFIED);
@@ -518,12 +475,10 @@ async fn a_file_without_an_uploader_cannot_be_changed_from_the_app(s3: bool) {
     tokio::fs::write(directory.join("index.json"), index.to_string()).await.unwrap();
     assert_eq!(
         status_and_error(delete_file(&state, &alice, &private_legacy).await).await,
-        (StatusCode::NOT_FOUND, json!("File not found."))
-    );
+        (StatusCode::NOT_FOUND, json!("File not found.")));
     assert_eq!(
         status_and_error(update_file(&state, &alice, &public_legacy, Some("private")).await).await,
-        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER))
-    );
+        (StatusCode::FORBIDDEN, json!(NOT_UPLOADER)));
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 

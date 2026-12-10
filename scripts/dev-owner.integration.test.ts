@@ -26,8 +26,7 @@ beforeAll(async () => {
   kernel = Bun.spawn([path.resolve(binary)], {
     env: { ...process.env, KONAE_DATA_DIR: root, KONAE_KERNEL_PORT: new URL(kernelUrl).port,
       KONAE_PUBLIC_ORIGIN: kernelUrl, KONAE_SETUP_KEY: "local-development-key", KONAE_ACCOUNT_VERIFICATION: "local" },
-    stdout: "ignore", stderr: "pipe",
-  });
+    stdout: "ignore", stderr: "pipe" });
   for (let attempt = 0; attempt < 100; attempt++) {
     if (kernel.exitCode !== null) throw new Error("The test Kernel stopped during startup.");
     try {
@@ -48,9 +47,7 @@ async function editor(autoLogin = true, target = kernelUrl, host = "127.0.0.1") 
   const server = await createServer({
     configFile: false, root,
     plugins: [devOwnerPlugin(target, autoLogin ? path.join(root, ".env.dev-owner") : undefined)],
-    server: { host, port: freePort(), strictPort: true,
-      proxy: { "/_konae": { target: kernelUrl }, "/mcp": { target: kernelUrl } } },
-  });
+    server: { host, port: freePort(), strictPort: true, proxy: { "/_konae": { target: kernelUrl }, "/mcp": { target: kernelUrl } } } });
   editors.push(server);
   await server.listen();
   return { server, url: `http://127.0.0.1:${server.config.server.port}` };
@@ -71,8 +68,7 @@ integrationTest("development sign-in sets a normal owner cookie and persists the
   expect(readBack.headers.get("set-cookie")).toBeNull();
   const projects = await fetch(`${first.url}/mcp`, {
     method: "POST", headers: { "content-type": "application/json", cookie: cookie.split(";")[0] },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "projects_list", arguments: {} } }),
-  });
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "projects_list", arguments: {} } }) });
   expect(projects.status).toBe(200);
   expect((await projects.json()).result.isError).not.toBe(true);
   await first.server.close();
@@ -91,8 +87,7 @@ integrationTest("development credentials cannot be downloaded through Vite", asy
 integrationTest("development sign-in keeps another owner's session", async () => {
   const signup = await fetch(`${kernelUrl}/_konae/owner/signup`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ email: "other@example.test", password: "Other-test-password", setupKey: "local-development-key" }),
-  });
+    body: JSON.stringify({ email: "other@example.test", password: "Other-test-password", setupKey: "local-development-key" }) });
   expect(signup.status).toBe(200);
   const { url } = await editor();
   const response = await fetch(`${url}/_konae/owner/session`, { headers: { cookie: signup.headers.get("set-cookie")!.split(";")[0] } });

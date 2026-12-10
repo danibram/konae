@@ -1,8 +1,17 @@
+import type { PackageComponentName } from "../lib/portable-package";
+import { decodeBase64, encodeBase64, sha256Hex as checksum } from "../lib/bytes";
+
 import { UPLOAD_BYTES, uploadRefused } from "../lib/size";
 import type { RefusalHint } from "../kernel/refusal";
 
+export { checksum, decodeBase64, encodeBase64 };
+
 export type Transfer = { transferId: string; size: number; sha256: string; chunkBytes: number };
 export type AgentExecution = { projectId: string; conversationId: string; executorId: string; generation: number; callId: string; observesCallId?: string };
+
+export function observeAgentCall({ projectId, conversationId, executorId, generation, callId }: AgentExecution): AgentExecution {
+  return { projectId, conversationId, executorId, generation, callId: crypto.randomUUID(), observesCallId: callId };
+}
 
 export type McpRefusal = { code: string; message: string; hint?: RefusalHint };
 
@@ -31,6 +40,21 @@ export function isMcpTransportError(error: unknown) {
     || error instanceof Error && "code" in error && typeof error.code === "string" && transportCodes.has(error.code);
 }
 
+export async function cancelTransfers(client: Pick<McpClient, "cancel">, transfers: readonly Transfer[], onError?: (error: unknown) => void) {
+  for (const { transferId } of transfers) await client.cancel(transferId).catch((error: unknown) => onError?.(error));
+}
+
+type ProjectExport = { manifest: { contents: { name: PackageComponentName }[] }; downloads: Record<string, Transfer>; folder: Transfer; sourcesAhead: boolean };
+
+export async function withProjectExport<T>(client: Pick<McpClient, "call" | "cancel">, projectId: string, use: (output: ProjectExport) => Promise<T>): Promise<T> {
+  const output = await client.call<ProjectExport>("project_export", { projectId });
+  try {
+    return await use(output);
+  } finally {
+    await cancelTransfers(client, [output.folder, ...Object.values(output.downloads)]);
+  }
+}
+
 export class McpClient {
   private connecting?: Promise<void>;
 
@@ -43,8 +67,7 @@ export class McpClient {
     if (!this.connecting) {
       this.connecting = (async () => {
         const result = await this.request("initialize", {
-          protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "konae", version: "0.1.0" },
-        });
+          protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "konae", version: "0.1.0" } });
         if (result.protocolVersion !== "2025-11-25") throw new McpError("Unsupported MCP protocol version.");
         await this.request("notifications/initialized", undefined, true);
       })().catch((error) => { this.connecting = undefined; throw error; });
@@ -52,26 +75,24 @@ export class McpClient {
     return this.connecting;
   }
 
-  async call<T = unknown>(name: string, args: object = {}, signal?: AbortSignal): Promise<T> {
-    await this.connect();
-    const result = await this.request("tools/call", { name, arguments: args }, false, signal);
-    if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
-    if (!result.structuredContent || typeof result.structuredContent !== "object" || !("result" in result.structuredContent)) {
-      throw new McpError("The MCP tool returned no structured result.");
-    }
-    return result.structuredContent.result as T;
+  call<T = unknown>(name: string, args: object = {}, signal?: AbortSignal): Promise<T> {
+    return this.callTool(name, args, signal);
   }
 
-  async callForAgent<T = unknown>(name: string, args: object, execution: AgentExecution, signal?: AbortSignal): Promise<T> {
+  callForAgent<T = unknown>(name: string, args: object, execution: AgentExecution, signal?: AbortSignal): Promise<T> {
+    return this.callTool(name, args, signal, execution);
+  }
+
+  private async callTool<T>(name: string, args: object, signal?: AbortSignal, execution?: AgentExecution): Promise<T> {
     await this.connect();
-    const result = await this.request("tools/call", { name, arguments: args }, false, signal, {
+    const headers: Record<string, string> = execution ? {
       "x-konae-execution-project": execution.projectId,
       "x-konae-execution-conversation": execution.conversationId,
       "x-konae-execution-id": execution.executorId,
       "x-konae-execution-generation": String(execution.generation),
       "x-konae-execution-call": execution.callId,
-      ...(execution.observesCallId ? { "x-konae-execution-observes": execution.observesCallId } : {}),
-    });
+...(execution.observesCallId ? { "x-konae-execution-observes": execution.observesCallId } : {}) } : {};
+    const result = await this.request("tools/call", { name, arguments: args }, false, signal, headers);
     if (result.isError) throw new McpError(result.content?.[0]?.text ?? "MCP tool failed.", undefined, readMcpRefusal(result.structuredContent?.error), true);
     if (!result.structuredContent || typeof result.structuredContent !== "object" || !("result" in result.structuredContent)) {
       throw new McpError("The MCP tool returned no structured result.");
@@ -182,25 +203,7 @@ export class McpClient {
 
 export const platformMcp = new McpClient();
 
-export async function checksum(bytes: Uint8Array): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes).buffer);
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export function blockLimit(transfer: Pick<Transfer, "chunkBytes">): number {
   if (!Number.isSafeInteger(transfer.chunkBytes) || transfer.chunkBytes <= 0) throw new McpError("Invalid MCP transfer block size.");
   return transfer.chunkBytes;
-}
-
-export function encodeBase64(bytes: Uint8Array): string {
-  let text = "";
-  for (const byte of bytes) text += String.fromCharCode(byte);
-  return btoa(text);
-}
-
-export function decodeBase64(value: string): Uint8Array {
-  const text = atob(value);
-  const bytes = new Uint8Array(text.length);
-  for (let index = 0; index < text.length; index++) bytes[index] = text.charCodeAt(index);
-  return bytes;
 }

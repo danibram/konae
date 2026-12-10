@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { withScratchDirectory } from "./build-scratch";
 import { chmod, cp, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync, watch } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,6 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { McpClient } from "../src/mcp/client";
-import { packageComponentFiles, type PackageComponentName } from "../src/lib/portable-package";
 import {
   DATA_FOLDER, DIST_FOLDER, KERNEL_VERSION, SERVER_FOLDER, SETTINGS_FILE, SOURCES_FOLDER, dataEntries, generatedFiles, gitignore,
   type AppSettings, type FolderEntry,
@@ -15,9 +15,10 @@ import {
 import { describeSchemaChange, planProject, publishProject, readRelease, ReleaseOutcomeUnknown, type ConfirmSchema, type ReleasePlan } from "../src/deployments/release";
 import { publishManagedLocal, type ManagedReleaseSelection } from "./managed-release";
 import { type ProjectTemplates } from "./project-templates";
-import type { AppEvent, ReadRecord } from "./events";
+import { errorMessage, type AppEvent, type ReadRecord } from "./events";
 import { localResetSummary, readReplyFile, readReplyInput, resolveScenarioPath, runScenario, ScenarioRefusal, testCalls, testControls, testReply, testSchedule } from "./local-test";
-import { PULL_DIRECTORY, describePulled, downloadPackage, extractVerifiedPulledData, pullLocal, readPulled, type Pulled } from "./pull";
+import { PULL_DIRECTORY, describePulled, downloadPackage, exists, extractVerifiedPulledData, pullLocal, readPulled, type Pulled } from "./pull";
+import { writeFolderEntries } from "./package-files";
 import { pushData } from "./push";
 import {
   ACTION_CONTRACT_FILE, ACTION_CONTRACT_MARKDOWN, ACTION_CONTRACT_SCHEMA_FILE,
@@ -26,7 +27,7 @@ import {
 } from "../src/lib/action-contract";
 import { checkHostname, type DomainRules } from "../src/lib/domain-name";
 import { sourcesUseCalls, sourcesUseHttp } from "../src/lib/module-use";
-import { sourceContents } from "../src/lib/source-files";
+import { folderFileEntries } from "../src/lib/source-files";
 import { checkSourceFiles, skippedName } from "../src/lib/source-rules";
 import { checkArtifact, checkRelease } from "../src/lib/size";
 import { ACTION_TYPES_FILE, renderActionTypes } from "../src/lib/action-types";
@@ -39,15 +40,15 @@ import { folderBuildCandidate, rebuildBeforeReuse } from "./folder-build-candida
 import { resolveBuildRecipe } from "./build-recipe";
 import { settingsDigest } from "./settings-digest";
 import { matchesSourceRevisionScope, sourceRevisionScope } from "./source-revision";
-import { fingerprintSourceTree, readSourceTree } from "./source-tree";
+import { createSourceDirectories, fingerprintSourceTree, readSourceTree } from "./source-tree";
 import { requireTestKernel } from "./test-kernel";
 import { buildLocal as executeLocalBuild, type LocalBuildOptions } from "./build-local";
-import { importWithLocalKernel, rehearsePulledSnapshot } from "./rehearse";
+import { importWithLocalKernel, observeLocalKernel, rehearsePulledSnapshot } from "./rehearse";
 import { devSnapshots } from "./dev-snapshot";
+import { readFolderAssets, templatesAsset, type EmbeddedResources } from "./cli-assets";
 
 const candidateRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const toolRoot = existsSync(path.join(candidateRoot, "kernel-rs/Cargo.toml")) ? candidateRoot : undefined;
-type EmbeddedResources = { templates: string; runtime: string; staticArtifact: string; localBuilder: string; typecheckApp: string; nodeCompat: string; nodeCompatProviders: string; parserSource: string; parserLicense: string; typeScriptLibs: Record<string, string> };
 const embeddedResources = (globalThis as typeof globalThis & { __KONAE_RESOURCES__?: EmbeddedResources }).__KONAE_RESOURCES__;
 let shutdownSignalCode: number | undefined;
 type Project = { id: string; name: string; slug: string; manifest: Record<string, unknown>; files?: Record<string, string> };
@@ -240,9 +241,16 @@ export function isLoopbackUrl(url: string) {
 }
 
 
+type MailboxJson = { to?: string; scope?: string; purpose?: string; link?: string };
+
+function mailboxEntries(mailbox: string, seen = 0): MailboxJson[] {
+  return mailbox.split("\n").filter(Boolean).slice(seen).map((line) => {
+    try { return JSON.parse(line) as MailboxJson; } catch { return {}; }
+  });
+}
+
 export function creatorVerificationToken(mailbox: string, email: string, seen = 0): string | undefined {
-  const lines = mailbox.split("\n").filter(Boolean).slice(seen);
-  const message = lines.map((line) => { try { return JSON.parse(line) as { to?: string; scope?: string; purpose?: string; link?: string }; } catch { return {}; } })
+  const message = mailboxEntries(mailbox, seen)
     .filter((item) => item.scope === "creator" && item.purpose === "verification" && item.to?.toLowerCase() === email.toLowerCase() && item.link)
     .at(-1);
   return message ? new URLSearchParams(new URL(message.link!).hash.slice(1)).get("verification") ?? undefined : undefined;
@@ -264,16 +272,14 @@ export async function waitForMailbox<T>(file: string, pick: (mailbox: string) =>
 async function verifyFromMailbox(url: string, file: string, email: string, password: string, seen: number) {
   const token = await waitForMailbox(file, (mailbox) => creatorVerificationToken(mailbox, email, seen));
   if (token) return fetch(new URL("/_konae/owner/verify", url), {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, password }),
-  });
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, password }) });
   throw Error(`No verification link for ${email} reached ${file} within 15 seconds. Check that this is the mailbox of the Kernel at ${url}, which writes one when KONAE_MAIL_TRANSPORT=development.`);
 }
 
 export const TEST_ACCOUNT_EMAIL = "test@example.com";
 
 export function invitationLink(mailbox: string, email: string, seen = 0): string | undefined {
-  return mailbox.split("\n").filter(Boolean).slice(seen)
-    .map((line) => { try { return JSON.parse(line) as { to?: string; scope?: string; purpose?: string; link?: string }; } catch { return {}; } })
+  return mailboxEntries(mailbox, seen)
     .filter((item) => item.purpose === "invitation" && item.scope !== "creator" && item.to?.toLowerCase() === email.toLowerCase() && item.link)
     .at(-1)?.link;
 }
@@ -286,7 +292,7 @@ export async function holdsAppAccounts(kernel: Pick<LocalKernel, "run">) {
 export async function inviteTestAccount(kernel: Pick<LocalKernel, "run">, mailbox: string, seconds = 15): Promise<{ line?: string; failed?: string }> {
   if (await holdsAppAccounts(kernel)) return {};
   const seen = await mailboxLines(mailbox);
-  try { await kernel.run(["invite", TEST_ACCOUNT_EMAIL]); } catch (error) { return { failed: error instanceof Error ? error.message : String(error) }; }
+  try { await kernel.run(["invite", TEST_ACCOUNT_EMAIL]); } catch (error) { return { failed: errorMessage(error) }; }
   const link = await waitForMailbox(mailbox, (text) => invitationLink(text, TEST_ACCOUNT_EMAIL, seen), seconds);
   return link
     ? { line: `Test account: open ${link} and choose a password.` }
@@ -296,8 +302,7 @@ export async function inviteTestAccount(kernel: Pick<LocalKernel, "run">, mailbo
 async function login(url: string, email: string, password: string, admission: { code?: string; setupKey?: string } = {}, scopes = ["read", "write", "publish"], verifyFrom?: string): Promise<string> {
   if (verifyFrom && !isLoopbackUrl(url)) throw Error(`--verify-from reads a development mailbox on this machine, so it works only with a Kernel on localhost or 127.0.0.1, not ${new URL(url).host}.`);
   let response = await fetch(new URL("/_konae/owner/login", url), {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }),
-  });
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
   const seen = verifyFrom ? await mailboxLines(verifyFrom) : 0;
   if (!response.ok && (admission.code || admission.setupKey)) response = await fetch(new URL("/_konae/owner/signup", url), {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, ...admission }),
@@ -342,9 +347,7 @@ export async function browserLogin(url: string, scopes: string[], options: { ope
   const answered = new Promise<string>((resolve, reject) => { settle = { resolve, reject }; });
   const page = (status: number, text: string) => new Response(`<!doctype html><meta charset=utf-8><title>konae login</title><p>${text}</p>`, { status, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   const listener = Bun.serve({
-    hostname: "127.0.0.1", port: 0,
-    fetch(request) {
-      const callback = new URL(request.url);
+    hostname: "127.0.0.1", port: 0, fetch(request) { const callback = new URL(request.url);
       if (callback.pathname !== "/callback") return page(404, "Nothing here.");
       if (callback.searchParams.get("state") !== state) return page(400, "This sign-in does not belong to the konae login waiting in the terminal. Start the sign-in from the address that login printed.");
       const iss = callback.searchParams.get("iss");
@@ -357,8 +360,7 @@ export async function browserLogin(url: string, scopes: string[], options: { ope
       }
       settle.resolve(code);
       return page(200, "Signed in. Close this tab and go back to the terminal.");
-    },
-  });
+    } });
   const redirectUri = `http://127.0.0.1:${listener.port}/callback`;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -443,9 +445,7 @@ export function configOf(settings: AppSettings, url?: string): Config {
 
 export async function buildLocal(root: string, options: LocalBuildOptions = {}) {
   return executeLocalBuild(root, options, {
-    resources: folderResources,
-    typeScriptLibs: embeddedResources?.typeScriptLibs,
-  });
+    resources: folderResources, typeScriptLibs: embeddedResources?.typeScriptLibs });
 }
 
 async function productionRequirements(root: string, confirmation?: string | null) {
@@ -497,11 +497,10 @@ export async function publishLocal(root: string, config: Config, token: string, 
         observedSourcesRevision: scopedMarker?.sourcesRevision ?? (first && remote.sourcesRevision === 0 ? 0 : undefined),
       };
     },
-    onCancelFailed: (error: unknown) => warn(`Could not release the upload: ${error instanceof Error ? error.message : error}`),
+    onCancelFailed: (error: unknown) => warn(`Could not release the upload: ${errorMessage(error)}`),
     onPlan: (plan: ReleasePlan) => {
       if (plan.firstRelease && plan.url) warn(firstReleaseAddress(plan.url, project.id));
-    },
-  };
+    } };
   if (planOnly) {
     const report = {
       target: { projectId: project.id, projectName: project.name, installation },
@@ -524,17 +523,13 @@ export async function publishLocal(root: string, config: Config, token: string, 
       sourceRevision: { observed: observedSourcesRevision ?? null, planned: plan.expectedSourcesRevision },
       plan,
       expiresAt: new Date(plan.expiresAt).toISOString(),
-      productionRequirements: await productionRequirements(root, plan.schema?.confirmation),
-    };
+      productionRequirements: await productionRequirements(root, plan.schema?.confirmation) };
   }
   const stateDir = path.join(root, ".konae");
   const published = await publishProject<{ id: string; url: string }>(client, {
-    ...request, confirm,
-    async onApplying(plan) {
-      await mkdir(stateDir, { recursive: true });
+...request, confirm, async onApplying(plan) { await mkdir(stateDir, { recursive: true });
       await writeFile(path.join(stateDir, "release-plan.json"), JSON.stringify(plan, null, 2), { mode: 0o600 });
-    },
-  });
+    } });
   const { plan } = published;
   const observed = published.sourcesRevision === null
     ? await readRelease<{ id: string; url: string }>(client, plan)
@@ -546,12 +541,11 @@ export async function publishLocal(root: string, config: Config, token: string, 
     await mkdir(stateDir, { recursive: true });
     const marker = {
       ...sourceRevisionScope(installation, project.id), sourcesRevision, ...fingerprint,
-      settingsDigest: publishedSettingsDigest,
-    };
+      settingsDigest: publishedSettingsDigest };
     await writeFile(path.join(stateDir, "source-revision.json"), JSON.stringify(marker, null, 2), { mode: 0o600 });
     await writeFile(path.join(stateDir, "published.json"), JSON.stringify(receipt, null, 2));
   } catch (error) {
-    warn(`Konae returned a release receipt for ${receipt.url}, but the local release records in ${stateDir} could not be saved: ${error instanceof Error ? error.message : error}`);
+    warn(`Konae returned a release receipt for ${receipt.url}, but the local release records in ${stateDir} could not be saved: ${errorMessage(error)}`);
   }
   if (!first && Object.keys(config.modules ?? {}).length > 0) {
     warn("konae.json modules apply only to the first publish. This release keeps the Deployment's module state. Read it with modules_read and change it with module_set.");
@@ -564,7 +558,7 @@ export async function publishLocal(root: string, config: Config, token: string, 
   }
   if (!first && config.contactEmail) {
     const current = await client.call<{ contactEmail: string | null }>("contact_email_read", { projectId: project.id }).catch((error) => {
-      warn(`Publish succeeded, but contact_email_read failed: ${error instanceof Error ? error.message : error}`);
+      warn(`Publish succeeded, but contact_email_read failed: ${errorMessage(error)}`);
       return undefined;
     });
     if (current && current.contactEmail?.trim().toLowerCase() !== config.contactEmail.trim().toLowerCase()) {
@@ -664,32 +658,18 @@ async function folderFiles(root: string, settings: AppSettings) {
   }
   return generatedFiles({
     settings, actionsSource: await read("actions.json") || '{"version":1,"actions":{}}', schemaSource: await read("schema.sql"), functionsSource: await read("functions.json") || undefined,
-    hasFunctions,
-    ...await folderResources(),
-  });
+    hasFunctions,...await folderResources() });
 }
 
-async function folderResources() {
-  return {
-    runtime: embeddedResources?.runtime ?? await readFile(path.join(toolRoot!, "src/mcp/runtime.js"), "utf8"),
-    staticArtifact: embeddedResources?.staticArtifact ?? await readFile(path.join(toolRoot!, "src/lib/static-artifact.js"), "utf8"),
-    localBuilder: embeddedResources?.localBuilder ?? await readFile(path.join(toolRoot!, "src/lib/local-builder.js"), "utf8"),
-    typecheckApp: embeddedResources?.typecheckApp ?? await readFile(path.join(toolRoot!, "src/lib/typecheck-app.mjs"), "utf8"),
-    nodeCompat: embeddedResources?.nodeCompat ?? await readFile(path.join(toolRoot!, "src/lib/node-compat.js"), "utf8"),
-    nodeCompatProviders: embeddedResources?.nodeCompatProviders ?? await readFile(path.join(toolRoot!, "src/lib/node-compat-providers.js"), "utf8"),
-    parserSource: embeddedResources?.parserSource ?? await readFile(path.join(toolRoot!, "node_modules/@babel/parser/lib/index.js"), "utf8"),
-    parserLicense: embeddedResources?.parserLicense ?? await readFile(path.join(toolRoot!, "node_modules/@babel/parser/LICENSE"), "utf8"),
-  };
-}
+const folderResources = async () => embeddedResources ?? readFolderAssets((file) => readFile(path.join(toolRoot!, file), "utf8"));
 
-async function writeEntries(root: string, entries: FolderEntry[]) {
-  for (const entry of entries) {
-    if (entry.path === ".gitignore" && existsSync(path.join(root, entry.path))) continue;
-    const target = path.resolve(root, entry.path);
-    if (!target.startsWith(path.resolve(root) + path.sep)) throw Error(`Invalid folder path ${entry.path}.`);
-    await mkdir(path.dirname(target), { recursive: true });
-    await writeFile(target, entry.contents);
+function writeEntries(root: string, entries: FolderEntry[]) {
+  function* entriesToWrite() {
+    for (const entry of entries) {
+      if (entry.path !== ".gitignore" || !existsSync(path.join(root, entry.path))) yield entry;
+    }
   }
+  return writeFolderEntries(root, entriesToWrite());
 }
 
 export async function exportLocal(root: string, output: string, remote?: { url: string; token: string }) {
@@ -699,28 +679,20 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
     const client = new McpClient(endpoint(remote.url), { token: remote.token });
     const published = await client.call<{ deployment?: { id: string } | null }>("project_inspect", { projectId: settings.id });
     if (!published.deployment) throw Error("Publish the app before exporting its data, or leave out --with-data.");
-    const scratch = await mkdtemp(path.join(tmpdir(), "konae-export-"));
-    try {
-      const downloaded = await downloadPackage(client, published.deployment.id, scratch);
-      if (!downloaded.folderFile) throw Error("The export has no app folder download.");
-      const archive = new Uint8Array(await readFile(downloaded.folderFile));
-      const archiveEntries = folderArchiveEntries(archive);
+    return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-export-")), async (scratch) => {
+      const { files, folderFile } = await downloadPackage(client, published.deployment.id, scratch);
+      if (!folderFile) throw Error("The export has no app folder download.");
+      const archiveEntries = folderArchiveEntries(new Uint8Array(await readFile(folderFile)));
       const entries: FolderEntry[] = [...archiveEntries];
-      for (const { name } of downloaded.manifest.contents) {
-        const component = downloaded.files.find((file) => file.name === name);
-        if (!component) throw Error(`The export is missing ${name}.`);
-        entries.push(...dataEntries(name, new Uint8Array(await readFile(component.file))));
-      }
+      for (const { name, file } of files) entries.push(...dataEntries(name, new Uint8Array(await readFile(file))));
       const inventory = exportProjectInventory(entries, await folderResources());
       const server = archiveEntries.filter(entry => entry.path.startsWith(`${SERVER_FOLDER}/`))
         .map(({ path, contents }) => [path.slice(SERVER_FOLDER.length + 1), contents] as const);
       await verifyServerFolder(Object.fromEntries(server));
       await writeEntries(output, inventory.entries);
-      for (const directory of inventory.settings.directories ?? []) await mkdir(path.join(output, SOURCES_FOLDER, directory), { recursive: true });
+      await createSourceDirectories(output, inventory.settings.directories);
       return { output, data: true };
-    } finally {
-      await rm(scratch, { recursive: true, force: true });
-    }
+    });
   }
   const source = await readSourceTree(appDir(root), settings.sourceEncodings);
   if (!settings.released) await requirePortableTypeConfig(root, source, message => console.warn(`${message} The root configuration stays in this folder.`));
@@ -734,11 +706,9 @@ export async function exportLocal(root: string, output: string, remote?: { url: 
   const exportSettings = { ...settings, directories, sourceEncodings: source.encodings };
   const inventory = exportProjectInventory([
     { path: SETTINGS_FILE, contents: `${JSON.stringify(exportSettings, null, 2)}\n` },
-    ...Object.keys(source.files).map(file => ({ path: `${SOURCES_FOLDER}/${file}`, contents: sourceContents(source, file) })),
-    ...artifacts,
-  ], await folderResources());
+...folderFileEntries(source),...artifacts], await folderResources());
   await writeEntries(output, inventory.entries);
-  for (const directory of directories ?? []) await mkdir(path.join(output, SOURCES_FOLDER, directory), { recursive: true });
+  await createSourceDirectories(output, directories);
   return { output, data: false };
 }
 
@@ -785,7 +755,7 @@ function slugOf(name: string) {
 }
 
 export async function initLocal(root: string, options: { name?: string; template?: string } = {}) {
-  const templates = embeddedResources?.templates ?? await readFile(path.join(toolRoot!, "kernel-rs/konae/src/project-templates.json"), "utf8");
+  const templates = embeddedResources?.templates ?? await readFile(path.join(toolRoot!, templatesAsset), "utf8");
   const all = JSON.parse(templates) as ProjectTemplates;
   const born = all.templates[options.template ?? all.default];
   if (!born) throw Error(`Unknown template ${options.template}. Choose one of: ${INIT_TEMPLATES.join(", ")}.`);
@@ -873,8 +843,7 @@ export async function localKernel(root: string, settings: AppSettings, options: 
     ...(process.env.KONAE_FILE_MAX_BYTES ? { KONAE_FILE_MAX_BYTES: process.env.KONAE_FILE_MAX_BYTES } : {}),
 
     ...(process.env.KONAE_SCHEDULE_MIN_SECONDS ? { KONAE_SCHEDULE_MIN_SECONDS: process.env.KONAE_SCHEDULE_MIN_SECONDS } : {}),
-    ...(options.confirmSchema ? { KONAE_CONFIRM_SCHEMA: options.confirmSchema } : {}),
-  };
+...(options.confirmSchema ? { KONAE_CONFIRM_SCHEMA: options.confirmSchema } : {}) };
   const run = async (args: string[], input?: string) => {
     const mutatesTestState = args[0] === "test" && ["reply", "schedule", "intake"].includes(args[1]);
     const release = mutatesTestState ? await acquireLocalControlLock(root) : undefined;
@@ -1040,7 +1009,7 @@ export async function resetData(root: string, kernel: Pick<LocalKernel, "run" | 
       return record;
     } catch (error) {
       try { await restoreLocalState(root, kernel.data, backup); }
-      catch (restoreError) { throw Error(`Reset failed (${error instanceof Error ? error.message : String(error)}); restoring its data and delivery queues also failed (${restoreError instanceof Error ? restoreError.message : String(restoreError)}). Backup ${backup} remains available.`); }
+      catch (restoreError) { throw Error(`Reset failed (${errorMessage(error)}); restoring its data and delivery queues also failed (${errorMessage(restoreError)}). Backup ${backup} remains available.`); }
       throw error;
     }
   } finally {
@@ -1049,25 +1018,23 @@ export async function resetData(root: string, kernel: Pick<LocalKernel, "run" | 
   }
 }
 
+const localQueueDatabases = ["mail-test.sqlite", "mail.sqlite", "calls.sqlite"].flatMap((name) =>
+  ["", "-wal", "-shm", "-journal"].map((suffix) => name + suffix));
+const IMPORTED_MARKER = ".konae/pull-imported.json";
+const localResetMarkers = [IMPORTED_MARKER, ".konae/local-state.json"];
+
 async function snapshotLocalState(root: string, kernelData: string, backup: string) {
   await mkdir(path.join(backup, "queues"), { recursive: true });
   const data = path.join(root, DATA_FOLDER);
   if (await exists(data)) await cp(data, path.join(backup, DATA_FOLDER), { recursive: true, errorOnExist: true });
   const queueFiles: string[] = [];
-  for (const name of ["mail-test.sqlite", "mail.sqlite", "calls.sqlite"]) {
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-      const source = path.join(kernelData, name + suffix);
-      if (await exists(source)) {
-        await cp(source, path.join(backup, "queues", name + suffix));
-        queueFiles.push(name + suffix);
-      }
-    }
+  for (const file of [...localQueueDatabases, "mail-testbox.jsonl"]) {
+    const source = path.join(kernelData, file);
+    if (!await exists(source)) continue;
+    await cp(source, path.join(backup, "queues", file));
+    queueFiles.push(file);
   }
-  if (await exists(path.join(kernelData, "mail-testbox.jsonl"))) {
-    await cp(path.join(kernelData, "mail-testbox.jsonl"), path.join(backup, "queues/mail-testbox.jsonl"));
-    queueFiles.push("mail-testbox.jsonl");
-  }
-  for (const marker of [IMPORTED_MARKER, ".konae/local-state.json"]) {
+  for (const marker of localResetMarkers) {
     if (await exists(path.join(root, marker))) await cp(path.join(root, marker), path.join(backup, path.basename(marker)));
   }
   await writeFile(path.join(backup, "snapshot.json"), JSON.stringify({ createdAt: Date.now(), dataPresent: await exists(data), queueFiles }, null, 2), { mode: 0o600 });
@@ -1080,13 +1047,11 @@ async function restoreLocalState(root: string, kernelData: string, backup: strin
   if (record.dataPresent) await cp(path.join(backup, DATA_FOLDER), staged, { recursive: true, errorOnExist: true });
   if (await exists(data)) await rm(data, { recursive: true, force: true });
   if (record.dataPresent) await rename(staged, data);
-  for (const name of ["mail-test.sqlite", "mail.sqlite", "calls.sqlite"]) {
-    for (const suffix of ["", "-wal", "-shm", "-journal"]) await rm(path.join(kernelData, name + suffix), { force: true });
-  }
+  for (const file of localQueueDatabases) await rm(path.join(kernelData, file), { force: true });
   for (const file of record.queueFiles) await cp(path.join(backup, "queues", file), path.join(kernelData, file));
-  for (const [saved, target] of [["pull-imported.json", IMPORTED_MARKER], ["local-state.json", ".konae/local-state.json"]]) {
-    const destination = path.join(root, target);
-    const source = path.join(backup, saved);
+  for (const marker of localResetMarkers) {
+    const destination = path.join(root, marker);
+    const source = path.join(backup, path.basename(marker));
     if (await exists(source)) await cp(source, destination);
     else await rm(destination, { force: true });
   }
@@ -1104,10 +1069,6 @@ async function emptyReset(root: string) {
     await rm(retired, { recursive: true, force: true });
   } finally { await rm(staged, { recursive: true, force: true }); }
 }
-
-async function exists(file: string) { try { await stat(file); return true; } catch { return false; } }
-
-const IMPORTED_MARKER = ".konae/pull-imported.json";
 
 export async function pendingPull(root: string): Promise<Pulled | undefined> {
   const pulled = await readPulled(root);
@@ -1150,6 +1111,22 @@ export async function domainLocal(client: Pick<McpClient, "call">, deploymentId:
 }
 
 
+function positionalIn(args: readonly string[], flags: readonly string[]) {
+  const prefixed = new Set(flags.map((flag) => `--${flag}`));
+  return args.filter((arg, index) => !arg.startsWith("--") && !prefixed.has(args[index - 1]!));
+}
+
+function cliFlags(args: readonly string[]) {
+  return {
+    option(name: string, fallback?: string) {
+      const i = args.indexOf(`--${name}`);
+      if (i < 0) return fallback;
+      const value = args[i + 1];
+      if (value === undefined || value.startsWith("--")) throw Error(`--${name} needs a value.`);
+      return value;
+    }, positional: (flags: readonly string[]) => positionalIn(args, flags) };
+}
+
 export function toolArguments(text?: string, piped?: { key: string; value: string }): Record<string, unknown> {
   let value: unknown = {};
   if (text !== undefined) {
@@ -1185,13 +1162,7 @@ export async function main() {
   }
   if (SERVER_COMMANDS.includes(command)) throw Error(serverCommandMessage(command));
   if (!["login", "init", "build", "dependencies-edit", "contract", "conform", "export", "publish", "dev", "pull", "rehearse", "schema", "sql", "events", "test", "domain", "hostname", "push", "secret", "tool"].includes(command)) throw Error(`Unknown command ${command}.\n\n${HELP}`);
-  const option = (name: string, fallback?: string) => {
-    const i = args.indexOf(`--${name}`);
-    if (i < 0) return fallback;
-    const value = args[i + 1];
-    if (value === undefined || value.startsWith("--")) throw Error(`--${name} needs a value.`);
-    return value;
-  };
+  const { option, positional: positionalArgs } = cliFlags(args);
   if (command === "build" && args.includes("--remote")) {
     const jsonl = args.includes("--jsonl");
     try {
@@ -1205,7 +1176,7 @@ export async function main() {
     } catch (error) {
       const { BuildConsole } = await import("./guest-console");
       const output = new BuildConsole(jsonl);
-      output.diagnostic(error instanceof Error ? error.message : String(error));
+      output.diagnostic(errorMessage(error));
       output.result({ status: "failed", cause: "admission", exitCode: 1 });
       process.exitCode = 1;
     }
@@ -1283,7 +1254,7 @@ export async function main() {
     return;
   }
   if (command === "tool") {
-    const [name, text] = args.filter((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--stdin"].includes(args[i - 1]));
+    const [name, text] = positionalArgs(["dir", "url", "stdin"]);
     if (!name) throw Error("Name the tool: tool <name> ['<json arguments>']. docs/mcp-tools.md lists the tools, and tool session_inspect shows what this credential may call.");
     const key = option("stdin");
     const piped = key === undefined ? undefined : { key, value: await Bun.stdin.text() };
@@ -1341,7 +1312,7 @@ export async function main() {
       return;
     }
     if (action !== "set") throw Error("Use secret set <name> or secret list.");
-    const name = rest.find((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--use"].includes(rest[i - 1]));
+    const name = positionalIn(rest, ["dir", "url", "use"])[0];
     if (!name) throw Error("Name the secret: secret set <name>, then give its value on stdin.");
     const use = option("use");
     if (use && !(SECRET_USES as readonly string[]).includes(use)) throw Error(`--use takes ${SECRET_USES.join(", ")}.`);
@@ -1364,7 +1335,7 @@ export async function main() {
   };
   if (command === "sql") {
     const file = option("file");
-    const inline = args.find((arg, i) => !arg.startsWith("--") && !["--dir", "--url", "--file"].includes(args[i - 1]));
+    const inline = positionalArgs(["dir", "url", "file"])[0];
     const sql = file ? await readFile(path.resolve(file), "utf8") : inline;
     if (!sql?.trim()) throw Error("Give the statement in quotes or with --file <file.sql>.");
     const found = await target();
@@ -1374,7 +1345,7 @@ export async function main() {
   }
   if (command === "test") {
     if (args.includes("--prod")) throw Error("konae test only runs against the local test Kernel.");
-    const positional = args.filter((arg, index) => !arg.startsWith("--") && !["--dir", "--file", "--url", "--path", "--delivery-key"].includes(args[index - 1]));
+    const positional = positionalArgs(["dir", "file", "url", "path", "delivery-key"]);
     const [action, ...rest] = positional;
     const settings = await readSettings(root);
     const kernel = await localKernel(root, settings, { build: false });
@@ -1392,8 +1363,7 @@ export async function main() {
       if (!information?.isFile()) throw Error(`File intake source ${staged} is not a regular file.`);
       result = JSON.parse(await kernel.run([
         "test", "intake", rest[0], "--path", relativePath, "--file", staged,
-        ...(deliveryKey ? ["--delivery-key", deliveryKey] : []),
-      ]));
+...(deliveryKey ? ["--delivery-key", deliveryKey] : [])]));
     }
     else if (action === "reply" && rest.length === 1) {
       const file = option("file");
@@ -1442,7 +1412,7 @@ export async function main() {
       if (printed.size === 0 && !asJson) console.log(`Nothing yet in the last ${days} days: no email, call, scheduled run, route or Signal.`);
       return;
     }
-    for (;;) { await Bun.sleep(1000); await read().catch((error) => { console.error(error instanceof Error ? error.message : error); process.exit(1); }); }
+    for (;;) { await Bun.sleep(1000); await read().catch((error) => { console.error(errorMessage(error)); process.exit(1); }); }
   }
   if (command === "pull") {
     const { url, token } = await connection();
@@ -1487,28 +1457,12 @@ export async function main() {
     let runningBuild: { snapshot: string; functionCount: number } | undefined;
     const stop = async () => { if (child && child.exitCode === null) { child.kill(); await child.exited; } };
     const launch = async (functionCount: number) => {
-      const started = Bun.spawn([kernel.binary], { env: kernel.env, stdout: "pipe", stderr: "pipe" });
+      const { server: started, waitForStart } = observeLocalKernel(kernel, (text) => { process.stderr.write(text); });
       child = started;
-      let output = "";
-      void (async () => {
-        const decoder = new TextDecoder();
-        for await (const block of started.stdout as ReadableStream<Uint8Array>) output += decoder.decode(block, { stream: true });
-      })();
-      void (async () => {
-        const decoder = new TextDecoder();
-        for await (const block of started.stderr as ReadableStream<Uint8Array>) {
-          const text = decoder.decode(block, { stream: true });
-          output += text;
-          process.stderr.write(text);
-        }
-      })();
       const deadline = performance.now() + 15_000 + 180_000 * functionCount;
-      while (performance.now() < deadline && !/listening on/.test(output) && !shuttingDown) {
-        if (started.exitCode !== null) break;
-        await Bun.sleep(100);
-      }
+      const { output, listening } = await waitForStart(() => performance.now() < deadline && !shuttingDown);
       if (shuttingDown) return;
-      if (!/listening on/.test(output)) {
+      if (!listening) {
         const message = started.exitCode === null ? "The Kernel took too long to start." : "The Kernel stopped before it served the app.";
         throw Error(`${message}\n${output.trim()}`);
       }
@@ -1560,7 +1514,7 @@ export async function main() {
           await view.discard(snapshot);
         } catch (recoveryError) {
           await stop();
-          const detail = recoveryError instanceof Error ? recoveryError.message : String(recoveryError);
+          const detail = errorMessage(recoveryError);
           throw Error(`The development Kernel could not restore its previous build. ${detail}`, { cause: error });
         }
         throw error;
@@ -1609,7 +1563,7 @@ export async function main() {
               const updated = await start(view);
               if (!shuttingDown && updated) console.log(`Updated ${updated}. Reload the app to see changes.`);
             } catch (error) {
-              if (!shuttingDown) console.error(error instanceof Error ? error.message : error);
+              if (!shuttingDown) console.error(errorMessage(error));
             }
           } while (queueRestart && !shuttingDown);
         })().finally(() => { restartTask = undefined; });
@@ -1646,7 +1600,7 @@ export async function main() {
         const envFile = path.join(folder, ".konae/kernel.env");
         await writeFile(envFile, Object.entries(kernel.env).filter(([name]) => name.startsWith("KONAE_")).map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
         const mailbox = kernel.mailbox;
-        const test = await inviteTestAccount(kernel, mailbox).catch((error) => ({ failed: error instanceof Error ? error.message : String(error) }));
+        const test = await inviteTestAccount(kernel, mailbox).catch((error) => ({ failed: errorMessage(error) }));
         if (test.line) console.log(test.line);
         if (test.failed) console.warn(`Could not invite the test account. ${test.failed}`);
         console.log(`The Signup Policy is ${policy}. To invite another address, run this, and open the link that lands in ${mailbox}:`);

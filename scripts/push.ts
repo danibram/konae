@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { McpClient, Transfer } from "../src/mcp/client";
@@ -8,6 +8,9 @@ import { parseSearch, searchIndexObjects, SEARCH_FILE } from "../src/kernel/sear
 import { DATA_FOLDER, SOURCES_FOLDER } from "../src/lib/app-folder";
 import { describeSchemaChange, type SchemaChange } from "../src/deployments/release";
 import { checksumFile, uploadFromFile, writeTarFile } from "./package-files";
+import { errorMessage } from "./events";
+import { exists } from "./pull";
+import { withScratchDirectory } from "./build-scratch";
 
 export type FileLimits = { quotaBytes: number; maxFileBytes: number };
 const DEFAULT_LIMITS: FileLimits = { quotaBytes: 20 * 1024 * 1024, maxFileBytes: 2 * 1024 * 1024 };
@@ -133,7 +136,9 @@ async function discardDeclaredSearchIndexes(root: string, copy: string) {
   } finally { db.close(); }
 }
 
-async function exists(file: string) { return stat(file).then(() => true, () => false); }
+function mcpArray<T>(answer: T[] | { result: T[] }): T[] {
+  return Array.isArray(answer) ? answer : answer.result;
+}
 
 export async function stageData(root: string, scratch: string, limits: FileLimits, databaseRequired = true): Promise<LocalData> {
   const data = path.join(root, DATA_FOLDER);
@@ -183,14 +188,13 @@ export function pushManifest(deployment: { id: string; projectId: string }, visi
   return {
     format: packageFormat, version: packageVersion, packageId: crypto.randomUUID(), createdAt: Date.now(),
     deploymentId: deployment.id, projectId: deployment.projectId, visibility, publishedRevision: 0,
-    contents: components.map(({ name, size, sha256 }): PackageContent => ({ name, size, sha256 })), excluded: [],
-  };
+    contents: components.map(({ name, size, sha256 }): PackageContent => ({ name, size, sha256 })), excluded: [] };
 }
 
 type Inspected = { name: string; totalRows: number }[];
 async function remoteRows(client: Pick<McpClient, "call">, deploymentId: string) {
   const answer = await client.call<Inspected | { result: Inspected }>("database_execute", { projectId: deploymentId, operation: "inspect" });
-  return new Map((Array.isArray(answer) ? answer : answer.result).map((table) => [table.name, table.totalRows]));
+  return new Map(mcpArray(answer).map((table) => [table.name, table.totalRows]));
 }
 
 export function rowsTable(local: { name: string; rows: number }[], remote: Map<string, number> | undefined, headings: [string, string]) {
@@ -213,9 +217,8 @@ export async function pushData(root: string, client: McpClient, project: { id: s
   if (!deployment) throw Error("This project has no Deployment to push to. Publish it first.");
   const actionsOn = deployment.modules?.actions?.on !== false;
   const limits = await fileLimits(client);
-  const scratch = await mkdtemp(path.join(tmpdir(), "konae-push-"));
-  const transfers: Transfer[] = [];
-  try {
+  return withScratchDirectory(mkdtemp(path.join(tmpdir(), "konae-push-")), async (scratch) => {
+    const transfers: Transfer[] = [];
     const local = await stageData(root, scratch, limits, actionsOn);
     const before = actionsOn ? await remoteRows(client, deployment.id) : undefined;
     const sent = local.components.map((component) => component.name);
@@ -256,8 +259,7 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       const manifest = pushManifest({ id: deployment.id, projectId: project.id }, visibility, local.components);
       const answer = await client.call<{ imported: boolean; backup?: { id: string }; schema?: SchemaChange }>("project_import", {
         projectId: deployment.id, replace: "data", package: { manifest, components },
-        ...(options.confirmSchema ? { confirmSchema: options.confirmSchema } : {}),
-      });
+...(options.confirmSchema ? { confirmSchema: options.confirmSchema } : {}) });
       if (!answer.imported) {
         const change = answer.schema!;
         const [, ...plan] = describeSchemaChange(change);
@@ -267,7 +269,7 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       backupId = answer.backup!.id;
       log(`Imported. Backup ${backupId} holds the published data as it was before.`);
       const backups = await client.call<{ id: string }[] | { result: { id: string }[] }>("database_execute", { projectId: deployment.id, operation: "list-backups" });
-      if (!(Array.isArray(backups) ? backups : backups.result).some((backup) => backup.id === backupId)) throw Error(`The import answered backup ${backupId}, but list-backups does not show it.`);
+      if (!mcpArray(backups).some((backup) => backup.id === backupId)) throw Error(`The import answered backup ${backupId}, but list-backups does not show it.`);
       const after = actionsOn ? await remoteRows(client, deployment.id) : undefined;
       for (const line of rowsTable(local.tables, after, ["sent", "published"])) log(line);
       const differ = after ? local.tables.filter((table) => after.get(table.name) !== table.rows) : [];
@@ -286,12 +288,10 @@ export async function pushData(root: string, client: McpClient, project: { id: s
       }
     }
     if (failure) {
-      const message = failure instanceof Error ? failure.message : String(failure);
+      const message = errorMessage(failure);
       throw Error(backupId ? `${message} Backup ${backupId} holds the published data as it was before; database_execute restore-backup with that backupId brings it back.` : message);
     }
     if (paused) log("The app was in maintenance before push, so it stays there. Take it out with maintenance_set on false when you are ready.");
     return { backupId: backupId!, deploymentId: deployment.id, leftInMaintenance: paused };
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+  });
 }

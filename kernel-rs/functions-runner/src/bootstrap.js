@@ -21,7 +21,6 @@
   }
   timerApi = core.loadExtScript('ext:deno_web/02_timers.js');
   cloneApi = core.loadExtScript('ext:deno_web/13_message_port.js');
-  const cryptoApi = core.loadExtScript('ext:deno_crypto/00_crypto.js');
   const domException = DOMException;
   for (const name of [
     'DataError', 'InvalidAccessError', 'NotSupportedError', 'OperationError', 'QuotaExceededError',
@@ -39,6 +38,15 @@
   const resource = core.ops.op_worker_resource;
   const writeResource = core.ops.op_worker_resource_write;
   const failure = core.ops.op_worker_failure;
+  const cryptoClear = core.ops.op_crypto_clear;
+  const installCrypto = createInstallCrypto({
+    digest: core.ops.op_crypto_digest,
+    importKey: core.ops.op_crypto_import_key,
+    exportKey: core.ops.op_crypto_export_key,
+    sign: core.ops.op_crypto_sign,
+    verify: core.ops.op_crypto_verify,
+    randomBytes: core.ops.op_crypto_random_bytes,
+  });
   const nativeQueueMicrotask = primordials.queueMicrotask
     ?? ((callback) => Promise.resolve().then(callback));
   const transferArrayBuffer = ArrayBuffer.prototype.transfer;
@@ -46,17 +54,8 @@
   const stringify = JSON.stringify;
   const streamClass = ReadableStream;
   let requestActive = false;
-  const NativeDate = Date;
   const nativeNow = Date.now;
-  const currentTime = () => requestActive ? nativeNow() : 0;
-  function KonaeDate(...args) {
-    if (!new.target) return new NativeDate(currentTime()).toString();
-    return args.length ? new NativeDate(...args) : new NativeDate(currentTime());
-  }
-  KonaeDate.prototype = NativeDate.prototype;
-  Object.setPrototypeOf(KonaeDate, NativeDate);
-  KonaeDate.now = currentTime;
-  globalThis.Date = KonaeDate;
+  installDate(() => requestActive ? nativeNow() : 0);
   globalThis.fetch = () => reject('unsupported_runtime_api');
   const nativeRandom = Math.random;
   Math.random = () => {
@@ -106,80 +105,8 @@
     }
     return cloned;
   }
-  function algorithmName(value) {
-    return typeof value === 'string' ? value.toUpperCase() : value?.name?.toUpperCase();
-  }
-  const cryptoHashes = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'];
-  const rsaSignatures = ['RSASSA-PKCS1-V1_5', 'RSA-PSS'];
-  const keyFormats = ['jwk', 'spki', 'pkcs8', 'raw'];
-  function keyFormat(value) {
-    const format = String(value);
-    if (!keyFormats.includes(format)) throw new TypeError('Invalid key format.');
-    return format;
-  }
-  function signatureParameters(algorithm) {
-    const name = algorithmName(algorithm);
-    if (name === 'HMAC' || name === rsaSignatures[0]) return name;
-    if (name === 'ECDSA') {
-      const hash = algorithmName(algorithm.hash);
-      if (cryptoHashes.includes(hash)) return { name, hash };
-    }
-    if (name === 'RSA-PSS') {
-      const saltLength = Math.trunc(+algorithm.saltLength);
-      if (!Number.isFinite(saltLength) || saltLength < 0 || saltLength > 0xffffffff) {
-        throw new TypeError('Expected an unsigned 32-bit integer.');
-      }
-      return { name, saltLength };
-    }
-    throw new DOMException('Unsupported signature algorithm', 'NotSupportedError');
-  }
-  function makeSubtle() {
-    const getSubtle = () => {
-      requireRequestEffect();
-      return cryptoApi.crypto.subtle;
-    };
-    const facade = Object.create(null);
-    facade.digest = async (algorithm, data) => {
-      const subtle = getSubtle();
-      if (!cryptoHashes.includes(algorithmName(algorithm))) {
-        throw new DOMException('Unsupported digest algorithm', 'NotSupportedError');
-      }
-      return subtle.digest(algorithm, data);
-    };
-    facade.importKey = async (format, keyData, algorithm, extractable, usages) => {
-      const subtle = getSubtle();
-      format = keyFormat(format);
-      const name = algorithmName(algorithm);
-      const hash = algorithmName(algorithm?.hash);
-      const namedCurve = algorithm?.namedCurve;
-      const allowed = (name === 'HMAC' && cryptoHashes.includes(hash) && ['raw', 'jwk'].includes(format))
-        || (name === 'ECDSA' && namedCurve === 'P-256')
-        || (rsaSignatures.includes(name) && cryptoHashes.includes(hash) && format !== 'raw');
-      if (!allowed) throw new DOMException('Unsupported key algorithm', 'NotSupportedError');
-      return subtle.importKey(format, keyData, { name, hash, namedCurve, length: algorithm?.length }, extractable, usages);
-    };
-    facade.exportKey = async (format, key) => getSubtle().exportKey(keyFormat(format), key);
-    facade.sign = async (algorithm, key, data) => {
-      const subtle = getSubtle();
-      const parameters = signatureParameters(algorithm);
-      if (parameters.name === 'RSA-PSS' && parameters.saltLength > 1024) {
-        throw new DOMException('RSA-PSS salt length exceeds the supported size', 'OperationError');
-      }
-      return subtle.sign(parameters, key, data);
-    };
-    facade.verify = async (algorithm, key, signature, data) =>
-      getSubtle().verify(signatureParameters(algorithm), key, signature, data);
-    return Object.freeze(facade);
-  }
-  let subtleFacade;
-  const requestCrypto = Object.freeze({
-    getRandomValues(value) { requireRequestEffect(); return cryptoApi.crypto.getRandomValues(value); },
-    randomUUID() { requireRequestEffect(); return cryptoApi.crypto.randomUUID(); },
-    get subtle() {
-      if (!subtleFacade) subtleFacade = makeSubtle();
-      return subtleFacade;
-    },
-  });
+  installCrypto(() => requireRequestEffect());
+  const requestCrypto = globalThis.crypto;
   Object.defineProperties(globalThis, {
     setTimeout: { value: (fn, ms, ...args) => timer(timerApi.setTimeout, fn, ms, args), configurable: false },
     setInterval: { value: (fn, ms, ...args) => timer(timerApi.setInterval, fn, ms, args), configurable: false },
@@ -188,7 +115,7 @@
     queueMicrotask: { value: requestQueueMicrotask, configurable: true },
     structuredClone: { value: cloneWithTransfers, configurable: false },
     crypto: { get() { return requestCrypto; }, configurable: false },
-    CryptoKey: { value: cryptoApi.CryptoKey, configurable: false },
+    CryptoKey: { value: globalThis.CryptoKey, configurable: false },
   });
   Object.defineProperty(AbortSignal, 'timeout', {
     value() { reject('unsupported_runtime_api'); }, writable: false, configurable: false,
@@ -213,12 +140,9 @@
         headers: input.headers,
         body,
       });
-      const context = {
-        actor: Object.freeze({ userId: input.actor || null }),
-        actions: Object.freeze({
-          call: async (name, args = {}) => call(capability, 'action', { name, input: args }),
-        }),
-      };
+      const context = actionContext(input.actor, {
+        call: async (name, args = {}) => call(capability, 'action', { name, input: args }),
+      }, value => Object.freeze(value));
       attachModuleClients(context, input.operations, streamClass,
         (operation, args) => call(capability, operation, args),
         handle => resource(capability, handle, 64 * 1024),
@@ -226,11 +150,7 @@
         (handle, bytes) => writeResource(capability, handle, bytes));
       try {
         const response = await handler(request, context);
-        if (!(response instanceof responseClass)) reject('invalid_response');
-        const headers = [...response.headers];
-        let headerBytes = 0;
-        for (const [name, value] of headers) headerBytes += encode(name).byteLength + encode(value).byteLength;
-        if (headers.length > 128 || headerBytes > 16384) reject('response_too_large');
+        const headers = responseHeaders(response, responseClass, text => encode(text).byteLength, reject);
         const chunks = [];
         let total = 0;
         if (response.body) {
@@ -254,6 +174,7 @@
       } finally {
         requestActive = false;
         clearRequestTimers();
+        cryptoClear();
       }
     },
     cancel() {

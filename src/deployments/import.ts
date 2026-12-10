@@ -1,5 +1,5 @@
 import { verifyServerFolder } from "../kernel/functions";
-import { platformMcp, type Transfer } from "../mcp/client";
+import { cancelTransfers, platformMcp, type Transfer } from "../mcp/client";
 import { dataManifest, sourcesPayload, type ImportedFolder } from "../lib/import-folder";
 import { checkArtifact, checkRelease } from "../lib/size";
 import { checkSourceFiles } from "../lib/source-rules";
@@ -48,6 +48,6 @@ export async function importFolder(input: {
     }
     return await platformMcp.call<ImportResult>("project_import", args);
   } finally {
-    for (const transfer of transfers) await platformMcp.cancel(transfer.transferId).catch(() => {});
+    await cancelTransfers(platformMcp, transfers);
   }
 }

@@ -16,7 +16,9 @@ mod results;
 pub(crate) mod search;
 pub mod shape;
 pub mod sql_rules;
-mod sql;
+pub(crate) mod sql;
+pub(crate) use sql::{WordRules, scan_tokens};
+pub(crate) mod sql_policy;
 mod validation;
 
 pub use binding::{json_sql, resolve_bindings};
@@ -33,7 +35,7 @@ pub(crate) use results::{QUERY_RESULT_TOO_LARGE, ResultTooLarge, browse_column_j
 pub(crate) use results::COLUMNS_CONVERTED;
 pub use shape::{MAX_ACTIONS, check_program};
 pub use sql::{
-    SqlTok, SqlTokKind, aggregate_select_list, is_sql_word_cont, is_sql_word_start, limit_index,
+    SqlTok, SqlTokKind, agent_sql_is_bounded_read, agent_sql_is_read_only, aggregate_select_list, is_sql_word_cont, is_sql_word_start, limit_index,
     sql_tokens, unbounded_query_reason,
 };
 pub use validation::{validate_action, validate_declarations};

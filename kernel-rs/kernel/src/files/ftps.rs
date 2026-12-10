@@ -10,30 +10,20 @@ pub async fn accept_ftps_staged(
     authorize: impl FnOnce() -> anyhow::Result<()> + Send + 'static,
 ) -> anyhow::Result<String> {
     anyhow::ensure!(valid_file_id(upload_id), "Invalid FTPS upload ID.");
-    anyhow::ensure!(
-        modules::is_on(&deployment.modules, "files"),
-        "Files module is off."
-    );
+    anyhow::ensure!(modules::is_on(&deployment.modules, "files"), "Files module is off.");
     anyhow::ensure!(crate::accepted_owner_id(owner_id), "FTPS owner is invalid.");
     let size = tokio::fs::metadata(staged_bytes).await?.len();
     anyhow::ensure!(
         size > 0 && size <= state.files.limits.max_file_bytes,
-        "FTPS upload exceeds the file size limit."
-    );
+        "FTPS upload exceeds the file size limit.");
     let path = staged_bytes.to_owned();
-    let (actual_size, sha256) =
-        tokio::task::spawn_blocking(move || copies::checksum_file(&path)).await??;
+    let (actual_size, sha256) = tokio::task::spawn_blocking(move || copies::checksum_file(&path)).await??;
     anyhow::ensure!(actual_size == size, "The staged FTPS upload changed size.");
     let name = relative_path
         .rsplit('/')
         .next()
         .filter(|name| !name.is_empty())
-        .unwrap_or("upload")
-        .replace(['/', '\\'], "-")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(180)
-        .collect::<String>();
+.unwrap_or("upload").replace(['/', '\\'], "-").chars().filter(|c| !c.is_control()).take(180).collect::<String>();
     let id = Uuid::new_v4().to_string();
     let copy = state.copies.operations.clone().read_owned().await;
     let metadata = json!({"id":id,"name":name,"type":"application/octet-stream","size":size,"sha256":sha256,"visibility":"private","ownerId":owner_id,"ownerOnly":true,"ftpsUploadId":upload_id,"createdAt":now_ms()});
@@ -76,19 +66,12 @@ pub async fn accept_ftps_staged(
                         "INSERT INTO __konae_ftps_uploads(upload_id,owner_id,file_id,metadata_json,state) VALUES(?1,?2,?3,?4,'indexed')",
                         rusqlite::params![upload_id, owner_id, row_id, encoded],
                     )?;
-                    Ok(())
-                },
-            ).await?;
+                    Ok(()) }).await?;
             install_confirmed_index(&state, &deployment.id, &directory, &index).await?;
-            Ok(id)
-        }).await?;
+            Ok(id) }).await?;
     }
     let _copy = copy;
-    state
-        .files
-        .store
-        .put(&deployment.id, &id, staged_bytes)
-        .await?;
+    state.files.store.put(&deployment.id, &id, staged_bytes).await?;
     let result = async {
         let _data = database_lock(state, &deployment.id).await;
         let _identity = database_lock(state, &format!("identity:{}", deployment.id)).await;
@@ -118,8 +101,7 @@ pub async fn accept_ftps_staged(
         let indexed = journal_create(state, deployment)?.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [upload_id])?;
         anyhow::ensure!(indexed == 1, "FTPS receipt disappeared before indexing.");
         state.app_recovery.publish_app_cut(&state.data_root, &deployment.id, state.files.store.as_ref()).await?;
-        Ok(id.clone())
-    }.await;
+        Ok(id.clone()) }.await;
     match result {
         Ok(file_id) => {
             if file_id != id {
@@ -168,8 +150,7 @@ pub fn ftps_upload_file_id(
             "SELECT owner_id,file_id FROM __konae_ftps_uploads WHERE upload_id=?1",
             [upload_id],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .optional()?;
+).optional()?;
     Ok(receipt.and_then(|(owner, file)| (owner == owner_id).then_some(file)))
 }
 
@@ -197,24 +178,15 @@ pub async fn reconcile_ftps_uploads(
         if !has_journal(&db)? {
             return Ok(());
         }
-        let mut statement = db.prepare("SELECT upload_id,file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending' ORDER BY upload_id")?;
-        statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-    };
+        crate::query_rows(&db,
+            "SELECT upload_id,file_id,metadata_json FROM __konae_ftps_uploads WHERE state='pending' ORDER BY upload_id",
+            [], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+)? };
     if pending.is_empty() {
         return Ok(());
     }
     let directory = crate::layout::files(&state.data_root, &deployment.id);
-    let mut files = read_file_index(&directory)
-        .await
-        .map_err(|_| anyhow::anyhow!("File index is invalid."))?;
+    let mut files = read_file_index(&directory).await.map_err(|_| anyhow::anyhow!("File index is invalid."))?;
     let mut changed = false;
     for (upload_id, file_id, metadata_json) in &pending {
         let metadata: Value = serde_json::from_str(metadata_json)?;
@@ -225,8 +197,7 @@ pub async fn reconcile_ftps_uploads(
             anyhow::ensure!(
                 existing["ownerId"] == metadata["ownerId"]
                     && existing["ftpsUploadId"].as_str() == Some(upload_id.as_str()),
-                "FTPS journal and file index disagree."
-            );
+                "FTPS journal and file index disagree.");
         } else {
             files.insert(0, metadata);
             changed = true;
@@ -240,9 +211,7 @@ pub async fn reconcile_ftps_uploads(
                 for (upload_id, _, _) in pending {
                     tx.execute("UPDATE __konae_ftps_uploads SET state='indexed' WHERE upload_id=?1 AND state='pending'", [&upload_id])?;
                 }
-                Ok(())
-            },
-        ).await?;
+                Ok(()) }).await?;
         return install_confirmed_index(state, &deployment.id, &directory, &files).await;
     }
     if changed {
@@ -274,7 +243,7 @@ fn create_journal(db: &Connection) -> anyhow::Result<()> {
 }
 
 fn has_journal(db: &Connection) -> anyhow::Result<bool> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='__konae_ftps_uploads')", [], |row| row.get(0))?)
+    Ok(crate::exact_table_exists(db, "__konae_ftps_uploads")?)
 }
 
 fn journal_receipt(
@@ -331,8 +300,7 @@ async fn write_durable_index(directory: &Path, files: &[Value]) -> anyhow::Resul
     tokio::fs::rename(&temp, directory.join("index.json")).await?;
     let parent = directory.to_owned();
     tokio::task::spawn_blocking(move || std::fs::File::open(parent)?.sync_all())
-        .await
-        .map_err(std::io::Error::other)??;
+.await.map_err(std::io::Error::other)??;
     super::invalidate_file_index(directory);
     Ok(())
 }

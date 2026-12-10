@@ -4,40 +4,23 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { expect, test, type Page } from "playwright/test";
-import { McpClient, McpError, type Transfer } from "../../src/mcp/client";
+import { McpClient, McpError } from "../../src/mcp/client";
+import { askFixture, connectProposalFixture, createProject, createProjectFromList, fromMore, isFullSourceRead, logoutOwner, openExplorer, openFile, providerEvent, providerReply, publish, readSavedSources, seedRetainedBinary, showSection, signInApp, signupOwner, sourceReadRequest, waitForKernelSave, writeTypedPreview } from "./helpers";
 import { publishProject } from "../../src/deployments/release";
 
 const runCommand = promisify(execFile);
-async function signupOwner(page: Page, client: string, email: string, password = "Owner-test-password-2026") {
-  const response = await page.request.post("/_konae/owner/signup", {
-    headers: { "x-forwarded-for": client },
-    data: { email, password, setupKey: "local-development-key" },
-  });
-  return { ok: response.ok(), status: response.status() };
-}
-
-async function logoutOwner(page: Page) {
-  await page.request.post("/_konae/owner/logout");
-  await page.context().clearCookies();
-}
-
 test.beforeEach(async ({ page }) => {
   const client = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
   const response = await signupOwner(page, client, `owner-${crypto.randomUUID()}@example.test`);
   expect(response.ok).toBe(true);
 });
 
-function sourceReadRequest(body: string): { projectId?: string; requestId?: string; cancelRequestId?: string; metadataOnly?: boolean } | undefined {
+ | undefined {
   try {
     const request = JSON.parse(body);
     if (request.params?.name !== "project_sources_read") return undefined;
     return request.params.arguments;
   } catch { return undefined; }
-}
-
-function isFullSourceRead(body: string): boolean {
-  const args = sourceReadRequest(body);
-  return Boolean(args?.projectId && args.requestId && !args.cancelRequestId && args.metadataOnly !== true);
 }
 
 test("platform pages require an owner session and return to the requested page after sign-in", async ({ page }) => {
@@ -89,113 +72,7 @@ test("editor shortcuts keep Preview and Describe reachable on wide and compact s
   await expect(sections.getByRole("tab", { name: "Preview", exact: true })).toBeFocused();
 });
 
-async function signInApp(page: Page) {
-  await expect(page.getByRole("heading", { name: "Sign in", exact: true })).toBeVisible();
-  await page.getByLabel("Email").fill(`app-${crypto.randomUUID()}@example.test`);
-  await page.getByLabel("Password").fill("App-test-password-2026");
-  await page.getByRole("button", { name: "Create account", exact: true }).click();
-}
-
-const templates = { tasks: "Shared list", notes: "Private notes" } as const;
-
-async function createProject(page: Page, name: string, template: keyof typeof templates = "tasks") {
-  await page.goto("/");
-  return createProjectFromList(page, name, template);
-}
-
-async function createProjectFromList(page: Page, name: string, template: keyof typeof templates) {
-  await page.getByRole("button", { name: "New project" }).click();
-  await page.getByRole("textbox", { name: "Project name", exact: true }).fill(name);
-  await page.getByText("Start from a template instead", { exact: true }).click();
-  await page.getByRole("radio", { name: new RegExp(`^${templates[template]}`) }).check();
-  const saved = page.waitForResponse((response) => {
-    const body = response.request().postData() ?? "";
-    return new URL(response.url()).pathname === "/mcp" && response.ok()
-      && (body.includes('"project_sources_save"') || (body.includes('"project_create"') && body.includes('"sourcesTransferId"')));
-  });
-  await page.getByRole("button", { name: /^Create/ }).click();
-  await expect(page).toHaveURL(/\/app\/[^/]+$/);
-  await expect(page.getByRole("banner").locator(".project-crumb-current").getByText(name, { exact: true })).toBeVisible();
-  await saved;
-  await expect(page.getByRole("banner").getByText("Saving")).toHaveCount(0);
-  await expect(page.getByRole("banner").getByText("Not saved")).toHaveCount(0);
-  return new URL(page.url()).pathname;
-}
-
-async function writeTypedPreview(page: Page, message: string) {
-  const explorer = await openExplorer(page);
-  await explorer.getByRole("button", { name: "New file" }).click();
-  await page.getByLabel("File path").fill("src/greeting.ts");
-  await page.getByRole("button", { name: "Create", exact: true }).click();
-  await page.getByLabel("src/greeting.ts code editor").fill(`export const greeting: string = ${JSON.stringify(message)};`);
-  await explorer.getByRole("button", { name: "app.js" }).click();
-  await page.getByLabel("app.js code editor").fill('import { greeting } from "./src/greeting.ts"; document.body.innerHTML = `<h1>${greeting}</h1>`;');
-  await waitForKernelSave(page);
-}
-
-async function seedRetainedBinary(page: Page, projectId: string) {
-  const cookies = await page.context().cookies();
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-  const client = new McpClient(new URL("/mcp", page.url()).href, {
-    fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }),
-  });
-  const inspected = await client.call<{ sourcesRevision: number }>("project_inspect", { projectId });
-  const saved = await client.call<{ revision: number; transfer: Transfer }>("project_sources_read", { projectId });
-  const source = JSON.parse(new TextDecoder().decode(await client.download(saved.transfer))) as { files: Record<string, string>; encodings?: Record<string, "base64"> };
-  const asset = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII=";
-  const appliedImage = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGO4I6fxHxkzkC4AAIMIIhELyVVQAAAAAElFTkSuQmCC";
-  const candidateImage = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGMQCbjzHxkzkC4AAKv4I/ELTj/5AAAAAElFTkSuQmCC";
-  source.files["public/retained.png"] = asset;
-  source.files["public/applied.png"] = appliedImage;
-  source.files["public/candidate.png"] = candidateImage;
-  source.files["public/theme.css"] = '.asset-stylesheet-probe { color: rgb(16, 32, 48); background-image: url("./applied.png?from=theme#background"); }';
-  source.files["public/print.css"] = '.media-print-probe { color: rgb(16, 32, 48); }';
-  source.files["public/disabled.css"] = '.media-disabled-probe { background-color: rgb(16, 32, 48); }';
-  source.files["index.html"] += '<link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/print.css" media="print"><link rel="stylesheet" href="/disabled.css" media="screen" disabled><p id="stylesheet-probe" class="asset-stylesheet-probe">Stylesheet proof</p><p id="media-default-probe">Default screen style</p><p class="media-print-probe">Print only</p><p class="media-disabled-probe">Initially disabled</p><img id="asset-image" alt="Applied public asset" width="48" height="48" src="/applied.png?version=applied#preview">';
-  source.encodings = { ...source.encodings, "public/retained.png": "base64", "public/applied.png": "base64", "public/candidate.png": "base64" };
-  const transfer = await client.upload(new TextEncoder().encode(JSON.stringify(source)), projectId);
-  await client.call("project_sources_save", { projectId, transferId: transfer.transferId, expectedRevision: inspected.sourcesRevision });
-  return asset;
-}
-
-async function readSavedSources(page: Page, projectId: string) {
-  const cookies = await page.context().cookies();
-  const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-  const client = new McpClient(new URL("/mcp", page.url()).href, {
-    fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }),
-  });
-  const saved = await client.call<{ transfer: Transfer }>("project_sources_read", { projectId });
-  return JSON.parse(new TextDecoder().decode(await client.download(saved.transfer))) as { files: Record<string, string>; encodings?: Record<string, "base64"> };
-}
-
-async function waitForKernelSave(page: Page) {
-  await page.waitForTimeout(1_000);
-  await expect(page.getByRole("banner").getByText("Saving")).toHaveCount(0, { timeout: 30_000 });
-  await expect(page.getByRole("banner").getByText("Not saved")).toHaveCount(0);
-}
-
-async function showSection(page: Page, name: "Preview" | "Describe" | "Access" | "Files" | "Data" | "Uploads") {
-  const tab = page.getByRole("navigation", { name: "Workspace sections" }).getByRole("tab", { name, exact: true });
-  // The editor loads on demand, so the section bar is absent until its chunk and the project have mounted.
-  await page.getByRole("navigation", { name: "Workspace sections" }).waitFor({ state: "visible", timeout: 15_000 }).catch(() => {});
-  if (await tab.count()) {
-    await tab.click();
-    await expect(tab).toHaveAttribute("aria-selected", "true");
-    return;
-  }
-  if (name === "Describe") {
-    const open = page.getByRole("button", { name: "Open Describe", exact: true });
-    if (await open.isVisible()) await open.click();
-    return;
-  }
-  throw new Error(`The ${name} section is not available.`);
-}
-
-function providerEvent(type: string, data: unknown) {
-  return `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-}
-
-function providerReply(tool?: { name: string; input: Record<string, unknown> }, text = "The checked change is ready.") {
+, text = "The checked change is ready.") {
   const contentBlock = tool
     ? { type: "tool_use", id: `toolu_${crypto.randomUUID()}`, name: tool.name, input: {} }
     : { type: "text", text: "" };
@@ -229,8 +106,7 @@ ${mutate ? "await miniapp.actions.call('tasks.create', { title: 'Scratch row' })
 `;
   const invalidActions = JSON.stringify({ version: 1, actions: {
     "tasks.update": { kind: "mutation", access: "anonymous", statement: "UPDATE tasks SET done=1 WHERE id=1", bindings: [], notify: { to: "owner", changes: ["missing"], subject: "Changed", body: "{changes}" } },
-    "tasks.list": { kind: "query", access: "anonymous", statement: "SELECT missing FROM tasks LIMIT 5", bindings: [] },
-  } });
+    "tasks.list": { kind: "query", access: "anonymous", statement: "SELECT missing FROM tasks LIMIT 5", bindings: [] } } });
   await page.route("https://api.anthropic.com/**", async (route) => {
     if (route.request().method() === "OPTIONS") {
       await route.fulfill({ status: 204, headers: { "access-control-allow-origin": route.request().headers().origin ?? "*", "access-control-allow-methods": "POST,OPTIONS", "access-control-allow-headers": "*" } });
@@ -267,8 +143,7 @@ CREATE TABLE IF NOT EXISTS tasks (
       status: 200,
       contentType: "text/event-stream",
       headers: { "access-control-allow-origin": origin, "access-control-allow-headers": "*", "access-control-expose-headers": "*", "cache-control": "no-cache" },
-      body: providerReply(tool),
-    });
+      body: providerReply(tool) });
   });
   return { setScenario(value: typeof scenario) { scenario = value; } };
 }
@@ -281,22 +156,19 @@ async function installModuleSetFixture(page: Page, input: object = { module: "se
       return;
     }
     const response = step++ === 0
-      ? providerReply({ name: "module_set", input })
-      : providerReply(undefined, "I read the module state after the change.");
+      ? providerReply({ name: "module_set", input }) : providerReply(undefined, "I read the module state after the change.");
     await route.fulfill({
       status: 200,
       contentType: "text/event-stream",
       headers: { "access-control-allow-origin": route.request().headers().origin ?? "*", "access-control-allow-headers": "*", "access-control-expose-headers": "*", "cache-control": "no-cache" },
-      body: response,
-    });
+      body: response });
   });
 }
 
 async function installActionsUpgradeFixture(page: Page) {
   let step = 0;
   const actions = JSON.stringify({ version: 1, actions: {
-    "hello.read": { kind: "query", access: "anonymous", statement: "SELECT 1 AS value LIMIT 1", bindings: [] },
-  } });
+    "hello.read": { kind: "query", access: "anonymous", statement: "SELECT 1 AS value LIMIT 1", bindings: [] } } });
   await page.route("https://api.anthropic.com/**", async (route) => {
     if (route.request().method() === "OPTIONS") {
       await route.fulfill({ status: 204, headers: { "access-control-allow-origin": route.request().headers().origin ?? "*", "access-control-allow-methods": "POST,OPTIONS", "access-control-allow-headers": "*" } });
@@ -306,71 +178,15 @@ async function installActionsUpgradeFixture(page: Page) {
       { name: "write", input: { path: "/workspace/actions.json", content: actions } },
       { name: "validate_capsule", input: {} },
       { name: "module_set", input: { module: "actions", on: true, expected: { on: false } } },
-      { name: "write", input: { path: "/workspace/actions.json", content: actions } },
-      { name: "validate_capsule", input: {} },
-    ];
+      { name: "write", input: { path: "/workspace/actions.json", content: actions } }, { name: "validate_capsule", input: {} }];
     const tool = tools[step++];
     const origin = route.request().headers().origin ?? "*";
     await route.fulfill({
       status: 200,
       contentType: "text/event-stream",
       headers: { "access-control-allow-origin": origin, "access-control-allow-headers": "*", "access-control-expose-headers": "*", "cache-control": "no-cache" },
-      body: providerReply(tool, "I read the module state after the change."),
-    });
+      body: providerReply(tool, "I read the module state after the change.") });
   });
-}
-
-async function connectProposalFixture(page: Page) {
-  await showSection(page, "Describe");
-  await page.getByRole("button", { name: /Connect a model/ }).click();
-  const dialog = page.getByRole("dialog", { name: "Connect a model" });
-  await dialog.getByLabel("Anthropic API key").fill("fixture-key-unused");
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-}
-
-async function askFixture(page: Page, prompt: string) {
-  await page.getByRole("textbox", { name: "Message to agent" }).fill(prompt);
-  await page.getByRole("button", { name: "Send", exact: true }).click();
-}
-
-async function fromMore(page: Page, item: "Export" | "App settings") {
-  await page.getByRole("banner").getByRole("button", { name: "More" }).click();
-  await page.getByRole("menuitem", { name: item, exact: true }).click();
-  if (item === "App settings") await expect(page.getByRole("dialog", { name: "App settings", exact: true })).toBeVisible();
-}
-
-async function openExplorer(page: Page) {
-  await showSection(page, "Files");
-  const explorer = page.getByRole("navigation", { name: "Project files" });
-  if (!await explorer.isVisible()) await page.getByRole("button", { name: "File list", exact: true }).click();
-  await expect(explorer).toBeVisible();
-  return explorer;
-}
-
-async function openFile(page: Page, path: string) {
-  await showSection(page, "Files");
-  const picker = page.getByLabel("Open file");
-  if (await picker.isVisible()) {
-    await picker.selectOption(path);
-  } else {
-    const explorer = page.getByRole("navigation", { name: "Project files" });
-    if (!(await explorer.isVisible())) await page.getByRole("button", { name: "File list", exact: true }).click();
-    await explorer.getByRole("button", { name: path, exact: true }).click();
-  }
-  return page.getByLabel(`${path} code editor`);
-}
-
-async function publish(page: Page) {
-  await page.getByRole("banner").getByRole("button", { name: /^Deploy( changes)?$/ }).click();
-  const visibility = page.getByRole("radiogroup", { name: "Deployment visibility" });
-  if (await visibility.count()) await visibility.getByText("Public", { exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: /^Deploy (public|changes)$/ }).click();
-  const link = page.locator("a.published-url");
-  await expect(link).toBeVisible({ timeout: 30_000 });
-  const url = await link.getAttribute("href");
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  return url!;
 }
 
 test("workspace count follows Kernel projects across the component gallery", async ({ page }) => {
@@ -390,9 +206,7 @@ test("workspace count follows Kernel projects across the component gallery", asy
 
 test("the project list and component gallery open when the browser denies storage", async ({ page }) => {
   await page.addInitScript(() => {
-    Object.defineProperty(window, "localStorage", {
-      get() { throw new DOMException("Storage denied", "SecurityError"); },
-    });
+    Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Storage denied", "SecurityError"); } });
   });
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
@@ -500,13 +314,10 @@ test("Preview runs the local module an HTML page names when there is no app.js",
     files: {
       "index.html": '<!doctype html><main>Before script</main><script type="module" data-note=" src=ignore" src="./start.js"></script>',
       "start.js": 'import { heading } from "./lib/heading.js"; document.querySelector("main").textContent = heading;',
-      "lib/heading.js": 'export const heading = "Local module ran";',
-    },
-  };
+      "lib/heading.js": 'export const heading = "Local module ran";' } };
   const cookie = (await page.context().cookies()).map(({ name, value }) => `${name}=${value}`).join("; ");
   const client = new McpClient(new URL("/mcp", page.url()).href, {
-    fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }),
-  });
+    fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
   await client.call("project_create", { projectId, name: project.name, slug: project.slug, manifest: project.manifest });
   const upload = await client.upload(new TextEncoder().encode(JSON.stringify(project)), projectId);
   try {
@@ -643,8 +454,7 @@ test("the Gate and Kernel refuse a query without LIMIT with the same code and wo
   const source = await readSavedSources(page, projectId);
   const program = JSON.parse(source.files["actions.json"]);
   program.actions = { "tasks.list": {
-    kind: "query", access: "anonymous", statement: "SELECT id, title FROM tasks ORDER BY id DESC", bindings: [],
-  } };
+    kind: "query", access: "anonymous", statement: "SELECT id, title FROM tasks ORDER BY id DESC", bindings: [] } };
   const invalid = JSON.stringify(program);
   const message = "Action tasks.list reads rows and has no LIMIT. Add a LIMIT. A total (count, sum, avg, min or max) with no GROUP BY does not need one.";
 
@@ -661,25 +471,19 @@ test("the Gate and Kernel refuse a query without LIMIT with the same code and wo
   const cookies = await page.context().cookies();
   const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
   const client = new McpClient(new URL("/mcp", page.url()).href, {
-    fetch: (input, init) => fetch(input, { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), cookie } }),
-  });
+    fetch: (input, init) => fetch(input, {...init, headers: {...Object.fromEntries(new Headers(init?.headers)), cookie } }) });
   const session = await client.call<{ can: { publish: boolean } }>("session_inspect");
   expect(session.can.publish).toBe(true);
   const inspected = await client.call<{ project: { id: string; name: string; slug: string; manifest: Record<string, unknown> }; sourcesRevision: number }>("project_inspect", { projectId });
   const artifact = { version: 1, entrypoint: "index.html", files: {
-    "index.html": '<main>Query refusal test</main><script src="app.js"></script>',
-    "app.js": "document.body.dataset.ready = 'yes';",
-  } };
+    "index.html": '<main>Query refusal test</main><script src="app.js"></script>', "app.js": "document.body.dataset.ready = 'yes';" } };
   let refused: unknown;
   try {
     await publishProject(client, {
       project: inspected.project,
       prepare: () => ({
         sources: { files: { ...source.files, "actions.json": invalid } },
-        visibility: "public", artifact, observedSourcesRevision: inspected.sourcesRevision,
-      }),
-      confirm: async () => false,
-    });
+        visibility: "public", artifact, observedSourcesRevision: inspected.sourcesRevision }), confirm: async () => false });
   } catch (error) { refused = error; }
   expect(refused).toBeInstanceOf(McpError);
   expect((refused as McpError).message).toBe(message);
@@ -711,15 +515,8 @@ test("public image bytes stay with each proposal through Discard and Apply", asy
     (window as typeof window & { __konaeObjectUrls?: Set<string> }).__konaeObjectUrls = active;
     const create = URL.createObjectURL.bind(URL);
     const revoke = URL.revokeObjectURL.bind(URL);
-    URL.createObjectURL = (value: Blob | MediaSource) => {
-      const url = create(value);
-      active.add(url);
-      return url;
-    };
-    URL.revokeObjectURL = (url: string) => {
-      active.delete(url);
-      revoke(url);
-    };
+    URL.createObjectURL = (value: Blob | MediaSource) => { const url = create(value); active.add(url); return url; };
+    URL.revokeObjectURL = (url: string) => { active.delete(url); revoke(url); };
   });
   const projectPath = await createProject(page, "Proposal public assets", "tasks");
   const projectId = projectPath.split("/").at(-1)!;
@@ -1396,8 +1193,7 @@ test("the editor reloads sources published from an app folder", async ({ page, b
     const rpc = async (method: string, params: object) => (await (await fetch("/mcp", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }),
-    })).json()).result;
+      body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }) })).json()).result;
     await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "e2e", version: "0" } });
     return (await rpc("tools/call", { name: "token_create", arguments: { scopes: ["read", "write", "publish"], projectIds: [projectId], ttlSeconds: 600 } })).structuredContent.result.token as string;
   }, projectId);
@@ -1409,9 +1205,7 @@ test("the editor reloads sources published from an app folder", async ({ page, b
   const artifact = { version: 1, entrypoint: "index.html", files: { "index.html": "<p>Published from a folder</p>" } };
   await publishProject(folder, {
     project,
-    prepare: () => ({ sources: project, visibility: "public", artifact, observedSourcesRevision: saved.revision }),
-    confirm: async () => true,
-  });
+    prepare: () => ({ sources: project, visibility: "public", artifact, observedSourcesRevision: saved.revision }), confirm: async () => true });
 
   const dialog = page.getByRole("dialog", { name: /^Deploy / });
   const app = await openFile(page, "app.js");
@@ -1620,8 +1414,7 @@ test("the editor reloads clean sources and keeps a dirty draft when another tab 
     const rpc = async (method: string, params: object) => (await (await fetch("/mcp", {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }),
-    })).json()).result;
+      body: JSON.stringify({ jsonrpc: "2.0", id: crypto.randomUUID(), method, params }) })).json()).result;
     await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "e2e", version: "0" } });
     return (await rpc("tools/call", { name: "token_create", arguments: { scopes: ["read", "write"], projectIds: [projectId], ttlSeconds: 600 } })).structuredContent.result.token as string;
   }, projectId);
@@ -1923,8 +1716,7 @@ test("a person who writes code adds a page, a public file and a signed route, an
   program.actions["orders.receive"] = {
     kind: "mutation", access: "anonymous", statement: "INSERT INTO tasks (title, done, created_at) VALUES (?1, 0, ?2)",
     bindings: [{ source: "input", key: "title", type: "string", maxLength: 200 }, { source: "kernel", field: "now" }],
-    http: { method: "POST", path: "/hooks/orders", signature: { header: "X-Signature", secret: "orders_webhook" } },
-  };
+    http: { method: "POST", path: "/hooks/orders", signature: { header: "X-Signature", secret: "orders_webhook" } } };
   await actions.fill(JSON.stringify(program, null, 2));
   await page.getByText("What each action does", { exact: true }).click();
   await expect(page.getByText("Receive. Only its route, POST /hooks/orders, runs it, for a signed request or an API key.")).toBeVisible();
@@ -2021,8 +1813,7 @@ test("candidate tests catch handled save failures, run current files and discard
       "actions.json": JSON.stringify({version:1,actions:{
         "clients.create": {kind:"mutation",access:"authenticated",statement:"INSERT INTO clients(owner_id,name,email) VALUES(?1,?2,COALESCE(?3,''))",bindings:[{source:"actor",field:"id"},{source:"input",key:"name",type:"string"},{source:"input",key:"email",type:"string"}]},
         "clients.list": {kind:"query",access:"authenticated",statement:"SELECT id,name,email FROM clients WHERE owner_id=?1 LIMIT 10",bindings:[{source:"actor",field:"id"}]},
-      }}),
-    };
+      }}) };
     const host = new MiniAppRuntimeHost(project.id,project.files["schema.sql"],project.files["actions.json"]);
     const test = {actor:"alice",width:320,steps:[{op:"fill",selector:"#name",value:"Solo nombre"},{op:"fill",selector:"#email",value:""},{op:"click",selector:"#save"},{op:"text",selector:"#status",contains:"Guardado"},{op:"action",name:"clients.list"}]};
     try {
@@ -2071,10 +1862,7 @@ test("the search settings save selected columns in the app sources", async ({ pa
   await settings.getByRole("button", { name: "Save search indexes" }).click();
   await expect.poll(async () => (await readSavedSources(page, projectId)).files["search.json"]).toBeDefined();
   const saved = await readSavedSources(page, projectId);
-  expect(JSON.parse(saved.files["search.json"])).toEqual({
-    version: 1,
-    indexes: { notes: { table: "notes", key: "id", columns: ["title"] } },
-  });
+  expect(JSON.parse(saved.files["search.json"])).toEqual({ version: 1, indexes: { notes: { table: "notes", key: "id", columns: ["title"] } } });
   await page.reload();
   await publish(page);
   await page.getByRole("button", { name: "More", exact: true }).click();

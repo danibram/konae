@@ -1,0 +1,1 @@
+INSERT INTO {index}(rowid, {fields}) VALUES(new.{key}, {values});

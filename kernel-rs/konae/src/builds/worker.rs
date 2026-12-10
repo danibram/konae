@@ -4,9 +4,8 @@ mod sandbox;
 
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{self, OpenOptions},
+    fs,
     io::Write,
-    os::unix::fs::OpenOptionsExt,
     path::Path,
     process::Stdio,
     sync::Arc,
@@ -102,14 +101,9 @@ async fn serve(
                         Preflight::Ready(current) => {
                             ensure!(current == profile, "The CLI build profile changed while the worker was running.");
                             super::record_profile(db, &profile)?;
-                            true
-                        }
-                        Preflight::Unavailable(error) => {
-                            super::clear_profile(db)?;
+                            true } Preflight::Unavailable(error) => { super::clear_profile(db)?;
                             eprintln!("{error:#} Pausing build admission until the next check.");
-                            false
-                        }
-                    };
+                            false } };
                     next_heartbeat = Instant::now() + HEARTBEAT;
                 }
                 if now >= next_gc {
@@ -136,8 +130,7 @@ async fn serve(
                         let id = lease.build_id.clone();
                         let task = tasks.spawn(async move {
                             let db = super::open(&root)?;
-                            run_job(db, sandbox, stop, profile, lease).await
-                        });
+                            run_job(db, sandbox, stop, profile, lease).await });
                         active.insert(task.id(), id);
                     }
                 }
@@ -157,72 +150,38 @@ async fn probe(sandbox: &Sandbox) -> Result<Preflight> {
         let _socket = registry::listen(&environment.work)?;
         if let Err(error) = registry::resolve().await {
             return if error.is::<registry::LookupUnavailable>() {
-                Ok(Preflight::Unavailable(error))
-            } else {
-                Err(error)
-            };
+                Ok(Preflight::Unavailable(error)) } else { Err(error) };
         }
-        let mut command =
-            environment.command(&["build-profile", "--json", "--verify-toolchain"])?;
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        let mut child = command
-            .spawn()
-            .context("Start the contained CI CLI preflight")?;
-        let mut output = child
-            .stdout
-            .take()
-            .context("The CLI has no stdout.")?
-            .take(64 * 1024);
+        let mut command = environment.command(&["build-profile", "--json", "--verify-toolchain"])?;
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        let mut child = command.spawn().context("Start the contained CI CLI preflight")?;
+        let mut output = child.stdout.take().context("The CLI has no stdout.")?.take(64 * 1024);
         let mut bytes = Vec::new();
         let outcome = timeout(Duration::from_secs(15), async {
             output.read_to_end(&mut bytes).await?;
-            ensure!(
-                bytes.len() < 64 * 1024,
-                "The CLI profile exceeds its byte limit."
-            );
-            ensure!(
-                child.wait().await?.success(),
-                "The CLI could not verify its build resources."
-            );
-            let profile: Value =
-                serde_json::from_slice(&bytes).context("Invalid CLI build profile.")?;
-            check_profile(profile)
-        })
-        .await;
+            ensure!(bytes.len() < 64 * 1024, "The CLI profile exceeds its byte limit.");
+            ensure!(child.wait().await?.success(), "The CLI could not verify its build resources.");
+            let profile: Value = serde_json::from_slice(&bytes).context("Invalid CLI build profile.")?;
+            check_profile(profile) }).await;
         environment.stop().await?;
         timeout(Duration::from_secs(5), child.wait()).await??;
         match outcome {
             Ok(result) => result.map(Preflight::Ready),
-            Err(_) => Ok(Preflight::Unavailable(anyhow::anyhow!(
-                "CLI build preflight timed out."
-            ))),
-        }
-    }
-    .await;
+            Err(_) => Ok(Preflight::Unavailable(anyhow::anyhow!("CLI build preflight timed out."))), } }.await;
     environment.cleanup()?;
     result
 }
 
 fn check_profile(mut profile: Value) -> Result<Value> {
-    let verified = profile
-        .as_object_mut()
-        .and_then(|object| object.remove("toolchainVerified"));
-    ensure!(
-        verified == Some(json!(true)),
-        "The CLI did not verify its build resources."
-    );
+    let verified = profile.as_object_mut().and_then(|object| object.remove("toolchainVerified"));
+    ensure!(verified == Some(json!(true)), "The CLI did not verify its build resources.");
     ensure!(
         profile["architecture"] == "arm64" && profile["libc"] == "glibc",
-        "The CLI did not report the managed ARM64 build profile."
-    );
+        "The CLI did not report the managed ARM64 build profile.");
     for field in ["recipeVersion", "imageDigest"] {
         ensure!(
             profile[field].as_str().is_some_and(|text| !text.is_empty()),
-            "Missing CLI profile field {field}."
-        );
+            "Missing CLI profile field {field}.");
     }
     ensure!(
         profile["tools"].is_object()
@@ -230,33 +189,20 @@ fn check_profile(mut profile: Value) -> Result<Value> {
             && profile["installPolicy"]["offlineHooks"] == true
             && profile["limits"]["memoryMiB"] == 1024
             && profile["limits"]["pids"] == 128,
-        "The CLI did not report the managed guest limits and npm policy."
-    );
+        "The CLI did not report the managed guest limits and npm policy.");
     profile["workerPolicy"] = json!(POLICY);
     Ok(profile)
 }
 
 fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?
-        .write_all(bytes)?;
+    kernel::private_file_options().create_new(true).write(true).open(path)?.write_all(bytes)?;
     Ok(())
 }
 
 fn public_modules(snapshot: &Value, modules: &Value) -> Result<BTreeMap<String, Value>> {
-    let modules = modules
-        .as_object()
-        .context("Missing frozen module settings.")?;
+    let modules = modules.as_object().context("Missing frozen module settings.")?;
     let effective = if modules.is_empty() {
-        snapshot["initialSettings"]["modules"]
-            .as_object()
-            .unwrap_or(modules)
-    } else {
-        modules
-    };
+        snapshot["initialSettings"]["modules"].as_object().unwrap_or(modules) } else { modules };
     let mut public = BTreeMap::new();
     for (name, state) in effective {
         let Some(on) = state["on"].as_bool() else {
@@ -284,18 +230,11 @@ fn materialize(snapshot: &Value, modules: &Value, root: &Path) -> Result<()> {
     crate::sources::check_files(&files)?;
     let app = root.join("app");
     fs::create_dir(&app)?;
-    let directories = snapshot["directories"]
-        .as_array()
-        .context("Missing frozen source directories.")?;
-    ensure!(
-        directories.len() <= crate::sources::MAX_FILES,
-        "Too many frozen source directories."
-    );
+    let directories = snapshot["directories"].as_array().context("Missing frozen source directories.")?;
+    ensure!(directories.len() <= crate::sources::MAX_FILES, "Too many frozen source directories.");
     for path in directories {
         let path = path
-            .as_str()
-            .filter(|path| crate::sources::holds(path))
-            .context("Invalid frozen source directory.")?;
+.as_str().filter(|path| crate::sources::holds(path)).context("Invalid frozen source directory.")?;
         fs::create_dir_all(app.join(path))?;
     }
     for (path, contents) in files {
@@ -306,19 +245,14 @@ fn materialize(snapshot: &Value, modules: &Value, root: &Path) -> Result<()> {
 
     let stored_manifest = &snapshot["manifest"];
     let visibility = stored_manifest["visibility"]
-        .as_str()
-        .filter(|value| matches!(*value, "public" | "private"))
-        .context("Invalid frozen project visibility.")?;
+.as_str().filter(|value| matches!(*value, "public" | "private")).context("Invalid frozen project visibility.")?;
     let mut manifest = json!({"version":1,"visibility":visibility});
     if let Some(routing @ ("pages" | "spa")) = stored_manifest["routing"].as_str() {
         manifest["routing"] = json!(routing);
     }
     kernel::calls::check_connects(stored_manifest)?;
     if let Some(connects) = stored_manifest
-        .get("connects")
-        .filter(|value| !value.is_null())
-    {
-        manifest["connects"] = connects.clone();
+.get("connects").filter(|value| !value.is_null()) { manifest["connects"] = connects.clone();
     }
     let mut settings = json!({
         "id": snapshot["id"], "name": snapshot["name"], "slug": snapshot["slug"],
@@ -338,15 +272,10 @@ fn cli_args(operation: &Value) -> Result<Vec<&str>> {
         (Some("build"), Some("production")) => Ok(vec!["build", "--dir", "/work", "--jsonl"]),
         (Some("dependencies"), _) => {
             let root = operation["root"]
-                .as_str()
-                .filter(|root| matches!(*root, "app" | "app/build"))
-                .context("Invalid dependency root.")?;
+.as_str().filter(|root| matches!(*root, "app" | "app/build")).context("Invalid dependency root.")?;
             let name = protocol::string(operation, "package", 214)?;
             let version = protocol::string(operation, "version", 128)?;
-            ensure!(
-                !name.starts_with('-') && semver::Version::parse(version).is_ok(),
-                "Invalid dependency edit."
-            );
+            ensure!(!name.starts_with('-') && semver::Version::parse(version).is_ok(), "Invalid dependency edit.");
             Ok(vec![
                 "dependencies-edit",
                 "--dir",
@@ -370,14 +299,12 @@ fn verify_lease(lease: &Lease, profile: &Value) -> Result<()> {
         profile == lease.operation["profile"]
             && build_identity::input_digest(&lease.candidate_digest, &lease.snapshot, &profile)?
                 == lease.input_digest,
-        "Build policy changed. Build the current candidate again."
-    );
+        "Build policy changed. Build the current candidate again.");
     ensure!(
         build_identity::candidate_digest(&lease.owner, &lease.snapshot, &lease.modules)?
             == lease.candidate_digest
             && lease.snapshot["id"] == lease.project,
-        "The frozen candidate digest changed."
-    );
+        "The frozen candidate digest changed.");
     Ok(())
 }
 
@@ -405,10 +332,7 @@ async fn execute(
         return Ok(JobResult::Failed("worker_lost"));
     }
     let mut command = environment.command(&args)?;
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().context("Start the contained CI CLI")?;
     let mut stdout = BufReader::new(child.stdout.take().context("The CLI has no stdout.")?);
     let mut stderr = child.stderr.take().context("The CLI has no stderr.")?;
@@ -453,11 +377,7 @@ async fn execute(
                 }
             }
         }
-        Ok(JobResult::Terminal(
-            console.finish(status.context("Missing CLI exit status.")?)?,
-        ))
-    }
-    .await;
+        Ok(JobResult::Terminal(console.finish(status.context("Missing CLI exit status.")?)?)) }.await;
     environment.stop().await?;
     timeout(Duration::from_secs(5), child.wait()).await??;
     result
@@ -481,8 +401,7 @@ fn collect(lease: &Lease, environment: &JobSandbox<'_>, result: JobResult) -> Re
             let collected = artifacts::collect(lease, &environment.work)?;
             ensure!(
                 collected.observed_inventory() == &terminal["inventory"],
-                "The artifact bytes differ from the CLI inventory."
-            );
+                "The artifact bytes differ from the CLI inventory.");
             Ok(Collected::Build(collected))
         }
         Some("succeeded") => Ok(Collected::Diff(artifacts::collect_dependencies(
@@ -507,9 +426,7 @@ fn fail(db: &Connection, lease: &Lease, cause: &str, error: anyhow::Error) -> Re
         db,
         lease,
         &json!({
-        "kind":"diagnostic", "phase":"worker", "severity":"error", "code":code, "message":message
-        }),
-    )?;
+        "kind":"diagnostic", "phase":"worker", "severity":"error", "code":code, "message":message }))?;
     jobs::finish(db, lease, "failed", cause, &Value::Null)
 }
 
@@ -520,16 +437,11 @@ async fn run_job(
     profile: Value,
     lease: Lease,
 ) -> Result<()> {
-    ensure!(
-        !lease.recovery,
-        "An expired build cannot start a second time."
-    );
+    ensure!(!lease.recovery, "An expired build cannot start a second time.");
     if jobs::renew(&db, &lease)? {
         return jobs::finish(&db, &lease, "cancelled", "cancelled", &Value::Null);
     }
-    if let Err(error) = verify_lease(&lease, &profile) {
-        return fail(&db, &lease, "input_changed", error);
-    }
+    if let Err(error) = verify_lease(&lease, &profile) { return fail(&db, &lease, "input_changed", error); }
     let deadline = Instant::now() + WALL_TIME;
     let environment = sandbox.allocate(uuid::Uuid::parse_str(&lease.build_id)?)?;
     let result = execute(&mut db, &lease, &stop, &environment, deadline).await;
@@ -559,7 +471,6 @@ async fn run_job(
     }
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,10 +515,7 @@ mod tests {
             },
         });
         materialize(&snapshot, &json!({}), &root).unwrap();
-        assert_eq!(
-            fs::read(root.join("app/public/asset.png")).unwrap(),
-            [0, 255]
-        );
+        assert_eq!(fs::read(root.join("app/public/asset.png")).unwrap(), [0, 255]);
         assert!(fs::read(root.join("app/keep.txt")).unwrap().is_empty());
         assert!(root.join("app/empty").is_dir());
         assert!(!root.join("app/gone.txt").exists());
@@ -618,22 +526,17 @@ mod tests {
             configuration["manifest"],
             json!({
                 "version":1,"visibility":"public","routing":"pages","connects":["https://fixture.test"]
-            })
-        );
+            }));
         assert_eq!(configuration["visibility"], "public");
         assert_eq!(configuration["directories"], json!(["empty"]));
-        assert_eq!(
-            configuration["sourceEncodings"],
-            json!({"public/asset.png":"base64"})
-        );
+        assert_eq!(configuration["sourceEncodings"], json!({"public/asset.png":"base64"}));
         assert_eq!(
             configuration["modules"],
             json!({
                 "functions":{"on":true},
                 "files":{"on":true,"fileAccess":"app-users"},
                 "seo":{"on":true,"image":"share.png","canonical":"path"}
-            })
-        );
+            }));
         assert!(!serialized.contains("private@fixture.test"));
         assert!(!serialized.contains("secret-fixture"));
 
@@ -641,13 +544,9 @@ mod tests {
         fs::create_dir(&text_root).unwrap();
         let mut text_snapshot = snapshot.clone();
         text_snapshot.as_object_mut().unwrap().remove("encodings");
-        text_snapshot["files"]
-            .as_object_mut()
-            .unwrap()
-            .remove("public/asset.png");
+        text_snapshot["files"].as_object_mut().unwrap().remove("public/asset.png");
         materialize(&text_snapshot, &json!({}), &text_root).unwrap();
-        let plain: Value =
-            serde_json::from_slice(&fs::read(text_root.join("konae.json")).unwrap()).unwrap();
+        let plain: Value = serde_json::from_slice(&fs::read(text_root.join("konae.json")).unwrap()).unwrap();
         assert!(plain.get("sourceEncodings").is_none());
 
         fs::remove_dir_all(root).unwrap();
@@ -656,10 +555,7 @@ mod tests {
     #[test]
     fn both_operations_use_only_ci_cli_commands() {
         let build = json!({"kind":"build","mode":"production"});
-        assert_eq!(
-            cli_args(&build).unwrap(),
-            ["build", "--dir", "/work", "--jsonl"]
-        );
+        assert_eq!(cli_args(&build).unwrap(), ["build", "--dir", "/work", "--jsonl"]);
         let edit = json!({"kind":"dependencies","root":"app/build","package":"@scope/example","version":"1.0.0"});
         assert_eq!(
             cli_args(&edit).unwrap(),
@@ -674,7 +570,6 @@ mod tests {
                 "--version",
                 "1.0.0",
                 "--jsonl",
-            ]
-        );
+            ]);
     }
 }

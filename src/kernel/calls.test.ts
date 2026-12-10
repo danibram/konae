@@ -25,8 +25,7 @@ describe("calls between apps at the editor's door", () => {
     for (const item of cases.filter((candidate) => candidate.actions)) {
       const result = await validator.validate({
         "index.html": "<!doctype html><title>t</title>", "schema.sql": schema,
-        "actions.json": JSON.stringify({ version: 1, actions: item.actions }),
-      } as never);
+        "actions.json": JSON.stringify({ version: 1, actions: item.actions }) } as never);
       expect(result.errors.map((error) => ({ code: error.code, message: error.detail })), item.case).toEqual(item.error === null ? [] : [expectedOutcome(item)]);
     }
   });
@@ -41,14 +40,11 @@ describe("calls between apps at the editor's door", () => {
       },
       "tasks.noted": {
         kind: "mutation", access: "authenticated", statement: "UPDATE tasks SET notice = ?2 WHERE id = ?1",
-        bindings: [{ source: "input", key: "id", type: "number" }, { source: "input", key: "notice", type: "string", nullable: true }],
-      },
-    } }));
+        bindings: [{ source: "input", key: "id", type: "number" }, { source: "input", key: "notice", type: "string", nullable: true }] } } }));
     expect(program.actions["inbox.tell"].call).toEqual({
       url: "https://inbox.example.org/hooks/events", method: "POST", body: { id: "taskId", title: "title" },
       auth: { kind: "signature", secretName: "inbox_events", header: "X-Konae-Signature" },
-      then: { action: "tasks.noted", inputs: { id: "/input/taskId", notice: "/body/error" } },
-    });
+      then: { action: "tasks.noted", inputs: { id: "/input/taskId", notice: "/body/error" } } });
     expect(resolveServerAction(program, "inbox.tell", { title: "Down", taskId: 3 }, { actorId: "u" }).params).toEqual(["Down", 3]);
     expect(() => resolveServerAction(program, "inbox.tell", { title: "x".repeat(21), taskId: 3 }, { actorId: "u" })).toThrow("title is too long.");
     expect(thenOf(program.actions, "tasks.noted")).toBe("inbox.tell");

@@ -9,10 +9,7 @@ import type { AgentProposal, CapsuleFiles } from "./contracts";
 const capsule = (overrides: Partial<CapsuleFiles> = {}): CapsuleFiles => ({ ...starterProject.files, ...overrides });
 
 const proposalFor = (files: CapsuleFiles, changedFiles: AgentProposal["changedFiles"], ok = true): AgentProposal => ({
-  files,
-  changedFiles,
-  validation: { ok, errors: ok ? [] : [{ stage: "schema", message: "nope" }] },
-});
+  files, changedFiles, validation: { ok, errors: ok ? [] : [{ stage: "schema", message: "nope" }] } });
 
 describe("landing a proposal", () => {
   test("writes the changed files and leaves the rest of the Capsule alone", () => {
@@ -81,16 +78,11 @@ describe("Apply over a project that holds a file that is not text", () => {
   test("restores an encoded candidate by replacement or removal while retaining its bytes and encoding", () => {
     const candidatePng = "AQIDBA==";
     const replaced = applyProposal(project, {
-      ...proposalFor({ ...textFiles(project), "public/logo.png": candidatePng }, ["public/logo.png"]),
-      encodings: { "public/logo.png": "base64" },
-    });
+...proposalFor({...textFiles(project), "public/logo.png": candidatePng }, ["public/logo.png"]), encodings: { "public/logo.png": "base64" } });
     expect(replaced?.project.files["public/logo.png"]).toBe(candidatePng);
     expect(replaced?.project.encodings).toEqual({ "public/logo.png": "base64" });
 
-    const removed = applyProposal(project, {
-      ...proposalFor(textFiles(project), ["public/logo.png"]),
-      encodings: {},
-    });
+    const removed = applyProposal(project, { ...proposalFor(textFiles(project), ["public/logo.png"]), encodings: {} });
     expect(removed?.project.files["public/logo.png"]).toBeUndefined();
     expect(removed?.project.encodings).toBeUndefined();
   });
@@ -99,13 +91,10 @@ describe("Apply over a project that holds a file that is not text", () => {
     const current: MiniAppProject = {
       ...project,
       files: { ...project.files, "public/current-only.bin": "AQIDBA==" },
-      encodings: { "public/logo.png": "base64", "public/current-only.bin": "base64" },
-    };
+      encodings: { "public/logo.png": "base64", "public/current-only.bin": "base64" } };
     const candidate = { ...textFiles(project), "public/logo.png": png };
     const applied = applyProposal(current, {
-      ...proposalFor(candidate, ["public/current-only.bin"]),
-      encodings: { "public/logo.png": "base64" },
-    });
+...proposalFor(candidate, ["public/current-only.bin"]), encodings: { "public/logo.png": "base64" } });
     expect(applied?.project.files["public/logo.png"]).toBe(png);
     expect(applied?.project.files["public/current-only.bin"]).toBeUndefined();
     expect(applied?.project.encodings).toEqual({ "public/logo.png": "base64" });

@@ -50,10 +50,7 @@ export function SqlEditor({ value, schema, onChange, onExecute }: Props) {
             ".cm-cursor": { borderLeftColor: "#a4abff" },
             ".cm-tooltip": { backgroundColor: "var(--ds-surface)", color: "var(--ds-text)", border: "1px solid var(--ds-border)", borderRadius: "var(--ds-radius-sm)" },
             ".cm-tooltip-autocomplete ul li[aria-selected]": { backgroundColor: "var(--ds-accent)", color: "#ffffff" },
-          }),
-        ],
-      }),
-    });
+          })] }) });
     viewRef.current = view;
     return () => { view.destroy(); viewRef.current = null; };
   }, [schema]);

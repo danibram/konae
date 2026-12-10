@@ -9,7 +9,7 @@ use super::{
     ACCOUNTS_PAGE, DROPPED, MAX_USAGE_DATABASE_BYTES, SCHEDULED_PAGE, SIGNALS_PAGE, USAGE_DAYS,
     WRITE_ERRORS, day, flush_status, function_latency, parse_day, store::read_snapshot,
 };
-use crate::{Deployment, app_db::read_optional, table_exists};
+use crate::{Deployment, app_db::read_optional, query_rows, table_exists};
 
 pub async fn admin_call(
     data_root: &Path,
@@ -46,10 +46,7 @@ pub fn validate_range(from: &str, to: &str) -> Result<(i64, i64)> {
         anyhow::bail!("from and to must be dates written YYYY-MM-DD.");
     };
     anyhow::ensure!(start <= end, "from must not be after to.");
-    anyhow::ensure!(
-        end - start < USAGE_DAYS,
-        "Usage covers at most 400 days at a time."
-    );
+    anyhow::ensure!(end - start < USAGE_DAYS, "Usage covers at most 400 days at a time.");
     Ok((start, end))
 }
 
@@ -91,10 +88,9 @@ fn read_usage_in(snapshot: Option<&Connection>, range: &DateWindow<'_>) -> Resul
     if let Some(db) = snapshot
         && table_exists(db, "scheduled_runs")?
     {
-        let mut query = db.prepare(
+        scheduled = query_rows(db,
             "SELECT action, at, outcome, changes, error FROM scheduled_runs WHERE at >= ?1 AND at < ?2 ORDER BY id DESC LIMIT ?3",
-        )?;
-        let rows = query.query_map(params![start, end, SCHEDULED_PAGE], |row| {
+            params![start, end, SCHEDULED_PAGE], |row| {
             let error: Option<String> = row.get(4)?;
             let action: String = row.get(0)?;
             let mut run = json!({"action": action, "at": row.get::<_, i64>(1)?, "outcome": row.get::<_, String>(2)?});
@@ -104,9 +100,7 @@ fn read_usage_in(snapshot: Option<&Connection>, range: &DateWindow<'_>) -> Resul
             if let Some(error) = error {
                 run["error"] = Value::String(error);
             }
-            Ok(run)
-        })?;
-        scheduled = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(run) })?;
     }
     if let Some(db) = snapshot
         && table_exists(db, "usage_daily")?
@@ -120,21 +114,17 @@ fn read_usage_in(snapshot: Option<&Connection>, range: &DateWindow<'_>) -> Resul
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, i64>(3)?,
-            ))
-        })?;
+)) })?;
         let mut sums = BTreeMap::<(String, String), i64>::new();
         for row in rows {
             let (day, kind, name, count) = row?;
             let total = sums.entry((kind.clone(), name.clone())).or_default();
             *total = total
-                .checked_add(count)
-                .ok_or_else(|| anyhow::anyhow!("A Usage total exceeds its integer range."))?;
+.checked_add(count).ok_or_else(|| anyhow::anyhow!("A Usage total exceeds its integer range."))?;
             days.push(json!({"day": day, "kind": kind, "name": name, "count": count}));
         }
         totals = sums
-            .into_iter()
-            .map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count}))
-            .collect();
+.into_iter().map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count})).collect();
     }
     Ok(json!({"from": from, "to": to, "days": days, "totals": totals, "scheduled": scheduled}))
 }
@@ -155,17 +145,14 @@ pub fn read_summary(
             read_accounts_in(db, from, to)?,
             function_latency::read(db, range.start, range.end)?,
             function_latency::read_actions(db, range.start, range.end)?,
-        ))
-    })?;
+)) })?;
     let program: crate::ActionProgram = serde_json::from_str(&deployment.actions)?;
     let mut actions: Vec<Value> = program
         .actions
         .iter()
         .map(|(name, a)| {
             json!({"name": name, "kind": a.kind,
-        "http": a.http, "signal": a.signal, "schedule": a.schedule, "notify": a.notify})
-        })
-        .collect();
+        "http": a.http, "signal": a.signal, "schedule": a.schedule, "notify": a.notify}) }).collect();
     actions.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let DateWindow { start, end, .. } = range;
     Ok(
@@ -204,18 +191,14 @@ fn read_metrics(snapshot: Option<&Connection>, from: &str, to: &str) -> Result<M
         )?;
         if exists {
             started_at = db
-                .query_row(
-                    "SELECT value FROM metric_meta WHERE key = 'started_at'",
-                    [],
-                    |r| r.get(0),
-                )
-                .ok();
+.query_row("SELECT value FROM metric_meta WHERE key = 'started_at'", [], |r| r.get(0)).ok();
             pruned_through = db.query_row("SELECT MAX(value) FROM metric_meta WHERE key IN ('usage_daily_pruned_through', 'metric_daily_pruned_through', 'account_daily_pruned_through')", [], |r| r.get(0))?;
             earliest_day = db.query_row("SELECT MIN(day) FROM metric_daily", [], |r| r.get(0))?;
-            let mut q = db.prepare("SELECT day, feature, name, origin, outcome, count, last_at FROM metric_daily WHERE day BETWEEN ?1 AND ?2 ORDER BY day, feature, name, origin, outcome")?;
-            metrics = q.query_map(params![from, to], |r| Ok(json!({"day": r.get::<_, String>(0)?, "feature": r.get::<_, String>(1)?,
-                "name": r.get::<_, String>(2)?, "origin": r.get::<_, String>(3)?, "outcome": r.get::<_, String>(4)?,
-                "count": r.get::<_, i64>(5)?, "lastAt": r.get::<_, i64>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            metrics = query_rows(db,
+                "SELECT day, feature, name, origin, outcome, count, last_at FROM metric_daily WHERE day BETWEEN ?1 AND ?2 ORDER BY day, feature, name, origin, outcome",
+                params![from, to], |r| Ok(json!({"day": r.get::<_, String>(0)?, "feature": r.get::<_, String>(1)?,
+                    "name": r.get::<_, String>(2)?, "origin": r.get::<_, String>(3)?, "outcome": r.get::<_, String>(4)?,
+                    "count": r.get::<_, i64>(5)?, "lastAt": r.get::<_, i64>(6)?})))?;
         }
     }
     Ok(Metrics {
@@ -255,13 +238,7 @@ impl AccountSummary {
         let email = |account: &str| -> Option<String> {
             identity
                 .as_ref()?
-                .query_row(
-                    "SELECT email FROM app_users WHERE id = ?1",
-                    [account],
-                    |row| row.get(0),
-                )
-                .ok()
-        };
+.query_row("SELECT email FROM app_users WHERE id = ?1", [account], |row| row.get(0)).ok() };
         self.totals["top"] = json!(self.most_active.into_iter().map(|account| json!({
             "account": account.id, "email": email(&account.id), "opens": account.opens, "actions": account.actions,
             "activeDays": account.days, "lastAt": account.last_at,
@@ -288,40 +265,29 @@ fn read_accounts_in(snapshot: Option<&Connection>, from: &str, to: &str) -> Resu
         return Ok(AccountSummary::empty());
     }
     let started_at: Option<i64> = db
-        .query_row(
-            "SELECT value FROM metric_meta WHERE key = 'accounts_started_at'",
-            [],
-            |r| r.get(0),
-        )
-        .ok();
+.query_row("SELECT value FROM metric_meta WHERE key = 'accounts_started_at'", [], |r| r.get(0)).ok();
     let (active, opens, actions): (i64, i64, i64) = db.query_row(
         "SELECT COUNT(DISTINCT account), COALESCE(SUM(CASE kind WHEN 'open' THEN count END), 0), COALESCE(SUM(CASE kind WHEN 'action' THEN count END), 0)
          FROM account_daily WHERE day BETWEEN ?1 AND ?2",
         params![from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-    let mut q = db.prepare("SELECT day, COUNT(DISTINCT account) FROM account_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day ORDER BY day")?;
-    let days = q
-        .query_map(params![from, to], |r| {
-            Ok(json!({"day": r.get::<_, String>(0)?, "active": r.get::<_, i64>(1)?}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut q = db.prepare(
+    let days = query_rows(db,
+        "SELECT day, COUNT(DISTINCT account) FROM account_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY day ORDER BY day",
+        params![from, to], |r| Ok(json!({"day": r.get::<_, String>(0)?, "active": r.get::<_, i64>(1)?})),
+    )?;
+    let rows = query_rows(db,
         "SELECT account, COALESCE(SUM(CASE kind WHEN 'open' THEN count END), 0) AS opens,
                 COALESCE(SUM(CASE kind WHEN 'action' THEN count END), 0) AS actions,
                 COUNT(DISTINCT day), MAX(last_at)
          FROM account_daily WHERE day BETWEEN ?1 AND ?2 GROUP BY account
          ORDER BY actions + opens DESC, MAX(last_at) DESC, account LIMIT ?3",
-    )?;
-    let rows = q
-        .query_map(params![from, to, ACCOUNTS_PAGE], |r| {
+        params![from, to, ACCOUNTS_PAGE], |r| {
             Ok(ActiveAccount {
                 id: r.get(0)?,
                 opens: r.get(1)?,
                 actions: r.get(2)?,
                 days: r.get(3)?,
                 last_at: r.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+            }) })?;
     Ok(AccountSummary {
         totals: json!({"active": active, "opens": opens, "actions": actions, "days": days, "top": [], "limit": ACCOUNTS_PAGE, "startedAt": started_at}),
         most_active: rows,
@@ -360,19 +326,12 @@ pub fn storage(data_root: &Path, id: &str) -> Value {
     use crate::layout;
     let index = layout::files(data_root, id).join("index.json");
     let files: Vec<Value> = std::fs::read(&index)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+.ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let file_bytes: u64 =
         crate::file_store::file_references_with_pending_uploads(&layout::files(data_root, id), &layout::database(data_root, id))
             .map(|references| references.iter().map(|(_, size)| *size).sum::<u64>())
             .unwrap_or_else(|_| {
-                files
-                    .iter()
-                    .filter_map(|file| file["size"].as_u64())
-                    .sum::<u64>()
-            })
-            + bytes_on_disk(&index);
+                files.iter().filter_map(|file| file["size"].as_u64()).sum::<u64>() }) + bytes_on_disk(&index);
     let limits = crate::file_store::FileLimits::from_env().unwrap_or_default();
     let database_exists = layout::database(data_root, id).is_file();
     let parts = [
@@ -407,13 +366,7 @@ pub fn storage(data_root: &Path, id: &str) -> Value {
             None,
             true,
         ),
-        (
-            "backups",
-            bytes_on_disk(&layout::backups(data_root, id)),
-            None,
-            false,
-        ),
-    ];
+        ("backups", bytes_on_disk(&layout::backups(data_root, id)), None, false), ];
     let total: u64 = parts.iter().filter(|part| part.3).map(|part| part.1).sum();
     json!({
         "total": total,
@@ -427,16 +380,12 @@ pub fn compact_overview(mut summary: Value) -> Value {
         object.remove("functionLatency");
         object.remove("functionActionLatency");
     }
-    let latest = summary["usage"]["days"]
-        .as_array()
-        .and_then(|days| days.last())
-        .cloned();
+    let latest = summary["usage"]["days"].as_array().and_then(|days| days.last()).cloned();
     summary["usage"]["days"] = json!(latest.into_iter().collect::<Vec<_>>());
     summary["usage"]["scheduled"] = json!([]);
     summary["accounts"]["days"] = json!([]);
     summary["accounts"]["top"] = json!([]);
-    let mut totals: std::collections::BTreeMap<(String, String), i64> =
-        std::collections::BTreeMap::new();
+    let mut totals: std::collections::BTreeMap<(String, String), i64> = std::collections::BTreeMap::new();
     for row in summary["usage"]["totals"].as_array().into_iter().flatten() {
         let kind = row["kind"].as_str().unwrap_or("").to_owned();
         let name = match (
@@ -450,10 +399,7 @@ pub fn compact_overview(mut summary: Value) -> Value {
     }
     summary["usage"]["totals"] = json!(
         totals
-            .into_iter()
-            .map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count}))
-            .collect::<Vec<_>>()
-    );
+.into_iter().map(|((kind, name), count)| json!({"kind": kind, "name": name, "count": count})).collect::<Vec<_>>());
     let mut outcomes: std::collections::BTreeMap<(String, String, String), (i64, i64)> =
         std::collections::BTreeMap::new();
     for row in summary["metrics"].as_array().into_iter().flatten() {
@@ -493,31 +439,14 @@ pub(super) fn retained_states(
     let sql = format!(
         "SELECT state, COUNT(*) FROM {table} WHERE {column} = ?1 AND created_at >= ?2 AND created_at < ?3{} GROUP BY state ORDER BY state",
         if table == "jobs" {
-            " AND purpose = 'notify'"
-        } else {
-            ""
-        }
-    );
-    let mut q = db.prepare(&sql)?;
-    let states = q
-        .query_map(params![scope, from, to], |r| {
-            Ok(json!({"state": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?}))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+            " AND purpose = 'notify'" } else { "" });
+    let states = query_rows(&db, &sql, params![scope, from, to], |r| {
+        Ok(json!({"state": r.get::<_, String>(0)?, "count": r.get::<_, i64>(1)?})) })?;
     Ok(json!({"states": states, "retainedOnly": true}))
 }
 
 pub fn read_signals(path: &Path, name: Option<&str>, cursor: Option<&str>) -> Result<Value> {
-    let before = match cursor {
-        None => i64::MAX,
-        Some(text) => text
-            .parse::<i64>()
-            .ok()
-            .filter(|id| *id > 0)
-            .ok_or_else(|| {
-                anyhow::anyhow!("Invalid cursor. Pass back the nextCursor of an earlier page.")
-            })?,
-    };
+    let before = crate::row_page::before(cursor)?;
     read_snapshot(path, |snapshot| read_signals_in(snapshot, name, before))
 }
 
@@ -530,31 +459,14 @@ fn read_signals_in(
         Some(db) if table_exists(db, "signals")? => db,
         _ => return Ok(json!({"signals": [], "nextCursor": null})),
     };
-    let mut query = db.prepare(
+    Ok(crate::row_page::read(
+        db,
         "SELECT id, name, at, properties FROM signals WHERE id < ?1 AND (?2 IS NULL OR name = ?2) ORDER BY id DESC LIMIT ?3",
-    )?;
-    let rows = query
-        .query_map(params![before, name, SIGNALS_PAGE + 1], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let more = rows.len() as i64 > SIGNALS_PAGE;
-    let page: Vec<_> = rows.into_iter().take(SIGNALS_PAGE as usize).collect();
-    let next = if more {
-        page.last().map(|(id, ..)| id.to_string())
-    } else {
-        None
-    };
-    let signals: Vec<Value> = page
-        .into_iter()
-        .map(|(_, name, at, properties)| {
-            json!({"name": name, "at": at, "properties": serde_json::from_str::<Value>(&properties).unwrap_or(json!({}))})
-        })
-        .collect();
-    Ok(json!({"signals": signals, "nextCursor": next}))
+        before, name, SIGNALS_PAGE, "signals", |row| {
+            let name: String = row.get(1)?;
+            let at: i64 = row.get(2)?;
+            let properties: String = row.get(3)?;
+            Ok(json!({"name": name, "at": at, "properties": serde_json::from_str::<Value>(&properties).unwrap_or(json!({}))}))
+        },
+    )?)
 }
