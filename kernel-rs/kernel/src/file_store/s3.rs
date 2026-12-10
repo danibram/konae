@@ -3,7 +3,13 @@ mod layout;
 
 use futures_util::{StreamExt, TryStreamExt, stream};
 use layout::{FILE_ID, Layout};
-use std::{collections::HashMap, ops::Range, path::Path, time::Duration};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    path::Path,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_sdk_s3::{
@@ -29,7 +35,7 @@ pub struct S3Store {
     pub(super) key_prefix: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct S3Settings {
     pub endpoint: String,
     pub region: String,
@@ -267,6 +273,15 @@ impl S3Store {
 }
 
 pub fn s3_client(settings: &S3Settings) -> S3Client {
+    static CLIENTS: OnceLock<Mutex<HashMap<S3Settings, S3Client>>> = OnceLock::new();
+    let cache = CLIENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(existing) = cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(settings)
+    {
+        return existing.clone();
+    }
     let credentials = aws_credential_types::Credentials::new(
         &settings.access_key,
         &settings.secret_key,
@@ -292,8 +307,15 @@ pub fn s3_client(settings: &S3Settings) -> S3Client {
                 .build(),
         )
         .request_checksum_calculation(aws_sdk_s3::config::RequestChecksumCalculation::WhenRequired)
-.response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired).build();
-    S3Client::from_conf(config)
+        .response_checksum_validation(aws_sdk_s3::config::ResponseChecksumValidation::WhenRequired)
+        .build();
+    let client = S3Client::from_conf(config);
+    cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(settings.clone())
+        .or_insert_with(|| client)
+        .clone()
 }
 
 fn file_id_matches(metadata: Option<&HashMap<String, String>>, expected: &str) -> bool {

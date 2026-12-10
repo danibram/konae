@@ -1,11 +1,21 @@
 use super::{
-    AppCutRef, HeadClaim, PreparedAppCut, Recovery, Repository, Writer, repository::LeaseHeld,
-    writer::ExternalState,
+    AppCutRef, HeadClaim, PreparedAppCut, Recovery, Repository, Writer,
+    repository::LeaseHeld,
+    writer::{ExternalState, MaintenanceStep},
 };
 use anyhow::{Context, Result};
 use rusqlite::{Connection, Transaction};
 use serde_json::Value;
-use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, mpsc, oneshot};
 
 type Work =
@@ -124,47 +134,49 @@ impl Database {
     async fn start(startup: Startup) -> Result<Self> {
         let interval = match &startup {
             Startup::Create { repository, .. } | Startup::Recover { repository, .. } => {
-                repository.heartbeat_interval() } Startup::Recovered(recovery) => recovery.heartbeat_interval(), };
+                repository.heartbeat_interval()
+            }
+            Startup::Recovered(recovery) => recovery.heartbeat_interval(),
+        };
         let external = Arc::new(ExternalState::default());
         let (requests, receiver) = mpsc::channel(WAITING_OPERATIONS);
         let (ready, waiting) = oneshot::channel();
-        std::thread::Builder::new().name("konae-durable-sqlite".into()).spawn({ let external = external.clone();
-                move || {
-                    let runtime = match tokio::runtime::Builder::new_current_thread()
-.enable_all().build() { Ok(runtime) => runtime, Err(failure) => { let _ = ready.send(Err(failure.into()));
-                            return;
+        durable_pool()?.spawn({
+            let external = external.clone();
+            move || async move {
+                let opened = match startup {
+                    Startup::Create { repository, seed, destination, app_cut } => {
+                        Writer::create_with_state(repository, &seed, &destination, app_cut, external).await
+                    }
+                    Startup::Recover { repository, destination } => {
+                        recover_after_takeover(repository, &destination, interval, external).await
+                    }
+                    Startup::Recovered(recovery) => {
+                        Writer::open_recovered(recovery, external).await
+                    }
+                };
+                match opened {
+                    Ok(writer) => {
+                        if ready.send(Ok(())).is_ok() {
+                            serve(writer, receiver, interval).await;
                         }
-                    };
-                    runtime.block_on(async move {
-                        let opened = match startup {
-                            Startup::Create { repository, seed, destination, app_cut } => {
-                                Writer::create_with_state(repository, &seed, &destination, app_cut, external).await
-                            }
-                            Startup::Recover {
-                                repository,
-                                destination,
-                            } => {
-                                recover_after_takeover(repository, &destination, interval, external)
-.await } Startup::Recovered(recovery) => { Writer::open_recovered(recovery, external).await } };
-                        match opened {
-                            Ok(writer) => {
-                                if ready.send(Ok(())).is_ok() {
-                                    serve(writer, receiver, interval).await;
-                                }
-                            }
-                            Err(failure) => {
-                                let _ = ready.send(Err(failure));
-                            }
-                        }
-                    });
+                    }
+                    Err(failure) => {
+                        let _ = ready.send(Err(failure));
+                    }
                 }
-            })?;
+            }
+        })?;
         waiting.await.context("Durable database stopped during recovery.")??;
         Ok(Self { requests, external })
     }
 
     pub fn is_ready_for_read(&self) -> bool {
         !self.requests.is_closed() && self.external.ready()
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.requests.is_closed() || self.external.is_stopped()
     }
 
     #[doc(hidden)]
@@ -353,7 +365,7 @@ async fn recover_after_takeover(
     interval: Duration,
     external: Arc<ExternalState>,
 ) -> Result<Writer> {
-    let stop = tokio::time::Instant::now() + interval * 5;
+    let stop = tokio::time::Instant::now() + repository.lease_duration() + interval;
     loop {
         match Writer::recover_with_state(
             repository.clone(),
@@ -371,11 +383,85 @@ async fn recover_after_takeover(
     }
 }
 
+const DURABLE_WORKERS: usize = 4;
+
+type SpawnTask = Box<dyn FnOnce() + Send>;
+
+struct DurablePool {
+    workers: Vec<mpsc::UnboundedSender<SpawnTask>>,
+    next: AtomicUsize,
+}
+
+impl DurablePool {
+    fn start() -> Result<Self> {
+        let mut workers = Vec::with_capacity(DURABLE_WORKERS);
+        for index in 0..DURABLE_WORKERS {
+            let (tx, mut rx) = mpsc::unbounded_channel::<SpawnTask>();
+            std::thread::Builder::new()
+                .name(format!("konae-durable-{index}"))
+                .spawn(move || {
+                    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    else {
+                        return;
+                    };
+                    let local = tokio::task::LocalSet::new();
+                    runtime.block_on(local.run_until(async move {
+                        while let Some(task) = rx.recv().await {
+                            task();
+                        }
+                    }));
+                })?;
+            workers.push(tx);
+        }
+        Ok(Self {
+            workers,
+            next: AtomicUsize::new(0),
+        })
+    }
+
+    fn spawn<F, Make>(&self, make: Make) -> Result<()>
+    where
+        F: Future<Output = ()> + 'static,
+        Make: FnOnce() -> F + Send + 'static,
+    {
+        let slot = self.next.fetch_add(1, Ordering::Relaxed) % self.workers.len();
+        self.workers[slot]
+            .send(Box::new(move || {
+                tokio::task::spawn_local(make());
+            }))
+            .ok()
+            .context("Durable SQLite worker pool stopped.")
+    }
+}
+
+fn durable_pool() -> Result<&'static DurablePool> {
+    static POOL: OnceLock<DurablePool> = OnceLock::new();
+    if let Some(pool) = POOL.get() {
+        return Ok(pool);
+    }
+    let pool = DurablePool::start()?;
+    let _ = POOL.set(pool);
+    Ok(POOL.get().expect("durable pool initialized"))
+}
+
+fn stagger_offset(label: &str, interval: Duration) -> Duration {
+    let mut hash = 14695981039346656037u64;
+    for byte in label.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(1099511628211);
+    }
+    let max_ms = u64::try_from(interval.as_millis()).unwrap_or(1).max(1);
+    Duration::from_millis(hash % max_ms)
+}
+
 async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: Duration) {
-    let mut heartbeat = tokio::time::interval(interval);
+    let start = tokio::time::Instant::now() + stagger_offset(writer.store_label(), interval);
+    let mut heartbeat = tokio::time::interval_at(start, interval);
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let retry_delay = (interval / 4).clamp(Duration::from_millis(100), Duration::from_secs(1));
     let mut retry_at: Option<tokio::time::Instant> = None;
+    let mut failures: u32 = 0;
     let mut next_job = None;
     loop {
         let retry_sleep = async {
@@ -387,12 +473,15 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
         tokio::select! {
             biased;
             _ = retry_sleep => {
-                if !run_maintenance(&mut writer, &mut retry_at, retry_delay).await {
+                if !run_maintenance(&mut writer, &mut retry_at, &mut failures, interval).await {
                     break;
                 }
             }
             _ = heartbeat.tick() => {
-                if !run_maintenance(&mut writer, &mut retry_at, retry_delay).await {
+                if retry_at.is_some() {
+                    continue;
+                }
+                if !run_maintenance(&mut writer, &mut retry_at, &mut failures, interval).await {
                     break;
                 }
             }
@@ -419,22 +508,33 @@ async fn serve(mut writer: Writer, mut requests: mpsc::Receiver<Job>, interval: 
 async fn run_maintenance(
     writer: &mut Writer,
     retry_at: &mut Option<tokio::time::Instant>,
-    retry_delay: Duration,
+    failures: &mut u32,
+    interval: Duration,
 ) -> bool {
-    match writer.maintain().await {
-        Ok(()) => {
-            if retry_at.take().is_some() {
+    match writer.step_maintenance(*failures, interval).await {
+        MaintenanceStep::Healthy { recovered_epoch } => {
+            if let Some(epoch) = recovered_epoch {
+                eprintln!(
+                    "Durable database {} reclaimed its unchanged S3 writer lease (epoch {epoch}).",
+                    writer.store_label()
+                );
+            } else if *failures > 0 {
                 eprintln!(
                     "Durable database {} recovered its S3 writer lease renewal.",
                     writer.store_label()
                 );
             }
+            *retry_at = None;
+            *failures = 0;
             true
         }
-        Err(failure) if writer.can_retry_lease() => {
-            let remaining = writer.lease_remaining();
-            let delay = retry_delay.min(remaining).max(Duration::from_millis(50));
-            *retry_at = Some(tokio::time::Instant::now() + delay);
+        MaintenanceStep::Retry {
+            after,
+            remaining,
+            failure,
+        } => {
+            *failures = failures.saturating_add(1);
+            *retry_at = Some(tokio::time::Instant::now() + after);
             eprintln!(
                 "Durable database {} lease maintenance failed transiently ({:.1}s remaining): {failure:#}",
                 writer.store_label(),
@@ -442,12 +542,21 @@ async fn run_maintenance(
             );
             true
         }
-        Err(failure) => {
+        MaintenanceStep::Reclaim { after, failure } => {
+            *failures = failures.saturating_add(1);
+            *retry_at = Some(tokio::time::Instant::now() + after);
             eprintln!(
-                "Durable database {} lost its S3 writer lease: {failure:#}",
+                "Durable database {} lease suspended during S3 outage; retrying reclaim in {:.1}s: {failure:#}",
+                writer.store_label(),
+                after.as_secs_f64()
+            );
+            true
+        }
+        MaintenanceStep::Stop { failure } => {
+            eprintln!(
+                "Durable database {} permanently lost its S3 writer lease: {failure:#}",
                 writer.store_label()
             );
-            writer.poison();
             false
         }
     }

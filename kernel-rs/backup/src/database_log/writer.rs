@@ -40,28 +40,46 @@ thread_local! {
     static COMMITTED_FRAMES: Cell<u32> = const { Cell::new(0) };
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) enum Availability {
+    Ready { deadline: tokio::time::Instant },
+    #[default]
+    Suspended,
+    Stopped,
+}
+
+pub(super) enum MaintenanceStep {
+    Healthy { recovered_epoch: Option<u64> },
+    Retry { after: Duration, remaining: Duration, failure: anyhow::Error },
+    Reclaim { after: Duration, failure: anyhow::Error },
+    Stop { failure: anyhow::Error },
+}
+
 #[derive(Default)]
 pub(super) struct ExternalState {
     pub access: Arc<tokio::sync::RwLock<()>>,
     pub active: AtomicBool,
     pub uncertain: AtomicBool,
-    lost: AtomicBool,
-    deadline: Mutex<Option<tokio::time::Instant>>,
-    /// Zero means [`READ_MARGIN`]. Tests store a different margin in milliseconds.
+    availability: Mutex<Availability>,
     read_margin_ms: AtomicU64,
 }
 
 impl ExternalState {
-    fn update_deadline(&self, deadline: tokio::time::Instant) {
-        if let Ok(mut current) = self.deadline.lock() {
-            *current = Some(deadline);
+    pub(super) fn availability(&self) -> Availability {
+        self.availability
+            .lock()
+            .map(|state| *state)
+            .unwrap_or(Availability::Stopped)
+    }
+
+    fn set_availability(&self, next: Availability) {
+        if let Ok(mut current) = self.availability.lock() {
+            *current = next;
         }
     }
 
-    fn clear_deadline(&self) {
-        if let Ok(mut current) = self.deadline.lock() {
-            *current = None;
-        }
+    fn set_ready(&self, deadline: tokio::time::Instant) {
+        self.set_availability(Availability::Ready { deadline });
     }
 
     fn read_margin(&self) -> Duration {
@@ -75,27 +93,29 @@ impl ExternalState {
         self.read_margin_ms.store(u64::try_from(margin.as_millis()).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
-    fn deadline_instant(&self) -> Option<tokio::time::Instant> {
-        self.deadline.lock().ok().and_then(|deadline| *deadline)
-    }
-
-    fn lease_fresh_within(&self, margin: Duration) -> bool {
-        !self.lost.load(Ordering::Acquire)
-            && !self.uncertain.load(Ordering::Acquire)
-            && self.deadline_instant().is_some_and(|deadline| {
-                tokio::time::Instant::now()
+    fn ready_with_margin(&self, margin: Duration) -> bool {
+        if self.uncertain.load(Ordering::Acquire) {
+            return false;
+        }
+        matches!(
+            self.availability(),
+            Availability::Ready { deadline }
+                if tokio::time::Instant::now()
                     .checked_add(margin)
                     .is_some_and(|limit| limit < deadline)
-            })
+        )
     }
 
-    /// The lease can serve a read without a head GET.
     pub(super) fn fresh(&self) -> bool {
-        self.lease_fresh_within(self.read_margin())
+        self.ready_with_margin(self.read_margin())
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.lease_fresh_within(Duration::ZERO)
+        self.ready_with_margin(Duration::ZERO)
+    }
+
+    pub(super) fn is_stopped(&self) -> bool {
+        matches!(self.availability(), Availability::Stopped)
     }
 
     pub(super) fn record_skipped(&self) {
@@ -107,12 +127,6 @@ impl ExternalState {
     }
 }
 
-fn poison_state(external: &ExternalState) {
-    external.lost.store(true, Ordering::Release);
-    external.clear_deadline();
-}
-
-/// Poisons the shared lease if a publication leaves the writer unusable.
 struct LeaseGuard {
     external: Arc<ExternalState>,
     armed: bool,
@@ -127,7 +141,7 @@ impl LeaseGuard {
 impl Drop for LeaseGuard {
     fn drop(&mut self) {
         if self.armed {
-            poison_state(&self.external);
+            self.external.set_availability(Availability::Stopped);
         }
     }
 }
@@ -208,7 +222,8 @@ impl Writer {
     ) -> Result<Self> {
         ensure!(lease.recovered(), "Durable database recovery is incomplete.");
         repository.verify_lease(&mut lease).await?;
-        external.update_deadline(lease.deadline());
+        let deadline = lease.deadline().context("Recovered lease has no deadline.")?;
+        external.set_ready(deadline);
         let connection = open_writer_connection(path)?;
         Ok(Self {
             repository,
@@ -245,15 +260,92 @@ impl Writer {
         self.repository.store_label()
     }
 
-    pub(super) fn can_retry_lease(&self) -> bool {
-        self.usable
-            && self.lease.is_still_valid()
-            && !self.external.uncertain.load(Ordering::Acquire)
-            && !self.external.lost.load(Ordering::Acquire)
+    fn sync_deadline(&self) {
+        if let Some(deadline) = self.lease.deadline() {
+            self.external.set_ready(deadline);
+        } else {
+            self.external.set_availability(Availability::Suspended);
+        }
     }
 
-    pub(super) fn lease_remaining(&self) -> Duration {
-        self.lease.remaining()
+    fn can_reclaim(&self) -> bool {
+        self.usable
+            && self.lease.is_reclaimable()
+            && !self.external.active.load(Ordering::Acquire)
+            && !self.external.uncertain.load(Ordering::Acquire)
+    }
+
+    fn suspend(&mut self) {
+        self.lease.expire();
+        self.external.set_availability(Availability::Suspended);
+    }
+
+    pub(super) fn stop(&mut self) {
+        self.usable = false;
+        if !self.lease.is_fenced() {
+            self.lease.fault();
+        }
+        self.external.set_availability(Availability::Stopped);
+    }
+
+    pub(super) async fn step_maintenance(&mut self, failures: u32, interval: Duration) -> MaintenanceStep {
+        let retry_delay = (interval / 4).clamp(Duration::from_millis(100), Duration::from_secs(1));
+        let reclaim_base = (interval / 2).clamp(Duration::from_millis(200), Duration::from_secs(1));
+        let reclaim_delay = reclaim_base
+            .saturating_mul(1u32 << failures.min(3))
+            .min(Duration::from_secs(5));
+
+        if !self.lease.is_live() {
+            if !self.can_reclaim() {
+                self.stop();
+                return MaintenanceStep::Stop {
+                    failure: anyhow::anyhow!("Durable database writer cannot reclaim its lease."),
+                };
+            }
+            self.suspend();
+            return match self.repository.reclaim_if_unchanged(&mut self.lease).await {
+                Ok(epoch) => {
+                    self.sync_deadline();
+                    MaintenanceStep::Healthy {
+                        recovered_epoch: Some(epoch),
+                    }
+                }
+                Err(failure) if self.can_reclaim() => MaintenanceStep::Reclaim {
+                    after: reclaim_delay,
+                    failure,
+                },
+                Err(failure) => {
+                    self.stop();
+                    MaintenanceStep::Stop { failure }
+                }
+            };
+        }
+
+        match self.maintain().await {
+            Ok(()) => MaintenanceStep::Healthy {
+                recovered_epoch: None,
+            },
+            Err(failure) if self.usable && self.lease.is_live() && !self.external.uncertain.load(Ordering::Acquire) => {
+                let remaining = self.lease.remaining();
+                let after = retry_delay.min(remaining).max(Duration::from_millis(50));
+                MaintenanceStep::Retry {
+                    after,
+                    remaining,
+                    failure,
+                }
+            }
+            Err(failure) if self.can_reclaim() => {
+                self.suspend();
+                MaintenanceStep::Reclaim {
+                    after: reclaim_delay,
+                    failure,
+                }
+            }
+            Err(failure) => {
+                self.stop();
+                MaintenanceStep::Stop { failure }
+            }
+        }
     }
 
     pub async fn renew(&mut self) -> Result<()> {
@@ -327,26 +419,25 @@ impl Writer {
         }
     }
 
-    pub(super) fn poison(&mut self) {
-        self.usable = false;
-        poison_state(&self.external);
-    }
-
     fn after_lease<T>(&mut self, result: Result<T>) -> Result<T> {
         if result.is_err() {
-            self.poison();
+            self.stop();
         }
         let value = result?;
-        self.external.update_deadline(self.lease.deadline());
+        self.sync_deadline();
         Ok(value)
     }
 
     fn after_lease_check<T>(&mut self, result: Result<T>) -> Result<T> {
-        if result.is_err() && !self.lease.is_still_valid() {
-            self.poison();
+        if result.is_err() {
+            if self.lease.is_fenced() {
+                self.stop();
+            } else if !self.lease.is_live() {
+                self.suspend();
+            }
         }
         let value = result?;
-        self.external.update_deadline(self.lease.deadline());
+        self.sync_deadline();
         Ok(value)
     }
 
@@ -411,7 +502,7 @@ impl Writer {
         let sequence = self.capture_and_publish(frames, app_cut).await?;
         self.usable = true;
         guard.disarm();
-        self.external.update_deadline(self.lease.deadline());
+        self.sync_deadline();
         Ok(sequence)
     }
 
@@ -445,7 +536,7 @@ impl Writer {
             self.repository.renew_if_due(&mut self.lease).await?;
             self.repository.append(&mut self.lease, &segment).await?;
             self.wal = Some(cursor.clone());
-            self.external.update_deadline(self.lease.deadline());
+            self.sync_deadline();
         }
         self.repository.require_writer(&self.lease)?;
         Ok(self.sequence())
@@ -480,7 +571,7 @@ impl Writer {
                 self.repository.require_writer(&self.lease)?;
                 self.lease.sequence() } };
         self.repository.require_writer(&self.lease)?;
-        self.external.update_deadline(self.lease.deadline());
+        self.sync_deadline();
         Ok(sequence)
     }
 
@@ -496,7 +587,6 @@ impl Writer {
 
     async fn maintain_lease(&mut self) -> Result<()> {
         self.require_ready()?;
-        // Renew at half the lease. A failed renewal is what notices a second Kernel.
         let result = self.repository.renew_if_due(&mut self.lease).await;
         self.after_lease_check(result)?;
         ensure!(
@@ -587,16 +677,14 @@ impl Writer {
         let connection = open_writer_connection(&self.path)?;
         self.connection = Some(connection);
         self.wal = None;
-        self.external.update_deadline(self.lease.deadline());
+        self.sync_deadline();
         self.usable = true;
         guard.disarm();
         Ok(())
     }
 
     pub async fn begin_external_commit(&mut self) -> Result<()> {
-        self.require_ready()?;
-        let result = self.repository.verify_lease(&mut self.lease).await;
-        self.after_lease_check(result)?;
+        self.verify_live_lease().await?;
         ensure!(
             !self.external.active.swap(true, Ordering::AcqRel),
             "An external SQLite transaction is already guarded.");
@@ -614,7 +702,7 @@ impl Writer {
     fn require_ready(&self) -> Result<()> {
         ensure!(self.usable, "Durable database writer needs recovery.");
         if !self.external.ready() {
-            poison_state(&self.external);
+            self.external.set_availability(Availability::Suspended);
             anyhow::bail!("Durable database lease is expired or unavailable.");
         }
         ensure!(
@@ -626,7 +714,7 @@ impl Writer {
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.poison();
+        self.stop();
     }
 }
 

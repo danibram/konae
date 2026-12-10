@@ -372,6 +372,13 @@ impl MailQueue {
         crate::installation::database::open_path(&self.path)
     }
 
+    fn read_connection(&self) -> rusqlite::Result<crate::installation::database::ProtectedConnection> {
+        crate::installation::database::open_with_flags(
+            &self.path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+    }
+
     pub fn preflight(&self) -> Preflight {
         self.preflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
@@ -581,8 +588,29 @@ impl MailQueue {
         Ok(sent)
     }
 
+    fn has_due_jobs(&self, at: i64, protected_scopes: &str) -> Result<bool> {
+        let connection = self.read_connection()?;
+        let smtp = self.transport.name() == "smtp";
+        Ok(connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM jobs
+                WHERE state = 'pending'
+                  AND scope NOT IN (SELECT value FROM json_each(?2))
+                  AND (
+                      (next_attempt_at <= ?1 AND (leased_until IS NULL OR leased_until < ?1))
+                      OR (?3 = 1 AND purpose = 'notify' AND leased_until IS NOT NULL AND leased_until < ?1)
+                  )
+            )",
+            params![at, protected_scopes, i64::from(smtp)],
+            |row| row.get(0),
+        )?)
+    }
+
     fn claim(&self, protected_scopes: &str) -> Result<Vec<Claimed>> {
         let at = now();
+        if !self.has_due_jobs(at, protected_scopes)? {
+            return Ok(Vec::new());
+        }
         if self.transport.name() == "smtp" {
             let uncertain = {
                 let connection = self.connection()?;
@@ -831,7 +859,7 @@ impl MailQueue {
     }
 
     fn notice_receipts_to_sync(&self, scope: Option<&str>, protected_scopes: &str) -> Result<Vec<NoticeReceiptSync>> {
-        let connection = self.connection()?;
+        let connection = self.read_connection()?;
         let retry_after = scope.map_or_else(now, |_| i64::MAX);
         let query =
             "SELECT r.job_id,r.intent_id,r.recipient,j.scope,
