@@ -146,7 +146,7 @@ An enrolled directory requires its original bucket settings. `KONAE_S3_*` and `K
 #### Recover the latest confirmed state
 
 1. Stop the original server if it is still running. On the replacement, set `KONAE_DATA_DIR` to an empty directory and supply the same `KONAE_STORAGE_*` settings, with bootstrap unset.
-2. Start the server. If it reports an existing writer, confirm the original server has stopped. Retry after its lease expires.
+2. Start the server. Normal server startup claims the S3 head immediately by advancing its fencing epoch with `If-Match`, without waiting out the previous lease. Always stop the original server first so it does not keep serving until its next renewal or write. Offline commands (`restore`, `rebuild`, `storage-config-save`, `storage-convert`) still refuse while an active lease holds the head; wait out the lease before retrying those.
 3. If any app is waiting for its published build, follow [Rebuild a recovered publication](#rebuild-a-recovered-publication). Before routing traffic, sign in to each app and check a known row and a private file. On Konae, also inspect projects, saved drafts and conversations.
 
 [ADR-0018](./adr/0018-s3-holds-the-confirmed-sqlite-history.md) records the empty-directory recovery checks on both binaries and their limits.
@@ -187,6 +187,8 @@ Follow [Restore an earlier S3 copy](#restore-an-earlier-s3-copy) to return to a 
 The Kernel acknowledges protected app writes after S3 confirms them. When several browser or runtime MCP SQL mutations wait for the same app's writer, the Kernel can publish up to eight together. Each Action has its own SQLite transaction and result. A lone mutation starts as soon as the writer is available. The group excludes mutations that declare a Signal, notice, document issue or subscription.
 
 The Kernel splits the write-ahead log at transaction boundaries to fit the 64 MiB segment limit. After a lost response, check the app before retrying. Any commit already recorded in S3 can reappear after recovery. For a retriable mutation, design its SQL around a unique operation ID supplied by the caller.
+
+Each protected database holds a timed writer lease in S3 (15 seconds by default; configurable from 15 to 300 seconds with `KONAE_STORAGE_LEASE_SECONDS`). A shared 4-worker pool renews leases at half-life with staggered heartbeats and a shared S3 client per bucket configuration. Reads run locally from SQLite while more than two seconds remain on the lease; inside that margin, or when the lease is uncertain, reads verify the S3 head first. Transient S3 errors retry instead of permanently stopping the database. If S3 stays unreachable past lease expiry, the Kernel suspends traffic for that database (returning HTTP 503) and automatically reclaims its unchanged S3 head with `If-Match` once S3 recovers. If another Kernel replaces the head in S3, the old Kernel stops permanently for that database.
 
 Recovery retires queued deliveries whose outcome is unknown. Check the recipient service before replacing an uncertain delivery. [Recovery verification and limits](./adr/0018-s3-holds-the-confirmed-sqlite-history.md)
 
@@ -382,6 +384,25 @@ A serving Kernel holds `kernel.lock` in the data directory, so both commands ref
 
 A copy carries each indexed file's bytes from its live store after the app's locks are released. So a restore needs only the copy destination, and it lands the bytes in each folder. If the installation used live S3 files, run `files-migrate --to s3` after restore to move them back to that live bucket. With live files on disk, the restored folders already contain the live bytes.
 
+#### Put existing files under named S3 keys
+
+An operator can recover an application's previous key layout after a migration. The browser continues to use the file ID. The Files index keeps the uploader, access rules and display name. An unmapped file, including a new upload, keeps its ID key.
+
+1. Prepare a private layout document. Give the app ID, file ID, logical folder and the desired S3 leaf name for each file. Recover the assignment from the application's records. Leave files whose assignment is unknown out of the document. Two entries in an app must have different destination keys.
+
+   ```json
+   {"version":1,"deployments":{"app_archive":[
+     {"id":"90778690-dd30-486d-88ca-98af740151c6","folder":"collection/42","name":"report.pdf"}
+   ]}}
+   ```
+
+2. Compute the SHA-256 of the document's exact bytes. Put those bytes at `.konae/files/layouts/<sha256>.json` in the same private bucket as the files. Set `KONAE_S3_FILE_LAYOUT` to that digest for the following operator commands. The inventory can contain private filenames and belongs under the bucket's access controls. When extending an existing layout, include its assignments.
+3. Run `konae files-place stage app_archive` with the installation's data directory and S3 configuration. The command creates `app_archive/collection/42/report.pdf` if the key is free. It compares the bytes at both keys by SHA-256 and checks their size against the Files index. An occupied key belonging to another file stops the operation. Staging can run while the app serves traffic.
+4. Stop the serving process. Run `konae files-place apply app_archive` with the same environment. It recovers the installation, verifies the files again and publishes their logical folders. It then conditionally updates the active S3 layout and reads it back. Restart the service. Readers, range requests, writes, exports and installation copies now resolve the same file IDs to the named keys. Both commands also work with the standalone `kernel` binary.
+5. Check the folders through Files, open a private file with an authorized app account and confirm that signed-out access is refused. Compare the reported inventory SHA-256 against a copy or export. Hash one line per mapped file in file-ID order, with the ID, decimal byte count and lowercase content SHA-256 separated by tabs, followed by a newline. Run `konae files-place retire app_archive` with the same digest to remove the flat duplicates. This checks both contents, removes each original by its observed ETag and reads back its absence. Staging and activation retain the original objects. Downgrading an installation with an active layout requires restoring current bytes at their ID keys before starting an older binary.
+
+The bucket holds the active digest at `.konae/files/active-layout`. A fresh installation recovering the same bucket reads that digest. An exported app carries its folders and file bytes. A different bucket uses its own physical layout.
+
 ## Verified accounts
 
 Owner accounts and app accounts share one account core in the Kernel. An account is pending, active or suspended, and only an active account gets a session. Every session check reads the state, so suspension ends the sessions an account already holds.
@@ -408,26 +429,6 @@ Choose a transport with `KONAE_MAIL_TRANSPORT`:
 - `development` writes to `mailbox.jsonl`, as above, and sends nothing. `/_konae/health` and `mail_status` then answer `delivery: "local-mailbox"` with a warning that no email leaves the server, and `mail_status` names the file. A Kernel whose public origin or MCP origin is `https://` still starts with this transport, and prints a warning at startup that names the mailbox file.
 
 With `development`, an app invitation answers `delivery: "local-mailbox"` with its `acceptUrl`, which works once, so the owner can send the link by hand. A retry with the same idempotency key answers `queued` without the link.
-
-#### Put existing files under named S3 keys
-
-An operator can recover an application's previous key layout after a migration. The browser continues to use the file ID. The Files index keeps the uploader, access rules and display name. An unmapped file, including a new upload, keeps its ID key.
-
-1. Prepare a private layout document. Give the app ID, file ID, logical folder and the desired S3 leaf name for each file. Recover the assignment from the application's records. Leave files whose assignment is unknown out of the document. Two entries in an app must have different destination keys.
-
-   ```json
-   {"version":1,"deployments":{"app_archive":[
-     {"id":"90778690-dd30-486d-88ca-98af740151c6","folder":"collection/42","name":"report.pdf"}
-   ]}}
-   ```
-
-2. Compute the SHA-256 of the document's exact bytes. Put those bytes at `.konae/files/layouts/<sha256>.json` in the same private bucket as the files. Set `KONAE_S3_FILE_LAYOUT` to that digest for the following operator commands. The inventory can contain private filenames and belongs under the bucket's access controls. When extending an existing layout, include its assignments.
-3. Run `konae files-place stage app_archive` with the installation's data directory and S3 configuration. The command creates `app_archive/collection/42/report.pdf` if the key is free. It compares the bytes at both keys by SHA-256 and checks their size against the Files index. An occupied key belonging to another file stops the operation. Staging can run while the app serves traffic.
-4. Stop the serving process. Run `konae files-place apply app_archive` with the same environment. It recovers the installation, verifies the files again and publishes their logical folders. It then conditionally updates the active S3 layout and reads it back. Restart the service. Readers, range requests, writes, exports and installation copies now resolve the same file IDs to the named keys. Both commands also work with the standalone `kernel` binary.
-5. Check the folders through Files, open a private file with an authorized app account and confirm that signed-out access is refused. Compare the reported inventory SHA-256 against a copy or export. Hash one line per mapped file in file-ID order, with the ID, decimal byte count and lowercase content SHA-256 separated by tabs, followed by a newline. Run `konae files-place retire app_archive` with the same digest to remove the flat duplicates. This checks both contents, removes each original by its observed ETag and reads back its absence. Staging and activation retain the original objects. Downgrading an installation with an active layout requires restoring current bytes at their ID keys before starting an older binary.
-
-The bucket holds the active digest at `.konae/files/active-layout`. A fresh installation recovering the same bucket reads that digest. An exported app carries its folders and file bytes. A different bucket uses its own physical layout.
-
 
 ### Sender preflight
 
@@ -794,6 +795,7 @@ Both binaries read these at startup unless a row says otherwise. Defaults are th
 | `KONAE_STORAGE_S3_REGION` | `us-east-1` | Region of the storage bucket. |
 | `KONAE_STORAGE_S3_PATH_STYLE` | `1` | Set to `0` to address the bucket by hostname. |
 | `KONAE_STORAGE_BOOTSTRAP` | `0` | Set to `1` for first adoption, then remove it. Recovery uses the existing confirmed state. |
+| `KONAE_STORAGE_LEASE_SECONDS` | `15` | Lease duration in seconds (15 to 300) for S3-backed SQLite databases (`KONAE_STORAGE_*` and legacy `KONAE_DURABILITY_*`). Leases renew at half-life. |
 | `KONAE_DURABILITY_APP_ID` | unset | Published app whose confirmed state the Kernel records in S3. See [Recover a published app](app-recovery.md). |
 | `KONAE_DURABILITY_BOOTSTRAP` | unset | Set to `1` on the first start that enrolls an existing app. Remove it for later starts and recovery. |
 | `KONAE_DURABILITY_SECRET` | required for app recovery | Encryption secret of at least 32 bytes. The replacement Kernel needs the same secret. |
