@@ -1,6 +1,6 @@
 # S3 holds the confirmed SQLite history
 
-Status: accepted. Updated 2026-12-09 (manual startup ownership and local lease read margin).
+Status: accepted. Updated 2026-12-10 (configurable lease duration, pooled renewal, and self-healing after S3 outages).
 
 SQLite runs on the Kernel's local disk, while scheduled copies only capture periodic points in time. Installations that need acknowledged writes to survive local disk loss opt into S3-backed storage (`KONAE_STORAGE_*`) using one private bucket and one encryption secret.
 
@@ -15,7 +15,7 @@ SQLite runs on the Kernel's local disk, while scheduled copies only capture peri
 ### Readers, lease renewal, and startup takeover
 
 - **Manual ownership:** ownership changes only by operator action (restarting or moving the Kernel). Process startup (`HeadClaim::Startup`) claims the head immediately by advancing the epoch with `If-Match` even when the previous lease has not expired, logging the prior deadline when active. Internal takeovers and offline commands (`HeadClaim::WhenFree`) still refuse while a lease is valid. Stopping a Kernel does not release the S3 lease.
-- **Local reads:** a shared read guard keeps queries and eligible GET Functions (and POST idempotency prelookups) away from uncommitted local writes. While the local lease is valid and more than **2 seconds** remain before its deadline, reads are served locally without an S3 head GET. The writer renews the lease with a conditional PUT at half-life (~7.5 s remaining), so a mistakenly running old Kernel stops serving at its next renewal or write (~8 s) and can never overwrite the new writer. When the local lease is inside the 2 s margin, lost, or uncertain, reads verify the head in S3 first.
+- **Local reads, pooled renewal, and self-healing:** a shared read guard keeps queries and eligible GET Functions (and POST idempotency prelookups) away from uncommitted local writes. While the local lease is valid and more than **2 seconds** remain before its deadline, reads are served locally without an S3 head GET; external write guards also reuse fresh leases, and the mail worker checks for pending jobs and notice receipts read-only before opening a write connection. Leases default to 15 seconds (`KONAE_STORAGE_LEASE_SECONDS`, 15–300 s) and renew with a conditional PUT at half-life on a shared 4-worker pool with staggered heartbeats and a shared S3 client per bucket configuration. A mistakenly running old Kernel stops serving at its next renewal or write and can never overwrite the new writer. Transient S3 errors retry with bounded head checks and reconciliation instead of poisoning the database. If S3 stays unreachable past lease expiry, the database enters `Suspended` (returning HTTP 503) and reclaims its unchanged S3 head with `If-Match` once S3 recovers; if another Kernel replaced the head, it transitions to `Stopped` permanently.
 - **Snapshots and file blocks:** online snapshots rotate on a soft threshold (32 MiB WAL or 5 minutes of writes) and download in up to 4 concurrent encrypted blocks during recovery. App cuts reuse immutable S3 block references for unchanged files (matching ID, size, and SHA-256).
 
 ### Installation storage (`KONAE_STORAGE_*`)

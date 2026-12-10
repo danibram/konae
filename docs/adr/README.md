@@ -38,7 +38,7 @@ Each record states one standing decision as it holds now, with its reason and th
 | --- | --- |
 | [0006](0006-dist-is-the-publishing-contract-and-the-editor-builds-in-the-browser.md) | `dist/` is the publishing contract and its static rules; local browser draft preview |
 | [0017](0017-typescript-functions-and-wasm-runner.md) | TypeScript Functions loaded on demand, bounded streaming IPC/7, worker limits, and StarlingMonkey Wasm + `deno_core` adapters |
-| [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | Optional S3 installation storage: confirmed SQLite WAL history, manual startup ownership, 2 s lease read margin, rebuilds, and historical copies |
+| [0018](0018-s3-holds-the-confirmed-sqlite-history.md) | Optional S3 installation storage: confirmed SQLite WAL history, manual startup ownership, pooled self-healing leases, rebuilds, and historical copies |
 | [0019](0019-konae-builds-the-reviewed-capsule.md) | Managed Linux builds in disposable guests for editor, agent, and CLI; immutable reviewed artifacts and publication provenance |
 
 ## Which record answers a question
